@@ -53,6 +53,7 @@ export function mountDebugger({ api, scenePath, projectId, preview, onError }) {
       // failures remain uncertain and retry the original guarded request.
       if (
         [
+          'invalid_request',
           'stale_control',
           'debug_controller',
           'debug_stopped',

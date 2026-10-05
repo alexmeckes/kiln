@@ -25,6 +25,7 @@ globalThis.sessionStorage = {
 const errors = [];
 const requests = [];
 let loseReply = true;
+let rejectMalformedRequest = false;
 mountDebugger({
   projectId: () => 'fixture',
   scenePath: () => 'scenes/main.scene.json',
@@ -35,6 +36,10 @@ mountDebugger({
     if (loseReply) {
       loseReply = false;
       throw new Error('Connection lost after admission');
+    }
+    if (rejectMalformedRequest) {
+      rejectMalformedRequest = false;
+      throw Object.assign(new Error('Malformed debugger request'), { code: 'invalid_request' });
     }
     return {
       identity: { session_id: 'fixture-session', generation: 0, tick: 0 },
@@ -56,5 +61,13 @@ await buttons[1].click();
 assert.equal(requests[2].operation, 'step');
 assert.equal(requests[2].control.token, 'fixture-controller');
 assert.equal(requests[2].control.expected_tick, 0);
+rejectMalformedRequest = true;
+document.getElementById('debug-actions').value = '[{"invalid_field": true}]';
+await buttons[1].click();
+assert.equal(requests.length, 4);
+document.getElementById('debug-actions').value = '[]';
+await buttons[1].click();
+assert.equal(requests.length, 5, 'A known schema rejection must allow a corrected request');
+assert.notEqual(requests[4].control.request_id, requests[3].control.request_id);
 assert.equal(errors.filter((message) => message.includes('storage is unavailable')).length, 1);
-console.log('Debugger retains exact retry and controller when session storage is unavailable');
+console.log('Debugger preserves uncertain retries and permits corrections after schema rejection');
