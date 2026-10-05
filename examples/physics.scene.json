@@ -1,0 +1,2320 @@
+{
+  "schema_version": 1,
+  "id": "b60b9d55-e3e2-5f2f-b2c3-bfd5e57212d7",
+  "label": "Physics Workshop",
+  "entities": {
+    "0b601043-c2f1-54d5-8371-0cc42e7bc2b4": {
+      "label": "Domino 7",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -0.39999999999999947,
+            1.2,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            2.4,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.57,
+            0.65,
+            0.78
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "168e756a-9d5a-58d6-ba81-6c12ecb8c3f8": {
+      "label": "Domino 8",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0.7000000000000011,
+            1.2,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            2.4,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.57,
+            0.65,
+            0.78
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "1706d03a-bd09-5f85-801e-1c65b8e0789e": {
+      "label": "Domino 4",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -3.6999999999999997,
+            1.2,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            2.4,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.57,
+            0.65,
+            0.78
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "19de92ae-6e08-5978-a102-3a58bece4c98": {
+      "label": "Stack 1.1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -7.0,
+            0.65,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.56,
+            0.73
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "2584f556-54af-56db-8faa-b85bd5eacbb3": {
+      "label": "Copper sphere 4",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            3.8,
+            5.5600000000000005,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            0.9,
+            0.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.65,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "sphere",
+          "sensor": false
+        },
+        "engine.material@1": {
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ],
+          "roughness": 0.23,
+          "metallic": 0.68
+        }
+      }
+    },
+    "3933b3fe-5c05-5182-9fce-50f28de0458e": {
+      "label": "Domino 6",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -1.5,
+            1.2,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            2.4,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.57,
+            0.65,
+            0.78
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "3a29251c-de28-537d-9d27-391c016e06e6": {
+      "label": "End rail -9.8",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0.4,
+            -9.8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            26,
+            0.8,
+            0.35
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.24,
+            0.32,
+            0.44
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "3e9e154c-047f-5d2e-a2d7-9c9fa93ea6f0": {
+      "label": "Side rail -13",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -13,
+            0.4,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.35,
+            0.8,
+            20
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.24,
+            0.32,
+            0.44
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "4416f800-8cd4-5f7f-970e-2fe011d1e682": {
+      "label": "Stack 3.3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -4.76,
+            2.9899999999999998,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.87,
+            0.51,
+            0.24
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "44fbd7f9-ba83-526a-a470-ca7cbce87809": {
+      "label": "Stack 4.1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -7.0,
+            4.16,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.56,
+            0.73
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "49862955-02c9-5330-80e1-80aaff0d875a": {
+      "label": "Column collision -11",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -11,
+            1.25,
+            -8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            2.5,
+            0.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.3,
+            0.4
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "50b0445d-14fb-5e33-a485-2d2068b4544c": {
+      "label": "Workshop foundation",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            -0.6,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            30,
+            1.2,
+            22
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.12,
+            0.18,
+            0.27
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "50e0906a-269e-5e5e-bbdf-500752ec2604": {
+      "label": "End rail 9.8",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0.4,
+            9.8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            26,
+            0.8,
+            0.35
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.24,
+            0.32,
+            0.44
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "5879aea3-2e82-5949-a2f4-328a0ad1b733": {
+      "label": "Stack 3.2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -5.88,
+            2.9899999999999998,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.87,
+            0.51,
+            0.24
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "5a83f28f-ccfa-5189-a566-ff59e653a57e": {
+      "label": "Stack 2.3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -4.76,
+            1.8199999999999998,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.33,
+            0.69,
+            0.66
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "5d19bc3b-8c9b-5224-9542-4362417615b1": {
+      "label": "Floor joint 2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            2,
+            0.008,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.01,
+            19
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "5d97e7a1-3abb-593b-ab81-0233bc026d4a": {
+      "label": "Stack 2.2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -5.88,
+            1.8199999999999998,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.33,
+            0.69,
+            0.66
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "5e6bb6bd-e322-59ec-b515-b84729b92d0a": {
+      "label": "Stack 3.1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -7.0,
+            2.9899999999999998,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.87,
+            0.51,
+            0.24
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "5f39c65b-c580-5996-ba82-878a1dcf7329": {
+      "label": "Lower plinth",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            -1.35,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            32,
+            0.4,
+            24
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.07,
+            0.11,
+            0.17
+          ]
+        }
+      }
+    },
+    "5fc4c29f-5c2c-5904-b47b-a93ef4c114dc": {
+      "label": "Copper sphere 3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            3.2,
+            4.74,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            0.9,
+            0.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.65,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "sphere",
+          "sensor": false
+        },
+        "engine.material@1": {
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ],
+          "roughness": 0.23,
+          "metallic": 0.68
+        }
+      }
+    },
+    "64f77e53-edc0-53ae-a97a-ad22221829e6": {
+      "label": "Copper sphere 5",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            4.4,
+            6.38,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            0.9,
+            0.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.65,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "sphere",
+          "sensor": false
+        },
+        "engine.material@1": {
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ],
+          "roughness": 0.23,
+          "metallic": 0.68
+        }
+      }
+    },
+    "65f04338-fe18-523d-a041-c68f5aa5d92b": {
+      "label": "Stack 1.3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -4.76,
+            0.65,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.56,
+            0.73
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "6a320426-73c6-57ac-a093-79f8dd339228": {
+      "label": "Assembly marker",
+      "parent": "9ed4f75e-fd7e-5bef-9594-8e7470330a8f",
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0.7,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.2,
+            0.5,
+            0.2
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.94,
+            0.64,
+            0.26
+          ]
+        }
+      }
+    },
+    "6c8dfb05-52e4-5b0c-a48b-553243dc741a": {
+      "label": "Stack 2.1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -7.0,
+            1.8199999999999998,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.33,
+            0.69,
+            0.66
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "6fec1c97-04f2-52a9-ba13-00e3945c30cc": {
+      "label": "Cross joint -6",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0.008,
+            -6
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            25,
+            0.01,
+            0.025
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "733da73a-5b3d-5591-b42d-ee828c60638e": {
+      "label": "Cross joint 2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0.008,
+            2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            25,
+            0.01,
+            0.025
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "7b824114-26b5-52a2-afa1-801ee14fe0ac": {
+      "label": "Imported column 11",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            11,
+            0,
+            -8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1.6,
+            1
+          ]
+        },
+        "engine.mesh@1": {
+          "asset": "7f4265eed2f24df37a949ad222b1b85a64465ec98824075938d531c479dabfbb"
+        }
+      }
+    },
+    "7f4ce0a4-aabc-5d1a-9d41-243f4dc085af": {
+      "label": "Column collision 5",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            5,
+            1.25,
+            -8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            2.5,
+            0.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.3,
+            0.4
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "81c1d6c8-e301-53ad-9ebe-46aac5fd2b3b": {
+      "label": "Domino 3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -4.8,
+            1.2,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            2.4,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.57,
+            0.65,
+            0.78
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "868f5c41-b898-56bc-94c5-040007ef9fa5": {
+      "label": "Domino 5",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -2.5999999999999996,
+            1.2,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            2.4,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.57,
+            0.65,
+            0.78
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "8e947525-666b-590f-a69b-d6cb07d7c9f8": {
+      "label": "Floor joint -2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -2,
+            0.008,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.01,
+            19
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "9361460a-ca98-5fb7-8d2a-65e2f3749c6c": {
+      "label": "Imported column -11",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -11,
+            0,
+            -8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1.6,
+            1
+          ]
+        },
+        "engine.mesh@1": {
+          "asset": "7f4265eed2f24df37a949ad222b1b85a64465ec98824075938d531c479dabfbb"
+        }
+      }
+    },
+    "939c9920-2e1f-5107-87fc-0eb2e44358d4": {
+      "label": "Column collision -3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -3,
+            1.25,
+            -8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            2.5,
+            0.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.3,
+            0.4
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "9ed4f75e-fd7e-5bef-9594-8e7470330a8f": {
+      "label": "Moving assembly",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            7,
+            4,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.7,
+            1,
+            1.7
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.24,
+            0.5,
+            0.61
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "a35d3827-35c4-55b6-b808-6ef890860690": {
+      "label": "Stack 1.2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -5.88,
+            0.65,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.56,
+            0.73
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "a759f3e7-e5bd-51b5-95f6-e09bfbc86d85": {
+      "label": "Imported column -3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -3,
+            0,
+            -8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1.6,
+            1
+          ]
+        },
+        "engine.mesh@1": {
+          "asset": "7f4265eed2f24df37a949ad222b1b85a64465ec98824075938d531c479dabfbb"
+        }
+      }
+    },
+    "af6a1b1b-9fc6-586e-88b1-3ef1894c76ed": {
+      "label": "Floor joint -10",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -10,
+            0.008,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.01,
+            19
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "b47d892d-5938-5260-b8a5-c6cb00dd63cf": {
+      "label": "Floor joint -6",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -6,
+            0.008,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.01,
+            19
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "b80c681c-e748-5078-b3c3-ced0b09ed808": {
+      "label": "Copper sphere 1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            2.0,
+            3.1,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            0.9,
+            0.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.65,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "sphere",
+          "sensor": false
+        },
+        "engine.material@1": {
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ],
+          "roughness": 0.23,
+          "metallic": 0.68
+        }
+      }
+    },
+    "c814dc87-e8f2-57d0-bf0b-420ee2199008": {
+      "label": "Domino 9",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            1.8000000000000007,
+            1.2,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            2.4,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.57,
+            0.65,
+            0.78
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "c84a10bc-845e-54a7-98a8-8ceed41ab6c7": {
+      "label": "Floor joint 6",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            6,
+            0.008,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.01,
+            19
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "c953c000-33cd-58f6-9f73-4f2e5ac9c090": {
+      "label": "Stack 4.2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -5.88,
+            4.16,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.56,
+            0.73
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "d64a21d5-6781-5959-aff9-4c99d61458ac": {
+      "label": "Copper sphere 2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            2.6,
+            3.92,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            0.9,
+            0.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "sphere",
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.65,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "sphere",
+          "sensor": false
+        },
+        "engine.material@1": {
+          "color": [
+            0.92,
+            0.51,
+            0.2
+          ],
+          "roughness": 0.23,
+          "metallic": 0.68
+        }
+      }
+    },
+    "dc3e06bd-015c-5093-aaba-2338046e095f": {
+      "label": "Inclined ramp",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            5,
+            1.1,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            -0.10977830083717481,
+            0.9939560979566968
+          ],
+          "scale": [
+            8,
+            0.45,
+            3
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.37,
+            0.43,
+            0.52
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "dcad5891-2d8d-56ce-b27c-d10e92d9be8b": {
+      "label": "Domino 1",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -7.0,
+            1.2,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            2.4,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.57,
+            0.65,
+            0.78
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            3,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "ed69737a-6c65-53de-8492-cc1f3747af85": {
+      "label": "Column collision 11",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            11,
+            1.25,
+            -8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            2.5,
+            0.9
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.3,
+            0.4
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "eebe95c1-a36e-557a-a9c0-cac67a8e6700": {
+      "label": "Side rail 13",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            13,
+            0.4,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.35,
+            0.8,
+            20
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.24,
+            0.32,
+            0.44
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "f2533922-8cf6-587a-837d-672ac5a57e1d": {
+      "label": "Cross joint 6",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0.008,
+            6
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            25,
+            0.01,
+            0.025
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "f3391b37-3ace-57db-830d-39e96465f6df": {
+      "label": "Imported column 5",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            5,
+            0,
+            -8
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1.6,
+            1
+          ]
+        },
+        "engine.mesh@1": {
+          "asset": "7f4265eed2f24df37a949ad222b1b85a64465ec98824075938d531c479dabfbb"
+        }
+      }
+    },
+    "f4b10116-f3cc-5550-8225-a653c18a0150": {
+      "label": "Cross joint -2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            0,
+            0.008,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            25,
+            0.01,
+            0.025
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "f6091379-983c-5546-b140-8709ef35d2cc": {
+      "label": "Stack 4.3",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -4.76,
+            4.16,
+            -2
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.98,
+            1,
+            0.98
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.22,
+            0.56,
+            0.73
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    },
+    "fde7a974-c3c8-53b2-99ab-3418cf3045c9": {
+      "label": "Floor joint 10",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            10,
+            0.008,
+            0
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.01,
+            19
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.25,
+            0.34,
+            0.43
+          ]
+        }
+      }
+    },
+    "ff4af7ef-5dd3-5d05-9ed5-0afeb7b825cf": {
+      "label": "Domino 2",
+      "parent": null,
+      "components": {
+        "engine.transform3d@1": {
+          "translation": [
+            -5.9,
+            1.2,
+            5
+          ],
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            2.4,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "kind": "box",
+          "color": [
+            0.57,
+            0.65,
+            0.78
+          ]
+        },
+        "engine.rigid_body@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.25,
+          "friction": 0.65,
+          "velocity": [
+            0,
+            0,
+            0
+          ],
+          "gravity_scale": 1
+        },
+        "engine.collider@1": {
+          "shape": "box",
+          "sensor": false
+        }
+      }
+    }
+  }
+}

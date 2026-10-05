@@ -1,0 +1,2243 @@
+import init, {
+  initialize,
+  WasmSimulation,
+  ArenaRenderer,
+  default_scene_json,
+} from './pkg/engine_web.js';
+import { GameHost, SaveSlots } from './game-host.js';
+
+const $ = (id) => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+const playMode = query.get('play') === '1';
+if (playMode) document.body.classList.add('play-mode');
+const TRANSFORM = 'engine.transform3d@1';
+const SHAPE = 'engine.shape@1';
+const canvas = $('canvas');
+const state = {
+  connected: false,
+  project: null,
+  path: '',
+  scene: null,
+  revision: '',
+  catalog: '',
+  schema: {},
+  selected: '',
+  renderer: null,
+  editor: null,
+  game: null,
+  snapshot: null,
+  playing: false,
+  running: false,
+  busy: false,
+  tool: 'select',
+  undo: [],
+  redo: [],
+  assets: new Map(),
+  loadedAssets: new Set(),
+  pending: null,
+  checkpoint: null,
+  events: [],
+  eventKeys: new Set(),
+  frames: 0,
+  lastUi: 0,
+  grid: true,
+  dirty: false,
+  assetLoading: null,
+  assetError: false,
+  hostSnapshot: null,
+  actions: {},
+  saves: null,
+  build: null,
+  reload: null,
+  prefabs: [],
+};
+const gameHost = new GameHost(canvas, $('game-ui'), {
+  onError: (error) => fail(error),
+  assetUrl: (id) => (state.connected ? `/assets/${id}` : `./assets/${id}`),
+});
+const keys = new Set();
+let dash = false,
+  lastTime = 0,
+  accumulator = 0,
+  dragging = null,
+  toastTimer;
+let readyResolve, readyReject;
+const ready = new Promise((resolve, reject) => {
+  readyResolve = resolve;
+  readyReject = reject;
+});
+ready.catch(() => {});
+const clone = (value) => structuredClone(value);
+const pretty = (value) => JSON.stringify(value, null, 2);
+const human = (value) => value.replace(/_/g, ' ').replace(/^./, (s) => s.toUpperCase());
+const componentName = (key) => human(key.split('.').at(-1).replace(/@.*/, '').replace('3d', ' 3D'));
+const symbol = (entity) =>
+  entity?.components['engine.mesh@1']
+    ? '⬡'
+    : entity?.components[SHAPE]?.kind === 'sphere'
+      ? '●'
+      : entity?.components[SHAPE]
+        ? '▧'
+        : '⌖';
+const live = () => (state.playing ? state.game : state.editor);
+const node = (tag, className, text) => {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+};
+function record(kind, message, tick = state.snapshot?.tick ?? 0) {
+  state.events.unshift({ kind, message: String(message), tick });
+  state.events = state.events.slice(0, 160);
+  $('event-count').textContent = state.events.length;
+  const fragment = document.createDocumentFragment();
+  for (const event of state.events.slice(0, 80)) {
+    const row = node('div', `event-entry ${event.kind === 'error' ? 'error' : ''}`);
+    row.append(
+      node('time', '', `T ${event.tick}`),
+      node('strong', '', event.kind),
+      node('span', '', event.message),
+    );
+    fragment.append(row);
+  }
+  $('event-list').replaceChildren(fragment);
+}
+function notify(message, error = false) {
+  $('toast').textContent = String(message);
+  $('toast').classList.toggle('error', error);
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(
+    () => {
+      $('toast').hidden = true;
+    },
+    error ? 8000 : 3500,
+  );
+}
+function fail(error) {
+  const message = error?.message || String(error);
+  record('error', message);
+  notify(message, true);
+  return message;
+}
+window.addEventListener('error', (event) => fail(event.error || event.message));
+window.addEventListener('unhandledrejection', (event) => fail(event.reason));
+async function api(path, data) {
+  const response = await fetch(
+    path,
+    data === undefined
+      ? { cache: 'no-store' }
+      : {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(data),
+        },
+  );
+  let envelope;
+  try {
+    envelope = await response.json();
+  } catch {
+    throw new Error(`Project service returned HTTP ${response.status} without a JSON response.`);
+  }
+  if (!response.ok || !envelope.ok) {
+    const error = new Error(
+      `${envelope.error?.code || response.status}: ${envelope.error?.message || response.statusText}`,
+    );
+    error.details = envelope.error?.details;
+    error.code = envelope.error?.code;
+    throw error;
+  }
+  return envelope.result;
+}
+function busy(next, message = '') {
+  state.busy = next;
+  $('operation-status').textContent = message;
+}
+function savedStatus() {
+  $('save-status').textContent = state.pending
+    ? 'Transaction pending · Refresh to reconcile'
+    : state.connected
+      ? 'Saved to project'
+      : 'Local preview · download to save';
+  $('save-dot').classList.toggle('dirty', !state.connected && state.dirty);
+  $('document-revision').textContent = state.revision ? state.revision.slice(0, 10) : 'IN MEMORY';
+  $('undo-button').disabled = !state.undo.length || state.busy || state.playing;
+  $('redo-button').disabled = !state.redo.length || state.busy || state.playing;
+}
+function ensureEditable() {
+  if (state.playing) throw new Error('Stop the running game before changing the authored scene.');
+  if (state.busy) throw new Error('An operation is already in progress.');
+  if (state.pending)
+    throw new Error('Refresh to reconcile the pending transaction before another edit.');
+}
+function scenePath(path) {
+  return `/api/scene?path=${encodeURIComponent(path)}`;
+}
+// Project discovery and content-addressed asset loading.
+async function refreshProject() {
+  if (!state.connected) return;
+  state.project = await api('/api/project');
+  $('project-name').textContent = state.project.name || 'Local project';
+  renderScenes();
+  try {
+    const result = await api('/api/assets');
+    for (const asset of Array.isArray(result) ? result : result.assets || [])
+      state.assets.set(asset.asset_id || asset.id, asset);
+    renderAssets();
+  } catch (error) {
+    record('assets', error.message);
+  }
+}
+function renderScenes() {
+  const fragment = document.createDocumentFragment();
+  const scenes = state.project?.scenes || [
+    { path: state.path || 'scene.json', label: state.scene?.label || 'Scene' },
+  ];
+  for (const scene of scenes) {
+    const button = node('button', `scene-row ${scene.path === state.path ? 'active' : ''}`);
+    button.append(node('i', '', '◇'), node('span', '', scene.path));
+    button.title = scene.label || scene.path;
+    button.addEventListener('click', () => loadProjectScene(scene.path).catch(fail));
+    fragment.append(button);
+  }
+  $('scene-list').replaceChildren(fragment);
+}
+async function loadAssets(scene) {
+  const ids = new Map();
+  for (const entity of Object.values(scene.entities)) {
+    if (entity.components['engine.mesh@1']?.asset)
+      ids.set(entity.components['engine.mesh@1'].asset, 'mesh');
+    if (entity.components['engine.material@1']?.color_texture)
+      ids.set(entity.components['engine.material@1'].color_texture, 'texture');
+  }
+  for (const [id, kind] of ids) {
+    if (state.loadedAssets.has(id)) continue;
+    const url = state.connected ? `/assets/${id}` : `./assets/${id}`;
+    const response = await fetch(url);
+    if (!response.ok)
+      throw new Error(`${kind} asset ${id.slice(0, 12)} could not be loaded (${response.status}).`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const metadata = JSON.parse(
+      kind === 'mesh'
+        ? state.renderer.import_glb(id, bytes)
+        : state.renderer.import_texture(id, bytes),
+    );
+    state.loadedAssets.add(id);
+    state.assets.set(id, {
+      ...state.assets.get(id),
+      asset_id: id,
+      kind,
+      metadata,
+      bytes: bytes.byteLength,
+    });
+    for (const warning of metadata.warnings || []) record('asset warning', warning);
+  }
+  renderAssets();
+}
+async function activateScene(scene, revision = '', preserveHistory = false) {
+  await loadAssets(scene);
+  const candidate = WasmSimulation.editor(JSON.stringify(scene), 17);
+  stopGame(false);
+  state.editor?.free();
+  state.editor = candidate;
+  state.scene = clone(scene);
+  state.revision = revision;
+  state.actions = JSON.parse(candidate.catalog_json()).actions || {};
+  state.saves = new SaveSlots(state.project?.project_id || location.pathname, scene.id);
+  gameHost.configure(scene);
+  state.assetError = false;
+  state.checkpoint = null;
+  $('restore-button').disabled = true;
+  if (!preserveHistory) {
+    state.undo = [];
+    state.redo = [];
+  }
+  state.selected = state.scene.entities[state.selected]
+    ? state.selected
+    : Object.keys(state.scene.entities).find(
+        (id) => state.scene.entities[id].components['game.player@1'],
+      ) ||
+      Object.keys(state.scene.entities)[0] ||
+      '';
+  state.snapshot = JSON.parse(candidate.snapshot_json());
+  $('scene-title').textContent = scene.label;
+  $('scene-source').value = pretty(scene);
+  state.sourceDirty = false;
+  state.renderer.select(state.selected);
+  renderTree();
+  renderInspector();
+  renderScenes();
+  syncState();
+  savedStatus();
+}
+async function loadProjectScene(path) {
+  ensureEditable();
+  busy(true, 'Opening scene…');
+  try {
+    const loaded = await api(scenePath(path));
+    await activateScene(loaded.scene, loaded.document_revision);
+    state.path = path;
+    state.catalog = loaded.validation_catalog;
+    renderScenes();
+    record('scene opened', path);
+    frameAll();
+  } finally {
+    busy(false);
+    savedStatus();
+  }
+}
+// Guarded document edits. Preserve uncertain requests until they reconcile.
+function applyLocally(scene, operations) {
+  const candidate = clone(scene);
+  for (const operation of operations) {
+    const entity = candidate.entities[operation.entity_id];
+    switch (operation.op) {
+      case 'entity.create':
+        if (entity) throw new Error('Entity already exists');
+        candidate.entities[operation.entity_id] = clone(operation.entity);
+        break;
+      case 'entity.delete': {
+        const removed = new Set([operation.entity_id]);
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const [id, e] of Object.entries(candidate.entities))
+            if (removed.has(e.parent) && !removed.has(id)) {
+              removed.add(id);
+              changed = true;
+            }
+        }
+        if (removed.size > 1 && operation.children !== 'cascade')
+          throw new Error('Entity has children');
+        for (const id of removed) delete candidate.entities[id];
+        break;
+      }
+      case 'entity.rename':
+        entity.label = operation.value;
+        break;
+      case 'entity.reparent':
+        entity.parent = operation.value;
+        break;
+      case 'component.add':
+        entity.components[operation.component] = clone(operation.value);
+        break;
+      case 'component.remove':
+        delete entity.components[operation.component];
+        break;
+      case 'component.set': {
+        const parts = operation.pointer
+          .split('/')
+          .slice(1)
+          .map((p) => p.replace(/~1/g, '/').replace(/~0/g, '~'));
+        let target = entity.components[operation.component];
+        for (const part of parts.slice(0, -1)) target = target[part];
+        target[parts.at(-1)] = clone(operation.value);
+        break;
+      }
+      case 'scene.replace':
+        return clone(operation.value);
+      default:
+        throw new Error(`Unsupported local operation ${operation.op}`);
+    }
+  }
+  return candidate;
+}
+const pendingKey = () =>
+  state.project?.project_id ? `engine.pending:${state.project.project_id}` : null;
+function rememberPending(pending) {
+  if (pending) pending.project_id = state.project?.project_id;
+  state.pending = pending;
+  try {
+    const key = pendingKey();
+    if (key) {
+      if (pending) sessionStorage.setItem(key, JSON.stringify(pending));
+      else sessionStorage.removeItem(key);
+    }
+  } catch {
+    record(
+      'storage',
+      'Pending transaction is retained in this tab; browser session storage is unavailable.',
+    );
+  }
+}
+async function reconcilePending() {
+  const pending = state.pending;
+  if (!pending) return;
+  if (pending.project_id !== state.project?.project_id)
+    throw new Error('Pending transaction belongs to another project.');
+  if (!pending.receipt) {
+    try {
+      pending.receipt = await api(pending.endpoint, pending.payload);
+      rememberPending(pending);
+    } catch (error) {
+      // Rejected validation has a known outcome. I/O failures may follow a durable commit.
+      const rejected = [
+        'revision_conflict',
+        'value_conflict',
+        'undo_conflict',
+        'validation_failed',
+        'document_identity_conflict',
+        'document_scope',
+        'entity_exists',
+        'entity_not_found',
+        'entity_has_children',
+        'component_exists',
+        'component_not_found',
+        'field_not_found',
+        'invalid_entity',
+        'invalid_parent',
+        'invalid_pointer',
+        'invalid_request_id',
+        'invalid_transaction_id',
+        'invalid_scene',
+        'operation_limit',
+        'unsupported_request',
+        'asset_not_found',
+        'asset_hash_mismatch',
+        'asset_kind_mismatch',
+        'invalid_asset_id',
+        'path_outside_project',
+        'prefab_conflict',
+        'prefab_revision_conflict',
+        'prefab_override_conflict',
+        'prefab_not_found',
+        'prefab_validation',
+        'invalid_prefab',
+        'invalid_prefab_path',
+        'invalid_prefab_request',
+        'prefab_selection',
+        'missing_entity',
+        'prefab_shear',
+        'prefab_template',
+        'prefab_id_collision',
+      ];
+      if (rejected.includes(error.code)) rememberPending(null);
+      throw error;
+    }
+  }
+  if (!pending.historyRecorded) {
+    const receipt = pending.receipt;
+    if (pending.kind === 'edit') {
+      state.undo.push({
+        transaction_id: receipt.transaction_id,
+        before: pending.before,
+        label: pending.label,
+      });
+      state.redo = [];
+    } else if (pending.kind !== 'source') {
+      const source = pending.kind === 'redo' ? state.redo : state.undo,
+        target = pending.kind === 'redo' ? state.undo : state.redo;
+      if (source.at(-1)?.transaction_id === pending.payload.transaction_id) source.pop();
+      target.push({ transaction_id: receipt.transaction_id, label: pending.label });
+    }
+    pending.historyRecorded = true;
+    rememberPending(pending);
+  }
+  const loaded = await api(scenePath(pending.payload.scene || pending.payload.path));
+  await activateScene(loaded.scene, loaded.document_revision, true);
+  state.path = pending.payload.scene || pending.payload.path;
+  state.catalog = loaded.validation_catalog;
+  record(
+    'transaction',
+    `${pending.label} · ${pending.receipt.transaction_id || pending.receipt.request_id}`,
+  );
+  rememberPending(null);
+}
+async function commit(operations, label = 'Scene edited') {
+  ensureEditable();
+  busy(true, 'Validating & saving…');
+  const before = clone(state.scene);
+  try {
+    const candidate = applyLocally(before, operations);
+    const check = WasmSimulation.editor(JSON.stringify(candidate), 17);
+    check.free();
+    if (state.connected) {
+      const request = {
+        protocol_version: '1.0',
+        request_id: crypto.randomUUID(),
+        method: 'project.apply',
+        params: {
+          documents: { [before.id]: state.revision },
+          validation_catalog: state.catalog,
+          operations: operations.map((op) => ({ ...op, document_id: before.id })),
+        },
+      };
+      rememberPending({
+        kind: 'edit',
+        endpoint: '/api/apply',
+        payload: { path: state.path, request },
+        before,
+        label,
+      });
+      await reconcilePending();
+    } else {
+      state.undo.push({ before, after: candidate, label });
+      await activateScene(candidate, '', true);
+      state.dirty = true;
+      state.redo = [];
+      record('local edit', `${label} · download JSON to persist`);
+    }
+    $('scene-source').value = pretty(state.scene);
+  } catch (error) {
+    state.editor.load_scene(JSON.stringify(state.scene));
+    renderInspector();
+    if (state.pending)
+      throw new Error(
+        `${state.pending.receipt ? 'The edit was saved; the view could not reload.' : 'The transaction outcome is uncertain.'} Refresh retries the same request safely. ${error.message}`,
+      );
+    throw error;
+  } finally {
+    busy(false);
+    savedStatus();
+  }
+}
+async function undo(redo = false) {
+  ensureEditable();
+  const source = redo ? state.redo : state.undo;
+  const target = redo ? state.undo : state.redo;
+  const entry = source.at(-1);
+  if (!entry) return;
+  busy(true, redo ? 'Redoing…' : 'Undoing…');
+  try {
+    if (state.connected) {
+      rememberPending({
+        kind: redo ? 'redo' : 'undo',
+        endpoint: '/api/undo',
+        payload: {
+          path: state.path,
+          transaction_id: entry.transaction_id,
+          request_id: crypto.randomUUID(),
+        },
+        label: entry.label,
+      });
+      await reconcilePending();
+    } else {
+      const scene = redo ? entry.after : entry.before;
+      await activateScene(scene, '', true);
+      source.pop();
+      target.push(entry);
+      state.dirty = true;
+    }
+    record(redo ? 'redo' : 'undo', entry.label);
+  } finally {
+    busy(false);
+    savedStatus();
+  }
+}
+function select(id) {
+  state.selected = id || '';
+  state.renderer?.select(state.selected);
+  renderTree();
+  renderInspector();
+}
+function renderTree() {
+  if (!state.scene) return;
+  const query = $('entity-search').value.toLowerCase();
+  const fragment = document.createDocumentFragment();
+  const entries = Object.entries(state.scene.entities);
+  const visit = (parent, depth, seen) => {
+    for (const [id, entity] of entries) {
+      if ((entity.parent || null) !== parent || seen.has(id)) continue;
+      seen.add(id);
+      if (!query || entity.label.toLowerCase().includes(query) || id.includes(query)) {
+        const row = node('button', `tree-row ${state.selected === id ? 'selected' : ''}`);
+        row.style.paddingLeft = `${10 + Math.min(depth, 12) * 12}px`;
+        row.dataset.entityId = id;
+        row.append(
+          node('span', 'entity-symbol', symbol(entity)),
+          node('span', 'entity-label', entity.label),
+        );
+        if (entity.components['engine.rigid_body@1'])
+          row.append(node('span', 'entity-marker', 'RB'));
+        else if (entity.components['game.player@1'])
+          row.append(node('span', 'entity-marker', 'GAME'));
+        row.title = id;
+        row.addEventListener('click', () => select(id));
+        row.addEventListener('dblclick', frameSelection);
+        fragment.append(row);
+      }
+      visit(id, depth + 1, seen);
+    }
+  };
+  visit(null, 0, new Set());
+  $('entity-tree').replaceChildren(fragment);
+  $('entity-count').textContent = entries.length;
+}
+function fieldOperation(component, key, value) {
+  return {
+    op: 'component.set',
+    entity_id: state.selected,
+    component,
+    pointer: '/' + key.replace(/~/g, '~0').replace(/\//g, '~1'),
+    expected: clone(state.scene.entities[state.selected].components[component][key]),
+    value,
+  };
+}
+// Schema-driven authoring: built-in defaults and custom component JSON.
+const defaults = {
+  'engine.transform3d@1': { translation: [0, 0.5, 0], rotation: [0, 0, 0, 1], scale: [1, 1, 1] },
+  'engine.shape@1': { kind: 'box', color: [0.38, 0.57, 0.86] },
+  'engine.body@1': { kind: 'static', solid: true },
+  'engine.material@1': { color: [0.65, 0.72, 0.84], roughness: 0.65, metallic: 0.1 },
+  'engine.rigid_body@1': {
+    kind: 'dynamic',
+    mass: 1,
+    restitution: 0.3,
+    friction: 0.6,
+    velocity: [0, 0, 0],
+    gravity_scale: 1,
+  },
+  'engine.collider@1': { shape: 'box', sensor: false },
+  'game.player@1': { speed: 6, dash_speed: 25, dash_ticks: 12, cooldown_ticks: 300, health: 100 },
+  'game.enemy@1': { speed: 2, damage: 10 },
+  'game.pickup@1': { amount: 1, respawn_ticks: 0 },
+  'engine.ui@1': {
+    kind: 'text',
+    text: 'Hello world',
+    rect: [20, 20, 260, 36],
+    anchor: 'top_left',
+    color: [1, 1, 1, 1],
+    background: [0.05, 0.07, 0.1, 0.8],
+    font_size: 18,
+    visible: true,
+    z_index: 0,
+    action: null,
+    binding: null,
+  },
+  'engine.animation@1': {
+    duration_ticks: 120,
+    looped: true,
+    autoplay: true,
+    tracks: [
+      {
+        property: 'translation',
+        keys: [
+          { tick: 0, value: [0, 0.5, 0] },
+          { tick: 60, value: [0, 2, 0] },
+          { tick: 120, value: [0, 0.5, 0] },
+        ],
+      },
+    ],
+    markers: [],
+  },
+  'engine.input_map@1': { bindings: [] },
+};
+function componentDefault(type) {
+  if (defaults[type]) return clone(defaults[type]);
+  const descriptor = state.schema.components?.[type];
+  if (descriptor?.default !== undefined) return clone(descriptor.default);
+  const value = {};
+  for (const [key, field] of Object.entries(descriptor?.fields || {}))
+    if (field.default !== undefined) value[key] = clone(field.default);
+  return value;
+}
+function componentDialog(type, add = false) {
+  $('component-json-title').textContent = type;
+  $('component-json-data').value = pretty(
+    add ? componentDefault(type) : state.scene.entities[state.selected].components[type],
+  );
+  $('component-json-schema').textContent = pretty(state.schema.components?.[type] || {});
+  $('component-json-dialog').dataset.type = type;
+  $('component-json-dialog').dataset.entity = state.selected;
+  $('component-json-dialog').dataset.add = String(add);
+  $('component-json-dialog').showModal();
+}
+const linearToSrgb = (value) =>
+  value <= 0.0031308 ? value * 12.92 : 1.055 * Math.pow(value, 1 / 2.4) - 0.055;
+const srgbToLinear = (value) =>
+  value <= 0.04045 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+async function addComponent(key) {
+  if (!key) return;
+  const entity = state.scene.entities[state.selected],
+    pending = new Map();
+  const add = (type) => {
+    if (entity.components[type] || pending.has(type)) return;
+    if (!defaults[type] && type === key) {
+      componentDialog(type, true);
+      return;
+    }
+    pending.set(type, componentDefault(type));
+    for (const dependency of state.schema.components?.[type]?.requires || []) add(dependency);
+  };
+  add(key);
+  if (!pending.has(key)) return;
+  const requiredKind = state.schema.components?.[key]?.body_kind;
+  const operations = [];
+  if (requiredKind) {
+    if (pending.has('engine.body@1')) pending.get('engine.body@1').kind = requiredKind;
+    else if (entity.components['engine.body@1']?.kind !== requiredKind)
+      operations.push(fieldOperation('engine.body@1', 'kind', requiredKind));
+  }
+  for (const [component, value] of pending)
+    operations.push({ op: 'component.add', entity_id: state.selected, component, value });
+  await commit(operations, `Add ${key} and required components`);
+}
+function quaternionToEuler(q) {
+  const [x, y, z, w] = q;
+  return [
+    Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)),
+    Math.asin(Math.max(-1, Math.min(1, 2 * (w * y - z * x)))),
+    Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)),
+  ].map((v) => (v * 180) / Math.PI);
+}
+function eulerToQuaternion(e) {
+  const [x, y, z] = e.map((v) => (v * Math.PI) / 360),
+    cx = Math.cos(x),
+    sx = Math.sin(x),
+    cy = Math.cos(y),
+    sy = Math.sin(y),
+    cz = Math.cos(z),
+    sz = Math.sin(z);
+  return [
+    sx * cy * cz - cx * sy * sz,
+    cx * sy * cz + sx * cy * sz,
+    cx * cy * sz - sx * sy * cz,
+    cx * cy * cz + sx * sy * sz,
+  ];
+}
+function renderInspector() {
+  const entity = state.scene?.entities[state.selected];
+  $('inspector-empty').hidden = Boolean(entity);
+  $('inspector').hidden = !entity;
+  $('inspector-mode').textContent = state.playing ? 'AUTHORED / READ ONLY' : 'AUTHORED';
+  $('duplicate-button').disabled = !entity || state.playing;
+  $('delete-button').disabled = !entity || state.playing;
+  if (!entity) return;
+  $('entity-name').value = entity.label;
+  $('entity-name').disabled = state.playing;
+  $('entity-id').textContent = state.selected;
+  $('entity-icon').textContent = symbol(entity);
+  const parent = $('entity-parent');
+  parent.replaceChildren(new Option('Scene root', ''));
+  for (const [id, candidate] of Object.entries(state.scene.entities))
+    if (id !== state.selected) parent.add(new Option(candidate.label, id));
+  parent.value = entity.parent || '';
+  parent.disabled = state.playing;
+  const fragment = document.createDocumentFragment();
+  const components = Object.entries(entity.components).sort(([a], [b]) =>
+    a === TRANSFORM ? -1 : b === TRANSFORM ? 1 : a.localeCompare(b),
+  );
+  for (const [key, value] of components) {
+    const section = node('section', 'component');
+    const header = node('div', 'component-header');
+    header.append(
+      node('span', '', key.startsWith('game.') ? '◈' : '◇'),
+      node('span', '', componentName(key)),
+      node('span', 'component-key', key),
+    );
+    const remove = node('button', '', '×');
+    remove.title = 'Remove component';
+    remove.disabled = state.playing;
+    const editJson = node('button', '', '{}');
+    editJson.title = 'Edit component JSON and optional fields';
+    editJson.disabled = state.playing;
+    editJson.addEventListener('click', () => componentDialog(key));
+    header.append(editJson);
+    remove.addEventListener('click', () =>
+      commit(
+        [
+          {
+            op: 'component.remove',
+            entity_id: state.selected,
+            component: key,
+            expected: clone(value),
+          },
+        ],
+        `Remove ${key}`,
+      ).catch(fail),
+    );
+    header.append(remove);
+    section.append(header);
+    const body = node('div', 'component-body');
+    for (const [property, original] of Object.entries(value)) {
+      const row = node('div', 'property');
+      row.append(node('label', '', human(property)));
+      const descriptor = state.schema.components?.[key]?.fields?.[property] || {};
+      const submit = (next) =>
+        commit([fieldOperation(key, property, next)], `Set ${entity.label} · ${property}`).catch(
+          fail,
+        );
+      if (
+        Array.isArray(original) &&
+        original.every((v) => typeof v === 'number') &&
+        original.length >= 2 &&
+        original.length <= 4
+      ) {
+        if (property === 'color' && original.length === 3) {
+          const color = node('input');
+          color.type = 'color';
+          color.value =
+            '#' +
+            original
+              .map((n) =>
+                Math.round(linearToSrgb(Math.max(0, Math.min(1, n))) * 255)
+                  .toString(16)
+                  .padStart(2, '0'),
+              )
+              .join('');
+          color.disabled = state.playing;
+          color.addEventListener('change', () =>
+            submit(
+              [1, 3, 5].map((i) => srgbToLinear(parseInt(color.value.slice(i, i + 2), 16) / 255)),
+            ),
+          );
+          row.append(color);
+        } else {
+          const vector = node('div', 'vector');
+          const values = property === 'rotation' ? quaternionToEuler(original) : original;
+          const fields = [];
+          values.forEach((v, i) => {
+            const label = node('label');
+            label.append(node('span', '', 'XYZW'[i]));
+            const input = node('input');
+            input.type = 'number';
+            input.step = property === 'rotation' ? '1' : '0.1';
+            input.value = Number(v.toFixed(4));
+            input.disabled = state.playing;
+            input.setAttribute('aria-label', `${property} ${'XYZW'[i]}`);
+            fields.push(input);
+            label.append(input);
+            vector.append(label);
+          });
+          fields.forEach((input) =>
+            input.addEventListener('change', () => {
+              const result = fields.map((f) => Number(f.value));
+              if (result.some((n) => !Number.isFinite(n)))
+                return fail('Vector values must be finite.');
+              submit(property === 'rotation' ? eulerToQuaternion(result) : result);
+            }),
+          );
+          row.append(vector);
+        }
+      } else if (typeof original === 'boolean') {
+        const input = node('input');
+        input.type = 'checkbox';
+        input.checked = original;
+        input.disabled = state.playing;
+        input.addEventListener('change', () => submit(input.checked));
+        row.append(input);
+      } else if (typeof original === 'number') {
+        const input = node('input');
+        input.type = 'number';
+        input.step = Number.isInteger(original) ? '1' : '0.1';
+        input.value = original;
+        input.disabled = state.playing;
+        if (descriptor.minimum !== undefined) input.min = descriptor.minimum;
+        if (descriptor.maximum !== undefined) input.max = descriptor.maximum;
+        input.addEventListener('change', () => {
+          const n = Number(input.value);
+          if (Number.isFinite(n)) submit(n);
+          else fail('Value must be finite.');
+        });
+        row.append(input);
+      } else if (
+        Array.isArray(descriptor.enum) ||
+        (property === 'kind' && key === SHAPE) ||
+        (property === 'kind' && key === 'engine.rigid_body@1') ||
+        (property === 'shape' && key === 'engine.collider@1')
+      ) {
+        const input = node('select');
+        const options =
+          descriptor.enum ||
+          (key === SHAPE
+            ? ['box', 'sphere']
+            : property === 'shape'
+              ? ['box', 'sphere']
+              : ['dynamic', 'fixed', 'kinematic']);
+        for (const option of options) input.add(new Option(option, option));
+        input.value = original;
+        input.disabled = state.playing;
+        input.addEventListener('change', () => submit(input.value));
+        row.append(input);
+      } else if (typeof original === 'string') {
+        const input = node('input');
+        input.value = original;
+        input.disabled = state.playing;
+        input.title = original;
+        input.addEventListener('change', () => submit(input.value));
+        row.append(input);
+      } else {
+        const input = node('textarea');
+        input.value = JSON.stringify(original);
+        input.disabled = state.playing;
+        input.addEventListener('change', () => {
+          try {
+            submit(JSON.parse(input.value));
+          } catch (error) {
+            fail(error);
+          }
+        });
+        row.append(input);
+      }
+      body.append(row);
+    }
+    if (key === TRANSFORM)
+      body.append(node('p', 'component-help', 'Local transform · rotations shown in degrees'));
+    section.append(body);
+    fragment.append(section);
+  }
+  $('component-list').replaceChildren(fragment);
+  const types = $('component-type');
+  types.replaceChildren();
+  for (const key of Object.keys(state.schema.components || defaults).filter(
+    (key) => !entity.components[key] && state.schema.components?.[key]?.scope !== 'runtime',
+  ))
+    types.add(new Option(componentName(key), key));
+  types.disabled = state.playing;
+  $('add-component-button').disabled = state.playing || !types.options.length;
+  $('runtime-inspector').hidden = !state.playing;
+}
+// Asset authoring and game transport.
+function renderAssets() {
+  const container = $('asset-list');
+  container.replaceChildren();
+  $('asset-count').textContent = state.assets.size;
+  if (!state.assets.size) {
+    container.append(
+      node('p', 'empty-note', 'Import a mesh, texture or WAV sound to reuse it in this project.'),
+    );
+    return;
+  }
+  for (const [id, asset] of state.assets) {
+    const kind = asset.kind || 'mesh',
+      button = node('button', 'asset-card');
+    button.append(
+      node('span', 'asset-icon', kind === 'texture' ? '▧' : kind === 'audio' ? '♫' : '⬡'),
+      node('span', 'asset-name', asset.name || id.slice(0, 12)),
+      node('small', '', `${kind.toUpperCase()} · ${Math.round((asset.bytes || 0) / 1024)} KB`),
+    );
+    button.title = `${id} · ${kind === 'mesh' ? 'Instantiate mesh' : kind === 'texture' ? 'Apply texture to selected entity' : 'Attach audio to selected entity'}`;
+    button.disabled = state.playing;
+    button.addEventListener('click', () => useAsset(id, kind).catch(fail));
+    container.append(button);
+  }
+}
+async function useAsset(id, kind) {
+  if (kind === 'mesh') return spawnMesh(id);
+  ensureEditable();
+  if (!state.selected) throw new Error('Select an entity first.');
+  const entity = state.scene.entities[state.selected],
+    key = kind === 'texture' ? 'engine.material@1' : 'engine.audio_source@1';
+  const value =
+    kind === 'texture'
+      ? { ...clone(entity.components[key] || defaults[key]), color_texture: id }
+      : {
+          asset: id,
+          gain: 0.6,
+          looped: false,
+          spatial: Boolean(entity.components[TRANSFORM]),
+          autoplay: true,
+          duration_ticks: null,
+        };
+  const operations = [];
+  if (entity.components[key])
+    operations.push({
+      op: 'component.remove',
+      entity_id: state.selected,
+      component: key,
+      expected: clone(entity.components[key]),
+    });
+  operations.push({ op: 'component.add', entity_id: state.selected, component: key, value });
+  await commit(operations, `Apply ${kind} asset`);
+}
+function transform(position = [0, 0.5, 0], scale = [1, 1, 1]) {
+  return { translation: position, rotation: [0, 0, 0, 1], scale };
+}
+async function createEntity(kind) {
+  const id = crypto.randomUUID(),
+    number = Object.keys(state.scene.entities).length;
+  const components = { [TRANSFORM]: transform() };
+  if (kind !== 'empty')
+    components[SHAPE] = { kind: kind === 'sphere' ? 'sphere' : 'box', color: [0.35, 0.57, 0.88] };
+  if (kind === 'rigid') {
+    components[TRANSFORM] = transform([0, 5, 0]);
+    components['engine.rigid_body@1'] = clone(defaults['engine.rigid_body@1']);
+    components['engine.collider@1'] = clone(defaults['engine.collider@1']);
+  }
+  if (kind === 'floor') {
+    components[TRANSFORM] = transform([0, -0.3, 0], [20, 0.6, 20]);
+    components[SHAPE].color = [0.16, 0.2, 0.29];
+    components['engine.rigid_body@1'] = {
+      ...clone(defaults['engine.rigid_body@1']),
+      kind: 'fixed',
+    };
+    components['engine.collider@1'] = clone(defaults['engine.collider@1']);
+  }
+  await commit(
+    [
+      {
+        op: 'entity.create',
+        entity_id: id,
+        entity: { label: `${human(kind)} ${number + 1}`, parent: null, components },
+      },
+    ],
+    `Create ${kind}`,
+  );
+  select(id);
+}
+async function spawnMesh(assetId) {
+  const id = crypto.randomUUID();
+  await commit(
+    [
+      {
+        op: 'entity.create',
+        entity_id: id,
+        entity: {
+          label: state.assets.get(assetId)?.name || 'Mesh',
+          parent: null,
+          components: { [TRANSFORM]: transform([0, 0, 0]), 'engine.mesh@1': { asset: assetId } },
+        },
+      },
+    ],
+    'Instantiate mesh',
+  );
+  select(id);
+  frameSelection();
+}
+async function importAsset(file) {
+  ensureEditable();
+  if (!file) return;
+  if (file.size > 32 * 1024 * 1024) throw new Error('Assets are limited to 32 MiB.');
+  const extension = file.name.split('.').at(-1).toLowerCase(),
+    kind =
+      extension === 'glb'
+        ? 'mesh'
+        : ['png', 'jpg', 'jpeg'].includes(extension)
+          ? 'texture'
+          : extension === 'wav'
+            ? 'audio'
+            : null;
+  if (!kind) throw new Error('Import GLB meshes, PNG/JPEG textures or WAV audio.');
+  busy(true, `Importing ${kind}…`);
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer()),
+      hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (v) =>
+        v.toString(16).padStart(2, '0'),
+      ).join('');
+    const metadata =
+      kind === 'mesh'
+        ? JSON.parse(state.renderer.import_glb(hash, bytes))
+        : kind === 'texture'
+          ? JSON.parse(state.renderer.import_texture(hash, bytes))
+          : {};
+    let asset = { asset_id: hash, name: file.name, kind, bytes: bytes.length, metadata };
+    if (state.connected) {
+      const response = await fetch('/api/assets/import', {
+        method: 'POST',
+        headers: {
+          'Content-Type':
+            kind === 'mesh'
+              ? 'model/gltf-binary'
+              : kind === 'audio'
+                ? 'audio/wav'
+                : extension === 'png'
+                  ? 'image/png'
+                  : 'image/jpeg',
+        },
+        body: bytes,
+      });
+      const result = await response.json();
+      if (!response.ok || !result.ok)
+        throw new Error(result.error?.message || 'Asset import failed');
+      asset = { ...asset, ...result.result };
+    } else if (kind === 'audio') {
+      throw new Error(
+        'Audio imports require a project service so the sound remains available to the game.',
+      );
+    }
+    if (kind !== 'audio') state.loadedAssets.add(hash);
+    state.assets.set(hash, asset);
+    renderAssets();
+    for (const warning of metadata.warnings || []) record('asset warning', warning);
+    record('asset imported', `${file.name} · ${kind}`);
+    notify(
+      kind === 'mesh'
+        ? 'Click the asset to instantiate.'
+        : 'Select an entity and click the asset to apply it.',
+    );
+  } finally {
+    busy(false);
+  }
+}
+function actionFrame() {
+  const fallback = inputFrame(),
+    actions = {};
+  for (const [key, value] of Object.entries(fallback))
+    if (state.actions[key]) actions[key] = typeof value === 'boolean' ? Number(value) : value;
+  return gameHost.input(state.game, { actions });
+}
+function inputFrame() {
+  let x = Number(keys.has('right')) - Number(keys.has('left')),
+    z = Number(keys.has('down')) - Number(keys.has('up'));
+  const length = Math.hypot(x, z);
+  if (length > 1) {
+    x /= length;
+    z /= length;
+  }
+  const yaw = state.renderer ? JSON.parse(state.renderer.camera_json()).yaw : 0;
+  const frame = {
+    move_x: x * Math.cos(yaw) + z * Math.sin(yaw),
+    move_z: -x * Math.sin(yaw) + z * Math.cos(yaw),
+    dash,
+  };
+  dash = false;
+  return frame;
+}
+function updateTransport() {
+  $('play-button').textContent = state.playing ? '▶ Restart' : '▶ Play';
+  $('pause-button').disabled = !state.playing;
+  $('pause-button').textContent = state.running ? 'Ⅱ' : '▶';
+  $('step-button').disabled = !state.playing || state.running;
+  $('stop-button').disabled = !state.playing;
+  $('mode-label').textContent = state.playing ? (state.running ? 'RUNNING' : 'PAUSED') : 'EDIT';
+  $('view-label').textContent = state.playing ? 'GAME VIEW' : 'SCENE VIEW';
+  $('game-hud').hidden = !state.playing || !state.snapshot?.player_id;
+  $('interaction-hint').textContent = state.playing
+    ? gameHost.mapsPresent
+      ? 'Game input bindings active · Click viewport for sound'
+      : 'WASD / arrows move · Space dash · Right drag orbit'
+    : 'Right drag orbit · Middle drag pan · Scroll zoom · F frame · Q select / W move';
+  for (const button of document.querySelectorAll(
+    '[data-create],#import-asset,#add-component-button',
+  ))
+    button.disabled = state.playing;
+  $('save-game-button').disabled = !state.playing;
+  $('load-game-button').disabled = !state.playing;
+  gameHost.enabled = state.playing && state.running;
+  if (!state.running) gameHost.stopVoices();
+  savedStatus();
+}
+function startGame() {
+  try {
+    const candidate = new WasmSimulation(JSON.stringify(state.scene), 17);
+    state.game?.free();
+    state.game = candidate;
+    gameHost.configure(state.scene);
+    state.assetError = false;
+    gameHost.enabled = true;
+    gameHost.unlockAudio().catch(fail);
+    state.actions = JSON.parse(candidate.catalog_json()).actions || {};
+    state.playing = true;
+    state.running = true;
+    accumulator = 0;
+    lastTime = performance.now();
+    state.checkpoint = null;
+    $('restore-button').disabled = true;
+    state.eventKeys.clear();
+    keys.clear();
+    dash = false;
+    syncState();
+    updateTransport();
+    renderInspector();
+    record('play', 'Started a separate runtime from the authored scene');
+    if (playMode) {
+      state.renderer.set_grid(false);
+      state.renderer.set_gizmos(false);
+      state.renderer.select('');
+    }
+    canvas.focus();
+  } catch (error) {
+    fail(error);
+  }
+}
+function stopGame(refresh = true) {
+  gameHost.reset();
+  gameHost.enabled = false;
+  state.running = false;
+  state.playing = false;
+  state.game?.free();
+  state.game = null;
+  keys.clear();
+  dash = false;
+  accumulator = 0;
+  if (refresh && state.editor) {
+    syncState();
+    updateTransport();
+    renderInspector();
+    renderAssets();
+    record('stop', 'Returned to authored state');
+  }
+}
+function syncState() {
+  if (!live()) return;
+  state.snapshot = JSON.parse(live().snapshot_json());
+  state.hostSnapshot = JSON.parse(live().host_state_json());
+  gameHost.update(state.hostSnapshot, {
+    running: state.running,
+    playing: state.playing,
+    camera: JSON.parse(state.renderer.camera_json()),
+  });
+  const s = state.snapshot;
+  $('tick-label').textContent = `TICK ${s.tick}`;
+  $('game-status').textContent =
+    s.status === 'won' ? 'COMPLETE' : s.status === 'lost' ? 'DEFEATED' : 'LIVE';
+  $('game-score').textContent = `SCORE ${s.score}`;
+  $('game-health').textContent = `HEALTH ${s.player_health}`;
+  $('game-dash').textContent =
+    s.dash_ready_tick > s.tick
+      ? `DASH ${((s.dash_ready_tick - s.tick) / 60).toFixed(1)}s`
+      : 'DASH READY';
+  if (state.playing && s.player_id && s.status !== 'running') {
+    state.running = false;
+    updateTransport();
+  }
+  for (const event of s.events || []) {
+    const key = JSON.stringify(event);
+    if (!state.eventKeys.has(key)) {
+      state.eventKeys.add(key);
+      record(event.kind, event.message, event.tick);
+    }
+  }
+  if (state.eventKeys.size > 500) state.eventKeys = new Set((s.events || []).map(JSON.stringify));
+  if (state.playing && state.selected)
+    $('runtime-entity').textContent = pretty(
+      s.entities.find((e) => e.id === state.selected) || null,
+    );
+}
+function frameSelection() {
+  if (state.renderer && state.selected) state.renderer.frame_entity(live(), state.selected);
+}
+function frameAll() {
+  if (state.renderer && live()) state.renderer.frame_scene(live());
+}
+// Viewport interaction. Translate world-space drags into authored local space.
+function parentLocalDelta(id, delta) {
+  const chain = [];
+  let parent = state.scene.entities[id]?.parent;
+  while (parent) {
+    const entity = state.scene.entities[parent];
+    if (!entity) break;
+    chain.unshift(entity.components[TRANSFORM] || transform([0, 0, 0]));
+    parent = entity.parent;
+  }
+  let result = [...delta];
+  for (const t of chain) {
+    const [qx, qy, qz, qw] = t.rotation,
+      q = [-qx, -qy, -qz];
+    const cross = (a, b) => [
+      a[1] * b[2] - a[2] * b[1],
+      a[2] * b[0] - a[0] * b[2],
+      a[0] * b[1] - a[1] * b[0],
+    ];
+    const uv = cross(q, result),
+      uuv = cross(q, uv);
+    result = result.map((v, i) => (v + 2 * (qw * uv[i] + uuv[i])) / t.scale[i]);
+  }
+  return result;
+}
+function resize() {
+  if (!state.renderer) return;
+  const rect = canvas.getBoundingClientRect(),
+    ratio = Math.min(devicePixelRatio || 1, 2),
+    max = JSON.parse(state.renderer.capabilities_json()).max_texture_dimension || 8192;
+  const w = Math.min(max, Math.max(1, Math.round(rect.width * ratio))),
+    h = Math.min(max, Math.max(1, Math.round(rect.height * ratio)));
+  if (canvas.width !== w || canvas.height !== h) {
+    canvas.width = w;
+    canvas.height = h;
+    state.renderer.resize(w, h);
+  }
+}
+new ResizeObserver(() => {
+  try {
+    resize();
+  } catch (error) {
+    fail(error);
+  }
+}).observe($('viewport'));
+const coords = (event) => {
+  const r = canvas.getBoundingClientRect();
+  return [(event.clientX - r.left) / r.width, (event.clientY - r.top) / r.height];
+};
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+canvas.addEventListener('pointerdown', (event) => {
+  if (!state.renderer || !live()) return;
+  canvas.focus();
+  const [nx, ny] = coords(event);
+  let axis = '';
+  if (event.button === 0 && state.tool === 'move' && state.selected && !state.playing)
+    axis = state.renderer.gizmo_hit(live(), nx, ny);
+  dragging = {
+    pointerId: event.pointerId,
+    button: event.button,
+    start: [nx, ny],
+    last: [nx, ny],
+    axis,
+    changed: false,
+    before: state.selected
+      ? clone(state.scene.entities[state.selected]?.components[TRANSFORM]?.translation)
+      : null,
+  };
+  canvas.setPointerCapture(event.pointerId);
+});
+canvas.addEventListener('pointermove', (event) => {
+  if (!dragging || event.pointerId !== dragging.pointerId || !state.renderer) return;
+  const [nx, ny] = coords(event),
+    dx = nx - dragging.last[0],
+    dy = ny - dragging.last[1];
+  if (Math.abs(nx - dragging.start[0]) + Math.abs(ny - dragging.start[1]) > 0.004)
+    dragging.changed = true;
+  if (dragging.button === 2) {
+    state.renderer.orbit(-dx * 5, -dy * 4);
+  } else if (dragging.button === 1) {
+    state.renderer.pan(dx, dy);
+  } else if (dragging.axis && dragging.before) {
+    try {
+      state.editor.load_scene(JSON.stringify(state.scene));
+      const delta = parentLocalDelta(
+        state.selected,
+        JSON.parse(
+          state.renderer.axis_drag(state.editor, dragging.axis, ...dragging.start, nx, ny),
+        ),
+      );
+      const candidate = clone(state.scene);
+      const next = dragging.before.map((v, i) => v + delta[i]);
+      if (event.shiftKey) for (let i = 0; i < 3; i++) next[i] = Math.round(next[i] * 2) / 2;
+      candidate.entities[state.selected].components[TRANSFORM].translation = next;
+      state.editor.load_scene(JSON.stringify(candidate));
+      dragging.value = next;
+    } catch (error) {
+      fail(error);
+      dragging.axis = '';
+    }
+  }
+  dragging.last = [nx, ny];
+});
+canvas.addEventListener('pointerup', (event) => {
+  if (!dragging) return;
+  const finished = dragging;
+  dragging = null;
+  if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+  if (finished.axis && finished.changed && finished.value) {
+    state.editor.load_scene(JSON.stringify(state.scene));
+    commit([fieldOperation(TRANSFORM, 'translation', finished.value)], 'Move entity').catch(fail);
+  } else if (finished.button === 0 && !finished.changed) {
+    const [x, y] = coords(event);
+    select(state.renderer.pick(live(), x, y));
+  }
+});
+canvas.addEventListener('pointercancel', () => {
+  dragging = null;
+  state.editor?.load_scene(JSON.stringify(state.scene));
+});
+canvas.addEventListener(
+  'wheel',
+  (event) => {
+    event.preventDefault();
+    if (!state.playing || !gameHost.mapsPresent) state.renderer?.zoom(event.deltaY * 0.001);
+  },
+  { passive: false },
+);
+const movement = {
+  KeyW: 'up',
+  ArrowUp: 'up',
+  KeyS: 'down',
+  ArrowDown: 'down',
+  KeyA: 'left',
+  ArrowLeft: 'left',
+  KeyD: 'right',
+  ArrowRight: 'right',
+};
+function editing(event) {
+  return (
+    ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) ||
+    event.target?.isContentEditable
+  );
+}
+window.addEventListener('keydown', (event) => {
+  if (editing(event)) return;
+  if ((event.metaKey || event.ctrlKey) && event.code === 'KeyZ') {
+    event.preventDefault();
+    undo(event.shiftKey).catch(fail);
+    return;
+  }
+  if (state.playing) {
+    if (!gameHost.mapsPresent && movement[event.code]) {
+      event.preventDefault();
+      keys.add(movement[event.code]);
+    }
+    if (!gameHost.mapsPresent && event.code === 'Space') {
+      event.preventDefault();
+      if (!event.repeat) dash = true;
+    }
+  } else {
+    if (event.code === 'KeyF') frameSelection();
+    if (event.code === 'KeyW') setTool('move');
+    if (event.code === 'KeyQ') setTool('select');
+    if (event.code === 'Delete' || event.code === 'Backspace') {
+      event.preventDefault();
+      deleteEntity().catch(fail);
+    }
+  }
+});
+window.addEventListener('keyup', (event) => {
+  if (movement[event.code]) keys.delete(movement[event.code]);
+});
+function suspend() {
+  gameHost.stopVoices();
+  keys.clear();
+  dash = false;
+  state.running = false;
+  accumulator = 0;
+  updateTransport();
+}
+window.addEventListener('blur', suspend);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) suspend();
+  lastTime = performance.now();
+});
+for (const button of document.querySelectorAll('[data-move]')) {
+  button.addEventListener('pointerdown', (event) => {
+    event.preventDefault();
+    button.setPointerCapture(event.pointerId);
+    keys.add(button.dataset.move);
+  });
+  for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'])
+    button.addEventListener(type, () => keys.delete(button.dataset.move));
+}
+$('touch-dash').addEventListener('pointerdown', () => {
+  dash = true;
+});
+function setTool(tool) {
+  state.tool = tool;
+  state.renderer?.set_gizmos(tool === 'move');
+  $('select-tool').classList.toggle('active', tool === 'select');
+  $('move-tool').classList.toggle('active', tool === 'move');
+}
+async function deleteEntity() {
+  if (!state.selected) return;
+  const id = state.selected;
+  await commit(
+    [
+      {
+        op: 'entity.delete',
+        entity_id: id,
+        expected: clone(state.scene.entities[id]),
+        children: 'cascade',
+      },
+    ],
+    'Delete entity',
+  );
+  select('');
+}
+$('play-button').addEventListener('click', startGame);
+$('stop-button').addEventListener('click', () => stopGame());
+$('pause-button').addEventListener('click', () => {
+  gameHost.unlockAudio().catch(fail);
+  state.running = !state.running;
+  accumulator = 0;
+  lastTime = performance.now();
+  updateTransport();
+});
+$('step-button').addEventListener('click', () => {
+  try {
+    state.game.action_step(1, JSON.stringify(actionFrame()));
+    syncState();
+  } catch (error) {
+    fail(error);
+  }
+});
+$('select-tool').addEventListener('click', () => setTool('select'));
+$('move-tool').addEventListener('click', () => setTool('move'));
+$('frame-button').addEventListener('click', frameSelection);
+$('projection').addEventListener('change', () =>
+  state.renderer.set_projection($('projection').value),
+);
+$('grid-button').addEventListener('click', () => {
+  state.grid = !state.grid;
+  state.renderer.set_grid(state.grid);
+  $('grid-button').classList.toggle('active', state.grid);
+});
+$('entity-search').addEventListener('input', renderTree);
+$('undo-button').addEventListener('click', () => undo().catch(fail));
+$('redo-button').addEventListener('click', () => undo(true).catch(fail));
+$('delete-button').addEventListener('click', () => deleteEntity().catch(fail));
+$('duplicate-button').addEventListener('click', () => {
+  if (!state.selected) return;
+  const entity = clone(state.scene.entities[state.selected]);
+  entity.label += ' copy';
+  if (entity.components[TRANSFORM]) entity.components[TRANSFORM].translation[0] += 1;
+  const id = crypto.randomUUID();
+  commit([{ op: 'entity.create', entity_id: id, entity }], 'Duplicate entity')
+    .then(() => select(id))
+    .catch(fail);
+});
+$('entity-name').addEventListener('change', () =>
+  commit(
+    [
+      {
+        op: 'entity.rename',
+        entity_id: state.selected,
+        expected: state.scene.entities[state.selected].label,
+        value: $('entity-name').value,
+      },
+    ],
+    'Rename entity',
+  ).catch(fail),
+);
+$('entity-parent').addEventListener('change', () =>
+  commit(
+    [
+      {
+        op: 'entity.reparent',
+        entity_id: state.selected,
+        expected: state.scene.entities[state.selected].parent,
+        value: $('entity-parent').value || null,
+      },
+    ],
+    'Reparent entity',
+  ).catch(fail),
+);
+$('add-component-button').addEventListener('click', () => {
+  addComponent($('component-type').value).catch(fail);
+});
+for (const button of document.querySelectorAll('[data-create]'))
+  button.addEventListener('click', () => createEntity(button.dataset.create).catch(fail));
+$('import-asset').addEventListener('click', () => $('asset-file').click());
+$('asset-file').addEventListener('change', () => {
+  importAsset($('asset-file').files[0]).catch(fail);
+  $('asset-file').value = '';
+});
+$('checkpoint-button').addEventListener('click', () => {
+  try {
+    syncState();
+    state.checkpoint = { json: live().checkpoint_json(), mode: state.playing };
+    $('restore-button').disabled = false;
+    record('checkpoint', `Captured tick ${state.snapshot.tick}`);
+  } catch (error) {
+    fail(error);
+  }
+});
+$('restore-button').addEventListener('click', () => {
+  try {
+    if (state.checkpoint.mode !== state.playing)
+      throw new Error('Checkpoint belongs to a different editor/play world.');
+    live().restore_checkpoint(state.checkpoint.json);
+    state.running = false;
+    syncState();
+    updateTransport();
+    record('restored', `Restored tick ${state.snapshot.tick}`);
+  } catch (error) {
+    fail(error);
+  }
+});
+for (const button of document.querySelectorAll('[data-bottom]'))
+  button.addEventListener('click', () => {
+    for (const tab of document.querySelectorAll('[data-bottom]'))
+      tab.classList.toggle('active', tab === button);
+    for (const panel of document.querySelectorAll('.bottom-content'))
+      panel.classList.toggle('active', panel.id === button.dataset.bottom + '-panel');
+  });
+$('apply-source').addEventListener('click', () => {
+  try {
+    const value = JSON.parse($('scene-source').value);
+    commit([{ op: 'scene.replace', value }], 'Replace scene source').catch(fail);
+  } catch (error) {
+    fail(error);
+  }
+});
+function download(name, bytes, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const anchor = node('a');
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+$('download-scene').addEventListener('click', () =>
+  download(state.path.split('/').at(-1) || 'scene.json', pretty(state.scene), 'application/json'),
+);
+$('import-scene-button').addEventListener('click', () => $('scene-file').click());
+$('scene-file').addEventListener('change', async () => {
+  try {
+    const file = $('scene-file').files[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) throw new Error('Scene exceeds 8 MiB');
+    const value = JSON.parse(await file.text());
+    value.id = state.scene.id;
+    await commit([{ op: 'scene.replace', value }], 'Import scene');
+  } catch (error) {
+    fail(error);
+  } finally {
+    $('scene-file').value = '';
+  }
+});
+$('refresh-project').addEventListener('click', async () => {
+  try {
+    if (state.pending) {
+      if (state.busy) throw new Error('An operation is already in progress.');
+      busy(true, 'Reconciling transaction…');
+      try {
+        await reconcilePending();
+      } finally {
+        busy(false);
+        savedStatus();
+      }
+    } else {
+      ensureEditable();
+      await refreshProject();
+      if (state.path) await loadProjectScene(state.path);
+    }
+    notify('Project refreshed');
+  } catch (error) {
+    fail(error);
+  }
+});
+$('new-scene').addEventListener('click', () => {
+  if (!state.connected)
+    return notify('Start the local project service to create persistent scenes.', true);
+  $('new-scene-dialog').showModal();
+});
+$('new-scene-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    ensureEditable();
+    const path = $('new-scene-path').value;
+    await api('/api/scene/create', { path, template: $('new-scene-template').value });
+    $('new-scene-dialog').close();
+    await refreshProject();
+    await loadProjectScene(path);
+  } catch (error) {
+    fail(error);
+  }
+});
+$('agent-button').addEventListener('click', () => {
+  $('agent-capabilities').textContent = pretty(
+    state.project?.capabilities || {
+      mode: 'static',
+      persistent_editing: false,
+      wasm_inspection: true,
+    },
+  );
+  $('contract-dialog').showModal();
+});
+for (const button of document.querySelectorAll('[data-close]'))
+  button.addEventListener('click', () => $(button.dataset.close).close());
+$('export-button').addEventListener('click', () => {
+  if (!state.connected)
+    return notify('Persistent exports require the local project service.', true);
+  $('export-result').textContent = '';
+  $('export-dialog').showModal();
+});
+$('export-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    ensureEditable();
+    busy(true, 'Exporting saved game…');
+    const result = await api('/api/export', { path: state.path, output: $('export-path').value });
+    $('export-result').textContent = pretty({
+      output: result.output,
+      scene: state.path,
+      scene_revision: result.manifest.scene_revision,
+      message: 'Ready to serve on a static host. Open ?play=1 to play.',
+    });
+    record('export', result.output);
+    notify('Web game exported with its scene, assets and hash manifest.');
+  } catch (error) {
+    fail(error);
+  } finally {
+    busy(false);
+    savedStatus();
+  }
+});
+async function runScenario(compare = false) {
+  if (!state.connected) throw new Error('Native scenarios require the project service.');
+  const ticks = Number($('test-ticks').value),
+    seed = Number($('test-seed').value);
+  if (
+    !Number.isInteger(ticks) ||
+    ticks < 1 ||
+    ticks > 10000 ||
+    !Number.isInteger(seed) ||
+    seed < 0 ||
+    seed > 4294967295
+  )
+    throw new Error('HTTP scenarios support 1–10,000 ticks and a 32-bit seed.');
+  $('test-summary').textContent = 'Running saved scene…';
+  const assertions = [
+    { path: '/tick', op: 'eq', value: ticks },
+    { path: '/fault', op: 'eq', value: null },
+  ];
+  const result = await api('/api/scenario', { path: state.path, ticks, seed, assertions });
+  if (result.document_revision !== state.revision)
+    throw new Error(
+      'The saved scene changed externally. Refresh the project before comparing runs.',
+    );
+  let match = null;
+  if (compare) {
+    const run = new WasmSimulation(JSON.stringify(state.scene), seed);
+    try {
+      for (let remaining = ticks; remaining > 0; remaining -= Math.min(remaining, 3600))
+        run.action_step(Math.min(remaining, 3600), '{"actions":{}}');
+      match = JSON.parse(run.state_json()).state_hash === result.state_hash;
+    } finally {
+      run.free();
+    }
+  }
+  const passed = result.passed && match !== false;
+  $('test-summary').textContent = !passed
+    ? 'FAILED · inspect assertion evidence'
+    : match === true
+      ? 'PASSED · assertions and native/Wasm state match'
+      : 'PASSED · all assertions';
+  $('test-report').textContent = pretty({
+    ...result,
+    snapshot: undefined,
+    native_wasm_match: match,
+  });
+  record(
+    passed ? 'scenario' : 'error',
+    `${ticks} ticks · ${String(result.state_hash).slice(0, 16)}${match === true ? ' · native/Wasm match' : ''}`,
+  );
+  return result;
+}
+$('test-button').addEventListener('click', () => runScenario().catch(fail));
+$('compare-button').addEventListener('click', () => runScenario(true).catch(fail));
+function animate(now) {
+  try {
+    if (state.renderer && live()) {
+      resize();
+      const elapsed = Math.min(now - lastTime, 100);
+      lastTime = now;
+      if (!state.assetError && !state.assetLoading) {
+        const missing =
+          JSON.parse(state.renderer.missing_assets(live())).length +
+          JSON.parse(state.renderer.missing_textures(live())).length;
+        if (missing) {
+          const scene = JSON.parse(live().host_state_json()).scene;
+          state.assetLoading = loadAssets(scene)
+            .catch((error) => {
+              state.assetError = true;
+              state.running = false;
+              fail(error);
+              updateTransport();
+            })
+            .finally(() => {
+              state.assetLoading = null;
+              accumulator = 0;
+            });
+        }
+      }
+      if (!state.assetLoading && !state.assetError) {
+        if (state.running && state.playing) {
+          accumulator += Math.max(0, elapsed);
+          let steps = 0;
+          while (accumulator >= 1000 / 60 && steps < 5) {
+            state.game.action_step(1, JSON.stringify(actionFrame()));
+            accumulator -= 1000 / 60;
+            steps++;
+          }
+          if (steps === 5) accumulator = 0;
+        }
+        // Gameplay can introduce another asset on this tick; preload before its first draw.
+        if (
+          !JSON.parse(state.renderer.missing_assets(live())).length &&
+          !JSON.parse(state.renderer.missing_textures(live())).length
+        )
+          state.renderer.draw(live());
+      }
+      state.frames++;
+      if (now - state.lastUi > 120) {
+        syncState();
+        $('frame-stat').textContent =
+          `${state.snapshot?.entities.length || 0} ENTITIES · ${state.frames} FRAMES`;
+        state.lastUi = now;
+      }
+    }
+  } catch (error) {
+    state.running = false;
+    state.assetError = true;
+    fail(error);
+    updateTransport();
+  }
+  requestAnimationFrame(animate);
+}
+if (!playMode)
+  window.engineStudio = {
+    ready,
+    capabilities: () => ({
+      project: state.project?.capabilities,
+      renderer: state.renderer ? JSON.parse(state.renderer.capabilities_json()) : null,
+    }),
+    snapshot: () => JSON.parse(live().snapshot_json()),
+    state: () => JSON.parse(live().state_json()),
+    catalog: () => JSON.parse(live().catalog_json()),
+    actionStep: (ticks, actions = {}) => {
+      state.running = false;
+      live().action_step(ticks, JSON.stringify({ actions }));
+      syncState();
+      updateTransport();
+      return JSON.parse(live().state_json());
+    },
+    scene: () => clone(state.scene),
+    apply: commit,
+    select,
+    loadScene: loadProjectScene,
+    play: startGame,
+    stop: stopGame,
+    pause: () => {
+      state.running = false;
+      updateTransport();
+    },
+    step: (ticks, input = {}) => {
+      state.running = false;
+      live().step(ticks, JSON.stringify(input));
+      syncState();
+      updateTransport();
+      return state.snapshot;
+    },
+    checkpoint: () => live().checkpoint_json(),
+    restore: (json) => {
+      live().restore_checkpoint(json);
+      gameHost.reset();
+      syncState();
+      return state.snapshot;
+    },
+    save: saveGame,
+    load: loadGame,
+    listSaves: () => state.saves.list(),
+    saveJson: (label) => live().save_game(label || 'agent'),
+    loadSaveJson: loadGameJson,
+    hostState: () => JSON.parse(live().host_state_json()),
+    mapInput: (sample) => JSON.parse(live().map_input(JSON.stringify(sample))),
+    inputActions: (actions) => {
+      for (const [key, value] of Object.entries(actions)) gameHost.pulse(key, value);
+    },
+    refreshPrefabs,
+    instantiatePrefab,
+    runScenario,
+  };
+$('component-json-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    ensureEditable();
+    const dialog = $('component-json-dialog'),
+      entity_id = dialog.dataset.entity,
+      component = dialog.dataset.type,
+      value = JSON.parse($('component-json-data').value);
+    const operations = [];
+    if (dialog.dataset.add !== 'true')
+      operations.push({
+        op: 'component.remove',
+        entity_id,
+        component,
+        expected: clone(state.scene.entities[entity_id].components[component]),
+      });
+    operations.push({ op: 'component.add', entity_id, component, value });
+    await commit(operations, `Set ${component}`);
+    dialog.close();
+  } catch (error) {
+    fail(error);
+  }
+});
+// Save slots and prefab operations reuse the validated runtime/project contracts.
+async function saveGame(slot = 'quick') {
+  if (!state.playing) throw new Error('Start the game before saving.');
+  const result = await state.saves.write(slot, state.game.save_game(slot));
+  record('save', `${slot} · tick ${result.tick}`);
+  notify(`Saved ${slot} at tick ${result.tick}`);
+  return result;
+}
+async function loadGame(slot = 'quick') {
+  if (!state.playing) throw new Error('Start the game before loading a save.');
+  return loadGameJson(await state.saves.read(slot));
+}
+function loadGameJson(json) {
+  if (!state.playing) throw new Error('Start the game before loading a save.');
+  state.game.load_game(json);
+  gameHost.reset();
+  state.running = false;
+  accumulator = 0;
+  syncState();
+  updateTransport();
+  record('load', `Restored tick ${state.snapshot.tick}`);
+  notify('Game restored and paused. Resume to continue.');
+  return JSON.parse(state.game.state_json());
+}
+async function renderSaves() {
+  const container = $('save-list');
+  container.replaceChildren();
+  for (const save of await state.saves.list()) {
+    const row = node('div', 'save-row'),
+      load = node('button', '', 'Load'),
+      remove = node('button', '', 'Delete');
+    row.append(
+      node(
+        'span',
+        '',
+        `${save.slot} · tick ${save.tick} · ${new Date(save.updated_at).toLocaleString()}`,
+      ),
+      load,
+      remove,
+    );
+    load.addEventListener('click', () =>
+      loadGame(save.slot)
+        .then(() => $('save-game-dialog').close())
+        .catch(fail),
+    );
+    remove.addEventListener('click', () =>
+      state.saves.remove(save.slot).then(renderSaves).catch(fail),
+    );
+    container.append(row);
+  }
+  if (!container.children.length)
+    container.append(
+      node('p', 'muted', 'No saves for this game yet. Saves are stored in this browser.'),
+    );
+}
+async function showSaves() {
+  if (!state.playing) throw new Error('Start the game first.');
+  await renderSaves();
+  $('save-game-dialog').showModal();
+}
+$('save-game-button').addEventListener('click', () => showSaves().catch(fail));
+$('load-game-button').addEventListener('click', () => showSaves().catch(fail));
+$('save-game-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  saveGame($('save-slot').value).then(renderSaves).catch(fail);
+});
+$('download-save').addEventListener('click', () => {
+  try {
+    download('game.save.json', state.game.save_game('download'), 'application/json');
+  } catch (error) {
+    fail(error);
+  }
+});
+$('import-save').addEventListener('click', () => $('save-file').click());
+$('save-file').addEventListener('change', async () => {
+  try {
+    const file = $('save-file').files[0];
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) throw new Error('Save exceeds 8 MiB');
+    loadGameJson(await file.text());
+    $('save-game-dialog').close();
+  } catch (error) {
+    fail(error);
+  } finally {
+    $('save-file').value = '';
+  }
+});
+$('sound-button').addEventListener('click', () =>
+  gameHost
+    .unlockAudio()
+    .then(() => {
+      $('sound-button').textContent = 'Sound enabled';
+    })
+    .catch(fail),
+);
+async function refreshPrefabs() {
+  if (!state.connected) return;
+  const result = await api('/api/prefabs');
+  state.prefabs = result.prefabs || result;
+  const list = $('prefab-list');
+  list.replaceChildren();
+  for (const prefab of state.prefabs) {
+    if (prefab.error) {
+      record('prefab', `${prefab.path}: ${JSON.stringify(prefab.error)}`);
+      continue;
+    }
+    const button = node('button', 'asset-card prefab-card');
+    button.append(
+      node('span', 'asset-icon', '◇'),
+      node('span', 'asset-name', prefab.label || prefab.path),
+      node('small', '', prefab.path),
+    );
+    button.title = 'Place a linked prefab instance';
+    button.disabled = state.playing;
+    button.addEventListener('click', () => instantiatePrefab(prefab).catch(fail));
+    list.append(button);
+  }
+  if (!state.prefabs.length)
+    list.append(
+      node(
+        'p',
+        'empty-note',
+        'Select an entity and create a prefab. Instances can follow later source changes through a guarded update.',
+      ),
+    );
+}
+async function prefabOperation(operation, payload, label, sceneEdit) {
+  ensureEditable();
+  busy(true, label + '…');
+  try {
+    const before = clone(state.scene);
+    rememberPending({
+      kind: sceneEdit ? 'edit' : 'source',
+      endpoint: `/api/prefabs/${operation}`,
+      payload: { ...payload, request_id: crypto.randomUUID() },
+      before,
+      label,
+    });
+    await reconcilePending();
+    await refreshPrefabs();
+    return state.scene;
+  } finally {
+    busy(false);
+    savedStatus();
+  }
+}
+async function instantiatePrefab(prefab) {
+  const id = crypto.randomUUID();
+  await prefabOperation(
+    'instantiate',
+    {
+      scene: state.path,
+      expected_revision: state.revision,
+      source: prefab.path,
+      instance: {
+        id,
+        template_id: prefab.id || prefab.template_id,
+        parent: null,
+        transform: transform([0, 0, 0]),
+        source: prefab.path,
+        overrides: [],
+      },
+    },
+    'Instantiate prefab',
+    true,
+  );
+  select(id);
+}
+$('capture-prefab').addEventListener('click', () => {
+  try {
+    ensureEditable();
+    if (!state.connected || !state.selected)
+      throw new Error('Select an entity in a connected project first.');
+    $('prefab-label').value = state.scene.entities[state.selected].label;
+    $('prefab-dialog').showModal();
+  } catch (error) {
+    fail(error);
+  }
+});
+$('prefab-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  try {
+    await prefabOperation(
+      'capture',
+      {
+        path: $('prefab-path').value,
+        expected_revision: null,
+        expected_scene_revision: state.revision,
+        scene: state.path,
+        entity_ids: [state.selected],
+        template_id: crypto.randomUUID(),
+        label: $('prefab-label').value,
+      },
+      'Create prefab',
+      false,
+    );
+    $('prefab-dialog').close();
+  } catch (error) {
+    fail(error);
+  }
+});
+$('rebase-prefab').addEventListener('click', async () => {
+  try {
+    let id = state.selected;
+    while (id && !state.scene.entities[id]?.components['engine.prefab_instance@1'])
+      id = state.scene.entities[id]?.parent;
+    const link = state.scene.entities[id]?.components['engine.prefab_instance@1'];
+    if (!link?.source) throw new Error('Select a linked prefab instance or one of its children.');
+    await prefabOperation(
+      'rebase',
+      {
+        scene: state.path,
+        expected_revision: state.revision,
+        instance_id: id,
+        source: link.source,
+      },
+      'Update prefab instance',
+      true,
+    );
+  } catch (error) {
+    fail(error);
+  }
+});
+$('refresh-prefabs').addEventListener('click', () => refreshPrefabs().catch(fail));
+// Build publication is atomic; reload only when pending edits are safe.
+function reloadReadyBuild() {
+  if (state.pending || state.busy)
+    throw new Error('Finish the current project transaction before loading the rebuilt game.');
+  if (state.sourceDirty)
+    throw new Error('Save or discard changes in Scene JSON before reloading the game.');
+  const url = new URL(location.href);
+  url.searchParams.set('scene', state.path);
+  if (state.build?.build_id) url.searchParams.set('build', state.build.build_id);
+  location.replace(url);
+}
+$('reload-build').addEventListener('click', () => {
+  try {
+    reloadReadyBuild();
+  } catch (error) {
+    fail(error);
+  }
+});
+$('scene-source').addEventListener('input', () => {
+  state.sourceDirty = true;
+});
+async function pollBuild() {
+  if (!state.connected || !state.project?.manifest) return;
+  try {
+    const status = await api('/api/reload');
+    state.build = status;
+    const el = $('build-status');
+    el.dataset.status = status.status;
+    el.textContent =
+      status.status === 'failed'
+        ? 'Build failed · the last successful game is still running'
+        : status.status === 'ready'
+          ? `Build ready · ${status.build_id.slice(0, 12)}`
+          : status.status === 'stale'
+            ? 'Source changed · waiting for a successful build'
+            : `Build ${status.status}`;
+    $('build-diagnostics').textContent =
+      (status.diagnostics || [])
+        .filter((d) => d.level === 'error' || d.level === 'warning')
+        .map((d) => d.rendered || `${d.level}: ${d.message}`)
+        .join('\n') || (status.error ? pretty(status.error) : '');
+    const current = JSON.parse(state.editor.catalog_json()).application_identity;
+    if (status.status === 'ready' && current && status.source_hash !== current) {
+      $('reload-build').hidden = false;
+      if (
+        !state.pending &&
+        !state.busy &&
+        !state.sourceDirty &&
+        !editing({ target: document.activeElement })
+      )
+        reloadReadyBuild();
+    }
+    if (!state.reload) state.reload = status.content_revision;
+    else if (
+      status.status === 'ready' &&
+      status.content_revision !== state.reload &&
+      !state.pending &&
+      !state.busy &&
+      !state.sourceDirty &&
+      !editing({ target: document.activeElement })
+    ) {
+      const loaded = await api(scenePath(state.path));
+      if (loaded.document_revision !== state.revision) {
+        if (state.playing) {
+          $('reload-build').hidden = false;
+          el.textContent = 'Scene changed · reload to restart with the saved scene';
+        } else {
+          await activateScene(loaded.scene, loaded.document_revision);
+          state.catalog = loaded.validation_catalog;
+          record('scene reloaded', 'Loaded external source changes');
+        }
+      }
+      await refreshProject();
+      await refreshPrefabs();
+      state.reload = status.content_revision;
+    }
+  } catch (error) {
+    record('build service', error.message);
+  } finally {
+    setTimeout(pollBuild, 2000);
+  }
+}
+
+// Application startup selects the project registry before opening its entry scene.
+async function boot() {
+  try {
+    await init();
+    initialize();
+    state.renderer = await ArenaRenderer.create(
+      canvas,
+      new URLSearchParams(location.search).get('backend') || 'auto',
+    );
+    const caps = JSON.parse(state.renderer.capabilities_json());
+    const backend =
+      caps.backend === 'BrowserWebGpu' ? 'WebGPU' : caps.backend === 'Gl' ? 'WebGL2' : caps.backend;
+    $('renderer-label').textContent = backend.toUpperCase();
+    $('backend-status').textContent = backend;
+    let loadedScene;
+    if (!playMode || query.has('scene')) {
+      try {
+        state.project = await api('/api/project');
+        state.connected = true;
+        const catalog = await api('/api/schema');
+        state.schema = catalog.schema || catalog;
+        state.catalog = catalog.validation_catalog;
+        await refreshProject();
+        const preferred =
+          state.project.scenes.find((s) => s.path === query.get('scene')) ||
+          state.project.scenes.find((s) => s.path === state.project.entry_scene) ||
+          state.project.scenes.find((s) => s.path.includes('physics')) ||
+          state.project.scenes[0];
+        if (preferred) {
+          state.path = preferred.path;
+          const loaded = await api(scenePath(state.path));
+          loadedScene = loaded.scene;
+          state.revision = loaded.document_revision;
+          state.catalog = loaded.validation_catalog;
+        }
+      } catch (error) {
+        if (state.connected) throw error;
+        record('static preview', 'Project service unavailable. Edits stay in memory.');
+      }
+    }
+    if (!loadedScene) {
+      try {
+        const response = await fetch('./scene.json', { cache: 'no-store' });
+        if (response.ok) loadedScene = await response.json();
+      } catch {}
+    }
+    loadedScene ||= JSON.parse(default_scene_json());
+    state.path ||= 'scene.json';
+    if (!state.connected) {
+      try {
+        const response = await fetch('./assets.index.json');
+        if (response.ok) {
+          for (const asset of await response.json()) state.assets.set(asset.asset_id, asset);
+        }
+      } catch {}
+    }
+    $('project-name').textContent = state.project?.name || 'Standalone scene';
+    $('connection-dot').classList.toggle('connected', state.connected);
+    $('new-scene').disabled = !state.connected;
+    $('refresh-project').disabled = !state.connected;
+    $('test-button').disabled = !state.connected;
+    $('compare-button').disabled = !state.connected;
+    await activateScene(loadedScene, state.revision);
+    if (!Object.keys(state.schema).length) state.schema = JSON.parse(state.editor.catalog_json());
+    if (state.connected) {
+      try {
+        const pending = JSON.parse(
+          (pendingKey() ? sessionStorage.getItem(pendingKey()) : null) || 'null',
+        );
+        if (pending) {
+          pending.historyRecorded = false;
+          state.pending = pending;
+          await reconcilePending();
+        }
+      } catch (error) {
+        fail(error);
+        savedStatus();
+      }
+    }
+    resize();
+    frameAll();
+    updateTransport();
+    state.renderer.set_gizmos(false);
+    state.renderer.draw(state.editor);
+    $('schema-status').textContent = state.catalog ? `CAT ${state.catalog.slice(0, 8)}` : 'STATIC';
+    $('loading').hidden = true;
+    lastTime = performance.now();
+    requestAnimationFrame(animate);
+    if (playMode) startGame();
+    readyResolve({ capabilities: caps, scene_id: state.scene.id, connected: state.connected });
+    if (state.connected) {
+      refreshPrefabs().catch((error) => record('prefabs', error.message));
+      pollBuild();
+    }
+  } catch (error) {
+    fail(error);
+    $('loading').replaceChildren(
+      node('strong', '', 'Engine initialization failed'),
+      node('small', '', error.message || String(error)),
+    );
+    readyReject(error);
+  }
+}
+boot();

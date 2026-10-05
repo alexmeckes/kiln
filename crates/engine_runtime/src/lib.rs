@@ -1,0 +1,342 @@
+//! Default engine composition and backwards-compatible tool/browser facade.
+//! Reusable scheduling/state lives in engine_core; game rules live in game_arena.
+pub use engine_core::{Checkpoint, GameEvent, MAX_ADVANCE_TICKS, RenderEntity, TICK_HZ};
+use engine_core::{Engine, EngineBuilder, Plugin};
+use engine_model::{ComponentRegistry, Diagnostic, Scene};
+pub use game_arena::{InputFrame, Snapshot};
+use serde::{Deserialize, Serialize};
+use std::cell::Cell;
+pub const RUNTIME_VERSION: &str = engine_core::CORE_VERSION;
+
+/// Each application links one factory into both its native and Wasm runtimes.
+pub type ApplicationFactory = fn() -> Result<EngineBuilder, String>;
+thread_local! { static APPLICATION: Cell<Option<ApplicationFactory>> = const { Cell::new(None) }; }
+
+pub fn install_application(factory: ApplicationFactory) -> Result<(), String> {
+    factory()?;
+    APPLICATION.with(|slot| {
+        if slot.get().is_some() {
+            return Err("Application factory is already installed on this thread".into());
+        }
+        slot.set(Some(factory));
+        Ok(())
+    })
+}
+pub fn has_application() -> bool {
+    APPLICATION.with(|slot| slot.get().is_some())
+}
+fn application_builder() -> Result<Option<EngineBuilder>, String> {
+    APPLICATION.with(|slot| slot.get().map(|factory| factory()).transpose())
+}
+
+pub fn application_registry() -> Result<ComponentRegistry, String> {
+    if let Some(builder) = application_builder()? {
+        return Ok(builder.model_registry().clone());
+    }
+    let mut builder = EngineBuilder::new();
+    engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
+    engine_features::FeaturesTypesPlugin.build(&mut builder)?;
+    game_arena::ArenaTypesPlugin.build(&mut builder)?;
+    Ok(builder.model_registry().clone())
+}
+pub fn application_catalog() -> Result<serde_json::Value, String> {
+    if let Some(builder) = application_builder()? {
+        return Ok(builder.catalog());
+    }
+    let mut builder = EngineBuilder::new();
+    engine_physics::PhysicsPlugin.build(&mut builder)?;
+    engine_features::FeaturesPlugin.build(&mut builder)?;
+    game_arena::ArenaTypesPlugin.build(&mut builder)?;
+    Ok(builder.catalog())
+}
+pub fn parse_scene(text: &str) -> Result<Scene, Vec<Diagnostic>> {
+    let registry = application_registry()
+        .map_err(|e| vec![Diagnostic::new("application_registry", "/", e)])?;
+    Scene::from_json_with_registry(text, &registry)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveGame {
+    pub format: String,
+    pub version: u32,
+    pub label: String,
+    pub checkpoint: Checkpoint,
+    pub checksum: String,
+}
+impl SaveGame {
+    fn digest(&self) -> Result<String, String> {
+        engine_core::canonical_hash(&(&self.format, self.version, &self.label, &self.checkpoint))
+    }
+}
+
+pub struct Simulation {
+    engine: Engine,
+}
+impl Simulation {
+    pub fn from_json(text: &str, seed: u64, preview: bool) -> Result<Self, String> {
+        let scene = parse_scene(text)
+            .map_err(|d| serde_json::to_string(&d).unwrap_or_else(|_| "Invalid scene".into()))?;
+        if preview {
+            Self::preview(scene, seed)
+        } else {
+            Self::new(scene, seed)
+        }
+    }
+    pub fn parse_scene(text: &str) -> Result<Scene, Vec<Diagnostic>> {
+        parse_scene(text)
+    }
+    pub fn new(scene: Scene, seed: u64) -> Result<Self, String> {
+        if let Some(builder) = application_builder()? {
+            return Self::from_builder(builder, scene, seed);
+        }
+        let mut builder = EngineBuilder::new();
+        if scene
+            .entities
+            .values()
+            .any(|e| e.components.contains_key(engine_physics::RIGID_BODY))
+        {
+            engine_physics::PhysicsPlugin.build(&mut builder)?;
+        }
+        if scene
+            .entities
+            .values()
+            .any(|entity| entity.components.contains_key("game.player@1"))
+        {
+            game_arena::ArenaPlugin.build(&mut builder)?;
+        } else {
+            game_arena::ArenaTypesPlugin.build(&mut builder)?;
+        }
+        engine_features::FeaturesPlugin.build(&mut builder)?;
+        Self::from_builder(builder, scene, seed)
+    }
+    /// Static editing composition: schema-aware rendering without gameplay systems.
+    pub fn preview(scene: Scene, seed: u64) -> Result<Self, String> {
+        if let Some(builder) = application_builder()? {
+            return Self::from_builder(builder.for_preview(), scene, seed);
+        }
+        let mut builder = EngineBuilder::new();
+        engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
+        game_arena::ArenaTypesPlugin.build(&mut builder)?;
+        engine_features::FeaturesTypesPlugin.build(&mut builder)?;
+        Self::from_builder(builder, scene, seed)
+    }
+    /// Compose independent plugins without modifying this facade or engine internals.
+    pub fn from_builder(builder: EngineBuilder, scene: Scene, seed: u64) -> Result<Self, String> {
+        Ok(Self {
+            engine: builder.build(scene, seed)?,
+        })
+    }
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+    pub fn engine_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+    pub fn catalog(&self) -> serde_json::Value {
+        self.engine.catalog()
+    }
+    pub fn presentation(&self) -> Vec<RenderEntity> {
+        self.engine.presentation()
+    }
+    pub fn step(&mut self, input: InputFrame) -> Result<(), String> {
+        self.engine.step(self.compatibility_input(input)?)
+    }
+    pub fn advance(&mut self, ticks: u32, input: InputFrame) -> Result<(), String> {
+        self.engine.advance(ticks, self.compatibility_input(input)?)
+    }
+    fn compatibility_input(&self, input: InputFrame) -> Result<engine_core::InputState, String> {
+        let mut mapped = input.into_input_state()?;
+        mapped
+            .actions
+            .retain(|name, value| *value != 0. || self.engine.world().has_action(name));
+        Ok(mapped)
+    }
+    pub fn try_snapshot(&self) -> Result<Snapshot, String> {
+        game_arena::compatibility_snapshot(&self.engine)
+    }
+    pub fn snapshot(&self) -> Snapshot {
+        self.try_snapshot()
+            .expect("Registered state must remain serializable")
+    }
+    pub fn try_checkpoint(&self) -> Result<Checkpoint, String> {
+        self.engine.checkpoint()
+    }
+    pub fn checkpoint(&self) -> Checkpoint {
+        self.try_checkpoint().expect(
+            "Cannot checkpoint invalid or faulted state; use try_checkpoint() for a fallible API",
+        )
+    }
+    pub fn save_game(&self, label: &str) -> Result<SaveGame, String> {
+        if label.len() > 128 || label.chars().any(char::is_control) {
+            return Err("Save label must be at most 128 bytes without control characters".into());
+        }
+        let mut save = SaveGame {
+            format: "engine-save".into(),
+            version: 1,
+            label: label.into(),
+            checkpoint: self.try_checkpoint()?,
+            checksum: String::new(),
+        };
+        save.checksum = save.digest()?;
+        Ok(save)
+    }
+    pub fn load_game(&mut self, save: SaveGame) -> Result<(), String> {
+        if save.format != "engine-save"
+            || save.version != 1
+            || save.label.len() > 128
+            || save.label.chars().any(char::is_control)
+            || save.digest()? != save.checksum
+        {
+            return Err("Savegame format, bounds or checksum mismatch".into());
+        }
+        self.restore(save.checkpoint)
+    }
+    pub fn restore(&mut self, checkpoint: Checkpoint) -> Result<(), String> {
+        self.engine.restore(checkpoint)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn custom_application_factory_preserves_types_in_editor_and_binds_saves() {
+        #[derive(engine_core::Component, Clone, Serialize, Deserialize)]
+        struct Custom {
+            value: f32,
+        }
+        fn factory() -> Result<EngineBuilder, String> {
+            let mut b = EngineBuilder::new();
+            b.register_component::<Custom>(
+                "custom.value@1",
+                serde_json::json!({"fields":{"value":{"type":"number"}}}),
+                |v| {
+                    if v.value.is_finite() {
+                        Ok(())
+                    } else {
+                        Err("finite".into())
+                    }
+                },
+            )?;
+            b.set_application_identity(&"1".repeat(64))?;
+            b.add_startup_system(
+                engine_core::SystemDescriptor::new("custom.start"),
+                |world, _| {
+                    let id = world.query::<Custom>()[0].clone();
+                    world.get_mut::<Custom>(&id).unwrap().value += 1.;
+                    Ok(())
+                },
+            )?;
+            Ok(b)
+        }
+        std::thread::spawn(|| {
+            install_application(factory).unwrap();
+            assert!(has_application());
+            let mut scene = engine_model::sample_scene();
+            scene.entities.clear();
+            let id = "20000000-0000-4000-8000-000000000001";
+            scene.entities.insert(
+                id.into(),
+                engine_model::EntityDef {
+                    label: "Custom".into(),
+                    parent: None,
+                    components: std::collections::BTreeMap::from([(
+                        "custom.value@1".into(),
+                        serde_json::json!({"value":4.}),
+                    )]),
+                },
+            );
+            let source = serde_json::to_string(&scene).unwrap();
+            let preview = Simulation::from_json(&source, 1, true).unwrap();
+            assert_eq!(
+                preview.engine().world().get::<Custom>(id).unwrap().value,
+                4.
+            );
+            let mut game = Simulation::from_json(&source, 1, false).unwrap();
+            assert_eq!(game.engine().world().get::<Custom>(id).unwrap().value, 5.);
+            game.advance(1, InputFrame::default()).unwrap();
+            assert_eq!(game.engine().tick(), 1);
+            assert!(
+                game.step(InputFrame {
+                    move_x: 1.,
+                    ..Default::default()
+                })
+                .is_err()
+            );
+            let save = game.save_game("Slot one").unwrap();
+            game.engine_mut()
+                .advance(3, engine_core::InputState::default())
+                .unwrap();
+            game.load_game(save.clone()).unwrap();
+            assert_eq!(game.engine().tick(), 1);
+            let before = game.engine().snapshot().unwrap().state_hash;
+            let mut bad = save;
+            bad.label = "modified".into();
+            assert!(game.load_game(bad).is_err());
+            assert_eq!(game.engine().snapshot().unwrap().state_hash, before);
+        })
+        .join()
+        .unwrap();
+    }
+    #[test]
+    fn empty_and_static_scenes_need_no_player() {
+        let mut scene = engine_model::sample_scene();
+        scene.entities.clear();
+        let mut simulation = Simulation::new(scene, 1).unwrap();
+        simulation.advance(10, InputFrame::default()).unwrap();
+        assert_eq!(simulation.snapshot().tick, 10);
+        assert!(simulation.presentation().is_empty());
+        let checkpoint = simulation.checkpoint();
+        simulation.advance(10, InputFrame::default()).unwrap();
+        simulation.restore(checkpoint).unwrap();
+        assert_eq!(simulation.snapshot().tick, 10);
+    }
+    #[test]
+    fn arena_runs_through_registered_kernel_and_restores() {
+        let scene = engine_model::sample_scene();
+        let mut run = Simulation::new(scene.clone(), 17).unwrap();
+        run.advance(
+            120,
+            InputFrame {
+                move_x: 1.,
+                move_z: 0.,
+                dash: true,
+            },
+        )
+        .unwrap();
+        let cp = run.checkpoint();
+        run.advance(30, InputFrame::default()).unwrap();
+        let expected = run.snapshot();
+        let mut other = Simulation::new(scene, 99).unwrap();
+        other.restore(cp).unwrap();
+        other.advance(30, InputFrame::default()).unwrap();
+        assert_eq!(expected, other.snapshot());
+        assert!(
+            run.catalog()["systems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["name"] == "arena.gameplay")
+        );
+    }
+    #[test]
+    fn preview_accepts_rotated_or_parented_arena_content_without_playing() {
+        let mut scene = engine_model::sample_scene();
+        let parent = scene
+            .entities
+            .iter()
+            .find(|(_, e)| !e.components.contains_key("engine.body@1"))
+            .unwrap()
+            .0
+            .clone();
+        let player = scene
+            .entities
+            .values_mut()
+            .find(|e| e.components.contains_key("game.player@1"))
+            .unwrap();
+        player.parent = Some(parent);
+        let run = Simulation::preview(scene, 1).unwrap();
+        assert!(run.catalog()["systems"].as_array().unwrap().is_empty());
+    }
+}

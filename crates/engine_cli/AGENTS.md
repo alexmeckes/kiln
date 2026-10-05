@@ -1,0 +1,11 @@
+# Agent and project interfaces
+
+Read the root instructions and `docs/code-map.md` before changing these interfaces.
+
+`Project` in `project.rs` is the shared operation layer. `lib.rs`, `mcp.rs` and `service.rs` translate transports; they should not implement different authoring rules. `store.rs` owns scene transactions, `content.rs` owns prefab source decisions, `scenario.rs` owns assertion evidence, and `toolchain.rs` owns trusted application builds and selection.
+
+Use named serializable request/response types where a contract is reused. Keep diagnostics structured with code, path/span and useful actual/expected evidence. Numeric JSON equality uses engine semantic canonicalization; do not use lossy rounding or raw serde number-spelling equality.
+
+Changes to write/retry behavior need failure-path tests: stale revisions, repeated requests, decisions saved before/after publication and external third values. Never report a precommit rejection after a durable decision without retaining recovery evidence. Document whether an operation reads the latest source or pins an observed revision.
+
+Keep stdout reserved for JSON/JSON-RPC. Compiler progress belongs on stderr and diagnostics in structured results. Check both custom applications and the bundled fallback; success on one registry does not establish success on the other.

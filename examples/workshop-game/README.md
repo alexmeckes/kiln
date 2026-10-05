@@ -1,0 +1,50 @@
+# Kinetic Workshop
+
+A separate Rust game project that uses the engine as an SDK. Aim a marble launcher at the amber delivery lane, fire, and complete six deliveries. The target switches between three lanes after every success. This game has its own component catalog, registered actions, rules, resource state, native executable and Wasm application; it does not use `game_arena`.
+
+## Run it
+
+From the engine repository root:
+
+```sh
+cargo run -p engine_cli -- build --project examples/workshop-game
+cargo run -p engine_cli -- test --project examples/workshop-game
+node examples/workshop-game/tools/check_conformance.mjs
+cargo run -p engine_cli -- dev --project examples/workshop-game --port 4182
+```
+
+Open the URL reported by `dev`. The command builds the project's native and browser applications, then watches Rust source and serves its scene editor. Rust 1.98.1, the `wasm32-unknown-unknown` target, and matching wasm-bindgen 0.2.129 are required, as for the SDK. `engine.toml` points to the local SDK through `../..`; Cargo dependencies are relative and the example can move with this repository.
+
+Press **Play**, use **A/D** or **left/right arrows** to aim and **Space/Enter** to launch. On a gamepad, use the **left stick** and **button 0** (A on an Xbox layout). The authored **Launch** button emits the same action. Each new press launches one marble, with a 45-tick cooldown; holding launch does not fire repeatedly. The engine host's save/load controls retain score, aim, inputs held at save time, the marble pool, animation, audio transport and Rapier state. Release launch before firing again after restoring a save captured while it was held.
+
+The browser must receive a user gesture before audio can play. Audio output and physical gamepad hardware require browser/device testing; deterministic input mapping and audio transport run in Rust. The scene supports WebGPU and the renderer's WebGL2 profile.
+
+## What lives where
+
+- `game/src/lib.rs`: an ordinary `WorkshopPlugin`, the `workshop.marble@1` component, `workshop.state@1` resource, logical input actions, launcher control, scoring, and game events. Physics runs after controls; scoring runs after physics and before UI/audio updates. Every mutable game field is serialized.
+- `scenes/main.scene.json`: authored playfield, rails, three delivery lanes, a launcher, keyframed beacon and target, bound HUD text, action button, keyboard/gamepad map, external PNG material, and a two-mesh GLB with embedded textures.
+- `prefabs/marble.prefab.json`: reusable marble template. Eight expanded instances retain stable prefab metadata and explicit slot overrides. Dynamic bodies sit below nonphysical anchors; physics converts between their local poses and world space.
+- `assets/`: content-addressed original PNG, GLB and WAV. The GLB demonstrates shared images with independent primitive materials and sampler modes. The spatial C-major delivery chime is synthesized locally; no network services or third-party art are needed.
+- `tests/*.scenario.json`: native project scenarios for a successful launch, analog aim limits and idle animation. Rust tests additionally check all six deliveries, held-input behavior, physics checkpoint continuation, and canonical prefab expansion metadata/children. `tools/check_conformance.mjs` compares the built native and Wasm applications, exercises input mapping, and resumes a JSON-roundtripped mid-flight save.
+- `tools/generate_content.py`: deterministic scene, prefab and scenario authoring plus WAV synthesis. It copies the original renderer texture fixtures from the SDK's `assets/` directory. Running it replaces this example's authored content, so preserve any edits first.
+
+The pool contains eight physical marbles and is reused in stable slot order. Scoring uses the marble's world position crossing a delivery plane; the three target bases are visual guides, not sensor geometry. This is a deliberately small complete ruleset that keeps physics, rendering, input mapping, assets, persistence and UI supplied by the engine.
+
+To export a static playable build after building:
+
+```sh
+cargo run -p engine_cli -- export \
+  --project examples/workshop-game \
+  --scene scenes/main.scene.json \
+  --output exports/kinetic-workshop
+```
+
+Serve the generated directory over HTTP and open its `?play=1` URL. Export output lives under the independent project; it includes the selected scene, reachable assets and that project's compiled runtime. Browser save slots stay local to the browser, separately from authored project files.
+
+For direct game-crate tests, which do not need the project server:
+
+```sh
+cargo test --manifest-path examples/workshop-game/Cargo.toml -p game
+```
+
+The project build tool supplies `ENGINE_PROJECT_BUILD_ID` for compatibility checks. Direct game-crate tests use an explicit local-test identity; their checkpoints are not compatible with a separately built application.

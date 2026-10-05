@@ -1,0 +1,45 @@
+[workspace]
+members = ["crates/engine_model", "crates/engine_core", "crates/engine_features", "crates/engine_physics", "crates/game_arena", "crates/engine_runtime", "crates/engine_cli", "crates/engine_web"]
+default-members = ["crates/engine_model", "crates/engine_runtime", "crates/engine_cli"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[workspace.dependencies]
+engine_model = { path = "crates/engine_model" }
+engine_core = { path = "crates/engine_core" }
+engine_features = { path = "crates/engine_features" }
+engine_physics = { path = "crates/engine_physics" }
+game_arena = { path = "crates/game_arena" }
+engine_runtime = { path = "crates/engine_runtime" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0", features = ["float_roundtrip"] }
+sha2 = "0.10.9"
+uuid = { version = "1", default-features = false, features = ["std", "serde"] }
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4.6", features = ["derive"] }
+fs2 = "0.4.3"
+tempfile = "3"
+bevy_ecs = { version = "=0.19.1", default-features = false, features = ["std"] }
+glam = "0.30"
+bytemuck = { version = "1", features = ["derive"] }
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl"] }
+wasm-bindgen = "=0.2.129"
+wasm-bindgen-futures = "0.4"
+web-sys = "0.3"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+[profile.dev.package."*"]
+opt-level = 1

@@ -1,0 +1,238 @@
+// Real host module against device/DOM mocks; GPU and IndexedDB need browser acceptance.
+import assert from 'node:assert/strict';
+import { GameHost, cameraListener, wavDecodedBytes } from '../web/game-host.js';
+class Surface {
+  constructor(tag = 'DIV') {
+    this.tagName = tag;
+    this.listeners = {};
+    this.style = {};
+    this.dataset = {};
+    this.children = [];
+  }
+  addEventListener(type, callback) {
+    (this.listeners[type] ||= []).push(callback);
+  }
+  emit(type, data = {}) {
+    for (const fn of this.listeners[type] || []) fn({ target: this, preventDefault() {}, ...data });
+  }
+  append(node) {
+    this.children.push(node);
+  }
+  remove() {
+    this.removed = true;
+  }
+}
+const param = () => ({
+  value: 0,
+  setValueAtTime(v) {
+    this.value = v;
+  },
+});
+class Audio {
+  constructor() {
+    this.state = 'suspended';
+    this.currentTime = 0;
+    this.destination = {};
+    this.starts = [];
+    this.stops = 0;
+    this.resumes = 0;
+    this.listener = Object.fromEntries(
+      ['position', 'forward', 'up'].flatMap((n) => ['X', 'Y', 'Z'].map((a) => [n + a, param()])),
+    );
+  }
+  async resume() {
+    this.state = 'running';
+    this.resumes++;
+  }
+  createGain() {
+    return { gain: param(), connect() {}, disconnect() {} };
+  }
+  createBufferSource() {
+    const ctx = this;
+    return {
+      connect() {},
+      disconnect() {},
+      start(_, offset) {
+        ctx.starts.push(offset);
+      },
+      stop() {
+        ctx.stops++;
+      },
+    };
+  }
+  createPanner() {
+    return {
+      ...Object.fromEntries(['X', 'Y', 'Z'].map((a) => ['position' + a, param()])),
+      connect() {},
+      disconnect() {},
+    };
+  }
+}
+globalThis.window = new Surface();
+window.AudioContext = Audio;
+globalThis.document = new Surface();
+document.createElement = (tag) => new Surface(tag.toUpperCase());
+Object.defineProperty(globalThis, 'navigator', {
+  value: { getGamepads: () => [] },
+  configurable: true,
+});
+const canvas = new Surface('CANVAS'),
+  layer = new Surface(),
+  errors = [];
+const host = new GameHost(canvas, layer, { onError: (e) => errors.push(e.message) });
+const scene = {
+  entities: {
+    input: {
+      components: {
+        'engine.input_map@1': {
+          bindings: [{ kind: 'keyboard', code: 'KeyE', action: 'interact', value: 1 }],
+        },
+      },
+    },
+  },
+};
+host.configure(scene);
+host.enabled = true;
+window.emit('keydown', { code: 'KeyE', repeat: false });
+await Promise.resolve();
+assert.equal(host.audioContext.state, 'running', 'Keyboard-only players must unlock audio');
+assert(host.keys.has('KeyE'));
+const resumes = host.audioContext.resumes;
+window.emit('keydown', { code: 'KeyQ', target: { tagName: 'INPUT' } });
+assert(!host.keys.has('KeyQ'));
+assert.equal(host.audioContext.resumes, resumes);
+canvas.emit('pointermove', { movementX: 12, movementY: -4 });
+host.pulse('interact', 1);
+let sample;
+const input = host.input({
+  map_input: (json) => {
+    sample = JSON.parse(json);
+    return JSON.stringify({ actions: { interact: 0.75 } });
+  },
+});
+assert.equal(input.actions.interact, 1);
+assert.deepEqual(sample.mouse_delta, [12, -4]);
+assert(sample.keys.includes('KeyE'));
+assert.deepEqual(host.sample().mouse_delta, [0, 0]);
+assert.deepEqual(host.pulses, {});
+window.emit('blur');
+assert.equal(host.keys.size, 0);
+const camera = cameraListener({ yaw: 0, pitch: Math.PI / 2, distance: 10, target: [2, 3, 4] });
+assert(Math.abs(camera.eye[0] - 2) < 1e-10);
+assert(Math.abs(camera.eye[1] - 13) < 1e-10);
+assert(Math.abs(camera.eye[2] - 4) < 1e-10);
+assert(Math.abs(camera.forward[1] + 1) < 1e-10);
+assert(Math.abs(camera.up[2] + 1) < 1e-10);
+const wav = new ArrayBuffer(48),
+  bytes = new Uint8Array(wav),
+  view = new DataView(wav),
+  tag = (offset, text) => bytes.set(new TextEncoder().encode(text), offset);
+tag(0, 'RIFF');
+view.setUint32(4, 40, true);
+tag(8, 'WAVE');
+tag(12, 'fmt ');
+view.setUint32(16, 16, true);
+view.setUint16(20, 1, true);
+view.setUint16(22, 1, true);
+view.setUint32(24, 48000, true);
+view.setUint32(28, 96000, true);
+view.setUint16(32, 2, true);
+view.setUint16(34, 16, true);
+tag(36, 'data');
+view.setUint32(40, 4, true);
+assert.equal(wavDecodedBytes(wav), 32);
+view.setUint32(40, 1000, true);
+assert.throws(() => wavDecodedBytes(wav), /Truncated/);
+view.setUint32(40, 4, true);
+view.setUint16(22, 65535, true);
+assert.throws(() => wavDecodedBytes(wav), /Unsupported/);
+let requests = 0;
+globalThis.fetch = async () => {
+  requests++;
+  return { ok: false };
+};
+await assert.rejects(host.loadAudio('a'.repeat(64)), /failed to load/);
+await host.loadAudio('a'.repeat(64));
+assert.equal(requests, 1, 'Failed decode/fetch must not retry on every frame');
+const sound = 'b'.repeat(64);
+host.audioBuffers.set(sound, { duration: 4 });
+const snapshot = {
+  tick: 60,
+  entities: [{ id: 'sound', translation: [4, 5, 6] }],
+  scene: {
+    entities: {
+      sound: {
+        components: {
+          'engine.audio_source@1': { asset: sound, gain: 0.5, looped: true, spatial: true },
+          'engine.audio_state@1': { playing: true, position_ticks: 60, generation: 0 },
+        },
+      },
+      ui: {
+        components: {
+          'engine.ui@1': {
+            kind: 'button',
+            text: 'source',
+            rect: [12, 20, 160, 32],
+            anchor: 'top_left',
+            color: [1, 1, 1, 1],
+            background: [0, 0, 0, 1],
+            font_size: 16,
+            z_index: 2,
+            visible: true,
+            action: 'interact',
+          },
+          'engine.ui_state@1': { text: 'Resolved: 42', visible: true },
+        },
+      },
+    },
+  },
+};
+host.update(snapshot, {
+  playing: true,
+  running: true,
+  camera: { target: [0, 0, 0], yaw: 0, pitch: 0, distance: 10 },
+});
+assert.deepEqual(host.audioContext.starts, [1]);
+assert.equal(host.voices.get('sound').panner.positionX.value, 4);
+assert.equal(host.audioContext.listener.positionZ.value, 10);
+assert.equal(host.nodes.get('ui').textContent, 'Resolved: 42');
+host.update(snapshot, { playing: true, running: true });
+assert.equal(host.audioContext.starts.length, 1, 'Unchanged generation must not retrigger sound');
+snapshot.scene.entities.sound.components['engine.audio_state@1'].generation = 1;
+snapshot.scene.entities.sound.components['engine.audio_state@1'].position_ticks = 0;
+host.update(snapshot, { playing: true, running: true });
+assert.deepEqual(host.audioContext.starts, [1, 0]);
+assert.equal(host.audioContext.stops, 1);
+host.update(snapshot, { playing: true, running: false });
+assert.equal(host.voices.size, 0);
+assert.equal(host.nodes.get('ui').disabled, true);
+host.nodes.get('ui').emit('click');
+assert.deepEqual(host.pulses, {});
+host.update({ ...snapshot, scene }, { playing: true, running: false });
+assert.equal(host.mapsPresent, true, 'A runtime-spawned input map must become active');
+assert(host.keyboardCodes.has('KeyE'));
+host.update(snapshot, { playing: true, running: false });
+assert.equal(host.mapsPresent, false, 'Removed runtime input maps must stop intercepting keys');
+host.update(snapshot, { playing: false });
+assert.equal(layer.hidden, true);
+assert.equal(errors.length, 0);
+console.log(
+  JSON.stringify(
+    {
+      ok: true,
+      checks: [
+        'keyboard audio unlock and editing isolation',
+        'physical sample forwarding and pulse consumption',
+        'pitched camera listener',
+        'WAV allocation validation',
+        'failed asset retry bound',
+        'audio generation, pause and spatial pose',
+        'resource-bound safe UI and paused buttons',
+      ],
+      scope:
+        'Actual GameHost with mocked browser devices/DOM. No GPU, real audio output or IndexedDB.',
+    },
+    null,
+    2,
+  ),
+);

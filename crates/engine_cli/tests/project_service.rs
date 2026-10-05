@@ -1,0 +1,876 @@
+use engine_cli::{project::Project, service::ProjectService, store::ApplyRequest};
+use serde_json::{Value, json};
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+use std::time::Duration;
+use tempfile::TempDir;
+
+const PARENT: &str = "de000000-0000-4000-8000-000000000001";
+const CHILD: &str = "de000000-0000-4000-8000-000000000002";
+
+#[test]
+fn discovery_does_not_treat_exported_scene_copies_as_authored_documents() {
+    let fixture = Fixture::new();
+    fixture
+        .project
+        .export(
+            "scenes/test.scene.json",
+            &fixture.web,
+            &fixture.root.join("exports/nested/release"),
+        )
+        .unwrap();
+    let description = fixture.project.describe().unwrap();
+    assert_eq!(description["scenes"].as_array().unwrap().len(), 1);
+    assert_eq!(description["scenes"][0]["path"], "scenes/test.scene.json");
+    assert!(
+        fixture
+            .root
+            .join("exports/nested/release/scene.json")
+            .is_file()
+    );
+}
+
+struct Fixture {
+    _directory: TempDir,
+    root: PathBuf,
+    web: PathBuf,
+    project: Project,
+}
+impl Fixture {
+    fn new() -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("project");
+        let web = directory.path().join("web");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&web).unwrap();
+        fs::create_dir(web.join("pkg")).unwrap();
+        fs::write(
+            web.join("index.html"),
+            "<!doctype html><title>Engine fixture</title>",
+        )
+        .unwrap();
+        fs::write(web.join("app.js"), "fetch('./scene.json')").unwrap();
+        fs::write(web.join("pkg/engine_web_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
+        let project = Project::open(&root).unwrap();
+        project
+            .create_scene("scenes/test.scene.json", "empty")
+            .unwrap();
+        Self {
+            _directory: directory,
+            root,
+            web,
+            project,
+        }
+    }
+    fn inspected(&self) -> Value {
+        self.project.inspect("scenes/test.scene.json").unwrap()
+    }
+    fn request(&self, id: &str, mut operations: Vec<Value>) -> Value {
+        let inspected = self.inspected();
+        for operation in &mut operations {
+            operation["document_id"] = inspected["document_id"].clone();
+        }
+        json!({"protocol_version":"1.0","request_id":id,"method":"project.apply","params":{"documents":{inspected["document_id"].as_str().unwrap():inspected["document_revision"]},"operations":operations}})
+    }
+    fn apply(&self, request: Value) -> Result<Value, engine_cli::CliError> {
+        self.project.apply(
+            "scenes/test.scene.json",
+            serde_json::from_value::<ApplyRequest>(request).unwrap(),
+        )
+    }
+}
+fn entity(label: &str, parent: Value) -> Value {
+    json!({"label":label,"parent":parent,"components":{}})
+}
+
+#[test]
+fn generic_scenario_runs_physics_and_reports_missing_assertions_without_panicking() {
+    let fixture = Fixture::new();
+    let mut falling = transform();
+    falling["translation"][1] = json!(5.0);
+    fixture.apply(fixture.request("falling", vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Falling body","parent":null,"components":{
+        "engine.transform3d@1":falling,
+        "engine.rigid_body@1":{"kind":"dynamic","mass":1.0,"restitution":0.0,"friction":0.5,"velocity":[0.0,0.0,0.0],"gravity_scale":1.0},
+        "engine.collider@1":{"shape":"box","sensor":false}
+    }}})])).unwrap();
+    let pointer = format!("/scene/entities/{PARENT}/components/engine.transform3d@1/translation/1");
+    let request = json!({"path":"scenes/test.scene.json","ticks":30,"seed":8,"assertions":[{"path":pointer,"op":"lt","value":5.0},{"path":"/tick","op":"eq","value":30},{"path":"/fault","op":"eq","value":null}]});
+    let report = fixture
+        .project
+        .scenario(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(report["passed"], true, "{report}");
+    assert!(report["assertions"][0]["actual"].as_f64().unwrap() < 5.0);
+    let server = HttpServer::new(&fixture);
+    let (status, http) = server.json("POST", "/api/scenario", request);
+    assert_eq!(status, 200);
+    assert_eq!(http["result"]["state_hash"], report["state_hash"]);
+    let failed = fixture.project.scenario(serde_json::from_value(json!({"path":"scenes/test.scene.json","ticks":0,"assertions":[{"path":"/scene/entities/missing","op":"exists"},{"path":"/tick","op":"gt","value":2}]})).unwrap()).unwrap();
+    assert_eq!(failed["passed"], false);
+    assert_eq!(failed["assertions"][0]["actual_exists"], false);
+    assert_eq!(failed["assertions"][0]["actual"], Value::Null);
+    assert_eq!(failed["fault"], Value::Null);
+}
+
+#[test]
+fn scenarios_accept_registered_named_actions_and_fail_unknown_actions_explicitly() {
+    let fixture = Fixture::new();
+    let scene = fixture
+        .project
+        .create_scene("scenes/arena.scene.json", "arena")
+        .unwrap();
+    let player = scene["scene"]["entities"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, e)| e["components"].get("game.player@1").is_some())
+        .unwrap()
+        .0;
+    let pointer = format!("/scene/entities/{player}/components/engine.transform3d@1/translation/0");
+    let initial =
+        scene["scene"]["entities"][player]["components"]["engine.transform3d@1"]["translation"][0]
+            .clone();
+    let request = json!({"path":"scenes/arena.scene.json","ticks":10,"actions":vec![json!({"actions":{"move_x":1.0}});10],"assertions":[{"path":pointer,"op":"gt","value":initial}]});
+    let request_file = fixture.root.join("scenario-request.json");
+    fs::write(&request_file, serde_json::to_vec(&request).unwrap()).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["scenario", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(request_file)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["result"]["passed"], true, "{report}");
+    let fault = fixture.project.scenario(serde_json::from_value(json!({"path":"scenes/arena.scene.json","ticks":1,"actions":[{"actions":{"undefined_action":1.0}}],"assertions":[{"path":"/tick","op":"eq","value":1}]})).unwrap()).unwrap();
+    assert_eq!(fault["passed"], false);
+    assert!(
+        fault["fault"]
+            .as_str()
+            .unwrap()
+            .contains("Unknown input action")
+    );
+    assert_eq!(fault["tick"], 0);
+}
+fn transform() -> Value {
+    json!({"translation":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0,1.0],"scale":[1.0,1.0,1.0]})
+}
+
+#[test]
+fn project_identity_is_stable_for_one_root_and_distinguishes_copied_scene_projects() {
+    let original = Fixture::new();
+    let copied = Fixture::new();
+    fs::copy(
+        original.root.join("scenes/test.scene.json"),
+        copied.root.join("scenes/test.scene.json"),
+    )
+    .unwrap();
+    let first = original.project.describe().unwrap();
+    let alias = Project::open(&original.root.join("."))
+        .unwrap()
+        .describe()
+        .unwrap();
+    let other = copied.project.describe().unwrap();
+    assert_eq!(first["name"], other["name"]);
+    assert_eq!(first["project_revision"], other["project_revision"]);
+    assert_eq!(first["project_id"], alias["project_id"]);
+    assert_ne!(first["project_id"], other["project_id"]);
+    assert_eq!(first["project_id"].as_str().unwrap().len(), 64);
+}
+
+#[test]
+fn cli_and_project_inspect_share_runtime_catalog_and_composition_diagnostics() {
+    let fixture = Fixture::new();
+    let compare = |relative: &str| {
+        let project = fixture.project.inspect(relative).unwrap();
+        let mut cli = engine_cli::execute(engine_cli::Cli {
+            command: engine_cli::Command::Inspect {
+                scene: fixture.root.join(relative),
+            },
+        })
+        .unwrap();
+        cli["path"] = json!(relative);
+        assert_eq!(cli, project);
+        project
+    };
+    let empty = compare("scenes/test.scene.json");
+    assert!(empty["runtime_catalog"].is_object());
+    assert!(empty.get("runtime_diagnostic").is_none());
+
+    let mut scene = engine_model::sample_scene();
+    let parent = scene
+        .entities
+        .iter()
+        .find(|(_, entity)| !entity.components.contains_key("engine.body@1"))
+        .unwrap()
+        .0
+        .clone();
+    scene
+        .entities
+        .values_mut()
+        .find(|entity| entity.components.contains_key("game.player@1"))
+        .unwrap()
+        .parent = Some(parent);
+    fs::write(
+        fixture.root.join("scenes/parented.scene.json"),
+        scene.to_pretty_json().unwrap(),
+    )
+    .unwrap();
+    let diagnostic = compare("scenes/parented.scene.json");
+    assert!(diagnostic["runtime_diagnostic"].is_string());
+    assert!(diagnostic.get("runtime_catalog").is_none());
+    assert_eq!(diagnostic["scene"]["id"], scene.id);
+}
+
+#[test]
+fn structural_batch_persists_reloads_and_undo_restores_exact_scene() {
+    let fixture = Fixture::new();
+    let original = fs::read(fixture.root.join("scenes/test.scene.json")).unwrap();
+    let request=fixture.request("structural-create",vec![
+        json!({"op":"entity.create","entity_id":PARENT,"entity":entity("Group",Value::Null)}),
+        json!({"op":"entity.create","entity_id":CHILD,"entity":entity("Child",json!(PARENT))}),
+        json!({"op":"component.add","entity_id":PARENT,"component":"engine.transform3d@1","value":transform()}),
+        json!({"op":"entity.rename","entity_id":CHILD,"expected":"Child","value":"Renamed child"}),
+        json!({"op":"component.set","entity_id":PARENT,"component":"engine.transform3d@1","pointer":"/translation/0","expected":0.0,"value":3.0}),
+    ]);
+    let receipt = fixture.apply(request.clone()).unwrap();
+    assert_eq!(fixture.apply(request).unwrap(), receipt);
+    let reopened = Project::open(&fixture.root).unwrap();
+    let inspection = reopened.inspect("scenes/test.scene.json").unwrap();
+    assert_eq!(
+        inspection["scene"]["entities"][CHILD]["label"],
+        "Renamed child"
+    );
+    assert_eq!(
+        inspection["scene"]["entities"][PARENT]["components"]["engine.transform3d@1"]["translation"]
+            [0],
+        3.0
+    );
+    reopened
+        .undo(
+            "scenes/test.scene.json",
+            receipt["transaction_id"].as_str().unwrap(),
+            "undo-structural".into(),
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read(fixture.root.join("scenes/test.scene.json")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn cycle_rejection_delete_policy_and_stale_structure_guards_are_atomic() {
+    let fixture = Fixture::new();
+    fixture.apply(fixture.request("tree",vec![json!({"op":"entity.create","entity_id":PARENT,"entity":entity("Group",Value::Null)}),json!({"op":"entity.create","entity_id":CHILD,"entity":entity("Child",json!(PARENT))})])).unwrap();
+    let before = fixture.inspected();
+    let cycle = fixture.request(
+        "cycle",
+        vec![json!({"op":"entity.reparent","entity_id":PARENT,"expected":null,"value":CHILD})],
+    );
+    assert_eq!(fixture.apply(cycle).unwrap_err().code, "validation_failed");
+    assert_eq!(fixture.inspected(), before);
+    let reject=fixture.request("reject-delete",vec![json!({"op":"entity.delete","entity_id":PARENT,"expected":before["scene"]["entities"][PARENT],"children":"reject"})]);
+    assert_eq!(
+        fixture.apply(reject).unwrap_err().code,
+        "entity_has_children"
+    );
+    let stale = fixture.request(
+        "stale-structure",
+        vec![json!({"op":"entity.rename","entity_id":CHILD,"expected":"Child","value":"Too late"})],
+    );
+    fixture.apply(fixture.request("cascade",vec![json!({"op":"entity.delete","entity_id":PARENT,"expected":before["scene"]["entities"][PARENT],"children":"cascade"})])).unwrap();
+    assert!(
+        fixture.inspected()["scene"]["entities"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(fixture.apply(stale).unwrap_err().code, "revision_conflict");
+}
+
+#[test]
+fn component_remove_and_scene_replace_enforce_their_preconditions() {
+    let fixture = Fixture::new();
+    fixture.apply(fixture.request("add",vec![json!({"op":"entity.create","entity_id":PARENT,"entity":entity("Group",Value::Null)}),json!({"op":"component.add","entity_id":PARENT,"component":"engine.transform3d@1","value":transform()})])).unwrap();
+    let bad=fixture.request("bad-remove",vec![json!({"op":"component.remove","entity_id":PARENT,"component":"engine.transform3d@1","expected":{}})]);
+    assert_eq!(fixture.apply(bad).unwrap_err().code, "value_conflict");
+    fixture.apply(fixture.request("remove",vec![json!({"op":"component.remove","entity_id":PARENT,"component":"engine.transform3d@1","expected":transform()})])).unwrap();
+    let mut replacement = fixture.inspected()["scene"].clone();
+    replacement["label"] = json!("Imported scene");
+    fixture
+        .apply(fixture.request(
+            "replace",
+            vec![json!({"op":"scene.replace","value":replacement})],
+        ))
+        .unwrap();
+    assert_eq!(fixture.inspected()["scene"]["label"], "Imported scene");
+    replacement["id"] = json!(uuid::Uuid::new_v4().to_string());
+    assert_eq!(
+        fixture
+            .apply(fixture.request(
+                "replace-id",
+                vec![json!({"op":"scene.replace","value":replacement})]
+            ))
+            .unwrap_err()
+            .code,
+        "document_identity_conflict"
+    );
+}
+
+pub fn triangle_glb() -> Vec<u8> {
+    let value = json!({"asset":{"version":"2.0"},"buffers":[{"byteLength":44}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1}]}],"nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
+    let mut json = serde_json::to_vec(&value).unwrap();
+    while !json.len().is_multiple_of(4) {
+        json.push(b' ');
+    }
+    let mut bin = Vec::new();
+    for number in [0.0f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        bin.extend(number.to_le_bytes());
+    }
+    for index in [0u16, 1, 2] {
+        bin.extend(index.to_le_bytes());
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let mut bytes = b"glTF".to_vec();
+    bytes.extend(2u32.to_le_bytes());
+    bytes.extend((12u32 + 8 + json.len() as u32 + 8 + bin.len() as u32).to_le_bytes());
+    bytes.extend((json.len() as u32).to_le_bytes());
+    bytes.extend(0x4e4f534au32.to_le_bytes());
+    bytes.extend(json);
+    bytes.extend((bin.len() as u32).to_le_bytes());
+    bytes.extend(0x004e4942u32.to_le_bytes());
+    bytes.extend(bin);
+    bytes
+}
+
+#[test]
+fn glb_import_is_content_addressed_and_export_contains_selected_scene_and_assets() {
+    let fixture = Fixture::new();
+    let bytes = triangle_glb();
+    let asset = fixture.project.import_asset(&bytes).unwrap();
+    assert_eq!(fixture.project.import_asset(&bytes).unwrap(), asset);
+    assert_eq!(
+        fixture
+            .project
+            .asset_bytes(asset["asset_id"].as_str().unwrap())
+            .unwrap(),
+        bytes
+    );
+    fixture.apply(fixture.request("mesh",vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Triangle","parent":null,"components":{"engine.transform3d@1":transform(),"engine.mesh@1":{"asset":asset["asset_id"]}}}})])).unwrap();
+    let output = fixture.root.join("exports/selected");
+    let exported = fixture
+        .project
+        .export("scenes/test.scene.json", &fixture.web, &output)
+        .unwrap();
+    assert_eq!(
+        fs::read(output.join("scene.json")).unwrap(),
+        fs::read(fixture.root.join("scenes/test.scene.json")).unwrap()
+    );
+    assert_eq!(
+        fs::read(output.join(asset["path"].as_str().unwrap())).unwrap(),
+        bytes
+    );
+    assert_eq!(exported["manifest"]["development_service_required"], false);
+    assert!(output.join("pkg/engine_web_bg.wasm").is_file());
+    assert_eq!(
+        fixture
+            .project
+            .export("scenes/test.scene.json", &fixture.web, &output)
+            .unwrap_err()
+            .code,
+        "output_exists"
+    );
+    fs::remove_file(fixture.root.join(asset["path"].as_str().unwrap())).unwrap();
+    let missing = fixture.root.join("exports/missing");
+    assert!(
+        fixture
+            .project
+            .export("scenes/test.scene.json", &fixture.web, &missing)
+            .is_err()
+    );
+    assert!(!missing.exists());
+}
+
+#[test]
+fn texture_and_audio_assets_serve_by_content_id_and_export_with_their_references() {
+    let fixture = Fixture::new();
+    let hex = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8efa0f01f000600025f34cd40c00000000049454e44ae426082";
+    let png: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let mut wav = Vec::new();
+    wav.extend(b"RIFF");
+    wav.extend(40u32.to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(8000u32.to_le_bytes());
+    wav.extend(16000u32.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend(4u32.to_le_bytes());
+    wav.extend([0, 0, 10, 0]);
+    let texture = fixture.project.import_asset(&png).unwrap();
+    let audio = fixture.project.import_asset(&wav).unwrap();
+    assert_eq!(texture["kind"], "texture");
+    assert_eq!(audio["mime"], "audio/wav");
+    fixture.apply(fixture.request("texture-audio",vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Media","parent":null,"components":{"engine.material@1":{"color":[1,1,1],"roughness":0.5,"metallic":0,"color_texture":texture["asset_id"]},"engine.audio_source@1":{"asset":audio["asset_id"]}}}})])).unwrap();
+    let server = HttpServer::new(&fixture);
+    let (status, bytes) =
+        server.request("GET", texture["content_url"].as_str().unwrap(), "", &[], "");
+    assert_eq!(status, 200);
+    assert_eq!(bytes, png);
+    let output = fixture.root.join("exports/media");
+    fixture
+        .project
+        .export("scenes/test.scene.json", &fixture.web, &output)
+        .unwrap();
+    let index: Value =
+        serde_json::from_slice(&fs::read(output.join("assets.index.json")).unwrap()).unwrap();
+    assert_eq!(index.as_array().unwrap().len(), 2);
+    assert_eq!(
+        fs::read(
+            output
+                .join("assets")
+                .join(audio["asset_id"].as_str().unwrap())
+        )
+        .unwrap(),
+        wav
+    );
+    assert!(output.join(texture["path"].as_str().unwrap()).is_file());
+}
+
+#[test]
+fn game_scaffold_records_confined_manifest_paths_and_custom_sources() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("new-game");
+    let result = engine_cli::toolchain::scaffold(&root).unwrap();
+    assert_eq!(result["manifest"]["format_version"], 1);
+    let (_, manifest) = engine_cli::toolchain::manifest(&root).unwrap();
+    assert_eq!(manifest.entry_scene, "scenes/main.scene.json");
+    assert!(
+        fs::read_to_string(root.join("game/src/lib.rs"))
+            .unwrap()
+            .contains("my_game.counter@1")
+    );
+    assert!(
+        fs::read_to_string(root.join("app_web/src/lib.rs"))
+            .unwrap()
+            .contains("link_application")
+    );
+    let text = fs::read_to_string(root.join("engine.toml"))
+        .unwrap()
+        .replace("scenes/main.scene.json", "../outside.scene.json");
+    fs::write(root.join("engine.toml"), text).unwrap();
+    assert_eq!(
+        engine_cli::toolchain::manifest(&root).unwrap_err().code,
+        "path_outside_project"
+    );
+}
+
+#[test]
+fn cli_project_apply_checks_assets_and_project_undo_restores_bytes() {
+    let fixture = Fixture::new();
+    let relative = "scenes/test.scene.json";
+    let scene = fixture.root.join(relative);
+    let original = fs::read(&scene).unwrap();
+    let bytes = triangle_glb();
+    let asset_id = engine_cli::store::digest(&bytes);
+    let mut request = fixture.request("project-cli-mesh", vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Mesh","parent":null,"components":{"engine.transform3d@1":transform(),"engine.mesh@1":{"asset":asset_id}}}})]);
+    let request_file = fixture.root.join("request.json");
+    fs::write(&request_file, serde_json::to_vec(&request).unwrap()).unwrap();
+    let apply = |path: &str| {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+            .args(["apply", path, "--project"])
+            .arg(&fixture.root)
+            .arg("--request")
+            .arg(&request_file)
+            .output()
+            .unwrap();
+        let envelope: Value = serde_json::from_slice(&result.stdout).unwrap();
+        (result.status.success(), envelope)
+    };
+    let (success, rejected) = apply(relative);
+    assert!(!success);
+    assert_eq!(rejected["ok"], false);
+    assert_eq!(
+        fs::read(&scene).unwrap(),
+        original,
+        "Missing asset must not produce a partial edit"
+    );
+    assert_eq!(
+        apply("../outside.scene.json").1["error"]["code"],
+        "path_outside_project"
+    );
+
+    fixture.project.import_asset(&bytes).unwrap();
+    let (success, accepted) = apply(relative);
+    assert!(success, "{accepted}");
+    assert_eq!(
+        apply(relative).1,
+        accepted,
+        "Project CLI must preserve receipt deduplication"
+    );
+    let undo = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["undo", relative, "--project"])
+        .arg(&fixture.root)
+        .arg("--transaction")
+        .arg(accepted["result"]["transaction_id"].as_str().unwrap())
+        .args(["--request-id", "project-cli-undo"])
+        .output()
+        .unwrap();
+    assert!(
+        undo.status.success(),
+        "{}",
+        String::from_utf8_lossy(&undo.stdout)
+    );
+    assert_eq!(fs::read(&scene).unwrap(), original);
+
+    // The existing explicit single-file command keeps its asset-agnostic semantics.
+    fs::remove_file(fixture.root.join(format!("assets/{asset_id}.glb"))).unwrap();
+    request["request_id"] = json!("legacy-cli-mesh");
+    fs::write(&request_file, serde_json::to_vec(&request).unwrap()).unwrap();
+    let legacy = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .arg("apply")
+        .arg(&scene)
+        .arg("--request")
+        .arg(&request_file)
+        .output()
+        .unwrap();
+    assert!(
+        legacy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&legacy.stdout)
+    );
+}
+
+#[test]
+fn project_paths_and_assets_fail_closed() {
+    let fixture = Fixture::new();
+    assert_eq!(
+        fixture.project.inspect("../scene.json").unwrap_err().code,
+        "path_outside_project"
+    );
+    assert_eq!(
+        fixture
+            .project
+            .create_scene(".engine/scene.json", "empty")
+            .unwrap_err()
+            .code,
+        "reserved_path"
+    );
+    assert_eq!(
+        fixture.project.import_asset(b"not a GLB").unwrap_err().code,
+        "invalid_asset"
+    );
+    let before = fixture.inspected();
+    let missing = "0".repeat(64);
+    assert!(fixture.apply(fixture.request("missing-mesh",vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Missing","parent":null,"components":{"engine.transform3d@1":transform(),"engine.mesh@1":{"asset":missing}}}})])).is_err());
+    assert_eq!(fixture.inspected(), before);
+}
+
+struct HttpServer {
+    address: std::net::SocketAddr,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+impl HttpServer {
+    fn new(fixture: &Fixture) -> Self {
+        let service = ProjectService::bind(&fixture.root, &fixture.web, 0).unwrap();
+        let address = service.address();
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::SeqCst) {
+                service.serve_one(Duration::from_millis(50)).unwrap();
+            }
+        });
+        Self {
+            address,
+            stop,
+            thread: Some(thread),
+        }
+    }
+    fn request(
+        &self,
+        method: &str,
+        path: &str,
+        content_type: &str,
+        body: &[u8],
+        extra: &str,
+    ) -> (u16, Vec<u8>) {
+        let mut stream = TcpStream::connect(self.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let header = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n{extra}\r\n",
+            self.address,
+            body.len()
+        );
+        stream.write_all(header.as_bytes()).unwrap();
+        stream.write_all(body).unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).unwrap();
+        let split = response
+            .windows(4)
+            .position(|bytes| bytes == b"\r\n\r\n")
+            .unwrap();
+        let head = std::str::from_utf8(&response[..split]).unwrap();
+        let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+        (status, response[split + 4..].to_vec())
+    }
+    fn json(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
+        let body = if method == "GET" {
+            Vec::new()
+        } else {
+            serde_json::to_vec(&body).unwrap()
+        };
+        let (status, bytes) = self.request(method, path, "application/json", &body, "");
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+}
+impl Drop for HttpServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.thread.take().unwrap().join().unwrap();
+    }
+}
+
+#[test]
+fn real_http_loopback_supports_persistent_edits_undo_assets_and_confinement() {
+    let fixture = Fixture::new();
+    let server = HttpServer::new(&fixture);
+    let (status, project) = server.json("GET", "/api/project", Value::Null);
+    assert_eq!(status, 200);
+    assert_eq!(project["result"]["scenes"].as_array().unwrap().len(), 1);
+    let (_, schema) = server.json("GET", "/api/schema", Value::Null);
+    assert_eq!(
+        schema["result"]["authoring"]["operations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+    let request=fixture.request("http-create",vec![json!({"op":"entity.create","entity_id":PARENT,"entity":entity("HTTP entity",Value::Null)})]);
+    let (status, receipt) = server.json(
+        "POST",
+        "/api/apply",
+        json!({"path":"scenes/test.scene.json","request":request}),
+    );
+    assert_eq!(status, 200);
+    let (_, inspection) = server.json(
+        "GET",
+        "/api/scene?path=scenes%2Ftest.scene.json",
+        Value::Null,
+    );
+    assert_eq!(
+        inspection["result"]["scene"]["entities"][PARENT]["label"],
+        "HTTP entity"
+    );
+    let(status,_)=server.json("POST","/api/undo",json!({"path":"scenes/test.scene.json","transaction_id":receipt["result"]["transaction_id"],"request_id":"http-undo"}));
+    assert_eq!(status, 200);
+    assert!(
+        fixture.inspected()["scene"]["entities"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    let bytes = triangle_glb();
+    let (status, asset) = server.request(
+        "POST",
+        "/api/assets/import",
+        "model/gltf-binary",
+        &bytes,
+        "",
+    );
+    assert_eq!(status, 200);
+    let asset: Value = serde_json::from_slice(&asset).unwrap();
+    let (status, fetched) = server.request(
+        "GET",
+        asset["result"]["url"].as_str().unwrap(),
+        "application/json",
+        b"",
+        "",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(fetched, bytes);
+    assert_eq!(
+        server
+            .json("GET", "/api/scene?path=..%2Fscene.json", Value::Null)
+            .0,
+        403
+    );
+    assert_eq!(
+        server
+            .request(
+                "POST",
+                "/api/scene/create",
+                "application/json",
+                br#"{"path":"evil.scene.json","template":"empty"}"#,
+                "Origin: https://untrusted.example\r\n"
+            )
+            .0,
+        403
+    );
+    assert!(!fixture.root.join("evil.scene.json").exists());
+    assert_eq!(
+        server
+            .request("GET", "/../Cargo.toml", "application/json", b"", "")
+            .0,
+        403
+    );
+    assert_eq!(
+        server.request("GET", "/", "application/json", b"", "").0,
+        200
+    );
+}
+
+#[test]
+fn mcp_stdio_has_only_protocol_messages_and_shares_project_operations() {
+    let fixture = Fixture::new();
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["mcp", "--project"])
+        .arg(&fixture.root)
+        .arg("--web")
+        .arg(&fixture.web)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let messages = [
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"engine_scene_create","arguments":{"path":"mcp.scene.json","template":"empty"}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"engine_inspect","arguments":{"path":"mcp.scene.json"}}}),
+        json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"engine_scenario","arguments":{"request":{"path":"mcp.scene.json","ticks":3,"assertions":[{"path":"/tick","op":"eq","value":3}]}}}}),
+    ];
+    {
+        let mut input = child.stdin.take().unwrap();
+        for message in messages {
+            writeln!(input, "{message}").unwrap();
+        }
+    }
+    let result = child.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let responses: Vec<Value> = String::from_utf8(result.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(responses.len(), 5);
+    assert_eq!(responses[0]["result"]["protocolVersion"], "2025-11-25");
+    assert!(
+        responses[1]["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == "engine_apply")
+    );
+    assert_eq!(responses[2]["result"]["isError"], false);
+    assert_eq!(
+        responses[3]["result"]["structuredContent"]["result"]["scene"]["label"],
+        "Untitled scene"
+    );
+    assert_eq!(
+        responses[4]["result"]["structuredContent"]["result"]["passed"],
+        true
+    );
+    assert!(fixture.root.join("mcp.scene.json").is_file());
+}
+
+#[test]
+fn prefab_http_routes_persist_retry_and_undo_with_matching_mcp_schemas() {
+    let fixture = Fixture::new();
+    let server = HttpServer::new(&fixture);
+    let source = json!({"request_id":"prefab-put-http","path":"prefabs/thing.prefab.json","expected_revision":null,"template":{"schema_version":1,"id":PARENT,"label":"Reusable thing","entities":{CHILD:entity("Child",Value::Null)}}});
+    let (status, receipt) = server.json("POST", "/api/prefabs/put", source.clone());
+    assert_eq!(status, 200, "{receipt}");
+    assert_eq!(server.json("POST", "/api/prefabs/put", source).1, receipt);
+    let (_, listed) = server.json("GET", "/api/prefabs", Value::Null);
+    assert_eq!(listed["result"]["prefabs"][0]["id"], PARENT);
+    let before = fixture.inspected();
+    let request = json!({"request_id":"prefab-instance-http","scene":"scenes/test.scene.json","expected_revision":before["document_revision"],"source":"prefabs/thing.prefab.json","instance":{"id":"de000000-0000-4000-8000-000000000003","template_id":PARENT}});
+    let (status, instantiated) = server.json("POST", "/api/prefabs/instantiate", request.clone());
+    assert_eq!(status, 200, "{instantiated}");
+    assert_eq!(
+        server.json("POST", "/api/prefabs/instantiate", request).1,
+        instantiated
+    );
+    assert_eq!(
+        fixture.inspected()["scene"]["entities"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    let (status, undone) = server.json("POST", "/api/undo", json!({"path":"scenes/test.scene.json","transaction_id":instantiated["result"]["transaction_id"],"request_id":"undo-prefab-http"}));
+    assert_eq!(status, 200, "{undone}");
+    assert_eq!(
+        fixture.inspected()["document_revision"],
+        before["document_revision"]
+    );
+    let definitions = engine_cli::mcp::tool_definitions();
+    for operation in ["list", "put", "capture", "instantiate", "rebase"] {
+        let name = format!("engine_prefab_{operation}");
+        let tool = definitions
+            .iter()
+            .find(|value| value["name"] == name)
+            .unwrap();
+        assert_eq!(
+            tool["inputSchema"],
+            engine_cli::content::prefab_operation_schema(operation)
+        );
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["prefab", "list", "--project"])
+        .arg(&fixture.root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(result["result"]["prefabs"][0]["id"], PARENT);
+}
+
+#[test]
+fn asset_kind_mismatch_rejects_scene_edits_atomically() {
+    let fixture = Fixture::new();
+    let imported = fixture.project.import_asset(&triangle_glb()).unwrap();
+    let before = fixture.inspected();
+    let request = fixture.request("wrong-asset-kind", vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Wrong texture","parent":null,"components":{"engine.material@1":{"color":[1.0,1.0,1.0],"roughness":0.5,"metallic":0.0,"color_texture":imported["asset_id"]}}}})]);
+    assert_eq!(
+        fixture.apply(request).unwrap_err().code,
+        "asset_kind_mismatch"
+    );
+    assert_eq!(
+        fixture.inspected()["document_revision"],
+        before["document_revision"]
+    );
+}

@@ -1,0 +1,1128 @@
+//! Trusted local Rust application builds and transport-independent project dispatch.
+use crate::{
+    Cli, CliError, Command, execute,
+    project::{Project, confined_path},
+    store::{atomic_write, atomic_write_new, digest, read_bounded},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufRead, BufReader, Read, Write},
+    path::{Path, PathBuf},
+    process::{Command as Process, Stdio},
+    time::Duration,
+};
+use uuid::Uuid;
+
+const BINDGEN_VERSION: &str = "0.2.129";
+const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub format_version: u32,
+    pub name: String,
+    pub entry_scene: String,
+    pub game_crate: String,
+    pub engine_path: PathBuf,
+    #[serde(default)]
+    pub tests: Vec<String>,
+}
+
+pub fn has_manifest(root: &Path) -> bool {
+    root.join("engine.toml").is_file()
+}
+
+/// File-oriented commands discover the nearest game manifest without changing
+/// legacy single-file behavior for scenes outside an application project.
+pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
+    if engine_runtime::has_application() {
+        return None;
+    }
+    if matches!(cli.command, Command::Schema)
+        && let Ok(root) = std::env::current_dir()
+        && has_manifest(&root)
+    {
+        return Some(Project::open(&root).and_then(|project| project.schema()));
+    }
+    let scene = match &cli.command {
+        Command::Inspect { scene }
+        | Command::Check { scene }
+        | Command::Simulate { scene, .. }
+        | Command::Apply {
+            scene,
+            project: None,
+            ..
+        }
+        | Command::Undo {
+            scene,
+            project: None,
+            ..
+        }
+        | Command::Transaction { scene, .. } => scene,
+        _ => return None,
+    };
+    let path = fs::canonicalize(scene).ok()?;
+    let root = path.parent()?.ancestors().find(|root| has_manifest(root))?;
+    let relative = path.strip_prefix(root).ok()?.to_str()?.to_owned();
+    Some((|| {
+        let project = Project::open(root)?;
+        match &cli.command {
+            Command::Inspect { .. } => project.inspect(&relative),
+            Command::Check { .. } => {
+                let value = project.inspect(&relative)?;
+                Ok(
+                    json!({"valid":true,"document_id":value["document_id"],"document_revision":value["document_revision"],"scene_revision":value["scene_revision"],"validation_catalog":value["validation_catalog"],"diagnostics":[]}),
+                )
+            }
+            Command::Simulate {
+                ticks,
+                seed,
+                inputs,
+                output,
+                ..
+            } => {
+                let inputs = match inputs {
+                    Some(file) => serde_json::from_slice(&read_bounded(file, MAX_SOURCE_BYTES)?)
+                        .map_err(crate::serialization_error)?,
+                    None => Vec::new(),
+                };
+                let value = project.simulate(&relative, *ticks, *seed, inputs)?;
+                if let Some(output) = output {
+                    if fs::canonicalize(output).ok().as_ref() == Some(&path) {
+                        return Err(CliError::new(
+                            "output_conflict",
+                            "Simulation cannot replace its source",
+                            json!({}),
+                        ));
+                    }
+                    if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
+                    }
+                    atomic_write_new(output, &serde_json::to_vec_pretty(&value).unwrap())?;
+                }
+                Ok(value)
+            }
+            Command::Apply { request, .. } => project.apply(
+                &relative,
+                serde_json::from_slice(&read_bounded(request, MAX_SOURCE_BYTES)?)
+                    .map_err(crate::serialization_error)?,
+            ),
+            Command::Undo {
+                transaction,
+                request_id,
+                ..
+            } => project.undo(
+                &relative,
+                transaction,
+                request_id
+                    .clone()
+                    .unwrap_or_else(|| Uuid::new_v4().to_string()),
+            ),
+            Command::Transaction { request_id, .. } => dispatch(
+                root,
+                "transaction",
+                json!({"path":relative,"request_id":request_id}),
+            )
+            .unwrap_or_else(|| {
+                Err(CliError::new(
+                    "application_dispatch",
+                    "Expected a compiled application",
+                    json!({}),
+                ))
+            }),
+            _ => unreachable!(),
+        }
+    })())
+}
+
+pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
+    let root = fs::canonicalize(root).map_err(|e| CliError::io(root, e))?;
+    let file = confined_path(&root, "engine.toml", false)?;
+    let text = String::from_utf8(read_bounded(&file, MAX_SOURCE_BYTES)?)
+        .map_err(|e| CliError::new("invalid_manifest", e.to_string(), json!({})))?;
+    let mut manifest: Manifest = toml::from_str(&text)
+        .map_err(|e| CliError::new("invalid_manifest", e.to_string(), json!({"path":file})))?;
+    if manifest.format_version != 1 || manifest.name.is_empty() || manifest.tests.len() > 128 {
+        return Err(CliError::new(
+            "invalid_manifest",
+            "Expected format_version 1, a name, and at most 128 test scenarios",
+            json!({}),
+        ));
+    }
+    confined_path(&root, &manifest.entry_scene, false)?;
+    confined_path(&root, &manifest.game_crate, false)?;
+    if manifest.game_crate != "game" {
+        return Err(CliError::new(
+            "invalid_manifest",
+            "This toolchain requires the game crate at game/ with package name game",
+            json!({"game_crate":manifest.game_crate}),
+        ));
+    }
+    for test in &manifest.tests {
+        confined_path(&root, test, false)?;
+    }
+    let sdk = if manifest.engine_path.is_absolute() {
+        manifest.engine_path.clone()
+    } else {
+        root.join(&manifest.engine_path)
+    };
+    manifest.engine_path = fs::canonicalize(&sdk).map_err(|e| CliError::io(&sdk, e))?;
+    Ok((root, manifest))
+}
+
+fn source_files(
+    root: &Path,
+    directory: &Path,
+    out: &mut BTreeMap<String, String>,
+    prefix: &str,
+    content: bool,
+) -> Result<(), CliError> {
+    for entry in fs::read_dir(directory).map_err(|e| CliError::io(directory, e))? {
+        let entry = entry.map_err(|e| CliError::io(directory, e))?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.')
+            || ["target", "node_modules", "exports", "dist", "pkg"].contains(&name.as_str())
+        {
+            continue;
+        }
+        let kind = entry
+            .file_type()
+            .map_err(|e| CliError::io(&entry.path(), e))?;
+        if kind.is_symlink() {
+            return Err(CliError::new(
+                "source_symlink",
+                "Build inputs may not be symlinks",
+                json!({"path":entry.path()}),
+            ));
+        }
+        let path = entry.path();
+        if kind.is_dir() {
+            source_files(root, &path, out, prefix, content)?;
+        } else if kind.is_file() {
+            let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
+            if content || ["rs", "toml", "lock", "js", "mjs", "css", "html"].contains(&extension) {
+                let bytes = read_bounded(
+                    &path,
+                    if content {
+                        64 * 1024 * 1024
+                    } else {
+                        MAX_SOURCE_BYTES
+                    },
+                )?;
+                out.insert(
+                    format!(
+                        "{prefix}/{}",
+                        path.strip_prefix(root).unwrap().to_string_lossy()
+                    ),
+                    digest(&bytes),
+                );
+                if out.len() > 10000 {
+                    return Err(CliError::new(
+                        "file_limit",
+                        "Build input scan exceeded 10000 files",
+                        json!({}),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fingerprint(root: &Path, manifest: &Manifest) -> Result<String, CliError> {
+    let mut files = BTreeMap::new();
+    source_files(root, root, &mut files, "project", false)?;
+    for name in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "web/package.json",
+    ] {
+        let file = manifest.engine_path.join(name);
+        if file.is_file() {
+            files.insert(
+                format!("sdk/{name}"),
+                digest(&read_bounded(&file, MAX_SOURCE_BYTES)?),
+            );
+        }
+    }
+    for directory in ["crates", "web"] {
+        let path = manifest.engine_path.join(directory);
+        source_files(&manifest.engine_path, &path, &mut files, "sdk", false)?;
+    }
+    let environment = [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+    ]
+    .into_iter()
+    .map(|name| (name, std::env::var(name).ok()))
+    .collect::<BTreeMap<_, _>>();
+    Ok(digest(&serde_json::to_vec(&json!({"inputs":files,"toolchain":"1.98.1","bindgen":BINDGEN_VERSION,"profile":"native-debug/wasm-release","build_environment": environment})).unwrap()))
+}
+
+fn metadata_path(root: &Path) -> PathBuf {
+    root.join(".engine/build-status.json")
+}
+fn saved_status(root: &Path) -> Value {
+    fs::read(metadata_path(root))
+        .ok()
+        .and_then(|v| serde_json::from_slice(&v).ok())
+        .unwrap_or_else(|| json!({"status":"unbuilt","build_id":null,"diagnostics":[]}))
+}
+fn save_status(root: &Path, value: &Value) -> Result<(), CliError> {
+    fs::create_dir_all(root.join(".engine")).map_err(|e| CliError::io(root, e))?;
+    atomic_write(
+        &metadata_path(root),
+        &serde_json::to_vec_pretty(value).unwrap(),
+    )
+}
+
+pub fn status(path: &Path) -> Result<Value, CliError> {
+    let (root, manifest) = manifest(path)?;
+    let current = fingerprint(&root, &manifest)?;
+    let mut value = saved_status(&root);
+    value["current_source_hash"] = json!(current);
+    value["stale"] = json!(value["source_hash"].as_str() != Some(&current));
+    if value["stale"] == true && value["status"] == "ready" {
+        value["status"] = json!("stale");
+    }
+    value["project_id"] = json!(digest(root.as_os_str().as_encoded_bytes()));
+    Ok(value)
+}
+
+// Cargo emits an unhashed libengine_web.rlib because that crate also builds a
+// cdylib. Sharing targets across independent workspaces can overwrite that rlib
+// while leaving another workspace's fingerprint fresh, duplicating runtime TLS.
+// Keep each application's Cargo artifacts private; Cargo's registry/download
+// cache remains shared normally.
+fn target_directory(root: &Path) -> PathBuf {
+    root.join(".engine/target")
+}
+
+fn run_cargo(
+    root: &Path,
+    args: &[&str],
+    identity: &str,
+    diagnostics: &mut Vec<Value>,
+) -> Result<(), CliError> {
+    let mut child = Process::new("cargo")
+        .arg("+1.98.1")
+        .args(args)
+        .arg("--message-format=json")
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target_directory(root))
+        .env("ENGINE_PROJECT_BUILD_ID", identity)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| CliError::new("cargo_start", e.to_string(), json!({})))?;
+    let mut stderr = child.stderr.take().unwrap();
+    let stderr_thread = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let mut chunk = [0u8; 8192];
+        while let Ok(count) = stderr.read(&mut chunk) {
+            if count == 0 {
+                break;
+            }
+            let keep = count.min((1024 * 1024usize).saturating_sub(bytes.len()));
+            bytes.extend_from_slice(&chunk[..keep]);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.map_err(|e| CliError::new("cargo_output", e.to_string(), json!({})))?;
+        if let Ok(value) = serde_json::from_str::<Value>(&line)
+            && value["reason"] == "compiler-message"
+            && diagnostics.len() < 512
+        {
+            diagnostics.push(value["message"].clone());
+        }
+    }
+    let result = child
+        .wait()
+        .map_err(|e| CliError::new("cargo_wait", e.to_string(), json!({})))?;
+    let stderr = stderr_thread.join().unwrap_or_default();
+    if !result.success() {
+        return Err(CliError::new(
+            "build_failed",
+            "Cargo rejected the application build",
+            json!({"diagnostics":diagnostics,"stderr":stderr,"exit_code":result.code()}),
+        ));
+    }
+    Ok(())
+}
+
+fn copy_tree(source: &Path, target: &Path) -> Result<(), CliError> {
+    fs::create_dir_all(target).map_err(|e| CliError::io(target, e))?;
+    for entry in fs::read_dir(source).map_err(|e| CliError::io(source, e))? {
+        let entry = entry.map_err(|e| CliError::io(source, e))?;
+        let name = entry.file_name();
+        if name == "pkg" || name == "scene.json" || name.to_string_lossy().starts_with('.') {
+            continue;
+        }
+        let kind = entry
+            .file_type()
+            .map_err(|e| CliError::io(&entry.path(), e))?;
+        if kind.is_symlink() {
+            return Err(CliError::new(
+                "web_symlink",
+                "SDK web inputs cannot be symlinks",
+                json!({"path":entry.path()}),
+            ));
+        }
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &target.join(name))?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), target.join(name)).map_err(|e| CliError::io(target, e))?;
+        }
+    }
+    Ok(())
+}
+
+pub fn build(path: &Path) -> Result<Value, CliError> {
+    let (root, manifest) = manifest(path)?;
+    fs::create_dir_all(root.join(".engine/builds")).map_err(|e| CliError::io(&root, e))?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join(".engine/build.lock"))
+        .map_err(|e| CliError::io(&root, e))?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(|e| CliError::io(&root, e))?;
+    let metadata = Process::new("cargo")
+        .arg("+1.98.1")
+        .args(["metadata", "--format-version", "1"])
+        .current_dir(&root)
+        .output()
+        .map_err(|e| CliError::new("cargo_metadata", e.to_string(), json!({})))?;
+    if !metadata.status.success() {
+        let error = CliError::new(
+            "build_failed",
+            String::from_utf8_lossy(&metadata.stderr),
+            json!({"phase":"dependency_resolution","diagnostics":[],"exit_code":metadata.status.code()}),
+        );
+        let mut failed = saved_status(&root);
+        failed["status"] = json!("failed");
+        failed["current_source_hash"] = json!(fingerprint(&root, &manifest)?);
+        failed["stale"] = json!(true);
+        failed["diagnostics"] = json!([]);
+        failed["error"] = serde_json::to_value(&error).unwrap();
+        save_status(&root, &failed)?;
+        return Err(CliError::new(
+            "build_failed",
+            error.message.clone(),
+            json!({"status":failed,"cause":error}),
+        ));
+    }
+    let graph: Value =
+        serde_json::from_slice(&metadata.stdout).map_err(crate::serialization_error)?;
+    for package in graph["packages"].as_array().into_iter().flatten() {
+        if package["source"].is_null() {
+            let file = Path::new(package["manifest_path"].as_str().unwrap_or(""));
+            if !file.starts_with(&root) && !file.starts_with(&manifest.engine_path) {
+                return Err(CliError::new(
+                    "untracked_path_dependency",
+                    "Path dependencies must be inside the project or selected SDK for build provenance",
+                    json!({"path":file}),
+                ));
+            }
+        }
+    }
+    let source_hash = fingerprint(&root, &manifest)?;
+    let previous = saved_status(&root);
+    if previous["status"] == "ready"
+        && previous["source_hash"] == source_hash
+        && verified_build(&root, &previous).is_ok()
+    {
+        return status(&root);
+    }
+    let mut diagnostics = Vec::new();
+    let attempt = (|| {
+        run_cargo(
+            &root,
+            &["build", "--locked", "-p", "engine_project_native"],
+            &source_hash,
+            &mut diagnostics,
+        )?;
+        run_cargo(
+            &root,
+            &[
+                "build",
+                "--locked",
+                "-p",
+                "engine_project_web",
+                "--target",
+                "wasm32-unknown-unknown",
+                "--release",
+            ],
+            &source_hash,
+            &mut diagnostics,
+        )?;
+        let bindgen = std::env::var_os("WASM_BINDGEN")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| manifest.engine_path.join(".tools/bin/wasm-bindgen"));
+        let version = Process::new(&bindgen)
+            .arg("--version")
+            .output()
+            .map_err(|error| {
+                CliError::new(
+                    "bindgen_missing",
+                    format!("Install wasm-bindgen-cli {BINDGEN_VERSION} in SDK .tools or set WASM_BINDGEN: {error}"),
+                    json!({}),
+                )
+            })?;
+        if String::from_utf8_lossy(&version.stdout).trim()
+            != format!("wasm-bindgen {BINDGEN_VERSION}")
+        {
+            return Err(CliError::new(
+                "bindgen_version",
+                "Wasm bindgen version differs from the pinned runtime",
+                json!({"expected":BINDGEN_VERSION}),
+            ));
+        }
+        // Cargo.lock may be created or updated by dependency resolution.
+        let final_hash = fingerprint(&root, &manifest)?;
+        if final_hash != source_hash {
+            return Err(CliError::new(
+                "build_inputs_changed",
+                "Source changed during compilation; retry to build a coherent version",
+                json!({"before":source_hash,"after":final_hash}),
+            ));
+        }
+        let staging = root.join(format!(".engine/builds/.staging-{}", Uuid::new_v4()));
+        fs::create_dir(&staging).map_err(|e| CliError::io(&staging, e))?;
+        let result = (|| {
+            let web = staging.join("web");
+            copy_tree(&manifest.engine_path.join("web"), &web)?;
+            let output = Process::new(&bindgen)
+                .arg(
+                    target_directory(&root)
+                        .join("wasm32-unknown-unknown/release/engine_project_web.wasm"),
+                )
+                .args(["--target", "web", "--out-name", "engine_web", "--out-dir"])
+                .arg(web.join("pkg"))
+                .output()
+                .map_err(|e| CliError::new("bindgen_failed", e.to_string(), json!({})))?;
+            if !output.status.success() {
+                return Err(CliError::new(
+                    "bindgen_failed",
+                    String::from_utf8_lossy(&output.stderr),
+                    json!({}),
+                ));
+            }
+            let js = fs::read_to_string(web.join("pkg/engine_web.js"))
+                .map_err(|e| CliError::io(&web, e))?;
+            for symbol in [
+                "class WasmSimulation",
+                "class ArenaRenderer",
+                "function initialize",
+            ] {
+                if !js.contains(symbol) {
+                    return Err(CliError::new(
+                        "bridge_link_failed",
+                        format!("Generated application omitted public binding {symbol}"),
+                        json!({}),
+                    ));
+                }
+            }
+            fs::copy(
+                confined_path(&root, &manifest.entry_scene, false)?,
+                web.join("scene.json"),
+            )
+            .map_err(|e| CliError::io(&web, e))?;
+            let executable = staging.join("engine_project");
+            fs::copy(
+                target_directory(&root).join("debug/engine_project"),
+                &executable,
+            )
+            .map_err(|e| CliError::io(&executable, e))?;
+            let payloads = json!({"native":digest(&fs::read(&executable).map_err(|e|CliError::io(&executable,e))?),"wasm":digest(&fs::read(web.join("pkg/engine_web_bg.wasm")).map_err(|e|CliError::io(&web,e))?)});
+            let build_id = digest(
+                &serde_json::to_vec(&json!({"source":final_hash,"payloads":payloads})).unwrap(),
+            );
+            let provenance = json!({"format_version":1,"build_id":build_id,"source_hash":final_hash,"application":manifest.name,"payloads":payloads,"bindgen":BINDGEN_VERSION,"cargo_target_scope":"project_private"});
+            atomic_write_new(
+                &staging.join("provenance.json"),
+                &serde_json::to_vec_pretty(&provenance).unwrap(),
+            )?;
+            let publication_hash = fingerprint(&root, &manifest)?;
+            if publication_hash != final_hash {
+                return Err(CliError::new(
+                    "build_inputs_changed",
+                    "Source changed before publication; retry to build a coherent version",
+                    json!({"before":final_hash,"after":publication_hash}),
+                ));
+            }
+            let published = root.join(".engine/builds").join(&build_id);
+            if published.exists() {
+                fs::remove_dir_all(&staging).map_err(|e| CliError::io(&staging, e))?;
+            } else {
+                fs::rename(&staging, &published).map_err(|e| CliError::io(&published, e))?;
+            }
+            let ready = json!({
+                "status": "ready",
+                "build_id": build_id,
+                "source_hash": final_hash,
+                "current_source_hash": final_hash,
+                "stale": false,
+                "diagnostics": diagnostics,
+                "native": published.join("engine_project"),
+                "web": published.join("web"),
+                "provenance": provenance
+            });
+            save_status(&root, &ready)?;
+            Ok(ready)
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        result
+    })();
+    match attempt {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let mut failed = previous;
+            failed["status"] = json!("failed");
+            failed["current_source_hash"] = json!(source_hash);
+            failed["stale"] = json!(true);
+            failed["diagnostics"] = json!(diagnostics);
+            failed["error"] = serde_json::to_value(&error).unwrap();
+            save_status(&root, &failed)?;
+            Err(CliError::new(
+                "build_failed",
+                error.message.clone(),
+                json!({"status":failed,"cause":error}),
+            ))
+        }
+    }
+}
+
+fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
+    let root = fs::canonicalize(root).map_err(|error| CliError::io(root, error))?;
+    let id = status["build_id"]
+        .as_str()
+        .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            CliError::new(
+                "build_missing",
+                "No successful application build exists",
+                json!({}),
+            )
+        })?;
+    let base = root.join(".engine/builds").join(id);
+    if status["native"].as_str().map(Path::new) != Some(base.join("engine_project").as_path())
+        || status["web"].as_str().map(Path::new) != Some(base.join("web").as_path())
+    {
+        return Err(CliError::new(
+            "build_corrupt",
+            "Build metadata paths differ from its content-addressed bundle",
+            json!({"build_id":id}),
+        ));
+    }
+    for (name, file) in [
+        ("native", base.join("engine_project")),
+        ("wasm", base.join("web/pkg/engine_web_bg.wasm")),
+    ] {
+        let bytes = fs::read(&file).map_err(|e| CliError::io(&file, e))?;
+        if status["provenance"]["payloads"][name] != digest(&bytes) {
+            return Err(CliError::new(
+                "build_corrupt",
+                "Compiled payload differs from its provenance",
+                json!({"path":file}),
+            ));
+        }
+    }
+    Ok(base)
+}
+
+/// Read the atomically selected immutable bundle, including the last good bundle
+/// while edits fail to build. The service must switch JS/Wasm with its API worker.
+pub fn selected_web(root: &Path) -> Option<PathBuf> {
+    let saved = saved_status(root);
+    let id = saved["build_id"].as_str()?;
+    if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(root.join(".engine/builds").join(id).join("web"))
+}
+
+pub fn current_build(root: &Path) -> Result<Value, CliError> {
+    let value = status(root)?;
+    if value["status"] != "ready" || value["stale"] == true {
+        return build(root);
+    }
+    verified_build(root, &value)?;
+    Ok(value)
+}
+
+pub fn dispatch(root: &Path, operation: &str, args: Value) -> Option<Result<Value, CliError>> {
+    if !has_manifest(root) {
+        return None;
+    }
+    let current_executable = std::env::current_exe()
+        .ok()
+        .and_then(|p| fs::canonicalize(p).ok());
+    let saved = saved_status(root);
+    if engine_runtime::has_application()
+        && saved["native"]
+            .as_str()
+            .and_then(|p| fs::canonicalize(p).ok())
+            == current_executable
+    {
+        return None;
+    }
+    let result = (|| {
+        let build = current_build(root)?;
+        let native = PathBuf::from(build["native"].as_str().ok_or_else(|| {
+            CliError::new(
+                "build_missing",
+                "Native application is unavailable",
+                json!({}),
+            )
+        })?);
+        if std::env::current_exe()
+            .ok()
+            .and_then(|p| fs::canonicalize(p).ok())
+            == fs::canonicalize(&native).ok()
+        {
+            return Ok(None);
+        }
+        let mut child = Process::new(&native)
+            .args(["project-operation", "--project"])
+            .arg(root)
+            .args(["--operation", operation])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| CliError::io(&native, e))?;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&serde_json::to_vec(&args).unwrap())
+            .map_err(|e| CliError::new("application_input", e.to_string(), json!({})))?;
+        let result = child
+            .wait_with_output()
+            .map_err(|e| CliError::new("application_wait", e.to_string(), json!({})))?;
+        let envelope: Value = serde_json::from_slice(&result.stdout).map_err(|e| {
+            CliError::new(
+                "application_protocol",
+                e.to_string(),
+                json!({"stderr":String::from_utf8_lossy(&result.stderr)}),
+            )
+        })?;
+        if envelope["ok"] == true {
+            Ok(Some(envelope["result"].clone()))
+        } else {
+            let e = &envelope["error"];
+            Err(CliError::new(
+                e["code"].as_str().unwrap_or("application_error"),
+                e["message"].as_str().unwrap_or("Application failed"),
+                e["details"].clone(),
+            ))
+        }
+    })();
+    match result {
+        Ok(None) => None,
+        Ok(Some(value)) => Some(Ok(value)),
+        Err(error) => Some(Err(error)),
+    }
+}
+
+pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
+    let mut bytes = Vec::new();
+    std::io::stdin()
+        .take(32 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| CliError::new("bridge_input", e.to_string(), json!({})))?;
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err(CliError::new(
+            "size_limit",
+            "Bridge request too large",
+            json!({}),
+        ));
+    }
+    let args: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
+    let project = Project::open(root)?;
+    let text = |name: &str| {
+        args[name]
+            .as_str()
+            .ok_or_else(|| CliError::new("invalid_request", format!("Missing {name}"), json!({})))
+    };
+    match operation {
+        "prefab" => project.prefab_operation(text("operation")?, args["arguments"].clone()),
+        "schema" => execute(Cli {
+            command: Command::Schema,
+        }),
+        "project" => project.describe(),
+        "inspect" => project.inspect(text("path")?),
+        "transaction" => crate::store::SceneStore::open(&project.scene_path(text("path")?)?)?
+            .transaction(text("request_id")?),
+        "apply" => project.apply(
+            text("path")?,
+            serde_json::from_value(args["request"].clone()).map_err(crate::serialization_error)?,
+        ),
+        "undo" => project.undo(
+            text("path")?,
+            text("transaction_id")?,
+            text("request_id")?.into(),
+        ),
+        "create" => project.create_scene(text("path")?, text("template")?),
+        "simulate" => project.simulate(
+            text("path")?,
+            args["ticks"].as_u64().unwrap_or(0) as u32,
+            args["seed"].as_u64().unwrap_or(1),
+            serde_json::from_value(args["inputs"].clone()).map_err(crate::serialization_error)?,
+        ),
+        "scenario" => {
+            project.scenario(serde_json::from_value(args).map_err(crate::serialization_error)?)
+        }
+        "export" => project.export(
+            text("path")?,
+            Path::new(text("web")?),
+            Path::new(text("output")?),
+        ),
+        _ => Err(CliError::new(
+            "unknown_operation",
+            "Unknown application operation",
+            json!({"operation":operation}),
+        )),
+    }
+}
+
+pub fn test_project(root: &Path) -> Result<Value, CliError> {
+    let (root, manifest) = manifest(root)?;
+    let build = current_build(&root)?;
+    let mut diagnostics = Vec::new();
+    run_cargo(
+        &root,
+        &["test", "--locked", "-p", "game"],
+        build["source_hash"].as_str().unwrap(),
+        &mut diagnostics,
+    )?;
+    let project = Project::open(&root)?;
+    let mut reports = Vec::new();
+    for file in manifest.tests {
+        let path = confined_path(&root, &file, false)?;
+        let request = serde_json::from_slice(&read_bounded(&path, MAX_SOURCE_BYTES)?)
+            .map_err(crate::serialization_error)?;
+        reports.push(json!({"path":file,"result":project.scenario(request)?}));
+    }
+    Ok(
+        json!({"passed":!reports.is_empty()&&reports.iter().all(|r|r["result"]["passed"]==true),"build_id":build["build_id"],"rust_tests":"passed","diagnostics":diagnostics,"tests":reports}),
+    )
+}
+
+pub fn reload_status(root: &Path) -> Result<Value, CliError> {
+    let mut result = status(root)?;
+    let mut files = BTreeMap::new();
+    source_files(root, root, &mut files, "content", true)?;
+    result["content_revision"] = json!(digest(&serde_json::to_vec(&files).unwrap()));
+    Ok(result)
+}
+
+pub fn serve_project(root: &Path, port: u16) -> Result<Value, CliError> {
+    let build = current_build(root)?;
+    let status = Process::new(build["native"].as_str().unwrap())
+        .args(["serve", "--project"])
+        .arg(root)
+        .args(["--port", &port.to_string(), "--web"])
+        .arg(build["web"].as_str().unwrap())
+        .stdout(Stdio::null())
+        .stderr(Stdio::inherit())
+        .status()
+        .map_err(|e| CliError::new("server_start", e.to_string(), json!({})))?;
+    if status.success() {
+        Ok(Value::Null)
+    } else {
+        Err(CliError::new(
+            "server_exit",
+            format!("Application service exited: {status}"),
+            json!({}),
+        ))
+    }
+}
+
+struct DevChild(std::process::Child);
+impl Drop for DevChild {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
+    let (root, _) = manifest(root)?;
+    let initial = build(&root)?;
+    let mut active = initial["build_id"].as_str().unwrap().to_owned();
+    let start = |value: &Value| -> Result<std::process::Child, CliError> {
+        let native = value["native"].as_str().unwrap();
+        Process::new(native)
+            .args(["serve", "--project"])
+            .arg(&root)
+            .args(["--port", &port.to_string(), "--web"])
+            .arg(value["web"].as_str().unwrap())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| CliError::new("dev_start", e.to_string(), json!({})))
+    };
+    let mut child = DevChild(start(&initial)?);
+    let mut attempted = initial["source_hash"].as_str().unwrap().to_owned();
+    loop {
+        std::thread::sleep(Duration::from_millis(750));
+        let value = match status(&root) {
+            Ok(value) => value,
+            Err(error) => {
+                eprintln!(
+                    "{}",
+                    json!({"event":"manifest_invalid","error":error,"preview":"last_successful_build"})
+                );
+                continue;
+            }
+        };
+        let current = value["current_source_hash"].as_str().unwrap_or("");
+        if current != attempted {
+            attempted = current.into();
+            match build(&root) {
+                Ok(next) => {
+                    if next["build_id"] != active {
+                        let _ = child.0.kill();
+                        let _ = child.0.wait();
+                        child = DevChild(start(&next)?);
+                        active = next["build_id"].as_str().unwrap().into();
+                    }
+                    attempted = next["source_hash"].as_str().unwrap().into();
+                }
+                Err(error) => eprintln!(
+                    "{}",
+                    json!({"event":"build_failed","error":error,"preview":"last_successful_build"})
+                ),
+            }
+        }
+        if let Some(exit) = child
+            .0
+            .try_wait()
+            .map_err(|e| CliError::new("dev_wait", e.to_string(), json!({})))?
+        {
+            return Err(CliError::new(
+                "dev_server_exit",
+                format!("Application server exited: {exit}"),
+                json!({}),
+            ));
+        }
+    }
+}
+
+pub fn scaffold(path: &Path) -> Result<Value, CliError> {
+    if path.exists() {
+        return Err(CliError::new(
+            "path_exists",
+            "Choose a new project directory",
+            json!({"path":path}),
+        ));
+    }
+    fs::create_dir_all(path).map_err(|e| CliError::io(path, e))?;
+    let root = fs::canonicalize(path).map_err(|e| CliError::io(path, e))?;
+    let sdk = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+        .map_err(|e| CliError::io(path, e))?;
+    let manifest = Manifest {
+        format_version: 1,
+        name: root
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into(),
+        entry_scene: "scenes/main.scene.json".into(),
+        game_crate: "game".into(),
+        engine_path: sdk.clone(),
+        tests: vec!["tests/advance.scenario.json".into()],
+    };
+    let sdk_crate = |name: &str| {
+        toml::to_string(&BTreeMap::from([(
+            "path",
+            sdk.join("crates").join(name).to_string_lossy().into_owned(),
+        )]))
+        .unwrap()
+        .trim()
+        .strip_prefix("path = ")
+        .unwrap()
+        .to_owned()
+    };
+    let workspace = "[workspace]\nmembers = [\"game\", \"app_native\", \"app_web\"]\nresolver = \"3\"\n[profile.release]\nopt-level = \"s\"\nlto = \"thin\"\ncodegen-units = 1\n[profile.dev.package.\"*\"]\nopt-level = 1\n";
+    let package = |name: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n")
+    };
+    let game = format!(
+        "{}[dependencies]\nengine_core = {{ path = {} }}\nserde = {{ version = \"1\", features = [\"derive\"] }}\nserde_json = {{ version = \"1\", features = [\"float_roundtrip\"] }}\nbevy_ecs = {{ version = \"=0.19.1\", default-features = false, features = [\"std\"] }}\n",
+        package("game"),
+        sdk_crate("engine_core")
+    );
+    let game = format!(
+        "{game}engine_features = {{ path = {} }}\nengine_physics = {{ path = {} }}\n",
+        sdk_crate("engine_features"),
+        sdk_crate("engine_physics")
+    );
+    let native = format!(
+        "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_cli = {{ path = {} }}\n",
+        package("engine_project_native"),
+        sdk_crate("engine_runtime"),
+        sdk_crate("engine_cli")
+    );
+    let web = format!(
+        "{}[lib]\ncrate-type = [\"cdylib\"]\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_web = {{ path = {}, features = [\"webgl\"] }}\nwasm-bindgen = \"={BINDGEN_VERSION}\"\n",
+        package("engine_project_web"),
+        sdk_crate("engine_runtime"),
+        sdk_crate("engine_web")
+    );
+    let mut files = BTreeMap::from([
+        ("engine.toml", toml::to_string_pretty(&manifest).unwrap()),
+        ("Cargo.toml", workspace.into()),
+        ("game/Cargo.toml", game),
+        ("app_native/Cargo.toml", native),
+        ("app_web/Cargo.toml", web),
+        (
+            "game/src/lib.rs",
+            include_str!("../templates/game.rs").into(),
+        ),
+        (
+            "app_native/src/main.rs",
+            include_str!("../templates/native.rs").into(),
+        ),
+        (
+            "app_web/src/lib.rs",
+            include_str!("../templates/web.rs").into(),
+        ),
+        (
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"1.98.1\"\ntargets = [\"wasm32-unknown-unknown\"]\n".into(),
+        ),
+        (".gitignore", "/target/\n/.engine/\n/exports/\n".into()),
+    ]);
+    let entity = Uuid::new_v4().to_string();
+    let scene = json!({
+        "schema_version": 1,
+        "id": Uuid::new_v4().to_string(),
+        "label": "Independent game",
+        "entities": {
+            entity.clone(): {
+                "label": "Custom counter",
+                "parent": null,
+                "components": {
+                    "engine.transform3d@1": {
+                        "translation": [
+                            0,
+                            0,
+                            0
+                        ],
+                        "rotation": [
+                            0,
+                            0,
+                            0,
+                            1
+                        ],
+                        "scale": [
+                            1,
+                            1,
+                            1
+                        ]
+                    },
+                    "engine.shape@1": {
+                        "kind": "box",
+                        "color": [
+                            0.2,
+                            0.7,
+                            0.8
+                        ]
+                    },
+                    "my_game.counter@1": {
+                        "value": 0.0,
+                        "speed": 1.0
+                    },
+                    "engine.input_map@1": {
+                        "bindings": [
+                            {
+                                "kind": "keyboard",
+                                "code": "ArrowRight",
+                                "action": "advance",
+                                "value": 1.0
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+    files.insert(
+        "scenes/main.scene.json",
+        serde_json::to_string_pretty(&scene).unwrap(),
+    );
+    let scenario = json!({
+        "path": "scenes/main.scene.json",
+        "ticks": 60,
+        "seed": 17,
+        "actions": vec![
+            json!({
+                "actions": {
+                    "advance": 1.0
+                }
+            });60
+        ],
+        "assertions": [
+            {
+                "path": format!("/scene/entities/{entity}/components/my_game.counter@1/value"),
+                "op": "gt",
+                "value": 0.99
+            },
+            {
+                "path": "/tick",
+                "op": "eq",
+                "value": 60
+            }
+        ]
+    });
+    files.insert(
+        "tests/advance.scenario.json",
+        serde_json::to_string_pretty(&scenario).unwrap(),
+    );
+    for (relative, text) in files {
+        let target = root.join(relative);
+        fs::create_dir_all(target.parent().unwrap()).map_err(|e| CliError::io(&target, e))?;
+        atomic_write_new(&target, text.as_bytes())?;
+    }
+    Ok(
+        json!({"project":root,"manifest":manifest,"next":"engine build --project <path>","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn verified_bundle_resolves_relative_roots_and_rejects_redirected_paths() {
+        let cwd = std::env::current_dir().unwrap();
+        let temporary = tempfile::tempdir_in(&cwd).unwrap();
+        let root = fs::canonicalize(temporary.path()).unwrap();
+        let id = "a".repeat(64);
+        let bundle = root.join(".engine/builds").join(&id);
+        fs::create_dir_all(bundle.join("web/pkg")).unwrap();
+        fs::write(bundle.join("engine_project"), b"native").unwrap();
+        fs::write(bundle.join("web/pkg/engine_web_bg.wasm"), b"wasm").unwrap();
+        let mut value = json!({"build_id":id,"native":bundle.join("engine_project"),"web":bundle.join("web"),"provenance":{"payloads":{"native":digest(b"native"),"wasm":digest(b"wasm")}}});
+        let relative = root.strip_prefix(fs::canonicalize(&cwd).unwrap()).unwrap();
+        assert_eq!(verified_build(relative, &value).unwrap(), bundle);
+        value["native"] = json!(root.join("outside-selected-build"));
+        assert_eq!(
+            verified_build(relative, &value).unwrap_err().code,
+            "build_corrupt"
+        );
+    }
+}

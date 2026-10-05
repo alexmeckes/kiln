@@ -1,0 +1,31 @@
+{
+  "path": "examples/physics.scene.json",
+  "ticks": 600,
+  "seed": 17,
+  "assertions": [
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 600
+    },
+    {
+      "path": "/fault",
+      "op": "eq",
+      "value": null
+    },
+    {
+      "path": "/scene/entities/2584f556-54af-56db-8faa-b85bd5eacbb3/components/engine.transform3d@1/translation/1",
+      "op": "gte",
+      "value": 0.43
+    },
+    {
+      "path": "/scene/entities/2584f556-54af-56db-8faa-b85bd5eacbb3/components/engine.transform3d@1/translation/1",
+      "op": "lte",
+      "value": 0.47
+    },
+    {
+      "path": "/resources/engine.physics.state@1/contacts/0",
+      "op": "exists"
+    }
+  ]
+}

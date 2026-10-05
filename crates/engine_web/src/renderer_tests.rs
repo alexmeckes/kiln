@@ -1,0 +1,418 @@
+#![allow(dead_code)]
+#[derive(Clone)]
+struct Vertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+}
+#[path = "renderer_camera.rs"]
+mod camera;
+#[path = "renderer_gltf.rs"]
+mod glb;
+#[path = "renderer_primitives.rs"]
+mod primitives;
+#[path = "renderer_texture.rs"]
+mod texture;
+use glam::Vec3;
+fn fixture() -> Vec<u8> {
+    let mut buffer = Vec::new();
+    for v in [0f32, 0., 0., 1., 0., 0., 0., 1., 0.] {
+        buffer.extend(v.to_le_bytes());
+    }
+    for i in [0u16, 1, 2] {
+        buffer.extend(i.to_le_bytes());
+    }
+    while !buffer.len().is_multiple_of(4) {
+        buffer.push(0);
+    }
+    let json=serde_json::json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"translation":[3,0,0],"children":[1]},{"mesh":0,"translation":[0,2,0],"scale":[2,3,1]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"indices":1,"material":0},{"attributes":{"POSITION":0},"indices":1,"material":1}]}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[1,0,0,1],"roughnessFactor":0.3,"metallicFactor":0.7}},{"pbrMetallicRoughness":{"baseColorFactor":[0,1,0,1],"roughnessFactor":0.8,"metallicFactor":0.0}}],"buffers":[{"byteLength":buffer.len()}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":6}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},{"bufferView":1,"componentType":5123,"count":3,"type":"SCALAR"}]}).to_string();
+    let mut text = json.into_bytes();
+    while !text.len().is_multiple_of(4) {
+        text.push(b' ');
+    }
+    let mut out = Vec::new();
+    out.extend(b"glTF");
+    out.extend(2u32.to_le_bytes());
+    out.extend(((12 + 8 + text.len() + 8 + buffer.len()) as u32).to_le_bytes());
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(text);
+    out.extend((buffer.len() as u32).to_le_bytes());
+    out.extend(b"BIN\0");
+    out.extend(buffer);
+    out
+}
+#[test]
+fn shader_validates_and_translates_every_entrypoint_to_webgl() {
+    let source = include_str!("arena.wgsl");
+    let module = naga::front::wgsl::parse_str(source)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap();
+    for entry in &module.entry_points {
+        let mut out = String::new();
+        let options = naga::back::glsl::Options {
+            version: naga::back::glsl::Version::Embedded {
+                version: 300,
+                is_webgl: true,
+            },
+            writer_flags: naga::back::glsl::WriterFlags::ADJUST_COORDINATE_SPACE,
+            binding_map: Default::default(),
+            zero_initialize_workgroup_memory: true,
+        };
+        let pipeline = naga::back::glsl::PipelineOptions {
+            shader_stage: entry.stage,
+            entry_point: entry.name.clone(),
+            multiview: None,
+        };
+        let mut writer = naga::back::glsl::Writer::new(
+            &mut out,
+            &module,
+            &info,
+            &options,
+            &pipeline,
+            naga::proc::BoundsCheckPolicies::default(),
+        )
+        .unwrap();
+        writer.write().unwrap();
+        println!(
+            "WGSL valid + GLSL ES 300 generated: {} ({} bytes)",
+            entry.name,
+            out.len()
+        );
+    }
+}
+
+#[test]
+fn perspective_and_orthographic_center_rays_target_the_framed_bounds() {
+    let mut camera = camera::Camera::default();
+    let roundtrip = camera::Camera::parse(&camera.json()).unwrap();
+    assert_eq!(roundtrip.eye(), camera.eye());
+    for perspective in [true, false] {
+        camera.perspective = perspective;
+        camera.frame(Vec3::splat(-2.), Vec3::splat(2.), 1.5);
+        let (o, d) = camera.ray(1.5, 0.5, 0.5);
+        let closest = o + d * (camera.target - o).dot(d);
+        assert!(closest.distance(camera.target) < 0.01);
+    }
+    assert!(camera::Camera::parse("{}").is_err());
+    println!("Camera perspective/orthographic rays and serialization passed");
+}
+
+#[test]
+fn glb_preserves_hierarchy_geometry_and_primitive_materials() {
+    let bytes = fixture();
+    let asset = glb::parse(&bytes).unwrap();
+    assert_eq!(asset.primitives.len(), 2);
+    assert_eq!(asset.min, Vec3::new(3., 2., 0.));
+    assert_eq!(asset.max, Vec3::new(5., 5., 0.));
+    assert_eq!(asset.primitives[0].color, [1., 0., 0.]);
+    assert!((asset.primitives[0].metallic - 0.7).abs() < 0.0001);
+    assert_eq!(asset.primitives[0].vertices[0].normal, [0., 0., 1.]);
+    assert!(glb::parse(&bytes[..20]).is_err());
+    assert!(glb::parse(b"not a mesh").is_err());
+    println!(
+        "GLB nested transforms, two material primitives, indices, generated normals, bounds and invalid input passed"
+    );
+}
+
+#[test]
+fn glb_rejects_out_of_range_triangle_indices() {
+    let mut bytes = fixture();
+    let index_start = bytes.len() - 8;
+    bytes[index_start..index_start + 2].copy_from_slice(&u16::MAX.to_le_bytes());
+    assert!(
+        glb::parse(&bytes)
+            .err()
+            .unwrap()
+            .contains("indices are invalid")
+    );
+}
+
+#[test]
+fn glb_rejects_oversized_accessors_before_allocating_geometry() {
+    let bytes = fixture();
+    let old_length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let mut json: serde_json::Value = serde_json::from_slice(&bytes[20..20 + old_length]).unwrap();
+    json["accessors"][0]["count"] = 500_001.into();
+    let mut text = json.to_string().into_bytes();
+    while !text.len().is_multiple_of(4) {
+        text.push(b' ');
+    }
+    let mut out = bytes[..12].to_vec();
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(text);
+    out.extend(&bytes[20 + old_length..]);
+    let length = out.len() as u32;
+    out[8..12].copy_from_slice(&length.to_le_bytes());
+    assert!(
+        glb::parse(&out)
+            .err()
+            .unwrap()
+            .contains("vertex import budget")
+    );
+}
+
+#[path = "renderer_transform.rs"]
+mod transform;
+
+fn png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(pixels, width, height, image::ExtendedColorType::Rgba8)
+        .unwrap();
+    bytes
+}
+
+fn unpack(bytes: &[u8]) -> (serde_json::Value, Vec<u8>) {
+    let len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    (
+        serde_json::from_slice(&bytes[20..20 + len]).unwrap(),
+        bytes[28 + len..].to_vec(),
+    )
+}
+fn pack(document: serde_json::Value, mut blob: Vec<u8>) -> Vec<u8> {
+    let mut text = document.to_string().into_bytes();
+    while !text.len().is_multiple_of(4) {
+        text.push(b' ');
+    }
+    while !blob.len().is_multiple_of(4) {
+        blob.push(0);
+    }
+    let mut out = Vec::from(*b"glTF");
+    out.extend(2u32.to_le_bytes());
+    out.extend((28 + text.len() as u32 + blob.len() as u32).to_le_bytes());
+    out.extend((text.len() as u32).to_le_bytes());
+    out.extend(b"JSON");
+    out.extend(text);
+    out.extend((blob.len() as u32).to_le_bytes());
+    out.extend(b"BIN\0");
+    out.extend(blob);
+    out
+}
+fn textured_fixture() -> Vec<u8> {
+    let (mut json, mut blob) = unpack(&fixture());
+    let uv_offset = blob.len();
+    for v in [0f32, 0., 1., 0., 0., 1.] {
+        blob.extend(v.to_le_bytes());
+    }
+    let image_offset = blob.len();
+    let encoded = png(2, 1, &[255, 0, 0, 255, 0, 0, 255, 255]);
+    blob.extend(&encoded);
+    json["bufferViews"].as_array_mut().unwrap().extend([
+        serde_json::json!({"buffer":0,"byteOffset":uv_offset,"byteLength":24}),
+        serde_json::json!({"buffer":0,"byteOffset":image_offset,"byteLength":encoded.len()}),
+    ]);
+    json["accessors"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({"bufferView":2,"componentType":5126,"count":3,"type":"VEC2"}));
+    json["images"] = serde_json::json!([{"bufferView":3,"mimeType":"image/png"}]);
+    json["samplers"] = serde_json::json!([{"wrapS":33071,"wrapT":33648,"minFilter":9728,"magFilter":9728}, {"wrapS":10497,"minFilter":9987,"magFilter":9729}]);
+    json["textures"] = serde_json::json!([{"source":0,"sampler":0},{"source":0,"sampler":1}]);
+    for index in 0..2 {
+        json["meshes"][0]["primitives"][index]["attributes"]["TEXCOORD_0"] = 2.into();
+        json["materials"][index]["pbrMetallicRoughness"]["baseColorTexture"] =
+            serde_json::json!({"index":index});
+    }
+    json["buffers"][0]["byteLength"] = blob.len().into();
+    pack(json, blob)
+}
+
+#[test]
+fn texture_decode_preserves_pixels_and_builds_linear_light_mipmaps() {
+    let encoded = png(2, 1, &[0, 0, 0, 255, 255, 255, 255, 128]);
+    let image = texture::decode(&encoded).unwrap();
+    assert_eq!(image.levels[0].rgba, [0, 0, 0, 255, 255, 255, 255, 128]);
+    assert_eq!(image.levels.len(), 2);
+    assert_eq!(image.levels[1].rgba, [188, 188, 188, 192]);
+    assert_eq!(image.bytes(), 12);
+    assert!(image.has_alpha);
+    assert!(
+        texture::decode_with_budget(&encoded, 11)
+            .err()
+            .unwrap()
+            .contains("budget")
+    );
+    let odd = texture::from_rgba(3, 1, vec![0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255, 255]);
+    assert_eq!(
+        odd.levels[1].rgba,
+        [156, 156, 156, 255],
+        "NPOT mip must include every source texel"
+    );
+}
+
+#[test]
+fn png_and_jpeg_decode_have_explicit_format_dimension_and_source_limits() {
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 100)
+        .encode(
+            &[200, 80, 20].repeat(16),
+            4,
+            4,
+            image::ExtendedColorType::Rgb8,
+        )
+        .unwrap();
+    let decoded = texture::decode(&jpeg).unwrap();
+    assert_eq!((decoded.levels[0].width, decoded.levels[0].height), (4, 4));
+    for (actual, expected) in decoded.levels[0].rgba[..3].iter().zip([200u8, 80, 20]) {
+        assert!((*actual as i16 - expected as i16).abs() <= 3);
+    }
+    assert!(texture::decode(b"invalid").is_err());
+    assert!(
+        texture::decode(&vec![0; texture::MAX_SOURCE_BYTES + 1])
+            .err()
+            .unwrap()
+            .contains("encoded limit")
+    );
+    let too_wide = png(4097, 1, &vec![255; 4097 * 4]);
+    assert!(texture::decode(&too_wide).is_err());
+}
+
+#[test]
+fn glb_textures_preserve_uvs_materials_samplers_and_share_decoded_images() {
+    let parsed = glb::parse(&textured_fixture()).unwrap();
+    assert_eq!(
+        parsed.images.len(),
+        1,
+        "Two samplers must share one decoded image"
+    );
+    assert_eq!(parsed.textures.len(), 2);
+    assert_eq!(parsed.primitives[0].color_texture, Some(0));
+    assert_eq!(parsed.primitives[1].color_texture, Some(1));
+    assert_eq!(parsed.primitives[0].vertices[2].uv, [0., 1.]);
+    assert!(parsed.primitives.iter().all(|p| p.has_uv));
+    assert_eq!(parsed.textures[&0].sampler.u, texture::Wrap::Clamp);
+    assert_eq!(parsed.textures[&0].sampler.v, texture::Wrap::Mirror);
+    assert!(!parsed.textures[&0].sampler.mipmaps);
+    assert!(!parsed.textures[&0].sampler.mag_linear);
+    assert!(parsed.textures[&1].sampler.mip_linear);
+    assert_eq!(
+        parsed.images[&0].levels[0].rgba,
+        [255, 0, 0, 255, 0, 0, 255, 255]
+    );
+}
+
+#[test]
+fn glb_texture_failures_are_explicit_instead_of_silent_fallbacks() {
+    let (base, blob) = unpack(&textured_fixture());
+    let mut json = base.clone();
+    json["meshes"][0]["primitives"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("TEXCOORD_0");
+    assert!(
+        glb::parse(&pack(json, blob.clone()))
+            .err()
+            .unwrap()
+            .contains("missing TEXCOORD_0")
+    );
+    let mut json = base.clone();
+    json["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"] = 1.into();
+    assert!(
+        glb::parse(&pack(json, blob.clone()))
+            .err()
+            .unwrap()
+            .contains("other UV sets")
+    );
+    let mut json = base.clone();
+    json["images"][0] = serde_json::json!({"uri":"outside.png"});
+    assert!(
+        glb::parse(&pack(json, blob.clone()))
+            .err()
+            .unwrap()
+            .contains("must embed")
+    );
+    let mut json = base.clone();
+    json["images"][0]["mimeType"] = "image/jpeg".into();
+    assert!(
+        glb::parse(&pack(json, blob.clone()))
+            .err()
+            .unwrap()
+            .contains("MIME")
+    );
+    let mut json = base;
+    json["materials"][0]["alphaMode"] = "BLEND".into();
+    assert!(
+        glb::parse(&pack(json, blob))
+            .err()
+            .unwrap()
+            .contains("Transparent")
+    );
+}
+
+#[test]
+fn generated_primitives_have_complete_uvs_and_a_duplicated_sphere_seam() {
+    let (cube, _) = primitives::cube_geometry();
+    for vertex in cube.iter().filter(|vertex| vertex.normal[1] == 0.) {
+        // A vertical image's top must be world +Y, with +U to the viewer's
+        // right for every side. This catches upside-down and mirrored logos.
+        let normal = glam::Vec3::from_array(vertex.normal);
+        let right = (-normal).cross(glam::Vec3::Y);
+        let position = glam::Vec3::from_array(vertex.position);
+        assert_eq!(vertex.uv[1], 0.5 - position.y);
+        assert_eq!(vertex.uv[0], 0.5 + position.dot(right));
+    }
+    for face in cube.as_chunks::<4>().0 {
+        for corner in [[0., 0.], [0., 1.], [1., 1.], [1., 0.]] {
+            assert!(face.iter().any(|vertex| vertex.uv == corner));
+        }
+    }
+    let (sphere, _) = primitives::sphere_geometry();
+    let row = &sphere[6 * 21..7 * 21];
+    assert!(
+        (Vec3::from_array(row[0].position) - Vec3::from_array(row[20].position)).length() < 1e-6
+    );
+    assert_eq!(row[0].uv, [0., 0.5]);
+    assert_eq!(row[20].uv, [1., 0.5]);
+}
+
+#[test]
+fn checked_in_texture_fixture_has_two_textured_parts_and_one_shared_image() {
+    let bytes = include_bytes!(
+        "../../../assets/775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79.glb"
+    );
+    let asset = glb::parse(bytes).unwrap();
+    assert_eq!(asset.primitives.len(), 2);
+    assert_eq!(asset.images.len(), 1);
+    assert_eq!(asset.textures.len(), 2);
+    assert_eq!(asset.images[&0].levels.len(), 7);
+    assert_eq!(asset.images[&0].bytes(), 21844);
+    assert_eq!(asset.primitives[1].color, [0.4, 1., 0.8]);
+    assert!(asset.min.x < -2.5 && asset.max.x > 3.0);
+}
+
+#[test]
+fn parent_nonuniform_scale_and_child_rotation_keep_exact_shear_for_render_and_pick() {
+    let parent = glam::Mat4::from_scale(Vec3::new(2., 1., 1.));
+    let child = glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
+    let composed = parent * child;
+    let (scale, rotation, translation) = composed.to_scale_rotation_translation();
+    let entity: engine_runtime::RenderEntity = serde_json::from_value(serde_json::json!({
+        "id":"test","label":"Child","kind":"box","translation":translation.to_array(),
+        "rotation":rotation.to_array(),"scale":scale.to_array(),"color":[1,1,1],
+        "role":"object","active":true,"world_matrix":composed.to_cols_array_2d()
+    }))
+    .unwrap();
+    let actual = transform::entity_matrix(&entity);
+    let expected = Vec3::new(2.0f32.sqrt(), 0.5f32.sqrt(), 0.);
+    assert!(actual.transform_point3(Vec3::X).distance(expected) < 1e-5);
+    assert!(
+        actual
+            .inverse()
+            .transform_point3(expected)
+            .distance(Vec3::X)
+            < 1e-5
+    );
+    let reconstructed = glam::Mat4::from_scale_rotation_translation(scale, rotation, translation);
+    assert!(
+        reconstructed.transform_point3(Vec3::X).distance(expected) > 0.01,
+        "Regression fixture must distinguish matrix preservation from lossy TRS"
+    );
+}

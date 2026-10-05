@@ -1,0 +1,1239 @@
+//! Generic fixed-tick engine kernel. Game behavior enters exclusively through plugins.
+pub use bevy_ecs::prelude::Component;
+use bevy_ecs::{
+    component::Mutable,
+    prelude::{Entity, World as EcsWorld},
+};
+use engine_model::{ComponentRegistry, EntityDef, Scene};
+use glam::{Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    any::{Any, TypeId},
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
+
+pub const TICK_HZ: u32 = 60;
+pub const MAX_TICK: u64 = 9_007_199_254_704_991;
+pub const MAX_ADVANCE_TICKS: u32 = 100_000;
+pub const CORE_VERSION: &str = "generic-kernel-v2";
+
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Transform {
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+}
+impl Default for Transform {
+    fn default() -> Self {
+        Self {
+            translation: [0.; 3],
+            rotation: [0., 0., 0., 1.],
+            scale: [1.; 3],
+        }
+    }
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Shape {
+    pub kind: String,
+    pub color: [f32; 3],
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Body {
+    pub kind: String,
+    pub solid: bool,
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Mesh {
+    pub asset: String,
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Material {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_texture: Option<String>,
+    pub color: [f32; 3],
+    pub roughness: f32,
+    pub metallic: f32,
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Presentation {
+    pub active: bool,
+    pub role: String,
+}
+impl Default for Presentation {
+    fn default() -> Self {
+        Self {
+            active: true,
+            role: "object".into(),
+        }
+    }
+}
+fn default_roughness() -> f32 {
+    0.65
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RenderEntity {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub translation: [f32; 3],
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+    pub color: [f32; 3],
+    pub role: String,
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_id: Option<String>,
+    #[serde(default = "default_roughness")]
+    pub roughness: f32,
+    #[serde(default)]
+    pub metallic: f32,
+    #[serde(default)]
+    pub material_override: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color_texture: Option<String>,
+    /// Exact composed column-major matrix; TRS fields are inspection conveniences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_matrix: Option<[[f32; 4]; 4]>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct GameEvent {
+    pub tick: u64,
+    pub kind: String,
+    pub entity_id: String,
+    pub other_id: Option<String>,
+    pub message: String,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct InputState {
+    pub actions: BTreeMap<String, f32>,
+}
+impl InputState {
+    pub fn action(&self, name: &str) -> f32 {
+        self.actions.get(name).copied().unwrap_or(0.)
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        if self.actions.len() > 128
+            || self
+                .actions
+                .iter()
+                .any(|(k, v)| k.is_empty() || k.len() > 96 || !v.is_finite() || v.abs() > 1.)
+        {
+            Err("Input actions must be finite in [-1,1]; at most128 named actions.".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ActionDescriptor {
+    pub description: String,
+    pub minimum: f32,
+    pub maximum: f32,
+    pub default: f32,
+}
+#[derive(Clone, Debug)]
+pub struct TickContext {
+    pub tick: u64,
+    pub dt: f32,
+    pub input: InputState,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SystemDescriptor {
+    pub name: String,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
+}
+impl SystemDescriptor {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            before: vec![],
+            after: vec![],
+            reads: vec![],
+            writes: vec![],
+        }
+    }
+    pub fn after(mut self, name: impl Into<String>) -> Self {
+        self.after.push(name.into());
+        self
+    }
+    pub fn before(mut self, name: impl Into<String>) -> Self {
+        self.before.push(name.into());
+        self
+    }
+    pub fn reads(mut self, name: impl Into<String>) -> Self {
+        self.reads.push(name.into());
+        self
+    }
+    pub fn writes(mut self, name: impl Into<String>) -> Self {
+        self.writes.push(name.into());
+        self
+    }
+}
+pub type SystemFn = fn(&mut EngineWorld, &TickContext) -> Result<(), String>;
+pub type WorldValidator = fn(&EngineWorld) -> Result<(), String>;
+type ResourceValidator = Arc<dyn Fn(&dyn Any) -> Result<(), String> + Send + Sync>;
+pub trait Plugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String>;
+}
+
+#[derive(Clone)]
+struct ComponentBinding {
+    ty: TypeId,
+    insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
+    encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
+}
+#[derive(Clone)]
+struct ResourceBinding {
+    ty: TypeId,
+    descriptor: Value,
+    initial: Arc<dyn Fn() -> Box<dyn Any + Send + Sync> + Send + Sync>,
+    decode: fn(Value) -> Result<Box<dyn Any + Send + Sync>, String>,
+    encode: fn(&dyn Any) -> Result<Value, String>,
+    validate: ResourceValidator,
+}
+#[derive(Clone)]
+struct Registry {
+    application_identity: Option<String>,
+    model: ComponentRegistry,
+    components: BTreeMap<String, ComponentBinding>,
+    resources: BTreeMap<String, ResourceBinding>,
+    actions: BTreeMap<String, ActionDescriptor>,
+}
+#[derive(Clone)]
+struct RegisteredSystem {
+    descriptor: SystemDescriptor,
+    run: SystemFn,
+}
+
+#[derive(Clone)]
+pub struct EngineBuilder {
+    registry: Registry,
+    systems: Vec<RegisteredSystem>,
+    startup: Vec<RegisteredSystem>,
+    restore_validators: Vec<WorldValidator>,
+}
+impl Default for EngineBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl EngineBuilder {
+    pub fn new() -> Self {
+        let mut out = Self {
+            registry: Registry {
+                application_identity: None,
+                model: engine_model::builtin_registry(),
+                components: BTreeMap::new(),
+                resources: BTreeMap::new(),
+                actions: BTreeMap::new(),
+            },
+            systems: vec![],
+            startup: vec![],
+            restore_validators: vec![],
+        };
+        out.bind_component::<Transform>("engine.transform3d@1")
+            .unwrap();
+        out.bind_component::<Shape>("engine.shape@1").unwrap();
+        out.bind_component::<Body>("engine.body@1").unwrap();
+        out.bind_component::<Mesh>("engine.mesh@1").unwrap();
+        out.bind_component::<Material>("engine.material@1").unwrap();
+        out.register_component::<Presentation>("engine.presentation@1",json!({"fields":{"active":{"type":"boolean"},"role":{"type":"string","max_length":96}}}),|v|if v.role.len()<=96{Ok(())}else{Err("Presentation role too long".into())}).unwrap();
+        out
+    }
+    fn bind_component<T: Component<Mutability = Mutable> + Clone + Serialize + DeserializeOwned>(
+        &mut self,
+        name: &str,
+    ) -> Result<(), String> {
+        if self.registry.components.contains_key(name)
+            || self
+                .registry
+                .components
+                .values()
+                .any(|b| b.ty == TypeId::of::<T>())
+        {
+            return Err(format!("Duplicate component name or Rust type: {name}"));
+        }
+        self.registry.components.insert(
+            name.into(),
+            ComponentBinding {
+                ty: TypeId::of::<T>(),
+                insert: |world, entity, value| {
+                    let v: T = serde_json::from_value(value).map_err(|e| e.to_string())?;
+                    world.entity_mut(entity).insert(v);
+                    Ok(())
+                },
+                encode: |world, entity| {
+                    world
+                        .get::<T>(entity)
+                        .map(serde_json::to_value)
+                        .transpose()
+                        .map_err(|e| e.to_string())
+                },
+            },
+        );
+        Ok(())
+    }
+    pub fn register_component<
+        T: Component<Mutability = Mutable> + Clone + Serialize + DeserializeOwned,
+    >(
+        &mut self,
+        name: &str,
+        descriptor: Value,
+        validator: fn(&T) -> Result<(), String>,
+    ) -> Result<&mut Self, String> {
+        if self.registry.components.contains_key(name)
+            || self
+                .registry
+                .components
+                .values()
+                .any(|b| b.ty == TypeId::of::<T>())
+        {
+            return Err(format!("Duplicate component registration: {name}"));
+        }
+        self.registry.model.remove(name);
+        self.registry
+            .model
+            .register::<T>(name, descriptor, validator)?;
+        self.bind_component::<T>(name)?;
+        Ok(self)
+    }
+    pub fn register_resource<T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static>(
+        &mut self,
+        name: &str,
+        initial: T,
+        validator: fn(&T) -> Result<(), String>,
+    ) -> Result<&mut Self, String> {
+        validator(&initial)?;
+        let initial_wire = serde_json::to_value(&initial).map_err(|e| e.to_string())?;
+        validate_wire_numbers(&initial_wire)?;
+        // A checkpoint must be readable before this resource can enter a world.
+        let _: T = serde_json::from_value(initial_wire.clone()).map_err(|e| e.to_string())?;
+        if self.registry.resources.contains_key(name)
+            || self
+                .registry
+                .resources
+                .values()
+                .any(|b| b.ty == TypeId::of::<T>())
+        {
+            return Err(format!("Duplicate resource name or type: {name}"));
+        }
+        let descriptor = json!({"rust_type":std::any::type_name::<T>(),"initial":initial_wire,"checkpointed":true});
+        self.registry.resources.insert(
+            name.into(),
+            ResourceBinding {
+                ty: TypeId::of::<T>(),
+                descriptor,
+                initial: Arc::new(move || Box::new(initial.clone())),
+                decode: |v| {
+                    Ok(Box::new(
+                        serde_json::from_value::<T>(v).map_err(|e| e.to_string())?,
+                    ))
+                },
+                encode: |v| {
+                    serde_json::to_value(v.downcast_ref::<T>().ok_or("Resource type mismatch")?)
+                        .map_err(|e| e.to_string())
+                },
+                validate: Arc::new(move |v| {
+                    validator(v.downcast_ref::<T>().ok_or("Resource type mismatch")?)
+                }),
+            },
+        );
+        Ok(self)
+    }
+    /// Register a logical input action. Missing actions read as zero.
+    pub fn register_action(
+        &mut self,
+        name: &str,
+        description: &str,
+        minimum: f32,
+        maximum: f32,
+    ) -> Result<&mut Self, String> {
+        if name.is_empty()
+            || name.len() > 96
+            || self.registry.actions.contains_key(name)
+            || !minimum.is_finite()
+            || !maximum.is_finite()
+            || minimum < -1.
+            || maximum > 1.
+            || minimum > 0.
+            || maximum < 0.
+        {
+            return Err("Action must have a unique bounded name and a finite range containing zero within [-1,1]".into());
+        }
+        self.registry.actions.insert(
+            name.into(),
+            ActionDescriptor {
+                description: description.into(),
+                minimum,
+                maximum,
+                default: 0.,
+            },
+        );
+        Ok(self)
+    }
+    pub fn add_plugin(&mut self, plugin: impl Plugin) -> Result<&mut Self, String> {
+        let before = self.clone();
+        if let Err(error) = plugin.build(self) {
+            *self = before;
+            return Err(error);
+        }
+        Ok(self)
+    }
+    pub fn add_system(
+        &mut self,
+        descriptor: SystemDescriptor,
+        run: SystemFn,
+    ) -> Result<&mut Self, String> {
+        if self
+            .systems
+            .iter()
+            .any(|s| s.descriptor.name == descriptor.name)
+        {
+            return Err(format!("Duplicate system {}", descriptor.name));
+        }
+        self.systems.push(RegisteredSystem { descriptor, run });
+        Ok(self)
+    }
+    pub fn add_startup_system(
+        &mut self,
+        descriptor: SystemDescriptor,
+        run: SystemFn,
+    ) -> Result<&mut Self, String> {
+        if self
+            .startup
+            .iter()
+            .any(|s| s.descriptor.name == descriptor.name)
+        {
+            return Err(format!("Duplicate startup system {}", descriptor.name));
+        }
+        self.startup.push(RegisteredSystem { descriptor, run });
+        Ok(self)
+    }
+    pub fn add_restore_validator(&mut self, validator: WorldValidator) -> &mut Self {
+        self.restore_validators.push(validator);
+        self
+    }
+    /// Bind saves and inspection to the source identity compiled into an application.
+    pub fn set_application_identity(&mut self, identity: &str) -> Result<&mut Self, String> {
+        if identity.len() != 64
+            || !identity
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err("Application identity must be a lowercase SHA256 digest".into());
+        }
+        self.registry.application_identity = Some(identity.to_owned());
+        Ok(self)
+    }
+    /// Keep the registered data contract but execute no gameplay in an authoring world.
+    pub fn for_preview(mut self) -> Self {
+        self.systems.clear();
+        self.startup.clear();
+        self.restore_validators.clear();
+        self
+    }
+    pub fn model_registry(&self) -> &ComponentRegistry {
+        &self.registry.model
+    }
+    pub fn model_registry_mut(&mut self) -> &mut ComponentRegistry {
+        &mut self.registry.model
+    }
+    pub fn catalog(&self) -> Value {
+        catalog(&self.registry, &self.systems, &self.startup)
+    }
+    pub fn build(self, scene: Scene, seed: u64) -> Result<Engine, String> {
+        if seed > u32::MAX as u64 {
+            return Err("Seeds must fit u32 for browser interoperability".into());
+        }
+        let systems = ordered(self.systems)?;
+        let startup = ordered(self.startup)?;
+        let catalog = catalog(&self.registry, &systems, &startup);
+        let fingerprint = hash(&catalog)?;
+        let registry = Arc::new(self.registry);
+        let mut world = EngineWorld::from_scene(scene.clone(), seed, registry.clone())?;
+        let context = TickContext {
+            tick: 0,
+            dt: 1. / TICK_HZ as f32,
+            input: InputState::default(),
+        };
+        for system in startup {
+            (system.run)(&mut world, &context)
+                .map_err(|e| format!("Startup {}: {e}", system.descriptor.name))?;
+        }
+        world.validate()?;
+        for validate in &self.restore_validators {
+            validate(&world)?;
+        }
+        let presentation = world.presentation()?;
+        Ok(Engine {
+            world,
+            registry,
+            systems,
+            restore_validators: self.restore_validators,
+            catalog,
+            fingerprint,
+            source_revision: scene.revision(),
+            source_id: scene.id,
+            source_label: scene.label,
+            presentation,
+            fault: None,
+        })
+    }
+}
+fn catalog(
+    registry: &Registry,
+    systems: &[RegisteredSystem],
+    startup: &[RegisteredSystem],
+) -> Value {
+    json!({
+        "engine": CORE_VERSION,
+        "application_identity": registry.application_identity,
+        "tick_hz": TICK_HZ,
+        "execution": "serial",
+        "access_declarations": "advisory",
+        "actions": registry.actions,
+        "integer_transport": "Integers outside JavaScript safe range must use decimal string serde adapters",
+        "components": registry.model.catalog()["components"],
+        "scene_validators": registry.model.catalog()["scene_validators"],
+        "resources": registry.resources.iter()
+            .map(|(n, b)| (n.clone(), b.descriptor.clone()))
+            .collect::<BTreeMap<_, _>>(),
+        "systems": systems.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
+        "startup": startup.iter().map(|s| &s.descriptor).collect::<Vec<_>>()
+    })
+}
+fn ordered(systems: Vec<RegisteredSystem>) -> Result<Vec<RegisteredSystem>, String> {
+    let names: BTreeSet<_> = systems.iter().map(|s| s.descriptor.name.clone()).collect();
+    let mut deps: BTreeMap<String, BTreeSet<String>> =
+        names.iter().map(|n| (n.clone(), BTreeSet::new())).collect();
+    for system in &systems {
+        for name in &system.descriptor.after {
+            if !names.contains(name) {
+                return Err(format!(
+                    "{} depends on unknown system {name}",
+                    system.descriptor.name
+                ));
+            }
+            deps.get_mut(&system.descriptor.name)
+                .unwrap()
+                .insert(name.clone());
+        }
+        for name in &system.descriptor.before {
+            if !names.contains(name) {
+                return Err(format!(
+                    "{} orders before unknown system {name}",
+                    system.descriptor.name
+                ));
+            }
+            deps.get_mut(name)
+                .unwrap()
+                .insert(system.descriptor.name.clone());
+        }
+    }
+    let mut remaining: BTreeMap<_, _> = systems
+        .into_iter()
+        .map(|s| (s.descriptor.name.clone(), s))
+        .collect();
+    let mut out = vec![];
+    while !remaining.is_empty() {
+        let next = remaining
+            .keys()
+            .find(|name| deps[*name].is_empty())
+            .cloned()
+            .ok_or("System ordering contains a cycle")?;
+        out.push(remaining.remove(&next).unwrap());
+        for set in deps.values_mut() {
+            set.remove(&next);
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EntityState {
+    pub label: String,
+    pub parent: Option<String>,
+    pub components: BTreeMap<String, Value>,
+}
+struct EntityMeta {
+    label: String,
+    parent: Option<String>,
+    entity: Entity,
+}
+pub struct EngineWorld {
+    ecs: EcsWorld,
+    entities: BTreeMap<String, EntityMeta>,
+    resources: BTreeMap<String, Box<dyn Any + Send + Sync>>,
+    registry: Arc<Registry>,
+    scene_id: String,
+    scene_label: String,
+    tick: u64,
+    seed: u64,
+    events: Vec<GameEvent>,
+}
+impl EngineWorld {
+    fn from_scene(scene: Scene, seed: u64, registry: Arc<Registry>) -> Result<Self, String> {
+        let errors = scene.validate_with_registry(&registry.model);
+        if !errors.is_empty() {
+            return Err(serde_json::to_string(&errors).unwrap());
+        }
+        let mut world = Self {
+            ecs: EcsWorld::new(),
+            entities: BTreeMap::new(),
+            resources: registry
+                .resources
+                .iter()
+                .map(|(name, b)| (name.clone(), (b.initial)()))
+                .collect(),
+            registry,
+            scene_id: scene.id,
+            scene_label: scene.label,
+            tick: 0,
+            seed,
+            events: vec![],
+        };
+        for (id, entity) in scene.entities {
+            world.insert_entity(&id, entity)?;
+        }
+        Ok(world)
+    }
+    fn insert_entity(&mut self, id: &str, definition: EntityDef) -> Result<(), String> {
+        let entity = self.ecs.spawn_empty().id();
+        let inserted = (|| {
+            for (name, value) in definition.components {
+                let binding = self
+                    .registry
+                    .components
+                    .get(&name)
+                    .ok_or_else(|| format!("No runtime codec for component {name}"))?;
+                (binding.insert)(&mut self.ecs, entity, value)?;
+            }
+            Ok::<(), String>(())
+        })();
+        if let Err(error) = inserted {
+            self.ecs.despawn(entity);
+            return Err(error);
+        }
+        self.entities.insert(
+            id.into(),
+            EntityMeta {
+                label: definition.label,
+                parent: definition.parent,
+                entity,
+            },
+        );
+        Ok(())
+    }
+    pub fn ids(&self) -> Vec<String> {
+        self.entities.keys().cloned().collect()
+    }
+    pub fn query<T: Component>(&self) -> Vec<String> {
+        self.entities
+            .iter()
+            .filter(|(_, m)| self.ecs.get::<T>(m.entity).is_some())
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+    pub fn contains(&self, id: &str) -> bool {
+        self.entities.contains_key(id)
+    }
+    pub fn label(&self, id: &str) -> Option<&str> {
+        self.entities.get(id).map(|m| m.label.as_str())
+    }
+    pub fn parent(&self, id: &str) -> Option<&str> {
+        self.entities.get(id).and_then(|m| m.parent.as_deref())
+    }
+    pub fn get<T: Component>(&self, id: &str) -> Option<&T> {
+        self.entities
+            .get(id)
+            .and_then(|m| self.ecs.get::<T>(m.entity))
+    }
+    pub fn get_mut<T: Component<Mutability = Mutable>>(&mut self, id: &str) -> Option<&mut T> {
+        let entity = self.entities.get(id)?.entity;
+        self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
+    }
+    /// Read one registered resource without serializing unrelated resources or physics buffers.
+    pub fn resource_json(&self, name: &str) -> Result<Value, String> {
+        let binding = self
+            .registry
+            .resources
+            .get(name)
+            .ok_or_else(|| format!("Unknown resource {name}"))?;
+        let resource = self
+            .resources
+            .get(name)
+            .ok_or_else(|| format!("Missing resource {name}"))?;
+        (binding.encode)(resource.as_ref())
+    }
+    pub fn has_action(&self, name: &str) -> bool {
+        self.registry.actions.contains_key(name)
+    }
+    pub fn resource<T: 'static>(&self) -> Option<&T> {
+        let name = self
+            .registry
+            .resources
+            .iter()
+            .find(|(_, b)| b.ty == TypeId::of::<T>())?
+            .0;
+        self.resources.get(name)?.downcast_ref()
+    }
+    pub fn resource_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        let name = self
+            .registry
+            .resources
+            .iter()
+            .find(|(_, b)| b.ty == TypeId::of::<T>())?
+            .0;
+        self.resources.get_mut(name)?.downcast_mut()
+    }
+    pub fn tick(&self) -> u64 {
+        self.tick
+    }
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+    pub fn insert<T: Component<Mutability = Mutable> + Serialize>(
+        &mut self,
+        id: &str,
+        value: T,
+    ) -> Result<(), String> {
+        let name = self
+            .registry
+            .components
+            .iter()
+            .find(|(_, b)| b.ty == TypeId::of::<T>())
+            .map(|(n, _)| n.clone())
+            .ok_or("Unregistered component Rust type")?;
+        let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
+        let errors = self.registry.model.validate_component(&name, &encoded);
+        if !errors.is_empty() {
+            return Err(serde_json::to_string(&errors).unwrap());
+        }
+        let entity = self.entities.get(id).ok_or("Unknown entity")?.entity;
+        self.ecs.entity_mut(entity).insert(value);
+        Ok(())
+    }
+    pub fn spawn(&mut self, id: &str, entity: EntityDef) -> Result<(), String> {
+        if self.entities.contains_key(id) {
+            return Err("Entity ID already exists".into());
+        }
+        let mut candidate = self.scene()?;
+        candidate.entities.insert(id.into(), entity.clone());
+        let errors = candidate.validate_with_registry(&self.registry.model);
+        if !errors.is_empty() {
+            return Err(serde_json::to_string(&errors).unwrap());
+        }
+        self.insert_entity(id, entity)
+    }
+    /// Despawn a complete subtree, returning IDs in stable order.
+    pub fn despawn(&mut self, id: &str) -> Result<Vec<String>, String> {
+        if !self.contains(id) {
+            return Err("Unknown entity".into());
+        }
+        let mut removed = BTreeSet::from([id.to_owned()]);
+        loop {
+            let before = removed.len();
+            for (child, meta) in &self.entities {
+                if meta
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| removed.contains(parent))
+                {
+                    removed.insert(child.clone());
+                }
+            }
+            if before == removed.len() {
+                break;
+            }
+        }
+        for id in &removed {
+            let meta = self.entities.remove(id).unwrap();
+            self.ecs.despawn(meta.entity);
+        }
+        Ok(removed.into_iter().collect())
+    }
+    /// Reparent while retaining the local transform. Reject dangling references and cycles.
+    pub fn set_parent(&mut self, id: &str, parent: Option<&str>) -> Result<(), String> {
+        let mut candidate = self.scene()?;
+        candidate
+            .entities
+            .get_mut(id)
+            .ok_or("Unknown entity")?
+            .parent = parent.map(str::to_owned);
+        let errors = candidate.validate_with_registry(&self.registry.model);
+        if !errors.is_empty() {
+            return Err(serde_json::to_string(&errors).unwrap());
+        }
+        self.entities.get_mut(id).unwrap().parent = parent.map(str::to_owned);
+        Ok(())
+    }
+    pub fn emit(&mut self, kind: &str, entity_id: &str, other_id: Option<&str>, message: &str) {
+        if self.events.len() == 256 {
+            self.events.remove(0);
+        }
+        self.events.push(GameEvent {
+            tick: self.tick,
+            kind: kind.into(),
+            entity_id: entity_id.into(),
+            other_id: other_id.map(str::to_owned),
+            message: message.into(),
+        });
+    }
+    pub fn events(&self) -> &[GameEvent] {
+        &self.events
+    }
+    pub fn scene(&self) -> Result<Scene, String> {
+        let mut entities = BTreeMap::new();
+        for (id, meta) in &self.entities {
+            let mut components = BTreeMap::new();
+            for (name, binding) in &self.registry.components {
+                if let Some(value) = (binding.encode)(&self.ecs, meta.entity)? {
+                    validate_wire_numbers(&value).map_err(|e| format!("Component {name}: {e}"))?;
+                    components.insert(name.clone(), value);
+                }
+            }
+            entities.insert(
+                id.clone(),
+                EntityDef {
+                    label: meta.label.clone(),
+                    parent: meta.parent.clone(),
+                    components,
+                },
+            );
+        }
+        Ok(Scene {
+            schema_version: 1,
+            id: self.scene_id.clone(),
+            label: self.scene_label.clone(),
+            entities,
+        })
+    }
+    fn resource_values(&self) -> Result<BTreeMap<String, Value>, String> {
+        self.registry
+            .resources
+            .iter()
+            .map(|(name, binding)| {
+                let value = (binding.encode)(self.resources[name].as_ref())?;
+                validate_wire_numbers(&value).map_err(|e| format!("Resource {name}: {e}"))?;
+                // Reject non-roundtrippable serde output (for example unguarded NaN -> null).
+                (binding.decode)(value.clone())?;
+                Ok((name.clone(), value))
+            })
+            .collect()
+    }
+    pub fn validate(&self) -> Result<(), String> {
+        let scene = self.scene()?;
+        let errors = scene.validate_with_registry(&self.registry.model);
+        if !errors.is_empty() {
+            return Err(serde_json::to_string(&errors).unwrap());
+        }
+        for (name, b) in &self.registry.resources {
+            (b.validate)(self.resources[name].as_ref())
+                .map_err(|e| format!("Resource {name}: {e}"))?;
+        }
+        Ok(())
+    }
+    pub fn world_matrix(&self, id: &str) -> Result<Mat4, String> {
+        let mut chain = vec![];
+        let mut current = Some(id);
+        let mut seen = BTreeSet::new();
+        while let Some(id) = current {
+            if !seen.insert(id.to_owned()) {
+                return Err("Hierarchy cycle".into());
+            }
+            let meta = self.entities.get(id).ok_or("Unknown parent entity")?;
+            chain.push(id);
+            current = meta.parent.as_deref();
+        }
+        let mut matrix = Mat4::IDENTITY;
+        for id in chain.into_iter().rev() {
+            if let Some(t) = self.get::<Transform>(id) {
+                matrix *= Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(t.scale),
+                    Quat::from_array(t.rotation),
+                    Vec3::from_array(t.translation),
+                );
+            }
+        }
+        if !matrix.is_finite() {
+            return Err(format!("Entity {id} has a non-finite world matrix"));
+        }
+        Ok(matrix)
+    }
+    /// Decomposed world transform for inspection. Use world_matrix for exact geometry.
+    pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
+        let (s, r, t) = self.world_matrix(id)?.to_scale_rotation_translation();
+        if !s.is_finite() || !r.is_finite() || !t.is_finite() {
+            return Err(format!("Entity {id} has a non-finite world transform"));
+        }
+        Ok(Transform {
+            translation: t.to_array(),
+            rotation: r.to_array(),
+            scale: s.to_array(),
+        })
+    }
+    pub fn presentation(&self) -> Result<Vec<RenderEntity>, String> {
+        self.entities
+            .iter()
+            .map(|(id, meta)| {
+                let transform = self.world_transform(id)?;
+                let shape = self.get::<Shape>(id);
+                let material = self.get::<Material>(id);
+                let presentation = self.get::<Presentation>(id).cloned().unwrap_or_default();
+                Ok(RenderEntity {
+                    id: id.clone(),
+                    label: meta.label.clone(),
+                    kind: shape
+                        .map(|s| s.kind.clone())
+                        .unwrap_or_else(|| "none".into()),
+                    translation: transform.translation,
+                    rotation: transform.rotation,
+                    scale: transform.scale,
+                    color: material
+                        .map(|m| m.color)
+                        .or_else(|| shape.map(|s| s.color))
+                        .unwrap_or([1.0; 3]),
+                    role: presentation.role,
+                    active: presentation.active,
+                    mesh_id: self.get::<Mesh>(id).map(|m| m.asset.clone()),
+                    roughness: material.map_or(0.65, |m| m.roughness),
+                    metallic: material.map_or(0., |m| m.metallic),
+                    material_override: material.is_some(),
+                    color_texture: material.and_then(|m| m.color_texture.clone()),
+                    world_matrix: Some(self.world_matrix(id)?.to_cols_array_2d()),
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    pub format: u32,
+    pub engine: String,
+    pub catalog_hash: String,
+    pub scene_revision: String,
+    pub tick: u64,
+    pub seed: u64,
+    pub scene: Scene,
+    pub resources: BTreeMap<String, Value>,
+    pub events: Vec<GameEvent>,
+    pub checksum: String,
+}
+impl Checkpoint {
+    fn digest(&self) -> Result<String, String> {
+        hash(&(
+            self.format,
+            &self.engine,
+            &self.catalog_hash,
+            &self.scene_revision,
+            self.tick,
+            self.seed,
+            &self.scene,
+            &self.resources,
+            &self.events,
+        ))
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Snapshot {
+    pub tick: u64,
+    pub seed: u64,
+    pub scene_revision: String,
+    pub state_hash: String,
+    pub scene: Scene,
+    pub resources: BTreeMap<String, Value>,
+    pub entities: Vec<RenderEntity>,
+    pub events: Vec<GameEvent>,
+    pub fault: Option<String>,
+}
+pub struct Engine {
+    world: EngineWorld,
+    registry: Arc<Registry>,
+    systems: Vec<RegisteredSystem>,
+    restore_validators: Vec<WorldValidator>,
+    catalog: Value,
+    fingerprint: String,
+    source_revision: String,
+    source_id: String,
+    source_label: String,
+    presentation: Vec<RenderEntity>,
+    fault: Option<String>,
+}
+impl Engine {
+    pub fn world(&self) -> &EngineWorld {
+        &self.world
+    }
+    pub fn tick(&self) -> u64 {
+        self.world.tick
+    }
+    pub fn seed(&self) -> u64 {
+        self.world.seed
+    }
+    pub fn scene_revision(&self) -> &str {
+        &self.source_revision
+    }
+    pub fn catalog(&self) -> Value {
+        self.catalog.clone()
+    }
+    pub fn presentation(&self) -> Vec<RenderEntity> {
+        self.presentation.clone()
+    }
+    pub fn step(&mut self, input: InputState) -> Result<(), String> {
+        input.validate()?;
+        for (name, value) in &input.actions {
+            let action = self
+                .registry
+                .actions
+                .get(name)
+                .ok_or_else(|| format!("Unknown input action: {name}"))?;
+            if *value < action.minimum || *value > action.maximum {
+                return Err(format!(
+                    "Input action {name} is outside its registered range"
+                ));
+            }
+        }
+        if let Some(fault) = &self.fault {
+            return Err(format!("Session is faulted: {fault}"));
+        }
+        if self.world.tick >= MAX_TICK {
+            return Err("Tick limit reached".into());
+        }
+        let context = TickContext {
+            tick: self.world.tick,
+            dt: 1. / TICK_HZ as f32,
+            input,
+        };
+        for system in &self.systems {
+            if let Err(error) = (system.run)(&mut self.world, &context) {
+                self.fault = Some(format!("{}: {error}", system.descriptor.name));
+                return Err(self.fault.clone().unwrap());
+            }
+        }
+        if let Err(error) = self.world.validate() {
+            self.fault = Some(error.clone());
+            return Err(error);
+        }
+        self.world.tick += 1;
+        for validate in &self.restore_validators {
+            if let Err(error) = validate(&self.world) {
+                self.fault = Some(error.clone());
+                return Err(error);
+            }
+        }
+        self.presentation = self
+            .world
+            .presentation()
+            .inspect_err(|e| self.fault = Some(e.clone()))?;
+        Ok(())
+    }
+    pub fn advance(&mut self, ticks: u32, input: InputState) -> Result<(), String> {
+        if ticks > MAX_ADVANCE_TICKS
+            || self
+                .tick()
+                .checked_add(ticks as u64)
+                .is_none_or(|t| t > MAX_TICK)
+        {
+            return Err("Advance exceeds tick limits".into());
+        }
+        input.validate()?;
+        for _ in 0..ticks {
+            self.step(input.clone())?;
+        }
+        Ok(())
+    }
+    pub fn checkpoint(&self) -> Result<Checkpoint, String> {
+        if self.fault.is_some() {
+            return Err("Cannot checkpoint a faulted world".into());
+        }
+        self.world.validate()?;
+        for validate in &self.restore_validators {
+            validate(&self.world)?;
+        }
+        let mut cp = Checkpoint {
+            format: 1,
+            engine: CORE_VERSION.into(),
+            catalog_hash: self.fingerprint.clone(),
+            scene_revision: self.source_revision.clone(),
+            tick: self.tick(),
+            seed: self.seed(),
+            scene: self.world.scene()?,
+            resources: self.world.resource_values()?,
+            events: self.world.events.clone(),
+            checksum: String::new(),
+        };
+        cp.checksum = cp.digest()?;
+        Ok(cp)
+    }
+    pub fn restore(&mut self, cp: Checkpoint) -> Result<(), String> {
+        if cp.format != 1
+            || cp.engine != CORE_VERSION
+            || cp.catalog_hash != self.fingerprint
+            || cp.scene_revision != self.source_revision
+            || cp.scene.id != self.source_id
+            || cp.scene.label != self.source_label
+        {
+            return Err("Checkpoint scene or registration/schedule fingerprint mismatch".into());
+        }
+        if cp.tick > MAX_TICK
+            || cp.seed > u32::MAX as u64
+            || cp.events.len() > 256
+            || cp.checksum != cp.digest()?
+        {
+            return Err("Invalid checkpoint bounds or checksum".into());
+        }
+        if cp.resources.keys().ne(self.registry.resources.keys()) {
+            return Err("Checkpoint resource catalog mismatch".into());
+        }
+        let mut candidate = EngineWorld::from_scene(cp.scene, cp.seed, self.registry.clone())?;
+        candidate.tick = cp.tick;
+        candidate.events = cp.events;
+        for (name, value) in cp.resources {
+            let b = &self.registry.resources[&name];
+            let resource = (b.decode)(value)?;
+            (b.validate)(resource.as_ref())?;
+            candidate.resources.insert(name, resource);
+        }
+        candidate.validate()?;
+        for validate in &self.restore_validators {
+            validate(&candidate)?;
+        }
+        let presentation = candidate.presentation()?;
+        self.world = candidate;
+        self.presentation = presentation;
+        self.fault = None;
+        Ok(())
+    }
+    pub fn snapshot(&self) -> Result<Snapshot, String> {
+        let scene = self.world.scene()?;
+        let resources = self.world.resource_values()?;
+        let events = self.world.events.clone();
+        let state_hash = hash(&(
+            &self.source_revision,
+            self.tick(),
+            self.seed(),
+            &scene,
+            &resources,
+            &events,
+        ))?;
+        Ok(Snapshot {
+            tick: self.tick(),
+            seed: self.seed(),
+            scene_revision: self.source_revision.clone(),
+            state_hash,
+            scene,
+            resources,
+            entities: self.presentation(),
+            events,
+            fault: self.fault.clone(),
+        })
+    }
+}
+fn hash(value: &impl Serialize) -> Result<String, String> {
+    canonical_hash(value)
+}
+
+/// Hash the semantic JSON value shared by native tools and JavaScript.
+///
+/// Object keys are sorted. Finite numbers use exact IEEE754 binary64 bits, so
+/// integer 1 and floating 1.0 are equal, and signed zero is normalized because
+/// JSON.stringify(-0) produces 0. No other floating-point bits are rounded.
+/// Integers outside the JavaScript safe range must use decimal-string adapters.
+/// This versioned encoding is a digest format, not JSON text serialization.
+pub fn canonical_hash(value: &impl Serialize) -> Result<String, String> {
+    fn length(hash: &mut Sha256, value: usize) {
+        hash.update((value as u64).to_be_bytes());
+    }
+    fn encode(hash: &mut Sha256, value: &Value) -> Result<(), String> {
+        match value {
+            Value::Null => hash.update(b"z"),
+            Value::Bool(value) => hash.update(if *value { b"t" } else { b"f" }),
+            Value::Number(value) => {
+                let number = value
+                    .as_f64()
+                    .filter(|n| n.is_finite())
+                    .ok_or("Non-finite JSON number")?;
+                let bits = if number == 0. { 0 } else { number.to_bits() };
+                hash.update(b"n");
+                hash.update(bits.to_be_bytes());
+            }
+            Value::String(value) => {
+                hash.update(b"s");
+                length(hash, value.len());
+                hash.update(value.as_bytes());
+            }
+            Value::Array(values) => {
+                hash.update(b"a");
+                length(hash, values.len());
+                for value in values {
+                    encode(hash, value)?;
+                }
+            }
+            Value::Object(values) => {
+                hash.update(b"o");
+                length(hash, values.len());
+                let sorted: BTreeMap<_, _> = values.iter().collect();
+                for (key, value) in sorted {
+                    length(hash, key.len());
+                    hash.update(key.as_bytes());
+                    encode(hash, value)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    let value = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    validate_wire_numbers(&value)?;
+    let mut digest = Sha256::new();
+    digest.update(b"engine-semantic-json-v1\0");
+    encode(&mut digest, &value)?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+/// JSON is parsed by native tools and JavaScript. Large integers need explicit
+/// decimal-string serde adapters instead of silently losing bits in browsers.
+fn validate_wire_numbers(value: &Value) -> Result<(), String> {
+    match value {
+        Value::Number(number) => {
+            const SAFE: u64 = 9_007_199_254_740_991;
+            if number.as_u64().is_some_and(|v| v > SAFE)
+                || number.as_i64().is_some_and(|v| v < -(SAFE as i64))
+                || number.as_f64().is_some_and(|v| v.abs() > SAFE as f64)
+            {
+                return Err(
+                    "Integer exceeds JavaScript safe range; use a decimal-string serde adapter"
+                        .into(),
+                );
+            }
+        }
+        Value::Array(values) => {
+            for value in values {
+                validate_wire_numbers(value)?;
+            }
+        }
+        Value::Object(values) => {
+            for value in values.values() {
+                validate_wire_numbers(value)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}

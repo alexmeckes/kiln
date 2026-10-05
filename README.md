@@ -1,0 +1,99 @@
+# Rust Web Game Engine
+
+A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, timeline animation, game UI, mapped input, audio, saves, and structured tests. Its CLI, MCP server, and browser editor share the same guarded project operations.
+
+**Engine Studio** opens the Physics Workshop: 53 entities, 37 rigid bodies, imported GLB columns, materials, shadows, a collapsing stack, rolling spheres, and dominoes. The arena is a separate gameplay plugin. An independent motion plugin demonstrates adding new Rust components, resources, systems, and actions without changing the kernel.
+
+## Create an independent game
+
+```sh
+cargo build -p engine_cli --locked
+target/debug/engine new /tmp/my-game --template game
+target/debug/engine build --project /tmp/my-game
+target/debug/engine dev --project /tmp/my-game --port 4180
+target/debug/engine test --project /tmp/my-game
+```
+
+`engine.toml` names the entry scene, trusted engine SDK and game crate. Edit `game/src/lib.rs` to register your game's typed components, resources, actions and systems. The build creates native and Wasm applications with the same factory and compile identity. Studio, scenarios, CLI/MCP discovery and exports use that project's registry automatically. `dev` rebuilds changed Rust code, publishes only successful builds, and restarts the local service; Studio reloads a successful new version. Compiler failures retain the last working build and expose JSON diagnostics with source spans. Code reload starts a fresh runtime; it does not migrate live state.
+
+[`examples/workshop-game`](examples/workshop-game) is a separate kinetic workshop game that combines the new systems without adding game rules to the engine. Run `target/debug/engine build --project examples/workshop-game`, then `target/debug/engine dev --project examples/workshop-game --port 4180`.
+
+## Run the bundled Studio
+
+Install [Rust with rustup](https://rustup.rs/). The repository pins Rust and the Wasm target; the build script installs its matching `wasm-bindgen` into `.tools/` on first use.
+
+```sh
+./scripts/build-web.sh
+cargo engine serve --project . --port 4180 --web web
+```
+
+Open <http://127.0.0.1:4180>. Select entities, edit components, create objects, import GLB meshes, PNG/JPEG textures and WAV sounds, create linked prefabs, and undo changes. Edits persist to the project through revision-checked transactions. Play starts a separate runtime; Stop returns to the authored scene. Right-drag orbits, middle-drag pans, scroll zooms, and F frames the selected entity. W activates the translation gizmo; Shift snaps its movement.
+
+- `?backend=webgl` exercises WebGL2; `?backend=webgpu` explicitly requests WebGPU.
+- `?play=1&scene=examples/physics.scene.json` runs the selected project scene with the editor hidden.
+- An exported build uses `?play=1` and its bundled `scene.json` without a server.
+- `./scripts/build-web.sh --dev` trades download size for faster builds.
+
+## Build games through the agent interface
+
+```sh
+cargo engine project --project .
+cargo engine schema
+cargo engine inspect examples/physics.scene.json
+cargo engine scenario --project . --request examples/physics.scenario.json
+cargo engine mcp --project . --web web
+```
+
+The MCP server speaks newline-delimited JSON-RPC on stdio. Tools discover schemas and runtime actions, create and inspect scenes, apply structural transactions, undo edits, import assets, simulate, evaluate assertions, and export. Configure your agent client to launch the built `target/debug/engine` with `mcp --project /absolute/project --web /absolute/engine/web`. No model credentials are needed by the engine or exported game.
+
+[Agent quickstart](docs/agent-quickstart.md) describes the operation contracts. [The executable agent workflow](scripts/check-agent-workflow.py) creates a scene through a real MCP connection, authors physics bodies, verifies behavior, exercises conflicts and undo, imports a mesh, and checks an exported build.
+
+## Extend the engine in Rust
+
+[`MotionPlugin`](crates/engine_core/examples/support/motion.rs) is a complete independent extension. It registers a typed velocity component, statistics resource, logical input action, and two ordered systems. Registered data participates in validation, inspection, checkpoints, and state hashes. The same plugin executes natively and in Wasm:
+
+```sh
+cargo run -p engine_core --example motion_plugin
+node crates/engine_core/examples/verify_motion.mjs
+```
+
+Game projects compile their plugins into matching native and Wasm applications. A generated `game::application()` wraps the public `build()` factory and binds checkpoints to the source/build environment identity. The bundled arena remains available for legacy scenes. Rust plugins are trusted code; dynamic binary plugin loading is not used.
+
+## Verify and export
+
+```sh
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+./scripts/build-web.sh
+cargo build -p engine_cli --locked
+node scripts/check-conformance.mjs
+node scripts/check-physics-conformance.mjs
+node crates/engine_core/examples/verify_motion.mjs
+node crates/engine_features/examples/verify_features.mjs
+python3 scripts/check-agent-workflow.py
+node scripts/check-editor-recovery.mjs
+node scripts/check-game-host.mjs
+python3 scripts/check-project-workflow.py
+cargo engine export --project . --scene examples/physics.scene.json --web web --output dist
+```
+
+Export requires a fresh output directory. It includes the selected scene, referenced content-addressed assets, browser runtime, and a manifest of payload hashes. Serve the result on any static host with Wasm MIME support; use HTTPS on public hosts. The development editor code is still included in the package.
+
+## Contributor navigation
+
+Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They identify ownership, state/revision contracts and the relevant verification command for each kind of change. Browser source uses pinned Prettier: `npm ci`, then `npm run format:check` or `npm run format`.
+
+## Structure and current scope
+
+| Crate | Responsibility |
+| --- | --- |
+| `engine_model` | Versioned scenes, UUID identity, component registry and validation |
+| `engine_core` | Generic ECS interface, plugins, ordered systems, actions, hierarchy, snapshots and checkpoints |
+| `engine_features` | Prefabs, deterministic animation/audio transport, UI bindings and device-to-action input maps |
+| `engine_physics` | Rapier bodies, contacts, sensors, ray queries and solver-state checkpoints |
+| `game_arena` | The example game's movement, combat, pickups and progression |
+| `engine_runtime` | Application factory discovery, save envelopes and bundled compatibility façade |
+| `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
+| `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
+
+This is an engine under active development. The implemented profile includes transform/material keyframes, base-color textures, anchored prefabs, component-driven UI, keyboard/mouse/gamepad mapping, WAV audio and version-bound saves. Skeletal animation, joints/mesh colliders, a dedicated 2D renderer, save migrations and measured mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.

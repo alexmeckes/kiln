@@ -1,0 +1,461 @@
+//! MCP stdio adapter pinned to the published 2025-11-25 handshake protocol.
+//! No private API implementation is duplicated here: tools call Project methods.
+use crate::CliError;
+use crate::project::{MAX_ASSET_BYTES, Project, confined_path};
+use crate::store::{MAX_DOCUMENT_BYTES, apply_request_schema, read_bounded};
+use serde_json::{Value, json};
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+
+pub struct McpAdapter {
+    project: Project,
+    web: PathBuf,
+    initialized: bool,
+    ready: bool,
+}
+
+impl McpAdapter {
+    pub fn new(project: &Path, web: &Path) -> Result<Self, CliError> {
+        let project = Project::open(project)?;
+        let web = if web.is_absolute() {
+            web.to_path_buf()
+        } else {
+            project.root().join(web)
+        };
+        Ok(Self {
+            project,
+            web,
+            initialized: false,
+            ready: false,
+        })
+    }
+
+    pub fn handle(&mut self, message: Value) -> Option<Value> {
+        let id = message.get("id").cloned();
+        if message.get("jsonrpc") != Some(&json!("2.0"))
+            || !message.get("method").is_some_and(Value::is_string)
+        {
+            return Some(rpc_error(
+                id.unwrap_or(Value::Null),
+                -32600,
+                "Invalid JSON-RPC request",
+            ));
+        }
+        let method = message["method"].as_str().unwrap();
+        if id.is_none() {
+            if method == "notifications/initialized" && self.initialized {
+                self.ready = true;
+            }
+            return None;
+        }
+        let id = id.unwrap();
+        if !id.is_string() && !id.is_i64() && !id.is_u64() {
+            return Some(rpc_error(
+                Value::Null,
+                -32600,
+                "Request ID must be a string or integer",
+            ));
+        }
+        let params = message.get("params").cloned().unwrap_or_else(|| json!({}));
+        let result = match method {
+            "initialize" => {
+                if self.initialized {
+                    return Some(rpc_error(id, -32600, "Already initialized"));
+                }
+                if !params.get("protocolVersion").is_some_and(Value::is_string) {
+                    return Some(rpc_error(id, -32602, "protocolVersion is required"));
+                }
+                self.initialized = true;
+                Ok(json!({
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {
+                        "tools": {
+                            "listChanged": false
+                        }
+                    },
+                    "serverInfo": {
+                        "name": "rust-game-engine",
+                        "version": env!("CARGO_PKG_VERSION")
+                    },
+                    "instructions": "Discover engine_project and engine_schema, inspect a scene, then apply explicit guarded authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+                }))
+            }
+            "ping" => Ok(json!({})),
+            _ if !self.ready => {
+                return Some(rpc_error(
+                    id,
+                    -32002,
+                    "Initialize and send notifications/initialized before using tools",
+                ));
+            }
+            "tools/list" => {
+                if params.get("cursor").is_some() {
+                    return Some(rpc_error(
+                        id,
+                        -32602,
+                        "This bounded tool list has no pagination cursor",
+                    ));
+                }
+                Ok(json!({"tools":tool_definitions()}))
+            }
+            "tools/call" => {
+                let Some(name) = params.get("name").and_then(Value::as_str) else {
+                    return Some(rpc_error(id, -32602, "Tool name is required"));
+                };
+                if !tool_definitions().iter().any(|tool| tool["name"] == name) {
+                    return Some(rpc_error(id, -32602, "Unknown tool"));
+                }
+                let arguments = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                if !arguments.is_object() {
+                    return Some(rpc_error(id, -32602, "Tool arguments must be an object"));
+                }
+                let (content, is_error) = match self.call(name, arguments) {
+                    Ok(result) => (json!({"ok":true,"result":result}), false),
+                    Err(error) => (json!({"ok":false,"error":error}), true),
+                };
+                Ok(
+                    json!({"content":[{"type":"text","text":serde_json::to_string(&content).expect("tool JSON")}],"structuredContent":content,"isError":is_error}),
+                )
+            }
+            _ => Err((-32601, "Method not found")),
+        };
+        Some(match result {
+            Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
+            Err((code, message)) => rpc_error(id, code, message),
+        })
+    }
+
+    fn call(&self, name: &str, args: Value) -> Result<Value, CliError> {
+        let definition = tool_definitions()
+            .into_iter()
+            .find(|tool| tool["name"] == name)
+            .expect("known tool");
+        let properties = definition["inputSchema"]["properties"]
+            .as_object()
+            .expect("tool properties");
+        if args
+            .as_object()
+            .expect("object arguments")
+            .keys()
+            .any(|key| !properties.contains_key(key))
+        {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "Tool arguments contain an unknown field",
+                json!({"tool":name}),
+            ));
+        }
+        if definition["inputSchema"]["required"]
+            .as_array()
+            .expect("required fields")
+            .iter()
+            .any(|field| args.get(field.as_str().unwrap()).is_none())
+        {
+            return Err(CliError::new(
+                "invalid_arguments",
+                "Required tool arguments are missing",
+                json!({"tool":name,"required":definition["inputSchema"]["required"]}),
+            ));
+        }
+        let text = |field: &str| {
+            args.get(field)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    CliError::new(
+                        "invalid_arguments",
+                        format!("{field} must be a string"),
+                        json!({}),
+                    )
+                })
+        };
+        match name {
+            name if name.starts_with("engine_prefab_") => self
+                .project
+                .prefab_operation(name.trim_start_matches("engine_prefab_"), args),
+            "engine_project" => self.project.describe(),
+            "engine_schema" => self.project.schema(),
+            "engine_build" => crate::toolchain::build(self.project.root()),
+            "engine_build_status" => crate::toolchain::status(self.project.root()),
+            "engine_test" => crate::toolchain::test_project(self.project.root()),
+            "engine_inspect" => self.project.inspect(&text("path")?),
+            "engine_apply" => self.project.apply(
+                &text("path")?,
+                serde_json::from_value(args.get("request").cloned().ok_or_else(|| {
+                    CliError::new("invalid_arguments", "request is required", json!({}))
+                })?)
+                .map_err(|e| CliError::new("invalid_arguments", e.to_string(), json!({})))?,
+            ),
+            "engine_undo" => self.project.undo(
+                &text("path")?,
+                &text("transaction_id")?,
+                text("request_id")?,
+            ),
+            "engine_scene_create" => self
+                .project
+                .create_scene(&text("path")?, &text("template")?),
+            "engine_assets" => Ok(json!({"assets":self.project.assets()?})),
+            "engine_asset_import" => {
+                let path = confined_path(self.project.root(), &text("path")?, false)?;
+                self.project
+                    .import_asset(&read_bounded(&path, MAX_ASSET_BYTES)?)
+            }
+            "engine_scenario" => self.project.scenario(
+                serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|error| {
+                        CliError::new("invalid_arguments", error.to_string(), json!({}))
+                    })?,
+            ),
+            "engine_simulate" => {
+                let ticks = args
+                    .get("ticks")
+                    .and_then(Value::as_u64)
+                    .filter(|ticks| *ticks <= 100000)
+                    .ok_or_else(|| {
+                        CliError::new(
+                            "invalid_arguments",
+                            "ticks must be an integer between 0 and 100000",
+                            json!({}),
+                        )
+                    })? as u32;
+                let seed = args
+                    .get("seed")
+                    .map(|seed| {
+                        seed.as_u64().ok_or_else(|| {
+                            CliError::new(
+                                "invalid_arguments",
+                                "seed must be an unsigned integer",
+                                json!({}),
+                            )
+                        })
+                    })
+                    .transpose()?
+                    .unwrap_or(1);
+                let inputs = serde_json::from_value(
+                    args.get("inputs").cloned().unwrap_or_else(|| json!([])),
+                )
+                .map_err(|e| CliError::new("invalid_arguments", e.to_string(), json!({})))?;
+                self.project.simulate(&text("path")?, ticks, seed, inputs)
+            }
+            "engine_export" => {
+                let output = confined_path(self.project.root(), &text("output")?, true)?;
+                self.project.export(&text("path")?, &self.web, &output)
+            }
+            _ => Err(CliError::new("unknown_tool", "Unknown tool", json!({}))),
+        }
+    }
+}
+
+pub fn tool_definitions() -> Vec<Value> {
+    let path = json!({"type":"string","description":"Project-relative path; no absolute, parent, hidden, or symlink paths"});
+    let definitions = [
+        (
+            "engine_build",
+            "Compile the project's trusted Rust native and Wasm application; retain last good build on failure",
+            json!({}),
+            vec![],
+            false,
+        ),
+        (
+            "engine_build_status",
+            "Inspect source identity, selected application build and structured Cargo diagnostics",
+            json!({}),
+            vec![],
+            true,
+        ),
+        (
+            "engine_test",
+            "Build the current application and execute manifest scenario assertions",
+            json!({}),
+            vec![],
+            false,
+        ),
+        (
+            "engine_project",
+            "Discover scene identities, current revisions, assets, and capabilities",
+            json!({}),
+            vec![],
+            true,
+        ),
+        (
+            "engine_schema",
+            "Discover component schemas and complete guarded authoring request schema",
+            json!({}),
+            vec![],
+            true,
+        ),
+        (
+            "engine_inspect",
+            "Inspect a scene before editing; returns document_revision and complete content",
+            json!({"path":path}),
+            vec!["path"],
+            true,
+        ),
+        (
+            "engine_apply",
+            "Persist an atomic guarded scene authoring transaction; stale revisions and invalid final scenes fail without mutation",
+            json!({"path":path,"request":apply_request_schema()}),
+            vec!["path", "request"],
+            false,
+        ),
+        (
+            "engine_undo",
+            "Guardedly undo a transaction only if the scene is still at its committed revision",
+            json!({"path":path,"transaction_id":{"type":"string","format":"uuid"},"request_id":{"type":"string"}}),
+            vec!["path", "transaction_id", "request_id"],
+            false,
+        ),
+        (
+            "engine_scene_create",
+            "Create a new persistent empty or arena scene; existing paths are never overwritten",
+            json!({"path":path,"template":{"enum":["empty","arena"]}}),
+            vec!["path", "template"],
+            false,
+        ),
+        (
+            "engine_assets",
+            "List imported content-addressed GLB, PNG, JPEG and WAV assets",
+            json!({}),
+            vec![],
+            true,
+        ),
+        (
+            "engine_asset_import",
+            "Import a GLB, PNG, JPEG or WAV source file already inside the project into immutable content-addressed storage",
+            json!({"path":path}),
+            vec!["path"],
+            false,
+        ),
+        (
+            "engine_scenario",
+            "Run named actions and evaluate JSON-pointer assertions against generic scene, resources, and events; failed assertions return passed:false",
+            json!({"request":crate::scenario::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_simulate",
+            "Run a bounded native simulation and return structured state and a checkpoint",
+            json!({
+                "path": path,
+                "ticks": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000
+                },
+                "seed": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": u32::MAX
+                },
+                "inputs": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "move_x": {
+                                "type": "number",
+                                "minimum": -1,
+                                "maximum": 1
+                            },
+                            "move_z": {
+                                "type": "number",
+                                "minimum": -1,
+                                "maximum": 1
+                            },
+                            "dash": {
+                                "type": "boolean"
+                            }
+                        }
+                    }
+                }
+            }),
+            vec!["path", "ticks"],
+            true,
+        ),
+        (
+            "engine_export",
+            "Export a scene and referenced assets with the configured built web runtime into a new project-relative directory",
+            json!({"path":path,"output":path}),
+            vec!["path", "output"],
+            false,
+        ),
+    ];
+    let mut tools: Vec<Value> = definitions
+        .into_iter()
+        .map(|(name, description, properties, required, read_only)| {
+            json!({
+                "name": name,
+                "description": description,
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": properties,
+                    "required": required
+                },
+                "annotations": {
+                    "readOnlyHint": read_only,
+                    "destructiveHint": !read_only,
+                    "openWorldHint": false
+                }
+            })
+        })
+        .collect();
+    for operation in ["list", "put", "capture", "instantiate", "rebase"] {
+        tools.push(json!({
+            "name": format!("engine_prefab_{operation}"),
+            "description": format!("Prefab {operation}; persistent writes require request_id and explicit revision guards"),
+            "inputSchema": crate::content::prefab_operation_schema(operation),
+            "annotations": {
+                "readOnlyHint": operation=="list",
+                "destructiveHint": operation!="list",
+                "openWorldHint": false
+            }
+        }));
+    }
+    tools
+}
+
+fn rpc_error(id: Value, code: i32, message: &str) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
+}
+
+pub fn run_stdio(project: &Path, web: &Path) -> Result<(), CliError> {
+    let mut adapter = McpAdapter::new(project, web)?;
+    let stdin = std::io::stdin();
+    let mut input = stdin.lock();
+    let stdout = std::io::stdout();
+    let mut output = stdout.lock();
+    loop {
+        let mut bytes = Vec::new();
+        let count = Read::by_ref(&mut input)
+            .take(MAX_DOCUMENT_BYTES + 1)
+            .read_until(b'\n', &mut bytes)
+            .map_err(|e| CliError::new("stdio_read", e.to_string(), json!({})))?;
+        if count == 0 {
+            return Ok(());
+        }
+        if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+            return Err(CliError::new(
+                "size_limit",
+                "MCP request line exceeds 16 MiB",
+                json!({}),
+            ));
+        }
+        let response = match serde_json::from_slice(&bytes) {
+            Ok(message) => adapter.handle(message),
+            Err(_) => Some(rpc_error(Value::Null, -32700, "Invalid JSON")),
+        };
+        if let Some(response) = response {
+            serde_json::to_writer(&mut output, &response).map_err(crate::serialization_error)?;
+            output
+                .write_all(b"\n")
+                .and_then(|_| output.flush())
+                .map_err(|e| CliError::new("stdio_write", e.to_string(), json!({})))?;
+        }
+    }
+}

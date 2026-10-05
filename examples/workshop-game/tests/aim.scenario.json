@@ -1,0 +1,324 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 60,
+  "seed": 17,
+  "actions": [
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    },
+    {
+      "actions": {
+        "aim": 1
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/resources/workshop.state@1/aim_x",
+      "op": "gte",
+      "value": 2.99
+    },
+    {
+      "path": "/resources/workshop.state@1/shots",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/resources/workshop.state@1/score",
+      "op": "eq",
+      "value": 0
+    }
+  ]
+}

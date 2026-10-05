@@ -1,0 +1,1041 @@
+//! Optional, reusable 3D rigid-body plugin backed by Rapier.
+//!
+//! Authoring components are engine-owned. Backend state is a version-pinned,
+//! lossless binary resource so checkpoints retain contacts, sleeping and solver state.
+use engine_core::{
+    Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext, Transform,
+};
+use rapier3d::prelude::*;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const RIGID_BODY: &str = "engine.rigid_body@1";
+pub const COLLIDER: &str = "engine.collider@1";
+pub const PHYSICS_STATE: &str = "engine.physics.state@1";
+pub const PHYSICS_SETTINGS: &str = "engine.physics.settings@1";
+const MAX_BODIES: usize = 2048;
+const BACKEND: &str = "rapier3d-0.36.0-f32-enhanced-determinism-postcard2-parented";
+
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RigidBody {
+    pub kind: String,
+    pub mass: f32,
+    pub restitution: f32,
+    pub friction: f32,
+    pub velocity: [f32; 3],
+    pub gravity_scale: f32,
+}
+impl Default for RigidBody {
+    fn default() -> Self {
+        Self {
+            kind: "dynamic".into(),
+            mass: 1.,
+            restitution: 0.2,
+            friction: 0.6,
+            velocity: [0.; 3],
+            gravity_scale: 1.,
+        }
+    }
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Collider {
+    pub shape: String,
+    pub sensor: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicsSettings {
+    pub gravity: [f32; 3],
+}
+impl Default for PhysicsSettings {
+    fn default() -> Self {
+        Self {
+            gravity: [0., -9.81, 0.],
+        }
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BodyLink {
+    body: RigidBodyHandle,
+    collider: ColliderHandle,
+    config: RigidBody,
+    collider_config: Collider,
+    last_transform: Transform,
+    last_local: Transform,
+    parent_matrix: Option<[[f32; 4]; 4]>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PhysicsState {
+    backend: String,
+    #[serde(with = "world_bytes")]
+    world: PhysicsWorld,
+    links: BTreeMap<String, BodyLink>,
+    contacts: BTreeSet<(String, String)>,
+    sensors: BTreeSet<(String, String)>,
+}
+impl Default for PhysicsState {
+    fn default() -> Self {
+        Self {
+            backend: BACKEND.into(),
+            world: PhysicsWorld::default(),
+            links: BTreeMap::new(),
+            contacts: BTreeSet::new(),
+            sensors: BTreeSet::new(),
+        }
+    }
+}
+impl Clone for PhysicsState {
+    fn clone(&self) -> Self {
+        // The builder clones its validated initial resource when creating worlds.
+        let bytes = postcard::to_allocvec(&self.world).expect("serializable Rapier world");
+        Self {
+            backend: self.backend.clone(),
+            world: postcard::from_bytes(&bytes).expect("valid internal Rapier bytes"),
+            links: self.links.clone(),
+            contacts: self.contacts.clone(),
+            sensors: self.sensors.clone(),
+        }
+    }
+}
+mod world_bytes {
+    use super::*;
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    pub fn serialize<S: serde::Serializer>(
+        world: &PhysicsWorld,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let bytes = postcard::to_allocvec(world).map_err(serde::ser::Error::custom)?;
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PhysicsWorld, D::Error> {
+        let encoded = String::deserialize(deserializer)?;
+        if encoded.len() > 64 * 1024 * 1024 {
+            return Err(serde::de::Error::custom("Physics checkpoint exceeds64MiB"));
+        }
+        let bytes = STANDARD.decode(encoded).map_err(serde::de::Error::custom)?;
+        postcard::from_bytes(&bytes).map_err(serde::de::Error::custom)
+    }
+}
+fn finite_range(value: f32, min: f32, max: f32) -> bool {
+    value.is_finite() && value >= min && value <= max
+}
+fn validate_body(value: &RigidBody) -> Result<(), String> {
+    if !["dynamic", "fixed", "kinematic"].contains(&value.kind.as_str())
+        || !finite_range(value.mass, 0.001, 100_000.)
+        || !finite_range(value.restitution, 0., 1.)
+        || !finite_range(value.friction, 0., 10.)
+        || !finite_range(value.gravity_scale, -10., 10.)
+        || !value
+            .velocity
+            .iter()
+            .all(|v| finite_range(*v, -1000., 1000.))
+    {
+        return Err("Rigid body requires a valid kind, positive bounded mass, finite velocity, and bounded material/gravity parameters".into());
+    }
+    Ok(())
+}
+fn validate_collider(value: &Collider) -> Result<(), String> {
+    if ["box", "sphere"].contains(&value.shape.as_str()) {
+        Ok(())
+    } else {
+        Err("Collider shape must be box or sphere".into())
+    }
+}
+fn validate_settings(value: &PhysicsSettings) -> Result<(), String> {
+    if value.gravity.iter().all(|v| finite_range(*v, -100., 100.)) {
+        Ok(())
+    } else {
+        Err("Gravity must be finite within +/-100".into())
+    }
+}
+fn validate_state(value: &PhysicsState) -> Result<(), String> {
+    if value.backend != BACKEND
+        || value.links.len() > MAX_BODIES
+        || value.world.bodies.len() != value.links.len()
+        || value.world.colliders.len() != value.links.len()
+    {
+        return Err("Physics checkpoint backend or entity count mismatch".into());
+    }
+    let mut bodies = BTreeSet::new();
+    let mut colliders = BTreeSet::new();
+    for link in value.links.values() {
+        if !bodies.insert(link.body.into_raw_parts())
+            || !colliders.insert(link.collider.into_raw_parts())
+        {
+            return Err("Physics checkpoint contains duplicate body or collider handles".into());
+        }
+        let body = value
+            .world
+            .bodies
+            .get(link.body)
+            .ok_or("Missing physics body handle")?;
+        let collider = value
+            .world
+            .colliders
+            .get(link.collider)
+            .ok_or("Missing physics collider handle")?;
+        if collider.parent() != Some(link.body)
+            || !body.translation().is_finite()
+            || !body.rotation().is_finite()
+            || !body.linvel().is_finite()
+            || !body.angvel().is_finite()
+            || !collider.translation().is_finite()
+            || !collider.rotation().is_finite()
+        {
+            return Err(
+                "Physics checkpoint contains invalid transforms or handle relationships".into(),
+            );
+        }
+        if body.translation().to_array() != link.last_transform.translation
+            || body.rotation().to_array() != link.last_transform.rotation
+            || body.linvel().to_array() != link.config.velocity
+        {
+            return Err(
+                "Physics checkpoint backend pose or velocity disagrees with its cached state"
+                    .into(),
+            );
+        }
+        validate_body(&link.config)?;
+        validate_collider(&link.collider_config)?;
+    }
+    for (a, b) in value.contacts.iter().chain(&value.sensors) {
+        if a >= b || !value.links.contains_key(a) || !value.links.contains_key(b) {
+            return Err("Physics checkpoint contains an invalid contact pair".into());
+        }
+    }
+    Ok(())
+}
+
+pub struct PhysicsTypesPlugin;
+impl Plugin for PhysicsTypesPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        builder.register_component::<RigidBody>(
+            RIGID_BODY,
+            json!({
+                "requires": ["engine.transform3d@1", COLLIDER],
+                "fields": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["dynamic", "fixed", "kinematic"]
+                    },
+                    "mass": {
+                        "type": "number",
+                        "minimum": 0.001,
+                        "maximum": 100000
+                    },
+                    "restitution": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 1
+                    },
+                    "friction": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 10
+                    },
+                    "velocity": {
+                        "type": "number_array",
+                        "length": 3,
+                        "minimum": -1000,
+                        "maximum": 1000
+                    },
+                    "gravity_scale": {
+                        "type": "number",
+                        "minimum": -10,
+                        "maximum": 10
+                    }
+                }
+            }),
+            validate_body,
+        )?;
+        builder.register_component::<Collider>(
+            COLLIDER,
+            json!({
+                "requires": ["engine.transform3d@1", RIGID_BODY],
+                "fields": {
+                    "shape": {
+                        "type": "string",
+                        "enum": ["box", "sphere"]
+                    },
+                    "sensor": {
+                        "type": "boolean"
+                    }
+                }
+            }),
+            validate_collider,
+        )?;
+        builder.model_registry_mut().register_scene_validator("engine.physics.scene@1",|scene|{
+            let mut diagnostics=Vec::new();
+            let count=scene.entities.values().filter(|e|e.components.contains_key(RIGID_BODY)).count();
+            if count>MAX_BODIES{diagnostics.push(engine_model::Diagnostic{code:"physics_capacity".into(),path:"/entities".into(),message:format!("At most {MAX_BODIES} rigid bodies are supported")});}
+            for(id,e)in &scene.entities {
+                if !e.components.contains_key(RIGID_BODY) { continue; }
+                let mut parent=e.parent.as_deref();
+                let mut visited=BTreeSet::new();
+                let mut transforms=Vec::new();
+                while let Some(parent_id)=parent {
+                    if !visited.insert(parent_id) {break;}
+                    let Some(ancestor)=scene.entities.get(parent_id) else {break;};
+                    if ancestor.components.contains_key(RIGID_BODY) {diagnostics.push(engine_model::Diagnostic::new("physics_parent",format!("/entities/{id}/parent"),"A physical body cannot descend from another physical body; use a nonphysical prefab anchor"));break;}
+                    if let Some(value)=ancestor.components.get("engine.transform3d@1") && let Ok(transform)=serde_json::from_value::<Transform>(value.clone()){transforms.push(transform);}
+                    parent=ancestor.parent.as_deref();
+                }
+                if e.parent.is_some(){
+                    let mut matrix=glam::Mat4::IDENTITY;
+                    for transform in transforms.iter().rev(){matrix*=glam::Mat4::from_scale_rotation_translation(glam::Vec3::from_array(transform.scale),glam::Quat::from_array(transform.rotation),glam::Vec3::from_array(transform.translation));}
+                    if let Err(message)=validate_parent_matrix(matrix){diagnostics.push(engine_model::Diagnostic::new("physics_parent_transform",format!("/entities/{id}/parent"),message));}
+                }
+                if e.components.contains_key("engine.body@1") { diagnostics.push(engine_model::Diagnostic{code:"physics_authority_conflict".into(),path:format!("/entities/{id}/components"),message:"An entity cannot use both arena engine.body@1 and Rapier engine.rigid_body@1 simulation authorities".into()}); }
+            }
+            diagnostics
+        })?;
+        Ok(())
+    }
+}
+pub struct PhysicsPlugin;
+impl Plugin for PhysicsPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        PhysicsTypesPlugin.build(builder)?;
+        builder.register_resource(PHYSICS_STATE, PhysicsState::default(), validate_state)?;
+        builder.register_resource(
+            PHYSICS_SETTINGS,
+            PhysicsSettings::default(),
+            validate_settings,
+        )?;
+        builder.add_startup_system(
+            SystemDescriptor::new("physics.initialize")
+                .reads(RIGID_BODY)
+                .reads(COLLIDER)
+                .writes(PHYSICS_STATE),
+            initialize,
+        )?;
+        builder.add_system(
+            SystemDescriptor::new("physics.step")
+                .reads(PHYSICS_SETTINGS)
+                .reads(COLLIDER)
+                .writes(RIGID_BODY)
+                .writes("engine.transform3d@1")
+                .writes(PHYSICS_STATE),
+            step,
+        )?;
+        builder.add_restore_validator(validate_restored_world);
+        Ok(())
+    }
+}
+fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
+    let physics = world
+        .resource::<PhysicsState>()
+        .ok_or("Missing physics state")?;
+    let ids = world.query::<RigidBody>();
+    if ids.len() != physics.links.len() {
+        return Err("Physics checkpoint scene/body membership mismatch".into());
+    }
+    for id in ids {
+        let link = physics
+            .links
+            .get(&id)
+            .ok_or("Physics checkpoint has an unknown entity")?;
+        let transform = world
+            .get::<Transform>(&id)
+            .ok_or("Physics transform missing")?;
+        let body = world
+            .get::<RigidBody>(&id)
+            .ok_or("Physics body component missing")?;
+        let collider = world
+            .get::<Collider>(&id)
+            .ok_or("Physics collider component missing")?;
+        let parent = physical_parent(world, &id)?;
+        if transform != &link.last_local
+            || parent != link.parent_matrix
+            || !pose_near(
+                &physical_world_transform(transform, parent)?,
+                &link.last_transform,
+            )
+            || body != &link.config
+            || collider != &link.collider_config
+        {
+            return Err("Physics checkpoint components disagree with backend state".into());
+        }
+    }
+    Ok(())
+}
+fn pose(transform: &Transform) -> Pose {
+    Pose::from_parts(
+        Vector::from_array(transform.translation),
+        Rotation::from_xyzw(
+            transform.rotation[0],
+            transform.rotation[1],
+            transform.rotation[2],
+            transform.rotation[3],
+        ),
+    )
+}
+fn physical_parent(world: &EngineWorld, id: &str) -> Result<Option<[[f32; 4]; 4]>, String> {
+    let Some(parent) = world.parent(id) else {
+        return Ok(None);
+    };
+    let mut ancestor = Some(parent);
+    while let Some(id) = ancestor {
+        if world.get::<RigidBody>(id).is_some() {
+            return Err("Nested physical bodies are unsupported; use a nonphysical anchor".into());
+        }
+        ancestor = world.parent(id);
+    }
+    let matrix = world.world_matrix(parent)?;
+    validate_parent_matrix(matrix)?;
+    Ok(Some(matrix.to_cols_array_2d()))
+}
+fn validate_parent_matrix(matrix: glam::Mat4) -> Result<(), String> {
+    let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
+    let rebuilt = glam::Mat4::from_scale_rotation_translation(scale, rotation, translation);
+    let error = matrix
+        .to_cols_array()
+        .iter()
+        .zip(rebuilt.to_cols_array())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0f32, f32::max);
+    if !scale.is_finite()
+        || scale.min_element() <= 0.
+        || (scale.max_element() - scale.min_element()).abs() > 1e-5 * scale.max_element()
+        || error > 1e-4 * scale.max_element().max(1.)
+    {
+        return Err(
+            "Physical body parents must have positive uniform world scale without shear".into(),
+        );
+    }
+    Ok(())
+}
+fn physical_world_transform(
+    local: &Transform,
+    parent: Option<[[f32; 4]; 4]>,
+) -> Result<Transform, String> {
+    let Some(parent) = parent else {
+        return Ok(local.clone());
+    };
+    let matrix = glam::Mat4::from_cols_array_2d(&parent);
+    let (scale, rotation, _) = matrix.to_scale_rotation_translation();
+    let position = matrix.transform_point3(glam::Vec3::from_array(local.translation));
+    let rotation = (rotation * glam::Quat::from_array(local.rotation)).normalize();
+    Ok(Transform {
+        translation: position.to_array(),
+        rotation: rotation.to_array(),
+        scale: local.scale.map(|v| v * scale.x),
+    })
+}
+fn physical_local_transform(world: &Transform, parent: Option<[[f32; 4]; 4]>) -> Transform {
+    let Some(parent) = parent else {
+        return world.clone();
+    };
+    let matrix = glam::Mat4::from_cols_array_2d(&parent);
+    let (scale, rotation, _) = matrix.to_scale_rotation_translation();
+    Transform {
+        translation: matrix
+            .inverse()
+            .transform_point3(glam::Vec3::from_array(world.translation))
+            .to_array(),
+        rotation: (rotation.inverse() * glam::Quat::from_array(world.rotation))
+            .normalize()
+            .to_array(),
+        scale: world.scale.map(|v| v / scale.x),
+    }
+}
+fn pose_near(a: &Transform, b: &Transform) -> bool {
+    a.translation
+        .iter()
+        .zip(b.translation)
+        .all(|(a, b)| (a - b).abs() <= 1e-4 * (1. + a.abs().max(b.abs())))
+        && a.scale
+            .iter()
+            .zip(b.scale)
+            .all(|(a, b)| (a - b).abs() <= 1e-4 * (1. + a.abs().max(b.abs())))
+        && (glam::Quat::from_array(a.rotation)
+            .dot(glam::Quat::from_array(b.rotation))
+            .abs()
+            - 1.)
+            .abs()
+            < 1e-4
+}
+fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    let mut desired = Vec::new();
+    for id in world.query::<RigidBody>() {
+        let local = world
+            .get::<Transform>(&id)
+            .ok_or("Rigid body missing transform")?
+            .clone();
+        let parent = physical_parent(world, &id)?;
+        let previous = world
+            .resource::<PhysicsState>()
+            .and_then(|s| s.links.get(&id));
+        let transform = if let Some(previous) =
+            previous.filter(|link| link.last_local == local && link.parent_matrix == parent)
+        {
+            previous.last_transform.clone()
+        } else {
+            physical_world_transform(&local, parent)?
+        };
+        desired.push((
+            id.clone(),
+            transform,
+            local,
+            parent,
+            world.get::<RigidBody>(&id).unwrap().clone(),
+            world
+                .get::<Collider>(&id)
+                .ok_or("Rigid body missing collider")?
+                .clone(),
+        ));
+    }
+    let ids: BTreeSet<_> = desired.iter().map(|(id, ..)| id.clone()).collect();
+    let physics = world
+        .resource_mut::<PhysicsState>()
+        .ok_or("Physics plugin resource missing")?;
+    let removed: Vec<_> = physics
+        .links
+        .keys()
+        .filter(|id| !ids.contains(*id))
+        .cloned()
+        .collect();
+    for id in removed {
+        if let Some(link) = physics.links.remove(&id) {
+            physics.world.remove_body(link.body);
+        }
+    }
+    for (id, transform, local, parent, config, collider) in desired {
+        let rebuild = physics.links.get(&id).is_none_or(|link| {
+            link.last_transform.scale != transform.scale
+                || link.config.kind != config.kind
+                || link.config.mass != config.mass
+                || link.config.restitution != config.restitution
+                || link.config.friction != config.friction
+                || link.config.gravity_scale != config.gravity_scale
+                || link.collider_config != collider
+        });
+        if rebuild {
+            if let Some(old) = physics.links.remove(&id) {
+                physics.world.remove_body(old.body);
+            }
+            let body = match config.kind.as_str() {
+                "fixed" => RigidBodyBuilder::fixed(),
+                "kinematic" => RigidBodyBuilder::kinematic_position_based(),
+                _ => RigidBodyBuilder::dynamic(),
+            }
+            .pose(pose(&transform))
+            .linvel(Vector::from_array(config.velocity))
+            .gravity_scale(config.gravity_scale)
+            .ccd_enabled(true);
+            let shape = if collider.shape == "sphere" {
+                ColliderBuilder::ball(transform.scale.iter().copied().fold(0f32, f32::max) * 0.5)
+            } else {
+                ColliderBuilder::cuboid(
+                    transform.scale[0] * 0.5,
+                    transform.scale[1] * 0.5,
+                    transform.scale[2] * 0.5,
+                )
+            };
+            let (body, collider_handle) = physics.world.insert(
+                body,
+                shape
+                    .mass(config.mass)
+                    .restitution(config.restitution)
+                    .friction(config.friction)
+                    .sensor(collider.sensor),
+            );
+            physics.links.insert(
+                id,
+                BodyLink {
+                    body,
+                    collider: collider_handle,
+                    config,
+                    collider_config: collider,
+                    last_transform: transform,
+                    last_local: local,
+                    parent_matrix: parent,
+                },
+            );
+        } else {
+            let link = physics.links.get_mut(&id).unwrap();
+            let body = &mut physics.world.bodies[link.body];
+            if transform != link.last_transform {
+                if config.kind == "kinematic" {
+                    body.set_next_kinematic_position(pose(&transform));
+                } else {
+                    body.set_position(pose(&transform), true);
+                }
+            }
+            if config.velocity != link.config.velocity {
+                body.set_linvel(Vector::from_array(config.velocity), true);
+            }
+            link.config = config;
+            link.last_transform = transform;
+            link.last_local = local;
+            link.parent_matrix = parent;
+        }
+    }
+    Ok(())
+}
+fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    reconcile(world)
+}
+fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    reconcile(world)?;
+    let gravity = world
+        .resource::<PhysicsSettings>()
+        .ok_or("Missing physics settings")?
+        .gravity;
+    let (mut updates, mut events) = (Vec::new(), Vec::new());
+    {
+        let physics = world.resource_mut::<PhysicsState>().unwrap();
+        physics.world.gravity = Vector::from_array(gravity);
+        physics.world.integration_parameters.dt = context.dt;
+        physics.world.step();
+        let reverse: BTreeMap<_, _> = physics
+            .links
+            .iter()
+            .map(|(id, link)| (link.collider.into_raw_parts(), id.clone()))
+            .collect();
+        let pair = |a: ColliderHandle, b: ColliderHandle| -> Option<(String, String)> {
+            let a = reverse.get(&a.into_raw_parts())?;
+            let b = reverse.get(&b.into_raw_parts())?;
+            Some(if a < b {
+                (a.clone(), b.clone())
+            } else {
+                (b.clone(), a.clone())
+            })
+        };
+        let contacts: BTreeSet<_> = physics
+            .world
+            .contact_pairs()
+            .filter(|p| p.has_any_active_contact())
+            .filter_map(|p| pair(p.collider1, p.collider2))
+            .collect();
+        let sensors: BTreeSet<_> = physics
+            .world
+            .intersection_pairs()
+            .filter(|(_, _, _, _, intersects)| *intersects)
+            .filter_map(|(a, _, b, _, _)| pair(a, b))
+            .collect();
+        for change in contacts.difference(&physics.contacts) {
+            events.push(("collision.started", change.clone()));
+        }
+        for change in physics.contacts.difference(&contacts) {
+            events.push(("collision.ended", change.clone()));
+        }
+        for change in sensors.difference(&physics.sensors) {
+            events.push(("sensor.entered", change.clone()));
+        }
+        for change in physics.sensors.difference(&sensors) {
+            events.push(("sensor.exited", change.clone()));
+        }
+        physics.contacts = contacts;
+        physics.sensors = sensors;
+        for (id, link) in &mut physics.links {
+            let body = &physics.world.bodies[link.body];
+            link.last_transform.translation = body.translation().to_array();
+            link.last_transform.rotation = body.rotation().to_array();
+            link.config.velocity = body.linvel().to_array();
+            link.last_local = physical_local_transform(&link.last_transform, link.parent_matrix);
+            updates.push((id.clone(), link.last_local.clone(), link.config.clone()));
+        }
+    }
+    for (id, transform, config) in updates {
+        world.insert(&id, transform)?;
+        world.insert(&id, config)?;
+    }
+    for (kind, (a, b)) in events {
+        world.emit(kind, &a, Some(&b), kind);
+    }
+    Ok(())
+}
+#[derive(Debug, Serialize)]
+pub struct RayHit {
+    pub entity_id: String,
+    pub distance: f32,
+    pub point: [f32; 3],
+}
+pub fn ray_cast(
+    world: &EngineWorld,
+    origin: [f32; 3],
+    direction: [f32; 3],
+    max_distance: f32,
+) -> Result<Option<RayHit>, String> {
+    let direction = Vector::from_array(direction);
+    let origin = Vector::from_array(origin);
+    if !origin.is_finite()
+        || !direction.is_finite()
+        || direction.length_squared() < 1e-12
+        || !finite_range(max_distance, 0., 100_000.)
+    {
+        return Err("Invalid ray query".into());
+    }
+    let physics = world
+        .resource::<PhysicsState>()
+        .ok_or("PhysicsPlugin is not installed")?;
+    let ray = Ray::new(origin, direction.normalize());
+    Ok(physics
+        .world
+        .query_pipeline()
+        .cast_ray(&ray, max_distance, true)
+        .and_then(|(handle, distance)| {
+            physics
+                .links
+                .iter()
+                .find(|(_, link)| link.collider == handle)
+                .map(|(id, _)| RayHit {
+                    entity_id: id.clone(),
+                    distance,
+                    point: (origin + ray.dir * distance).to_array(),
+                })
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::InputState;
+    use engine_model::{EntityDef, Scene};
+    const FLOOR: &str = "10000000-0000-4000-8000-000000000001";
+    const BALL: &str = "10000000-0000-4000-8000-000000000002";
+    fn scene() -> Scene {
+        let entity = |label: &str, position, scale, kind: &str, shape: &str| EntityDef {
+            label: label.into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: position,
+                        scale,
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    "engine.shape@1".into(),
+                    json!({"kind":shape,"color":[0.5,0.7,0.9]}),
+                ),
+                (
+                    RIGID_BODY.into(),
+                    json!(RigidBody {
+                        kind: kind.into(),
+                        ..Default::default()
+                    }),
+                ),
+                (
+                    COLLIDER.into(),
+                    json!(Collider {
+                        shape: shape.into(),
+                        sensor: false
+                    }),
+                ),
+            ]),
+        };
+        Scene {
+            schema_version: 1,
+            id: "10000000-0000-4000-8000-000000000000".into(),
+            label: "Physics test".into(),
+            entities: BTreeMap::from([
+                (
+                    FLOOR.into(),
+                    entity("Floor", [0., -0.5, 0.], [20., 1., 20.], "fixed", "box"),
+                ),
+                (
+                    BALL.into(),
+                    entity("Ball", [0., 5., 0.], [1., 1., 1.], "dynamic", "sphere"),
+                ),
+            ]),
+        }
+    }
+    fn engine() -> engine_core::Engine {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder.build(scene(), 17).unwrap()
+    }
+    #[test]
+    fn parented_prefab_bodies_use_world_physics_and_restore_local_state() {
+        let mut scene = scene();
+        let anchor = "10000000-0000-4000-8000-000000000003";
+        scene.entities.insert(
+            anchor.into(),
+            EntityDef {
+                label: "Prefab anchor".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        translation: [3., 2., -1.],
+                        rotation: glam::Quat::from_rotation_y(0.4).to_array(),
+                        scale: [1.5; 3]
+                    }),
+                )]),
+            },
+        );
+        scene.entities.get_mut(BALL).unwrap().parent = Some(anchor.into());
+        let make = || {
+            let mut builder = EngineBuilder::new();
+            builder.add_plugin(PhysicsPlugin).unwrap();
+            builder.build(scene.clone(), 17).unwrap()
+        };
+        let mut run = make();
+        run.advance(240, InputState::default()).unwrap();
+        let pose = run.world().world_transform(BALL).unwrap();
+        assert!((pose.translation[1] - 0.75).abs() < 0.04);
+        assert!((pose.translation[0] - 3.).abs() < 0.01);
+        assert!(run.world().get::<Transform>(BALL).unwrap().translation[1] < 0.);
+        let cp = run.checkpoint().unwrap();
+        let mut restored = make();
+        restored
+            .restore(serde_json::from_str(&serde_json::to_string(&cp).unwrap()).unwrap())
+            .unwrap();
+        run.advance(90, InputState::default()).unwrap();
+        restored.advance(90, InputState::default()).unwrap();
+        assert_eq!(
+            run.snapshot().unwrap().state_hash,
+            restored.snapshot().unwrap().state_hash
+        );
+    }
+    #[test]
+    fn nonuniform_physical_parent_and_nested_physics_are_rejected() {
+        let mut scene = scene();
+        let anchor = "10000000-0000-4000-8000-000000000003";
+        scene.entities.insert(
+            anchor.into(),
+            EntityDef {
+                label: "Anchor".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    "engine.transform3d@1".into(),
+                    json!(Transform {
+                        scale: [1., 2., 1.],
+                        ..Default::default()
+                    }),
+                )]),
+            },
+        );
+        scene.entities.get_mut(BALL).unwrap().parent = Some(anchor.into());
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        assert!(
+            Scene::from_json_with_registry(
+                &serde_json::to_string(&scene).unwrap(),
+                builder.model_registry()
+            )
+            .unwrap_err()
+            .iter()
+            .any(|d| d.code == "physics_parent_transform")
+        );
+        assert!(builder.build(scene.clone(), 17).is_err());
+        scene.entities.get_mut(BALL).unwrap().parent = Some(FLOOR.into());
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        assert!(builder.build(scene, 17).is_err());
+    }
+    #[test]
+    fn bodies_fall_collide_sleep_and_can_be_queried() {
+        let mut run = engine();
+        run.advance(240, InputState::default()).unwrap();
+        let body = run.world().get::<Transform>(BALL).unwrap();
+        assert!(
+            (body.translation[1] - 0.5).abs() < 0.05,
+            "{:?}",
+            body.translation
+        );
+        assert!(
+            run.world()
+                .events()
+                .iter()
+                .any(|e| e.kind == "collision.started")
+        );
+        let hit = ray_cast(run.world(), [0., 10., 0.], [0., -1., 0.], 100.)
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.entity_id, BALL);
+    }
+    #[test]
+    fn checkpoint_retains_contact_solver_and_future_motion() {
+        let mut run = engine();
+        run.advance(35, InputState::default()).unwrap();
+        let cp = run.checkpoint().unwrap();
+        let serialized = serde_json::to_string(&cp).unwrap();
+        let mut restored = engine();
+        restored
+            .restore(serde_json::from_str(&serialized).unwrap())
+            .unwrap();
+        for _ in 0..160 {
+            run.step(InputState::default()).unwrap();
+            restored.step(InputState::default()).unwrap();
+            assert_eq!(
+                run.world().get::<Transform>(BALL),
+                restored.world().get::<Transform>(BALL)
+            );
+        }
+        assert_eq!(
+            run.snapshot().unwrap().state_hash,
+            restored.snapshot().unwrap().state_hash
+        );
+    }
+    #[test]
+    fn sensor_events_do_not_block_falling_bodies() {
+        let mut scene = scene();
+        scene
+            .entities
+            .get_mut(FLOOR)
+            .unwrap()
+            .components
+            .get_mut(COLLIDER)
+            .unwrap()["sensor"] = json!(true);
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        let mut run = builder.build(scene, 17).unwrap();
+        run.advance(120, InputState::default()).unwrap();
+        assert!(run.world().get::<Transform>(BALL).unwrap().translation[1] < -2.);
+        assert!(
+            run.world()
+                .events()
+                .iter()
+                .any(|e| e.kind == "sensor.entered")
+        );
+        assert!(
+            run.world()
+                .events()
+                .iter()
+                .any(|e| e.kind == "sensor.exited")
+        );
+    }
+    fn resign(checkpoint: &mut engine_core::Checkpoint) {
+        checkpoint.checksum = engine_core::canonical_hash(&(
+            checkpoint.format,
+            &checkpoint.engine,
+            &checkpoint.catalog_hash,
+            &checkpoint.scene_revision,
+            checkpoint.tick,
+            checkpoint.seed,
+            &checkpoint.scene,
+            &checkpoint.resources,
+            &checkpoint.events,
+        ))
+        .unwrap();
+    }
+    #[test]
+    fn signed_but_inconsistent_backend_checkpoints_are_rejected_without_mutation() {
+        let mutations: [fn(&mut PhysicsState); 4] = [
+            |state| {
+                let duplicate = state.links[BALL].clone();
+                state.links.insert(FLOOR.into(), duplicate);
+            },
+            |state| {
+                let handle = state.links[BALL].body;
+                state.world.bodies[handle].set_translation(Vector::new(8., 9., 10.), true);
+            },
+            |state| {
+                let handle = state.links[BALL].body;
+                state.world.bodies[handle].set_linvel(Vector::new(1., 2., 3.), true);
+            },
+            |state| {
+                let handle = state.links[BALL].body;
+                state.world.bodies[handle].set_angvel(Vector::new(f32::NAN, 0., 0.), true);
+            },
+        ];
+        for mutate in mutations {
+            let mut run = engine();
+            run.advance(12, InputState::default()).unwrap();
+            let before = run.snapshot().unwrap();
+            let mut checkpoint = run.checkpoint().unwrap();
+            let mut state: PhysicsState =
+                serde_json::from_value(checkpoint.resources[PHYSICS_STATE].clone()).unwrap();
+            mutate(&mut state);
+            checkpoint
+                .resources
+                .insert(PHYSICS_STATE.into(), serde_json::to_value(state).unwrap());
+            resign(&mut checkpoint);
+            let error = run.restore(checkpoint).unwrap_err();
+            assert!(error.contains("Physics checkpoint"), "{error}");
+            assert_eq!(before, run.snapshot().unwrap());
+        }
+    }
+    #[test]
+    fn dual_simulation_authority_is_rejected_in_authoring_and_runtime() {
+        let mut scene = scene();
+        scene.entities.get_mut(BALL).unwrap().components.insert(
+            "engine.body@1".into(),
+            json!({"kind":"dynamic","solid":true}),
+        );
+        assert!(
+            scene
+                .validate()
+                .iter()
+                .any(|error| error.code == "physics_authority_conflict")
+        );
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        assert!(
+            scene
+                .validate_with_registry(builder.model_registry())
+                .iter()
+                .any(|error| error.code == "physics_authority_conflict")
+        );
+        assert!(builder.build(scene, 0).is_err());
+    }
+    #[test]
+    fn decimal_physics_checkpoint_survives_raw_json_and_value_roundtrips_at_tick983() {
+        let mut scene = scene();
+        scene.entities.get_mut(FLOOR).unwrap().components.insert(
+            "engine.transform3d@1".into(),
+            json!(Transform {
+                translation: [0.1234, -0.6789, 0.2345],
+                scale: [21.4321, 1.3579, 19.8765],
+                ..Default::default()
+            }),
+        );
+        scene.entities.get_mut(BALL).unwrap().components.insert(
+            "engine.transform3d@1".into(),
+            json!(Transform {
+                translation: [0.1234, 5.6789, -0.2345],
+                scale: [0.7654; 3],
+                ..Default::default()
+            }),
+        );
+        scene.entities.get_mut(BALL).unwrap().components.insert(
+            RIGID_BODY.into(),
+            json!(RigidBody {
+                mass: 1.2345,
+                restitution: 0.2345,
+                friction: 0.6789,
+                velocity: [0.1234, 0.3456, -0.2345],
+                gravity_scale: 0.9876,
+                ..Default::default()
+            }),
+        );
+        let make = || {
+            let mut builder = EngineBuilder::new();
+            builder.add_plugin(PhysicsPlugin).unwrap();
+            builder.build(scene.clone(), 17).unwrap()
+        };
+        let mut run = make();
+        run.advance(983, InputState::default()).unwrap();
+        let checkpoint = run.checkpoint().unwrap();
+        let raw = serde_json::to_string(&checkpoint).unwrap();
+        let raw_roundtrip: engine_core::Checkpoint = serde_json::from_str(&raw).unwrap();
+        assert_eq!(checkpoint, raw_roundtrip);
+        let value_roundtrip: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let value_roundtrip: engine_core::Checkpoint =
+            serde_json::from_str(&serde_json::to_string(&value_roundtrip).unwrap()).unwrap();
+        assert_eq!(checkpoint, value_roundtrip);
+        let mut from_raw = make();
+        let mut from_value = make();
+        from_raw.restore(raw_roundtrip).unwrap();
+        from_value.restore(value_roundtrip).unwrap();
+        for _ in 0..10 {
+            run.step(InputState::default()).unwrap();
+            from_raw.step(InputState::default()).unwrap();
+            from_value.step(InputState::default()).unwrap();
+            assert_eq!(run.snapshot().unwrap(), from_raw.snapshot().unwrap());
+            assert_eq!(run.snapshot().unwrap(), from_value.snapshot().unwrap());
+        }
+    }
+}

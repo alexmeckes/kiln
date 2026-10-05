@@ -1,0 +1,185 @@
+#!/usr/bin/env python3
+"""Rebuild original checked-in game content with Python's standard library.
+
+The prefab expansion mirrors the documented stable UUID/revision wire contract;
+Rust tests compare every generated child and link to engine_features::expand_prefab.
+"""
+import copy
+import hashlib
+import io
+import json
+import math
+from pathlib import Path
+import shutil
+import struct
+import uuid
+import wave
+
+ROOT = Path(__file__).resolve().parents[1]
+SDK = ROOT.parent.parent
+PNG = '3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134'
+GLB = '775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79'
+
+
+def uid(n):
+    return f'10000000-0000-4000-8000-{n:012d}'
+
+
+def canonical(value):
+    if isinstance(value, dict):
+        return {key: canonical(item) for key, item in sorted(value.items())}
+    if isinstance(value, list):
+        return [canonical(item) for item in value]
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value
+
+
+def save(path, value):
+    target = ROOT / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(value, indent=2) + '\n')
+
+
+def transform(position=(0, 0, 0), scale=(1, 1, 1), rotation=(0, 0, 0, 1)):
+    return dict(translation=list(position), scale=list(scale), rotation=list(rotation))
+
+
+def body(kind='fixed', friction=0.04, restitution=0.18, gravity=1):
+    return dict(kind=kind, mass=1, restitution=restitution, friction=friction,
+                velocity=[0, 0, 0], gravity_scale=gravity)
+
+
+def entity(label, position=(0, 0, 0), scale=(1, 1, 1), color=(0.12, 0.45, 0.5),
+           shape='box', physics=False, parent=None, extras=None):
+    components = {'engine.transform3d@1': transform(position, scale)}
+    if shape:
+        components['engine.shape@1'] = dict(kind=shape, color=list(color))
+        components['engine.material@1'] = dict(color=list(color), roughness=0.52, metallic=0.15)
+    if physics:
+        components['engine.rigid_body@1'] = body()
+        components['engine.collider@1'] = dict(shape=shape, sensor=False)
+    components.update(extras or {})
+    return dict(label=label, parent=parent, components=components)
+
+
+def make_wav():
+    stream = io.BytesIO()
+    with wave.open(stream, 'wb') as output:
+        output.setnchannels(1)
+        output.setsampwidth(2)
+        output.setframerate(16000)
+        samples = bytearray()
+        for i in range(12000):
+            t = i / 16000
+            envelope = min(t / 0.008, 1) * math.exp(-6 * t) * min((0.75 - t) / 0.05, 1)
+            value = sum(math.sin(2 * math.pi * f * t) * weight for f, weight in [(523.25, 0.5), (659.25, 0.3), (783.99, 0.2)])
+            samples.extend(struct.pack('<h', round(value * envelope * 24000)))
+        output.writeframes(bytes(samples))
+    data = stream.getvalue()
+    digest = hashlib.sha256(data).hexdigest()
+    (ROOT / 'assets' / f'{digest}.wav').write_bytes(data)
+    return digest
+
+
+def prefab_id(template, instance, local):
+    data = b'engine-prefab-uuid-v8\0' + b''.join(uuid.UUID(s).bytes for s in [template, instance, local])
+    value = bytearray(hashlib.sha256(data).digest()[:16])
+    value[6] = value[6] & 15 | 128
+    value[8] = value[8] & 63 | 128
+    return str(uuid.UUID(bytes=bytes(value)))
+
+
+def main():
+    (ROOT / 'assets').mkdir(exist_ok=True)
+    for digest, extension in [(PNG, 'png'), (GLB, 'glb')]:
+        source = SDK / 'assets' / f'{digest}.{extension}'
+        assert hashlib.sha256(source.read_bytes()).hexdigest() == digest
+        shutil.copyfile(source, ROOT / 'assets' / source.name)
+    audio = make_wav()
+    template_id, local_id = uid(900), uid(901)
+    marble = entity('Reusable delivery marble', (0, 0, 0), (0.7, 0.7, 0.7), (0.95, 0.42, 0.08), shape='sphere')
+    marble['components'].update({
+        'engine.rigid_body@1': body('dynamic', gravity=0),
+        'engine.collider@1': dict(shape='sphere', sensor=False),
+        'workshop.marble@1': dict(slot=0, live=False, fired_tick=0),
+    })
+    template = dict(schema_version=1, id=template_id, label='Delivery marble', entities={local_id: marble})
+    save('prefabs/marble.prefab.json', template)
+    revision = hashlib.sha256(json.dumps(canonical(template), separators=(',', ':'), ensure_ascii=False).encode()).hexdigest()
+    entities = {}
+    entities[uid(1)] = entity('Workshop table', (0, -0.4, 0), (9, 0.8, 11), (0.038, 0.12, 0.15), physics=True)
+    entities[uid(2)] = entity('Left safety rail', (-4.4, 0.5, 0), (0.2, 1, 11), (0.1, 0.3, 0.34), physics=True)
+    entities[uid(3)] = entity('Right safety rail', (4.4, 0.5, 0), (0.2, 1, 11), (0.1, 0.3, 0.34), physics=True)
+    entities[uid(4)] = entity('End bumper', (0, 0.5, 5.4), (9, 1, 0.2), (0.1, 0.3, 0.34), physics=True)
+    for slot, x in enumerate([-2, 0, 2]):
+        entities[uid(20 + slot)] = entity(f'Delivery lane {slot+1}', (x, 0.018, 0.2), (0.075, 0.03, 7.1), (0.14, 0.35, 0.39))
+        entities[uid(30 + slot)] = entity(f'Gate base {slot+1}', (x, 0.06, 3.1), (1.5, 0.12, 0.65), (0.2, 0.42, 0.44))
+    entities[uid(10)] = entity('Aim carriage • A/D or left stick', (0, 0.15, -4.2), (0.95, 0.3, 1), (0.96, 0.49, 0.09))
+    entities[uid(11)] = entity('Active delivery gate', (0, 0.15, 3.1), (1.55, 0.14, 0.75), (1, 0.62, 0.08), extras={
+        'engine.animation@1': dict(duration_ticks=90, looped=True, autoplay=True, tracks=[dict(property='color', keys=[
+            dict(tick=0, value=[1, 0.62, 0.08]), dict(tick=45, value=[0.65, 0.23, 0.02]), dict(tick=90, value=[1, 0.62, 0.08])])], markers=[])
+    })
+    entities[uid(12)] = entity('Spatial delivery chime', (0, 1, 3.1), shape=None, extras={
+        'engine.audio_source@1': dict(asset=audio, gain=2.5, spatial=True, looped=False, autoplay=False, duration_ticks=45)
+    })
+    for side in [-1, 1]:
+        for leg in [-1, 1]:
+            entities[uid(40 + (side+1) + (leg+1)//2)] = entity('Workbench steel leg', (side*3.7, -1.8, leg*4.5), (0.5, 2.2, 0.5), (0.08, 0.13, 0.14))
+    entities[uid(50)] = entity('Textured calibration blocks • embedded GLB materials', (-6.6, 0.1, 1.8), (0.7, 0.7, 0.7), shape=None, extras={'engine.mesh@1': dict(asset=GLB)})
+    entities[uid(51)] = entity('Calibration plinth', (-6.6, -0.1, 1.8), (4.8, 0.2, 2.3), (0.06, 0.12, 0.14))
+    entities[uid(52)] = entity('PNG material • sampling orientation', (6, 1.2, 1.6), (2, 2.4, 0.25), (1, 1, 1))
+    entities[uid(52)]['components']['engine.material@1'] = dict(color=[1, 1, 1], roughness=0.72, metallic=0, color_texture=PNG)
+    entities[uid(53)] = entity('Animated workshop beacon', (6, 2.8, 1.6), (0.6, 0.6, 0.6), (0.04, 0.64, 0.65), extras={
+        'engine.animation@1': dict(duration_ticks=240, looped=True, autoplay=True, tracks=[dict(property='rotation', keys=[
+            dict(tick=0, value=[0, 0, 0, 1]), dict(tick=60, value=[0, 0.7071067811865476, 0, 0.7071067811865476]), dict(tick=120, value=[0, 1, 0, 0]), dict(tick=180, value=[0, 0.7071067811865476, 0, -0.7071067811865476]), dict(tick=240, value=[0, 0, 0, -1])])], markers=[dict(tick=120, name='beacon_half_turn')])
+    })
+    entities[uid(54)] = entity('Backdrop platform', (0, -3, 0), (22, 0.3, 17), (0.022, 0.046, 0.06))
+    for slot in range(8):
+        instance = uid(200 + slot)
+        child = prefab_id(template_id, instance, local_id)
+        overrides = [dict(op='set_property', entity=local_id, component='workshop.marble@1', path='/slot', value=slot)]
+        anchor = entity(f'Marble rack {slot+1} • prefab anchor', (-3.5+slot, 1, -5), shape=None)
+        anchor['components']['engine.prefab_instance@1'] = dict(template_id=template_id, template_revision=revision, instance_id=instance,
+            source='prefabs/marble.prefab.json', entity_map={local_id: child}, overrides=overrides)
+        # Anchor label is the template label: exact expansion equality is tested.
+        anchor['label'] = template['label']
+        entities[instance] = anchor
+        child_entity = copy.deepcopy(marble)
+        child_entity['parent'] = instance
+        child_entity['components']['workshop.marble@1']['slot'] = slot
+        entities[child] = child_entity
+    bindings = []
+    for code, action, value in [('KeyA','aim',-1),('ArrowLeft','aim',-1),('KeyD','aim',1),('ArrowRight','aim',1),('Space','launch',1),('Enter','launch',1)]:
+        bindings.append(dict(kind='keyboard', code=code, action=action, value=value))
+    bindings.extend([dict(kind='gamepad_axis', gamepad=0, axis=0, action='aim', deadzone=0.18, scale=1), dict(kind='gamepad_button', gamepad=0, button=0, action='launch')])
+    entities[uid(90)] = dict(label='Keyboard and gamepad bindings', parent=None, components={'engine.input_map@1': dict(bindings=bindings)})
+    def ui(n, label, text, rect, **extra):
+        value = dict(kind='text', text=text, rect=rect, anchor='top_left', color=[0.87, 0.96, 0.95, 1], background=[0.015, 0.045, 0.055, 0.93], font_size=16, visible=True, z_index=1)
+        value.update(extra)
+        entities[uid(n)] = dict(label=label, parent=None, components={'engine.ui@1': value})
+    ui(100, 'Game title', 'KINETIC / WORKSHOP', [20, 20, 285, 40], font_size=21)
+    ui(101, 'Rules', 'Aim at amber. Deliver six marbles.', [20, 62, 285, 34], font_size=13)
+    ui(102, 'Score binding', '', [20, 108, 285, 42], color=[1, 0.69, 0.22, 1], font_size=21,
+       binding=dict(resource='workshop.state@1', pointer='/score', format='DELIVERIES  {value} / 6'))
+    ui(103, 'Shot binding', '', [20, 151, 285, 30], font_size=13, binding=dict(resource='workshop.state@1', pointer='/shots', format='MARBLES LAUNCHED  {value}'))
+    ui(104, 'Delivery feedback', '', [20, 24, 430, 58], anchor='bottom_left', font_size=14,
+       binding=dict(resource='workshop.state@1', pointer='/status', format='{value}'))
+    ui(105, 'Launch action', 'LAUNCH  /  SPACE', [20, 20, 220, 48], anchor='bottom_right', kind='button', action='launch', color=[0.03, 0.07, 0.08, 1], background=[1, 0.64, 0.13, 1], font_size=15)
+    ui(106, 'Controls legend', 'A / D or ← / → aim  ·  Space launch  ·  Gamepad: left stick + A', [20, 73, 480, 32], anchor='bottom_left', font_size=12)
+    scene = dict(schema_version=1, id=uid(999), label='Kinetic Workshop — six deliveries', entities=entities)
+    save('scenes/main.scene.json', scene)
+    def scenario(name, ticks, actions, assertions):
+        save(f'tests/{name}.scenario.json', dict(path='scenes/main.scene.json', ticks=ticks, seed=17, actions=actions, assertions=assertions))
+    def assertion(path, op, value):
+        return dict(path=path, op=op, value=value)
+    resource = '/resources/workshop.state@1/'
+    scenario('launch', 120, [dict(actions=dict(launch=1))], [assertion(resource+'shots','eq',1), assertion(resource+'score','eq',1), assertion(resource+'target_x','eq',-2), assertion('/tick','eq',120)])
+    scenario('aim', 60, [dict(actions=dict(aim=1)) for _ in range(60)], [assertion(resource+'aim_x','gte',2.99), assertion(resource+'shots','eq',0), assertion(resource+'score','eq',0)])
+    scenario('idle', 240, [], [assertion(resource+'score','eq',0), assertion(resource+'shots','eq',0), assertion(f'/scene/entities/{uid(53)}/components/engine.animation_state@1/cycles','eq',1)])
+    save('assets/manifest.json', dict(png=PNG, glb=GLB, chime=audio, provenance='Original procedurally generated fixtures; no third-party art.'))
+    print(f'Wrote {len(entities)} entities and original audio {audio}')
+
+
+if __name__ == '__main__':
+    main()

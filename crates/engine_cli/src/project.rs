@@ -1,0 +1,906 @@
+//! Project operations shared by CLI, HTTP, and MCP transports.
+use crate::store::{
+    ApplyRequest, SceneStore, atomic_write_new, catalog_revision, digest, read_bounded,
+};
+use crate::{Cli, CliError, Command, execute, wire_value};
+use engine_model::{Scene, sample_scene};
+use engine_runtime::{InputFrame, Simulation};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Component, Path, PathBuf};
+use uuid::Uuid;
+
+pub const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_PROJECT_FILES: usize = 10_000;
+pub const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
+
+#[derive(Clone)]
+pub struct Project {
+    root: PathBuf,
+}
+
+impl Project {
+    pub fn open(path: &Path) -> Result<Self, CliError> {
+        let root = fs::canonicalize(path).map_err(|e| CliError::io(path, e))?;
+        if !root.is_dir() {
+            return Err(CliError::new(
+                "invalid_project",
+                "Project root must be a directory",
+                json!({"path":path}),
+            ));
+        }
+        Ok(Self { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn scene_path(&self, relative: &str) -> Result<PathBuf, CliError> {
+        require_scene_extension(relative)?;
+        confined_path(&self.root, relative, false)
+    }
+
+    pub fn schema(&self) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch(&self.root, "schema", json!({})) {
+            return result;
+        }
+        execute(Cli {
+            command: Command::Schema,
+        })
+    }
+
+    pub fn inspect(&self, relative: &str) -> Result<Value, CliError> {
+        if let Some(result) =
+            crate::toolchain::dispatch(&self.root, "inspect", json!({"path":relative}))
+        {
+            return result;
+        }
+        let mut result = execute(Cli {
+            command: Command::Inspect {
+                scene: self.scene_path(relative)?,
+            },
+        })?;
+        result["path"] = json!(relative);
+        Ok(result)
+    }
+
+    pub fn describe(&self) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch(&self.root, "project", json!({})) {
+            return result;
+        }
+        let mut files = Vec::new();
+        collect_files(&self.root, &self.root, &mut files, true)?;
+        let mut scenes = Vec::new();
+        for path in files.into_iter().filter(|path| is_scene_path(path)) {
+            if scenes.len() >= 256 {
+                return Err(CliError::new(
+                    "scene_limit",
+                    "Project discovery is limited to 256 scenes",
+                    json!({}),
+                ));
+            }
+            let name = relative_string(&self.root, &path)?;
+            // Discovery reads authored data without instantiating every scene's runtime.
+            match crate::inspect_scene(&path, false) {
+                Ok(value) => scenes.push(json!({"path":name,"valid":true,"document_id":value["document_id"],"label":value["scene"]["label"],"document_revision":value["document_revision"],"scene_revision":value["scene_revision"]})),
+                Err(error) => scenes.push(json!({"path":name,"valid":false,"error":error})),
+            }
+        }
+        let revision = digest(&serde_json::to_vec(&scenes).expect("scene list JSON"));
+        let application = if crate::toolchain::has_manifest(&self.root) {
+            Some(crate::toolchain::manifest(&self.root)?.1)
+        } else {
+            None
+        };
+        Ok(json!({
+            "manifest":application,"entry_scene":application.as_ref().map(|manifest| &manifest.entry_scene),
+            "build":if application.is_some(){Some(crate::toolchain::status(&self.root)?)}else{None},
+            "project_id":digest(self.root.as_os_str().as_encoded_bytes()),
+            "name":self.root.file_name().unwrap_or_default().to_string_lossy(),"project_revision":revision,
+            "scenes":scenes,"assets":self.assets()?,"capabilities":execute(Cli{command:Command::Capabilities})?,
+            "revision_scope":"digest_of_discovered_scene_observations_not_a_multifile_transaction",
+            "project_identity_scope":"sha256_of_canonical_root_path_bytes"
+        }))
+    }
+
+    pub fn apply(&self, relative: &str, request: ApplyRequest) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch(
+            &self.root,
+            "apply",
+            json!({"path":relative,"request":request}),
+        ) {
+            return result;
+        }
+        SceneStore::open(&self.scene_path(relative)?)?
+            .apply_with_validator(request, |scene| self.validate_assets(scene))
+    }
+
+    pub fn undo(
+        &self,
+        relative: &str,
+        transaction: &str,
+        request_id: String,
+    ) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch(
+            &self.root,
+            "undo",
+            json!({"path":relative,"transaction_id":transaction,"request_id":request_id}),
+        ) {
+            return result;
+        }
+        SceneStore::open(&self.scene_path(relative)?)?.undo(transaction, request_id)
+    }
+
+    pub fn create_scene(&self, relative: &str, template: &str) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch(
+            &self.root,
+            "create",
+            json!({"path":relative,"template":template}),
+        ) {
+            return result;
+        }
+        require_scene_extension(relative)?;
+        let path = confined_path(&self.root, relative, true)?;
+        let mut scene = match template {
+            "arena" => sample_scene(),
+            "empty" => Scene::from_json(&json!({"schema_version":1,"id":Uuid::new_v4().to_string(),"label":"Untitled scene","entities":{}}).to_string()).map_err(|diagnostics| CliError::new("validation_failed","Empty scene is invalid",json!({"diagnostics":diagnostics})))?,
+            _ => return Err(CliError::new("unknown_template","Supported templates are empty and arena",json!({"template":template}))),
+        };
+        scene.id = Uuid::new_v4().to_string();
+        let diagnostics = scene.validate_with_registry(
+            &engine_runtime::application_registry().map_err(crate::runtime_error)?,
+        );
+        if !diagnostics.is_empty() {
+            return Err(CliError::new(
+                "validation_failed",
+                "Template is incompatible with the selected application",
+                json!({"diagnostics":diagnostics}),
+            ));
+        }
+        ensure_parents(&self.root, &path)?;
+        atomic_write_new(
+            &path,
+            scene
+                .to_pretty_json()
+                .map_err(crate::serialization_error)?
+                .as_bytes(),
+        )?;
+        self.inspect(relative)
+    }
+
+    pub fn scenario(&self, request: crate::scenario::ScenarioRequest) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch(
+            &self.root,
+            "scenario",
+            serde_json::to_value(&request).map_err(crate::serialization_error)?,
+        ) {
+            return result;
+        }
+        crate::scenario::run(self, request)
+    }
+
+    pub fn simulate(
+        &self,
+        relative: &str,
+        ticks: u32,
+        seed: u64,
+        inputs: Vec<InputFrame>,
+    ) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch(
+            &self.root,
+            "simulate",
+            json!({"path":relative,"ticks":ticks,"seed":seed,"inputs":inputs}),
+        ) {
+            return result;
+        }
+        if ticks > 100_000 || inputs.len() > ticks as usize {
+            return Err(CliError::new(
+                "tick_limit",
+                "Simulation permits at most 100000 ticks and no extra input frames",
+                json!({"ticks":ticks,"inputs":inputs.len()}),
+            ));
+        }
+        let store = SceneStore::open(&self.scene_path(relative)?)?;
+        let loaded = store.read_scene()?;
+        let scene_revision = loaded.model.revision();
+        let mut simulation = Simulation::new(loaded.model, seed).map_err(crate::runtime_error)?;
+        drop(store);
+        let mut inputs = inputs.into_iter();
+        for _ in 0..ticks {
+            simulation
+                .step(inputs.next().unwrap_or_default())
+                .map_err(crate::runtime_error)?;
+        }
+        Ok(
+            json!({"path":relative,"document_revision":loaded.document_revision,"scene_revision":scene_revision,"ticks":ticks,"seed":seed,
+            "snapshot":wire_value(&simulation.try_snapshot().map_err(crate::runtime_error)?)?,"checkpoint":wire_value(&simulation.try_checkpoint().map_err(crate::runtime_error)?)?,"runtime_catalog":simulation.catalog()}),
+        )
+    }
+
+    pub fn import_asset(&self, bytes: &[u8]) -> Result<Value, CliError> {
+        let (extension, mime) = asset_format(bytes)?;
+        let asset_id = digest(bytes);
+        let relative = format!("assets/{asset_id}.{extension}");
+        let path = confined_path(&self.root, &relative, true)?;
+        ensure_parents(&self.root, &path)?;
+        match atomic_write_new(&path, bytes) {
+            Ok(()) => (),
+            Err(error) if error.code == "output_exists" => {
+                let existing = read_bounded(
+                    &confined_path(&self.root, &relative, false)?,
+                    MAX_ASSET_BYTES,
+                )?;
+                if digest(&existing) != asset_id {
+                    return Err(CliError::new(
+                        "asset_corrupt",
+                        "Existing asset bytes do not match their content ID",
+                        json!({"asset_id":asset_id}),
+                    ));
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(
+            json!({"asset_id":asset_id,"path":relative,"url":format!("/assets/{asset_id}.{extension}"),"content_url":format!("/assets/{asset_id}"),"mime":mime,"kind":asset_kind(extension),"extension":extension,"bytes":bytes.len()}),
+        )
+    }
+
+    pub fn assets(&self) -> Result<Vec<Value>, CliError> {
+        let path = self.root.join("assets");
+        if !path.exists() {
+            return Ok(Vec::new());
+        }
+        let path = confined_path(&self.root, "assets", false)?;
+        let mut assets = Vec::new();
+        for entry in fs::read_dir(&path).map_err(|e| CliError::io(&path, e))? {
+            let entry = entry.map_err(|e| CliError::io(&path, e))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some((id, extension)) = name.rsplit_once('.').filter(|(id, extension)| {
+                is_asset_id(id) && ["glb", "png", "jpg", "wav"].contains(extension)
+            }) {
+                let metadata = fs::symlink_metadata(entry.path())
+                    .map_err(|e| CliError::io(&entry.path(), e))?;
+                if !metadata.is_file() {
+                    continue;
+                }
+                assets.push(json!({"asset_id":id,"path":format!("assets/{name}"),"url":format!("/assets/{name}"),"content_url":format!("/assets/{id}"),"extension":extension,"mime":asset_mime(extension),"kind":asset_kind(extension),"bytes":metadata.len()}));
+                if assets.len() > 2048 {
+                    return Err(CliError::new(
+                        "asset_limit",
+                        "Asset listing is limited to 2048 entries",
+                        json!({}),
+                    ));
+                }
+            }
+        }
+        assets.sort_by(|a, b| a["asset_id"].as_str().cmp(&b["asset_id"].as_str()));
+        Ok(assets)
+    }
+
+    pub fn asset_bytes(&self, id: &str) -> Result<Vec<u8>, CliError> {
+        if !is_asset_id(id) {
+            return Err(CliError::new(
+                "invalid_asset_id",
+                "Asset ID must be 64 lowercase hexadecimal characters",
+                json!({}),
+            ));
+        }
+        let relative = ["glb", "png", "jpg", "wav"]
+            .into_iter()
+            .map(|extension| format!("assets/{id}.{extension}"))
+            .find(|path| self.root.join(path).exists())
+            .ok_or_else(|| {
+                CliError::new(
+                    "asset_not_found",
+                    "Referenced content asset is missing",
+                    json!({"asset_id":id}),
+                )
+            })?;
+        let bytes = read_bounded(
+            &confined_path(&self.root, &relative, false)?,
+            MAX_ASSET_BYTES,
+        )?;
+        if digest(&bytes) != id {
+            return Err(CliError::new(
+                "asset_corrupt",
+                "Asset bytes differ from their content ID",
+                json!({"asset_id":id}),
+            ));
+        }
+        asset_format(&bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn validate_assets(&self, scene: &Scene) -> Result<(), CliError> {
+        let mut kinds = BTreeMap::new();
+        for id in referenced_assets(scene)? {
+            let bytes = self.asset_bytes(&id)?;
+            kinds.insert(id, asset_kind(asset_format(&bytes)?.0));
+        }
+        for (entity_id, entity) in &scene.entities {
+            for (component, field, expected) in [
+                ("engine.mesh@1", "asset", "mesh"),
+                ("engine.material@1", "color_texture", "texture"),
+                ("engine.audio_source@1", "asset", "audio"),
+            ] {
+                if let Some(id) = entity
+                    .components
+                    .get(component)
+                    .and_then(|value| value.get(field))
+                    .and_then(Value::as_str)
+                    && kinds.get(id).copied() != Some(expected)
+                {
+                    return Err(CliError::new(
+                        "asset_kind_mismatch",
+                        "Referenced content has the wrong kind for this component",
+                        json!({"entity_id":entity_id,"component":component,"field":field,"asset_id":id,"expected":expected,"actual":kinds.get(id)}),
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn export(&self, relative: &str, web: &Path, output: &Path) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch(
+            &self.root,
+            "export",
+            json!({"path":relative,"web":web,"output":output}),
+        ) {
+            return result;
+        }
+        let application_build = if crate::toolchain::has_manifest(&self.root) {
+            Some(crate::toolchain::current_build(&self.root)?)
+        } else {
+            None
+        };
+        let selected_web = application_build
+            .as_ref()
+            .and_then(|b| b["web"].as_str())
+            .map(PathBuf::from);
+        let web = selected_web.as_deref().unwrap_or(web);
+        let store = SceneStore::open(&self.scene_path(relative)?)?;
+        let loaded = store.read_scene()?;
+        drop(store);
+        let runtime_catalog = Simulation::new(loaded.model.clone(), 1)
+            .map_err(crate::runtime_error)?
+            .catalog();
+        let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
+        let mut files = Vec::new();
+        collect_files(&web, &web, &mut files, false)?;
+        if !files.iter().any(|p| p == &web.join("index.html"))
+            || !files
+                .iter()
+                .any(|p| p.extension().is_some_and(|ext| ext == "wasm"))
+        {
+            return Err(CliError::new(
+                "web_build_missing",
+                "Export requires index.html and a built WebAssembly payload in the web directory",
+                json!({"web":web}),
+            ));
+        }
+        if fs::symlink_metadata(output).is_ok() {
+            return Err(CliError::new(
+                "output_exists",
+                "Export directory already exists",
+                json!({"path":output}),
+            ));
+        }
+        self.validate_assets(&loaded.model)?;
+        let ids = referenced_assets(&loaded.model)?;
+        let mut export_bytes = loaded.bytes.len();
+        let mut assets = Vec::new();
+        for id in &ids {
+            let bytes = self.asset_bytes(id)?;
+            account_export_bytes(&mut export_bytes, bytes.len().saturating_mul(2))?;
+            assets.push((id.clone(), bytes));
+        }
+        let parent = output
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
+        let staging = parent.join(format!(".engine-export-{}", Uuid::new_v4()));
+        fs::create_dir(&staging).map_err(|e| CliError::io(&staging, e))?;
+        let build = (|| {
+            let mut payloads = Vec::new();
+            for file in &files {
+                let name = relative_string(&web, file)?;
+                if matches!(name.as_str(), "scene.json" | "export-manifest.json")
+                    || name.starts_with("assets/")
+                {
+                    continue;
+                }
+                let bytes = read_bounded(file, 128 * 1024 * 1024)?;
+                account_export_bytes(&mut export_bytes, bytes.len())?;
+                let target = staging.join(&name);
+                if let Some(parent) = target.parent() {
+                    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
+                }
+                atomic_write_new(&target, &bytes)?;
+                payloads.push(json!({"path":name,"sha256":digest(&bytes),"bytes":bytes.len()}));
+            }
+            atomic_write_new(&staging.join("scene.json"), &loaded.bytes)?;
+            if !assets.is_empty() {
+                fs::create_dir(staging.join("assets")).map_err(|e| CliError::io(&staging, e))?;
+            }
+            let mut asset_index = Vec::new();
+            for (id, bytes) in &assets {
+                let (extension, mime) = asset_format(bytes)?;
+                atomic_write_new(
+                    &staging.join("assets").join(format!("{id}.{extension}")),
+                    bytes,
+                )?;
+                atomic_write_new(&staging.join("assets").join(id), bytes)?;
+                asset_index.push(json!({
+                    "asset_id": id,
+                    "extension": extension,
+                    "mime": mime,
+                    "kind": asset_kind(extension),
+                    "path": format!("assets/{id}.{extension}"),
+                    "url": format!("./assets/{id}.{extension}"),
+                    "content_url": format!("./assets/{id}"),
+                    "bytes": bytes.len()
+                }));
+            }
+            atomic_write_new(
+                &staging.join("assets.index.json"),
+                &serde_json::to_vec_pretty(&asset_index).unwrap(),
+            )?;
+            let component_types: BTreeSet<_> = loaded
+                .model
+                .entities
+                .values()
+                .flat_map(|e| e.components.keys().cloned())
+                .collect();
+            let manifest = json!({
+                "format_version": 1,
+                "engine_version": env!("CARGO_PKG_VERSION"),
+                "entry_scene": "scene.json",
+                "document_revision": loaded.document_revision,
+                "scene_revision": loaded.model.revision(),
+                "validation_catalog": catalog_revision(),
+                "game_module_bindings": {
+                    "runtime": "engine_runtime",
+                    "component_types": component_types,
+                    "catalog": runtime_catalog,
+                    "catalog_revision": digest(&serde_json::to_vec(&runtime_catalog).expect("catalog JSON"))
+                },
+                "payloads": payloads,
+                "assets": ids,
+                "development_service_required": false,
+                "application_build": application_build
+            });
+            atomic_write_new(
+                &staging.join("export-manifest.json"),
+                &serde_json::to_vec_pretty(&manifest).map_err(crate::serialization_error)?,
+            )?;
+            // A reserved target directory prevents another exporter from being overwritten.
+            fs::create_dir(output).map_err(|e| CliError::io(output, e))?;
+            for entry in fs::read_dir(&staging).map_err(|e| CliError::io(&staging, e))? {
+                let entry = entry.map_err(|e| CliError::io(&staging, e))?;
+                fs::rename(entry.path(), output.join(entry.file_name()))
+                    .map_err(|e| CliError::io(output, e))?;
+            }
+            fs::remove_dir(&staging).map_err(|e| CliError::io(&staging, e))?;
+            Ok(
+                json!({"output":fs::canonicalize(output).map_err(|e|CliError::io(output,e))?,"manifest":manifest}),
+            )
+        })();
+        if build.is_err() {
+            let _ = fs::remove_dir_all(&staging);
+        }
+        build
+    }
+}
+
+fn account_export_bytes(total: &mut usize, bytes: usize) -> Result<(), CliError> {
+    *total = total.saturating_add(bytes);
+    if *total > MAX_EXPORT_BYTES {
+        return Err(CliError::new(
+            "size_limit",
+            "Export content is limited to 256 MiB",
+            json!({"maximum":MAX_EXPORT_BYTES}),
+        ));
+    }
+    Ok(())
+}
+
+pub fn is_asset_id(id: &str) -> bool {
+    id.len() == 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn referenced_assets(scene: &Scene) -> Result<BTreeSet<String>, CliError> {
+    let mut ids = BTreeSet::new();
+    for entity in scene.entities.values() {
+        for (component, field) in [
+            ("engine.mesh@1", "asset"),
+            ("engine.material@1", "color_texture"),
+            ("engine.audio_source@1", "asset"),
+        ] {
+            if let Some(value) = entity
+                .components
+                .get(component)
+                .and_then(|value| value.get(field))
+                .filter(|value| !value.is_null())
+            {
+                let id = value.as_str().filter(|id| is_asset_id(id)).ok_or_else(|| {
+                    CliError::new(
+                        "invalid_asset_id",
+                        "Asset references require a content SHA256",
+                        json!({"component":component,"field":field}),
+                    )
+                })?;
+                ids.insert(id.into());
+            }
+        }
+    }
+    Ok(ids)
+}
+
+pub fn asset_kind(extension: &str) -> &'static str {
+    match extension {
+        "glb" => "mesh",
+        "png" | "jpg" => "texture",
+        "wav" => "audio",
+        _ => "unknown",
+    }
+}
+
+pub fn asset_mime(extension: &str) -> &'static str {
+    match extension {
+        "glb" => "model/gltf-binary",
+        "png" => "image/png",
+        "jpg" => "image/jpeg",
+        "wav" => "audio/wav",
+        _ => "application/octet-stream",
+    }
+}
+pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliError> {
+    if bytes.len() as u64 > MAX_ASSET_BYTES {
+        return Err(CliError::new(
+            "size_limit",
+            "Assets are limited to 32 MiB",
+            json!({}),
+        ));
+    }
+    if bytes.starts_with(b"glTF") {
+        validate_glb(bytes)?;
+        return Ok(("glb", asset_mime("glb")));
+    }
+    let dimension = |value: u32| value > 0 && value <= 4096;
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && bytes.len() >= 33
+        && &bytes[12..16] == b"IHDR"
+        && dimension(u32::from_be_bytes(bytes[16..20].try_into().unwrap()))
+        && dimension(u32::from_be_bytes(bytes[20..24].try_into().unwrap()))
+    {
+        return Ok(("png", asset_mime("png")));
+    }
+    if bytes.starts_with(&[0xff, 0xd8]) && bytes.ends_with(&[0xff, 0xd9]) {
+        let mut offset = 2;
+        while offset + 4 <= bytes.len() {
+            if bytes[offset] != 0xff {
+                break;
+            }
+            let marker = bytes[offset + 1];
+            offset += 2;
+            if marker == 0xff {
+                offset -= 1;
+                continue;
+            }
+            let size = u16::from_be_bytes([bytes[offset], bytes[offset + 1]]) as usize;
+            if size < 2 || size > bytes.len() - offset {
+                break;
+            }
+            if [0xc0, 0xc1, 0xc2].contains(&marker)
+                && size >= 8
+                && dimension(u16::from_be_bytes([bytes[offset + 3], bytes[offset + 4]]) as u32)
+                && dimension(u16::from_be_bytes([bytes[offset + 5], bytes[offset + 6]]) as u32)
+            {
+                return Ok(("jpg", asset_mime("jpg")));
+            }
+            offset += size;
+        }
+    }
+    if bytes.len() >= 44
+        && &bytes[..4] == b"RIFF"
+        && &bytes[8..12] == b"WAVE"
+        && u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize + 8 == bytes.len()
+    {
+        let mut offset = 12;
+        let (mut format, mut data) = (false, false);
+        while offset + 8 <= bytes.len() {
+            let kind = &bytes[offset..offset + 4];
+            let size =
+                u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
+            offset += 8;
+            if size > bytes.len() - offset {
+                break;
+            }
+            if kind == b"fmt " && size >= 16 {
+                let encoding = u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap());
+                let channels =
+                    u16::from_le_bytes(bytes[offset + 2..offset + 4].try_into().unwrap());
+                let rate = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap());
+                format = [1, 3].contains(&encoding)
+                    && (1..=2).contains(&channels)
+                    && (8000..=192000).contains(&rate);
+            }
+            if kind == b"data" && size > 0 {
+                data = true;
+            }
+            offset += size + size % 2;
+        }
+        if format && data {
+            return Ok(("wav", asset_mime("wav")));
+        }
+    }
+    Err(CliError::new(
+        "invalid_asset",
+        "Supported assets are embedded GLB 2.0, PNG/JPEG up to 4096 pixels per dimension, and PCM/float WAV",
+        json!({}),
+    ))
+}
+
+pub fn validate_glb(bytes: &[u8]) -> Result<(), CliError> {
+    let invalid = || {
+        CliError::new(
+            "invalid_glb",
+            "Expected a bounded GLB 2.0 file with a valid JSON first chunk and exact declared length",
+            json!({"bytes":bytes.len()}),
+        )
+    };
+    if bytes.len() as u64 > MAX_ASSET_BYTES {
+        return Err(CliError::new(
+            "size_limit",
+            "GLB files are limited to 32 MiB",
+            json!({"maximum":MAX_ASSET_BYTES}),
+        ));
+    }
+    if bytes.len() < 20
+        || &bytes[..4] != b"glTF"
+        || u32::from_le_bytes(bytes[4..8].try_into().unwrap()) != 2
+        || u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize != bytes.len()
+    {
+        return Err(invalid());
+    }
+    let mut offset = 12;
+    let mut first = true;
+    while offset < bytes.len() {
+        if offset + 8 > bytes.len() {
+            return Err(invalid());
+        }
+        let length = u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
+        let kind = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap());
+        offset += 8;
+        if !length.is_multiple_of(4) || length > bytes.len() - offset {
+            return Err(invalid());
+        }
+        if first {
+            if kind != 0x4e4f534a {
+                return Err(invalid());
+            }
+            let value: Value =
+                serde_json::from_slice(&bytes[offset..offset + length]).map_err(|_| invalid())?;
+            if value.pointer("/asset/version").and_then(Value::as_str) != Some("2.0") {
+                return Err(invalid());
+            }
+            for key in ["buffers", "images"] {
+                if value
+                    .get(key)
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| items.iter().any(|item| item.get("uri").is_some()))
+                {
+                    return Err(CliError::new(
+                        "external_asset_uri",
+                        "GLB imports must embed buffers and images; external and data URI resources are unsupported",
+                        json!({"field":key}),
+                    ));
+                }
+            }
+            first = false;
+        }
+        offset += length;
+    }
+    if first {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub fn confined_path(
+    root: &Path,
+    relative: &str,
+    allow_missing: bool,
+) -> Result<PathBuf, CliError> {
+    let path = Path::new(relative);
+    if relative.is_empty()
+        || relative.contains('\\')
+        || path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+    {
+        return Err(CliError::new(
+            "path_outside_project",
+            "Use a relative path without dot, parent, or absolute components",
+            json!({"path":relative}),
+        ));
+    }
+    let mut full = root.to_path_buf();
+    for part in path.components() {
+        let Component::Normal(name) = part else {
+            unreachable!()
+        };
+        if name.to_string_lossy().starts_with('.') {
+            return Err(CliError::new(
+                "reserved_path",
+                "Hidden project paths are not exposed",
+                json!({"path":relative}),
+            ));
+        }
+        full.push(name);
+        match fs::symlink_metadata(&full) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(CliError::new(
+                    "path_outside_project",
+                    "Symlink paths are not exposed by project services",
+                    json!({"path":relative}),
+                ));
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && allow_missing => (),
+            Err(e) => return Err(CliError::io(&full, e)),
+        }
+    }
+    if !allow_missing {
+        let canonical = fs::canonicalize(&full).map_err(|e| CliError::io(&full, e))?;
+        if !canonical.starts_with(root) {
+            return Err(CliError::new(
+                "path_outside_project",
+                "Resolved path escapes its root",
+                json!({"path":relative}),
+            ));
+        }
+        return Ok(canonical);
+    }
+    Ok(full)
+}
+
+fn ensure_parents(root: &Path, path: &Path) -> Result<(), CliError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| CliError::new("invalid_path", "Path has no parent", json!({})))?;
+    let relative = parent.strip_prefix(root).map_err(|_| {
+        CliError::new(
+            "path_outside_project",
+            "Parent is outside project",
+            json!({}),
+        )
+    })?;
+    let mut current = root.to_path_buf();
+    for part in relative.components() {
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.is_dir() => (),
+            Ok(_) => {
+                return Err(CliError::new(
+                    "invalid_path",
+                    "Parent must be a real directory",
+                    json!({"path":current}),
+                ));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(|e| CliError::io(&current, e))?
+            }
+            Err(e) => return Err(CliError::io(&current, e)),
+        }
+    }
+    Ok(())
+}
+
+fn is_scene_path(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "scene.json" || n.ends_with(".scene.json"))
+}
+fn require_scene_extension(relative: &str) -> Result<(), CliError> {
+    if is_scene_path(Path::new(relative)) {
+        Ok(())
+    } else {
+        Err(CliError::new(
+            "invalid_scene_path",
+            "Scene paths must end in .scene.json or be named scene.json",
+            json!({"path":relative}),
+        ))
+    }
+}
+fn relative_string(root: &Path, path: &Path) -> Result<String, CliError> {
+    path.strip_prefix(root)
+        .ok()
+        .and_then(|p| p.to_str())
+        .map(|s| s.replace('\\', "/"))
+        .ok_or_else(|| {
+            CliError::new(
+                "invalid_path",
+                "Project path must be Unicode and inside its root",
+                json!({"path":path}),
+            )
+        })
+}
+
+fn collect_files(
+    root: &Path,
+    directory: &Path,
+    files: &mut Vec<PathBuf>,
+    project: bool,
+) -> Result<(), CliError> {
+    let mut entries = fs::read_dir(directory)
+        .map_err(|e| CliError::io(directory, e))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| CliError::io(directory, e))?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.')
+            || matches!(
+                name.as_str(),
+                "target" | "node_modules" | "dist" | "exports"
+            )
+        {
+            continue;
+        }
+        let kind = entry
+            .file_type()
+            .map_err(|e| CliError::io(&entry.path(), e))?;
+        if kind.is_symlink() {
+            if !project {
+                return Err(CliError::new(
+                    "web_symlink",
+                    "Export web bundle cannot contain symlinks",
+                    json!({"path":entry.path()}),
+                ));
+            }
+            continue;
+        }
+        if kind.is_dir() {
+            // Published copies preserve scene UUIDs; do not present them as source documents.
+            if project
+                && fs::symlink_metadata(entry.path().join("export-manifest.json"))
+                    .is_ok_and(|metadata| metadata.is_file())
+            {
+                continue;
+            }
+            if entry
+                .path()
+                .strip_prefix(root)
+                .unwrap()
+                .components()
+                .count()
+                > 32
+            {
+                return Err(CliError::new(
+                    "depth_limit",
+                    "Project nesting exceeds 32 levels",
+                    json!({}),
+                ));
+            }
+            collect_files(root, &entry.path(), files, project)?;
+        } else if kind.is_file() {
+            files.push(entry.path());
+            if files.len() > MAX_PROJECT_FILES {
+                return Err(CliError::new(
+                    "file_limit",
+                    "Project scan exceeds 10000 files",
+                    json!({}),
+                ));
+            }
+        }
+    }
+    Ok(())
+}

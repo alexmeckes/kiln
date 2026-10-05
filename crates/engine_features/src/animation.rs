@@ -1,0 +1,338 @@
+use engine_core::{Component, EngineWorld, Material, Shape, TickContext, Transform};
+use glam::Quat;
+use serde::{Deserialize, Serialize};
+
+fn enabled() -> bool {
+    true
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationClip {
+    pub duration_ticks: u32,
+    #[serde(default)]
+    pub looped: bool,
+    #[serde(default = "enabled")]
+    pub autoplay: bool,
+    pub tracks: Vec<AnimationTrack>,
+    #[serde(default)]
+    pub markers: Vec<AnimationMarker>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationTrack {
+    pub property: AnimationProperty,
+    pub keys: Vec<Keyframe>,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationProperty {
+    Translation,
+    Rotation,
+    Scale,
+    Color,
+    Roughness,
+    Metallic,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Keyframe {
+    pub tick: u32,
+    pub value: Vec<f32>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationMarker {
+    pub tick: u32,
+    pub name: String,
+}
+#[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AnimationState {
+    pub playing: bool,
+    pub position_ticks: u32,
+    pub cycles: u64,
+}
+
+pub fn validate_animation(clip: &AnimationClip) -> Result<(), String> {
+    if clip.duration_ticks == 0
+        || clip.duration_ticks > 216000
+        || clip.tracks.is_empty()
+        || clip.tracks.len() > 16
+        || clip.markers.len() > 128
+        || clip.tracks.iter().map(|t| t.keys.len()).sum::<usize>() > 4096
+    {
+        return Err(
+            "Animation requires duration1..216000,1..16 tracks,<=4096 total keys and<=128 markers"
+                .into(),
+        );
+    }
+    let mut properties = std::collections::BTreeSet::new();
+    for track in &clip.tracks {
+        if !properties.insert(track.property) || track.keys.is_empty() || track.keys[0].tick != 0 {
+            return Err("Tracks must be unique and begin with a key at tick0".into());
+        }
+        let mut previous = None;
+        for key in &track.keys {
+            if key.tick > clip.duration_ticks || previous.is_some_and(|p| key.tick <= p) {
+                return Err("Key ticks must be strictly increasing within clip duration".into());
+            }
+            previous = Some(key.tick);
+            let length = match track.property {
+                AnimationProperty::Rotation => 4,
+                AnimationProperty::Roughness | AnimationProperty::Metallic => 1,
+                _ => 3,
+            };
+            if key.value.len() != length || key.value.iter().any(|v| !v.is_finite()) {
+                return Err("Keyframe dimensions must match its property and be finite".into());
+            }
+            let range = match track.property {
+                AnimationProperty::Translation => (-100000., 100000.),
+                AnimationProperty::Scale => (0.001, 1000.),
+                AnimationProperty::Rotation => (-1., 1.),
+                _ => (0., 1.),
+            };
+            if key.value.iter().any(|v| *v < range.0 || *v > range.1) {
+                return Err("Animation value exceeds property bounds".into());
+            }
+            if track.property == AnimationProperty::Rotation
+                && (key.value.iter().map(|v| v * v).sum::<f32>() - 1.).abs() > 0.0001
+            {
+                return Err("Rotation keys must be normalized XYZW quaternions".into());
+            }
+        }
+    }
+    let mut markers = std::collections::BTreeSet::new();
+    for marker in &clip.markers {
+        if marker.tick > clip.duration_ticks
+            || marker.name.is_empty()
+            || marker.name.len() > 96
+            || marker.name.chars().any(char::is_control)
+            || !markers.insert((marker.tick, &marker.name))
+        {
+            return Err("Markers require unique bounded names/ticks within the clip".into());
+        }
+    }
+    Ok(())
+}
+pub fn validate_animation_state(state: &AnimationState) -> Result<(), String> {
+    if state.position_ticks > 216000 || state.cycles > engine_core::MAX_TICK {
+        return Err("Animation state exceeds timer bounds".into());
+    }
+    Ok(())
+}
+fn sample(track: &AnimationTrack, tick: u32) -> Vec<f32> {
+    let end = track.keys.partition_point(|k| k.tick <= tick);
+    if end == track.keys.len() {
+        return track.keys.last().unwrap().value.clone();
+    }
+    if end == 0 {
+        return track.keys[0].value.clone();
+    }
+    let (a, b) = (&track.keys[end - 1], &track.keys[end]);
+    let factor = (tick - a.tick) as f32 / (b.tick - a.tick) as f32;
+    if track.property == AnimationProperty::Rotation {
+        let qa = Quat::from_array(a.value.as_slice().try_into().unwrap());
+        let mut qb = Quat::from_array(b.value.as_slice().try_into().unwrap());
+        if qa.dot(qb) < 0. {
+            qb = -qb;
+        }
+        // Normalized linear interpolation avoids platform trigonometric differences.
+        (qa + (qb - qa) * factor).normalize().to_array().to_vec()
+    } else {
+        a.value
+            .iter()
+            .zip(&b.value)
+            .map(|(a, b)| a + (b - a) * factor)
+            .collect()
+    }
+}
+// Missing state is a newly attached clip, including a spawn after this tick's
+// animation system. Initialization is idempotent and never rewinds existing clips.
+fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<bool, String> {
+    let autoplay = world
+        .get::<AnimationClip>(id)
+        .ok_or("Entity has no animation")?
+        .autoplay;
+    if world.get::<AnimationState>(id).is_some() {
+        return Ok(false);
+    }
+    world.insert(
+        id,
+        AnimationState {
+            playing: autoplay,
+            ..Default::default()
+        },
+    )?;
+    Ok(true)
+}
+pub fn sample_animation(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    ensure_state(world, id)?;
+    let clip = world
+        .get::<AnimationClip>(id)
+        .ok_or("Entity has no animation")?
+        .clone();
+    let state = world
+        .get::<AnimationState>(id)
+        .ok_or("Entity has no animation playback state")?
+        .clone();
+    if state.position_ticks > clip.duration_ticks {
+        return Err("Animation position exceeds clip duration".into());
+    }
+    for track in &clip.tracks {
+        let value = sample(track, state.position_ticks);
+        match track.property {
+            AnimationProperty::Translation => {
+                world
+                    .get_mut::<Transform>(id)
+                    .ok_or("Translation animation requires transform")?
+                    .translation = value.try_into().unwrap()
+            }
+            AnimationProperty::Rotation => {
+                world
+                    .get_mut::<Transform>(id)
+                    .ok_or("Rotation animation requires transform")?
+                    .rotation = value.try_into().unwrap()
+            }
+            AnimationProperty::Scale => {
+                world
+                    .get_mut::<Transform>(id)
+                    .ok_or("Scale animation requires transform")?
+                    .scale = value.try_into().unwrap()
+            }
+            AnimationProperty::Color => {
+                let color = value.try_into().unwrap();
+                if let Some(material) = world.get_mut::<Material>(id) {
+                    material.color = color;
+                } else {
+                    world
+                        .get_mut::<Shape>(id)
+                        .ok_or("Color animation requires material or shape")?
+                        .color = color;
+                }
+            }
+            AnimationProperty::Roughness => {
+                world
+                    .get_mut::<Material>(id)
+                    .ok_or("Roughness animation requires material")?
+                    .roughness = value[0]
+            }
+            AnimationProperty::Metallic => {
+                world
+                    .get_mut::<Material>(id)
+                    .ok_or("Metallic animation requires material")?
+                    .metallic = value[0]
+            }
+        }
+    }
+    Ok(())
+}
+pub fn play_animation(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    ensure_state(world, id)?;
+    let clip = world
+        .get::<AnimationClip>(id)
+        .ok_or("Entity has no animation")?
+        .clone();
+    let mut state = world
+        .get::<AnimationState>(id)
+        .ok_or("Missing playback state")?
+        .clone();
+    if state.position_ticks == clip.duration_ticks {
+        state.position_ticks = 0;
+    }
+    state.playing = true;
+    world.insert(id, state)?;
+    sample_animation(world, id)
+}
+pub fn pause_animation(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if ensure_state(world, id)? {
+        sample_animation(world, id)?;
+    }
+    world
+        .get_mut::<AnimationState>(id)
+        .ok_or("Missing playback state")?
+        .playing = false;
+    Ok(())
+}
+pub fn seek_animation(world: &mut EngineWorld, id: &str, tick: u32) -> Result<(), String> {
+    let duration = world
+        .get::<AnimationClip>(id)
+        .ok_or("Entity has no animation")?
+        .duration_ticks;
+    if tick > duration {
+        return Err("Seek exceeds animation duration".into());
+    }
+    ensure_state(world, id)?;
+    world
+        .get_mut::<AnimationState>(id)
+        .ok_or("Missing playback state")?
+        .position_ticks = tick;
+    sample_animation(world, id)
+}
+pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    for id in world.query::<AnimationClip>() {
+        sample_animation(world, &id)?;
+    }
+    Ok(())
+}
+pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    for id in world.query::<AnimationClip>() {
+        if ensure_state(world, &id)? {
+            sample_animation(world, &id)?;
+        }
+        let clip = world.get::<AnimationClip>(&id).unwrap().clone();
+        let mut state = world
+            .get::<AnimationState>(&id)
+            .ok_or("Missing animation playback state")?
+            .clone();
+        if !state.playing {
+            continue;
+        }
+        let old = state.position_ticks;
+        let next = old + 1;
+        let wrapped = clip.looped && next >= clip.duration_ticks;
+        if wrapped {
+            state.position_ticks = next % clip.duration_ticks;
+            state.cycles = state
+                .cycles
+                .checked_add(1)
+                .ok_or("Animation cycle counter overflow")?;
+        } else {
+            state.position_ticks = next.min(clip.duration_ticks);
+            if next >= clip.duration_ticks {
+                state.playing = false;
+            }
+        }
+        let position = state.position_ticks;
+        world.insert(&id, state)?;
+        sample_animation(world, &id)?;
+        for marker in &clip.markers {
+            if (marker.tick > old && marker.tick <= next.min(clip.duration_ticks))
+                || (wrapped && marker.tick <= position)
+            {
+                world.emit("animation.marker", &id, None, &marker.name);
+            }
+        }
+        if wrapped {
+            world.emit("animation.looped", &id, None, "Animation loop completed");
+        } else if next >= clip.duration_ticks {
+            world.emit(
+                "animation.finished",
+                &id,
+                None,
+                "Animation reached its final keyframe",
+            );
+        }
+    }
+    Ok(())
+}
+pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    for id in world.query::<AnimationClip>() {
+        let clip = world.get::<AnimationClip>(&id).unwrap();
+        if let Some(state) = world.get::<AnimationState>(&id)
+            && state.position_ticks > clip.duration_ticks
+        {
+            return Err("Animation playback position exceeds clip duration".into());
+        }
+    }
+    Ok(())
+}

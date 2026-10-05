@@ -1,0 +1,66 @@
+# Working on this engine
+
+This is a Rust browser game engine whose authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules.
+
+## Architecture
+
+- `engine_model`: authored scenes, UUIDs, schemas, validation and source revisions.
+- `engine_core`: generic typed components/resources, plugins, logical actions, serial systems, hierarchy, snapshots and checkpoints. No `game.*` dependencies.
+- `engine_physics`: reusable Rapier plugin. Physical bodies may descend from nonphysical anchors with positive uniform composed scale and no shear; nested rigid-body authority is rejected.
+- `engine_features`: prefabs, timeline animation, audio transport, UI/resource bindings and input maps.
+- `game_arena`: the example game's rules. Put game behavior here or in another plugin, not in core/rendering.
+- `engine_runtime`: application factory composition and save envelopes. `engine.toml` projects compile one matching native/Wasm game factory.
+- `engine_cli`: shared project operations, transactions, scenarios, MCP, HTTP and export.
+- `engine_web`: Wasm bindings and renderer. `web/` is Studio, a client of project operations.
+
+Use `docs/code-map.md` for entrypoints, state identities and the shortest relevant verification path. Read `docs/implementation-status.md` before assuming a proposed feature in `docs/design.md` exists. `README.md` gives the current launch and verification commands.
+
+## Build and run
+
+```sh
+cargo build -p engine_cli --locked
+./scripts/build-web.sh
+cargo engine serve --project . --port 4180 --web web
+```
+
+Rust and wasm-bindgen versions are pinned. Do not hand-edit generated `web/pkg`. Rebuild the native CLI and Wasm together after changing simulation, registries or checkpoint semantics. Restart a running project service after rebuilding its binary.
+
+## Author through public operations
+
+Discover with `engine project --project ROOT`, `engine schema`, and `engine inspect SCENE`. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR` and discover its tools.
+
+For persistent project edits, use `engine apply RELATIVE_SCENE --project ROOT --request REQUEST.json`, or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices.
+
+Legacy `apply` without `--project` is single-file mode and does not resolve assets. Export uses a fresh output directory and never overwrites an existing package. Studio edits and CLI edits share the same journal; Studio polls external scene changes and successful code rebuilds.
+
+## Gameplay and verification
+
+Use `crates/engine_core/examples/support/motion.rs` as the minimal complete custom plugin. Register serializable typed data, validators, named actions and ordered systems. Components/resources participate in snapshots and checkpoints. System access metadata is advisory; plugins are trusted Rust code. Returned system errors quarantine the runtime rather than rolling arbitrary writes back.
+
+Scenario assertions address generic state by JSON pointer. Check `result.passed`, not just transport `ok`. See `examples/physics.scenario.json` and `scripts/check-agent-workflow.py` for complete public-interface examples.
+
+Use relevant checks for the change:
+
+```sh
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all -- --check
+node scripts/check-conformance.mjs
+node scripts/check-physics-conformance.mjs
+node scripts/check-game-host.mjs
+python3 scripts/check-project-workflow.py
+node crates/engine_core/examples/verify_motion.mjs
+node crates/engine_features/examples/verify_features.mjs
+python3 scripts/check-agent-workflow.py
+```
+
+The Node conformance checks require freshly built `target/debug/engine` and `web/pkg`. Renderer changes also need Wasm Clippy, shader tests and a real browser check of affected backends. Native tests cannot establish GPU or browser behavior.
+
+Project builds bind checkpoint identity to the project/SDK source, lockfiles and declared build environment, as well as catalog/schedule and initial scene. Legacy direct builders must version declarations or set application identity when behavior changes. Saves do not migrate across builds. JSON numeric transport normalizes signed zero and requires string/binary encoding for values outside supported bounds. Never bypass validation just to make native/Wasm evidence agree.
+
+
+## Readability
+
+Keep source formatted and organized by responsibility. Use named public types and functions for contracts; put game rules in game crates and transport-independent authoring behavior in `Project`. Explain invariants and surprising ordering/recovery choices near the code. Do not compress browser code into one-line callbacks or duplicate native simulation logic in JavaScript.
+
+`npm ci` installs pinned development formatting tools. Run `npm run format:check` and `npm run test:host` after browser changes. Generated artifacts and unrelated preview media are ignored. See scoped instructions in `web/AGENTS.md` and `crates/engine_cli/AGENTS.md` for their local contracts.

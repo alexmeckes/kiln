@@ -1,0 +1,20 @@
+[package]
+name = "engine_physics"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+engine_core.workspace = true
+engine_model.workspace = true
+glam.workspace = true
+bevy_ecs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rapier3d = { version = "=0.36.0", features = ["serde-serialize", "enhanced-determinism"] }
+postcard = { version = "1.1", features = ["alloc"] }
+base64 = "0.22"
+
+[dev-dependencies]
+sha2.workspace = true

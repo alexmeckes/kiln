@@ -1,0 +1,14 @@
+/target/
+/.tools/
+/dist/
+/exports/
+/web/pkg/
+/node_modules/
+/.engine/
+**/.engine/
+/test-results/
+.DS_Store
+__pycache__/
+**/target/
+**/exports/
+/previews/

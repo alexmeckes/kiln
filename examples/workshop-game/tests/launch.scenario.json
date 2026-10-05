@@ -1,0 +1,34 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 120,
+  "seed": 17,
+  "actions": [
+    {
+      "actions": {
+        "launch": 1
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/resources/workshop.state@1/shots",
+      "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/resources/workshop.state@1/score",
+      "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/resources/workshop.state@1/target_x",
+      "op": "eq",
+      "value": -2
+    },
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 120
+    }
+  ]
+}

@@ -1,0 +1,462 @@
+//! Reusable deterministic animation, UI, audio transport, input mapping and prefabs.
+//! Browser device APIs remain in the host; checkpointed intent lives in the kernel.
+pub mod animation;
+pub mod audio;
+pub mod input;
+pub mod prefab;
+pub mod ui;
+pub use animation::*;
+pub use audio::*;
+use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
+use engine_model::{Diagnostic, Scene};
+pub use input::*;
+pub use prefab::*;
+use serde_json::{Value, json};
+pub use ui::*;
+pub const ANIMATION: &str = "engine.animation@1";
+pub const ANIMATION_STATE: &str = "engine.animation_state@1";
+pub const UI: &str = "engine.ui@1";
+pub const UI_STATE: &str = "engine.ui_state@1";
+pub const AUDIO_SOURCE: &str = "engine.audio_source@1";
+pub const AUDIO_STATE: &str = "engine.audio_state@1";
+pub const INPUT_MAP: &str = "engine.input_map@1";
+pub(crate) fn asset_id(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn descriptor(name: &str) -> Value {
+    match name {
+        ANIMATION => {
+            json!({
+                "description": "Deterministic fixed-tick self-animation; linear properties, shortest-arc normalized quaternion lerp. Loop phase wraps at duration; nonloops sample the endpoint.",
+                "fields": {
+                    "duration_ticks": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 216000
+                    },
+                    "looped": {
+                        "type": "boolean",
+                        "default": false
+                    },
+                    "autoplay": {
+                        "type": "boolean",
+                        "default": true
+                    },
+                    "tracks": {
+                        "type": "array",
+                        "max_length": 16,
+                        "items": {
+                            "property": {
+                                "enum": ["translation", "rotation", "scale", "color", "roughness", "metallic"]
+                            },
+                            "keys": {
+                                "type": "array",
+                                "items": {
+                                    "tick": "integer, strictly increasing from0",
+                                    "value": "finite numbers;4 rotation,3 vector/color,1 scalar"
+                                }
+                            }
+                        }
+                    },
+                    "markers": {
+                        "type": "array",
+                        "max_length": 128,
+                        "default": [],
+                        "items": {
+                            "tick": "integer within duration",
+                            "name": "bounded nonempty string"
+                        }
+                    }
+                }
+            })
+        }
+        ANIMATION_STATE => {
+            json!({
+                "scope": "runtime",
+                "initialization": "Absent state is initialized from autoplay on the next animation update or control command; existing state is preserved.",
+                "requires": [ANIMATION],
+                "fields": {
+                    "playing": {
+                        "type": "boolean"
+                    },
+                    "position_ticks": {
+                        "type": "integer",
+                        "maximum": 216000
+                    },
+                    "cycles": {
+                        "type": "integer",
+                        "maximum": engine_core::MAX_TICK
+                    }
+                }
+            })
+        }
+        UI => {
+            json!({
+                "description": "Viewport-pixel layout. Optional scalar resource binding; format substitutes {value} without evaluating code.",
+                "fields": {
+                    "kind": {
+                        "enum": ["text", "panel", "button"],
+                        "default": "text"
+                    },
+                    "text": {
+                        "type": "string",
+                        "max_length": 4096,
+                        "default": ""
+                    },
+                    "rect": {
+                        "type": "number_array",
+                        "length": 4,
+                        "order": "x,y,width,height",
+                        "default": [0, 0, 160, 32]
+                    },
+                    "anchor": {
+                        "enum": ["top_left", "top_right", "bottom_left", "bottom_right", "center"],
+                        "default": "top_left"
+                    },
+                    "color": {
+                        "type": "number_array",
+                        "length": 4,
+                        "default": [1, 1, 1, 1]
+                    },
+                    "background": {
+                        "type": "number_array",
+                        "length": 4,
+                        "default": [0, 0, 0, 0]
+                    },
+                    "font_size": {
+                        "type": "number",
+                        "minimum": 6,
+                        "maximum": 256,
+                        "default": 16
+                    },
+                    "visible": {
+                        "type": "boolean",
+                        "default": true
+                    },
+                    "z_index": {
+                        "type": "integer",
+                        "minimum": -10000,
+                        "maximum": 10000,
+                        "default": 0
+                    },
+                    "action": {
+                        "type": "string_or_null",
+                        "default": null
+                    },
+                    "binding": {
+                        "type": "object_or_null",
+                        "default": null,
+                        "fields": {
+                            "resource": "registered resource name",
+                            "pointer": "JSON pointer to scalar",
+                            "format": "string containing {value}"
+                        }
+                    }
+                }
+            })
+        }
+        UI_STATE => {
+            json!({
+                "scope": "runtime",
+                "initialization": "Absent state is resolved on the next UI update.",
+                "requires": [UI],
+                "fields": {
+                    "text": {
+                        "type": "string",
+                        "max_length": 8192
+                    },
+                    "visible": {
+                        "type": "boolean"
+                    }
+                }
+            })
+        }
+        AUDIO_SOURCE => {
+            json!({
+                "description": "Asset-backed host audio. Logical transport is deterministic; duration is optional authoring metadata. Decoding/device latency do not drive simulation.",
+                "fields": {
+                    "asset": {
+                        "type": "string",
+                        "format": "sha256"
+                    },
+                    "gain": {
+                        "type": "number",
+                        "minimum": 0,
+                        "maximum": 4,
+                        "default": 1
+                    },
+                    "looped": {
+                        "type": "boolean",
+                        "default": false
+                    },
+                    "spatial": {
+                        "type": "boolean",
+                        "default": false
+                    },
+                    "autoplay": {
+                        "type": "boolean",
+                        "default": false
+                    },
+                    "duration_ticks": {
+                        "type": "integer_or_null",
+                        "minimum": 1,
+                        "maximum": 216000,
+                        "default": null
+                    }
+                }
+            })
+        }
+        AUDIO_STATE => {
+            json!({
+                "scope": "runtime",
+                "initialization": "Absent state is initialized from autoplay on the next audio update or control command; existing state is preserved.",
+                "requires": [AUDIO_SOURCE],
+                "fields": {
+                    "playing": {
+                        "type": "boolean"
+                    },
+                    "position_ticks": {
+                        "type": "integer",
+                        "maximum": engine_core::MAX_TICK
+                    },
+                    "generation": {
+                        "type": "integer",
+                        "maximum": u32::MAX
+                    }
+                }
+            })
+        }
+        INPUT_MAP => {
+            json!({
+                "description": "Maps device samples to registered logical actions; merge contributions then clamp[-1,1]. Gamepad axes use rescaled deadzones.",
+                "fields": {
+                    "bindings": {
+                        "type": "array",
+                        "max_length": 256,
+                        "items": {
+                            "tag": "kind",
+                            "variants": {
+                                "keyboard": {
+                                    "code": "KeyboardEvent.code",
+                                    "action": "registered action",
+                                    "value": "[-1,1]"
+                                },
+                                "mouse_button": {
+                                    "button": "0..7",
+                                    "action": "registered action",
+                                    "value": "[-1,1]"
+                                },
+                                "mouse_axis": {
+                                    "axis": "x|y|wheel",
+                                    "action": "registered action",
+                                    "sensitivity": "nonzero[-10,10]"
+                                },
+                                "gamepad_button": {
+                                    "gamepad": "0..7",
+                                    "button": "0..31",
+                                    "action": "registered action"
+                                },
+                                "gamepad_axis": {
+                                    "gamepad": "0..7",
+                                    "axis": "0..15",
+                                    "action": "registered action",
+                                    "deadzone": "[0,0.95]",
+                                    "scale": "[-1,1]"
+                                }
+                            }
+                        }
+                    }
+                }
+            })
+        }
+        _ => Value::Null,
+    }
+}
+pub struct FeaturesTypesPlugin;
+impl Plugin for FeaturesTypesPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        builder.register_component::<AnimationClip>(
+            ANIMATION,
+            descriptor(ANIMATION),
+            validate_animation,
+        )?;
+        builder.register_component::<AnimationState>(
+            ANIMATION_STATE,
+            descriptor(ANIMATION_STATE),
+            validate_animation_state,
+        )?;
+        builder.register_component::<UiElement>(UI, descriptor(UI), validate_ui)?;
+        builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
+        builder.register_component::<AudioSource>(
+            AUDIO_SOURCE,
+            descriptor(AUDIO_SOURCE),
+            validate_audio,
+        )?;
+        builder.register_component::<AudioState>(
+            AUDIO_STATE,
+            descriptor(AUDIO_STATE),
+            validate_audio_state,
+        )?;
+        builder.register_component::<InputMap>(
+            INPUT_MAP,
+            descriptor(INPUT_MAP),
+            validate_input_map,
+        )?;
+        builder.register_component::<PrefabLink>(PREFAB_INSTANCE,json!({
+            "requires": ["engine.transform3d@1"],
+            "description": "Persistent anchored prefab metadata; mapping/overrides use stable local template UUIDs.",
+            "fields": {
+                "template_id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "template_revision": {
+                    "type": "string",
+                    "format": "sha256"
+                },
+                "instance_id": {
+                    "type": "string",
+                    "format": "uuid"
+                },
+                "source": {
+                    "type": "string_or_null"
+                },
+                "entity_map": {
+                    "type": "object"
+                },
+                "overrides": {
+                    "type": "array",
+                    "max_length": 1024
+                }
+            }
+        }),validate_prefab_link)?;
+        builder
+            .model_registry_mut()
+            .register_scene_validator("engine.features.dependencies@1", validate_scene)?;
+        Ok(())
+    }
+}
+fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let (mut ui_count, mut audio_count, mut maps) = (0, 0, 0);
+    for (id, entity) in &scene.entities {
+        let path = format!("/entities/{id}/components");
+        if let Some(value) = entity.components.get(ANIMATION)
+            && let Ok(clip) = serde_json::from_value::<AnimationClip>(value.clone())
+        {
+            for track in clip.tracks {
+                let valid = match track.property {
+                    AnimationProperty::Translation
+                    | AnimationProperty::Rotation
+                    | AnimationProperty::Scale => {
+                        entity.components.contains_key("engine.transform3d@1")
+                    }
+                    AnimationProperty::Color => {
+                        entity.components.contains_key("engine.material@1")
+                            || entity.components.contains_key("engine.shape@1")
+                    }
+                    AnimationProperty::Roughness | AnimationProperty::Metallic => {
+                        entity.components.contains_key("engine.material@1")
+                    }
+                };
+                if !valid {
+                    errors.push(Diagnostic::new(
+                        "animation_dependency",
+                        &path,
+                        format!(
+                            "Animation property {:?} lacks its target component",
+                            track.property
+                        ),
+                    ));
+                }
+            }
+        }
+        if let Some(value) = entity.components.get(PREFAB_INSTANCE)
+            && value.get("instance_id").and_then(Value::as_str) != Some(id)
+        {
+            errors.push(Diagnostic::new(
+                "prefab_anchor_identity",
+                &path,
+                "Prefab instance_id must equal its anchor entity ID",
+            ));
+        }
+        if entity.components.contains_key(UI) {
+            ui_count += 1;
+        }
+        if entity.components.contains_key(INPUT_MAP) {
+            maps += 1;
+        }
+        if let Some(value) = entity.components.get(AUDIO_SOURCE) {
+            audio_count += 1;
+            if value.get("spatial") == Some(&Value::Bool(true))
+                && !entity.components.contains_key("engine.transform3d@1")
+            {
+                errors.push(Diagnostic::new(
+                    "audio_dependency",
+                    &path,
+                    "Spatial audio requires a transform",
+                ));
+            }
+        }
+    }
+    if ui_count > 256 || audio_count > 128 || maps > 256 {
+        errors.push(Diagnostic::new(
+            "feature_capacity",
+            "/entities",
+            "At most256 UI elements,128 audio sources,256 input maps",
+        ));
+    }
+    errors
+}
+pub struct FeaturesPlugin;
+impl Plugin for FeaturesPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        builder.add_plugin(FeaturesTypesPlugin)?;
+        builder.add_startup_system(
+            SystemDescriptor::new("features.initialize")
+                .writes(ANIMATION_STATE)
+                .writes(AUDIO_STATE),
+            initialize,
+        )?;
+        let physics = builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s["name"] == "physics.step"));
+        let mut animation = SystemDescriptor::new("features.animation")
+            .reads(ANIMATION)
+            .writes(ANIMATION_STATE)
+            .writes("engine.transform3d@1")
+            .writes("engine.material@1");
+        if physics {
+            animation = animation.before("physics.step");
+        }
+        builder.add_system(animation, animation::update)?;
+        builder.add_system(
+            SystemDescriptor::new("features.audio")
+                .reads(AUDIO_SOURCE)
+                .writes(AUDIO_STATE),
+            audio::update,
+        )?;
+        builder.add_system(
+            SystemDescriptor::new("features.ui")
+                .reads(UI)
+                .writes(UI_STATE),
+            ui::update,
+        )?;
+        builder.add_restore_validator(validate_world);
+        Ok(())
+    }
+}
+fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    ui::validate_actions(world)?;
+    animation::initialize(world, context)?;
+    audio::initialize(world, context)?;
+    ui::update(world, context)
+}
+fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    animation::validate_world(world)?;
+    audio::validate_world(world)?;
+    ui::validate_actions(world)
+}

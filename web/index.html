@@ -1,0 +1,360 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111318" />
+    <title>Engine Studio</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header class="menubar">
+      <a class="brand" href="./"><span class="brand-icon">◇</span> ENGINE <span>STUDIO</span></a>
+      <div class="project-name">
+        <span class="status-dot" id="connection-dot"></span
+        ><span id="project-name">Opening project</span>
+      </div>
+      <div class="menu-actions">
+        <button id="new-scene">New scene</button><button id="download-scene">Download JSON</button
+        ><button id="export-button">Export web game ↗</button
+        ><button id="agent-button" class="accent-outline">Agent contract</button>
+      </div>
+    </header>
+    <div class="workspace">
+      <aside class="left-panel">
+        <section class="project-section">
+          <div class="section-heading">
+            PROJECT <button id="refresh-project" title="Refresh project">↻</button>
+          </div>
+          <div id="scene-list" class="scene-list"></div>
+        </section>
+        <section class="hierarchy-section">
+          <div class="section-heading">
+            SCENE <span id="entity-count">0</span>
+            <div class="heading-actions">
+              <button id="duplicate-button" title="Duplicate entity">⧉</button
+              ><button id="delete-button" title="Delete entity and children">×</button>
+            </div>
+          </div>
+          <input id="entity-search" placeholder="Find entity…" aria-label="Find entity" />
+          <div id="entity-tree" class="entity-tree"></div>
+        </section>
+        <section class="add-section">
+          <div class="section-heading">CREATE</div>
+          <div class="create-grid">
+            <button data-create="box">▧ <span>Box</span></button
+            ><button data-create="sphere">● <span>Sphere</span></button
+            ><button data-create="empty">⌖ <span>Empty</span></button
+            ><button data-create="rigid">⬡ <span>Rigid body</span></button
+            ><button data-create="floor">▱ <span>Ground</span></button
+            ><button id="import-asset">↥ <span>Import asset</span></button>
+          </div>
+          <input
+            id="asset-file"
+            type="file"
+            accept=".glb,.png,.jpg,.jpeg,.wav,model/gltf-binary,image/png,image/jpeg,audio/wav"
+            hidden
+          />
+        </section>
+      </aside>
+      <main class="center-panel">
+        <div class="document-tabs">
+          <span class="document-tab"
+            ><i>◇</i><span id="scene-title">Untitled scene</span
+            ><span id="save-dot" title="Saved"></span></span
+          ><span id="document-revision" class="mono dim"></span>
+        </div>
+        <div class="toolbar">
+          <div class="tool-group">
+            <button id="select-tool" class="tool active" title="Select (Q)">↖</button
+            ><button id="move-tool" class="tool" title="Move (W)">✥</button
+            ><button id="frame-button" class="tool" title="Frame selection (F)">⊡</button
+            ><span class="separator"></span
+            ><button id="undo-button" title="Undo (⌘Z)" disabled>↶</button
+            ><button id="redo-button" title="Redo (⇧⌘Z)" disabled>↷</button>
+          </div>
+          <div class="play-controls">
+            <span id="mode-label">EDIT</span
+            ><button id="play-button" class="play-button" title="Play game">▶ Play</button
+            ><button id="pause-button" title="Pause simulation" disabled>Ⅱ</button
+            ><button id="step-button" title="Step one tick" disabled>▸│</button
+            ><button id="stop-button" title="Stop and return to authored scene" disabled>■</button>
+          </div>
+          <div class="tool-group">
+            <select id="projection" aria-label="Camera projection">
+              <option value="perspective">Perspective</option>
+              <option value="orthographic">Orthographic</option></select
+            ><button id="grid-button" class="active" title="Toggle grid">▦</button>
+          </div>
+        </div>
+        <div class="viewport" id="viewport">
+          <canvas
+            id="canvas"
+            tabindex="0"
+            aria-label="3D scene viewport. Right drag to orbit, middle drag to pan, scroll to zoom."
+          ></canvas>
+          <div id="game-ui" class="game-ui" hidden></div>
+          <div class="game-utility">
+            <button id="sound-button">Enable sound</button
+            ><button id="save-game-button" disabled>Save game</button
+            ><button id="load-game-button" disabled>Load game</button>
+          </div>
+          <div class="viewport-top">
+            <span id="view-label">SCENE VIEW</span><span id="renderer-label">INITIALIZING</span>
+          </div>
+          <div class="axis-compass">
+            <span class="x-axis">X</span><span class="y-axis">Y</span><span class="z-axis">Z</span>
+          </div>
+          <div id="loading" class="loading">
+            <span class="loading-mark">◇</span><strong>Opening the engine</strong
+            ><small>Rust · WebAssembly · wgpu</small>
+          </div>
+          <div class="viewport-bottom">
+            <span id="interaction-hint"
+              >Right drag orbit · Middle drag pan · Scroll zoom · F frame selection</span
+            ><span id="frame-stat" class="mono"></span>
+          </div>
+          <div id="game-hud" class="game-hud" hidden>
+            <span id="game-status"></span><span id="game-score"></span><span id="game-health"></span
+            ><span id="game-dash"></span>
+          </div>
+          <div class="touch-controls">
+            <button data-move="up">↑</button><button data-move="left">←</button
+            ><button data-move="down">↓</button><button data-move="right">→</button
+            ><button id="touch-dash">Dash</button>
+          </div>
+        </div>
+        <div class="bottom-panel">
+          <div class="bottom-tabs">
+            <button data-bottom="assets" class="active">
+              Assets <span id="asset-count">0</span></button
+            ><button data-bottom="prefabs">Prefabs</button><button data-bottom="build">Build</button
+            ><button data-bottom="console">Events <span id="event-count">0</span></button
+            ><button data-bottom="source">Scene JSON</button
+            ><button data-bottom="tests">Scenario runner</button>
+            <div class="bottom-actions">
+              <span id="tick-label" class="mono">TICK 0</span
+              ><button id="checkpoint-button">Capture checkpoint</button
+              ><button id="restore-button" disabled>Restore</button>
+            </div>
+          </div>
+          <section id="assets-panel" class="bottom-content active">
+            <div id="asset-list" class="asset-list">
+              <p class="empty-note">Import GLB meshes, PNG/JPEG textures or WAV sounds.</p>
+            </div>
+            <div class="asset-hint">
+              Meshes instantiate · Textures and audio attach to the selected entity ·
+              Content-addressed assets
+            </div>
+          </section>
+          <section id="prefabs-panel" class="bottom-content">
+            <div class="content-actions">
+              <button id="capture-prefab">Create from selection</button
+              ><button id="rebase-prefab">Update selected instance</button
+              ><button id="refresh-prefabs">Refresh prefabs</button
+              ><span>Instances retain stable IDs, overrides and source revisions.</span>
+            </div>
+            <div id="prefab-list" class="asset-list"></div>
+          </section>
+          <section id="build-panel" class="bottom-content">
+            <div class="content-actions">
+              <span id="build-status">Open a game project to compile custom Rust code.</span
+              ><button id="reload-build" hidden>Reload ready build</button>
+            </div>
+            <pre id="build-diagnostics"></pre>
+          </section>
+          <section id="console-panel" class="bottom-content">
+            <div id="event-list" class="event-list"></div>
+          </section>
+          <section id="source-panel" class="bottom-content">
+            <textarea id="scene-source" spellcheck="false" aria-label="Scene JSON"></textarea>
+            <div class="source-actions">
+              <span>Whole-scene changes use the same revision guard as component edits.</span
+              ><button id="apply-source" class="primary">Validate & save</button
+              ><button id="import-scene-button">Import JSON</button
+              ><input id="scene-file" type="file" accept=".json" hidden />
+            </div>
+          </section>
+          <section id="tests-panel" class="bottom-content">
+            <div class="scenario-controls">
+              <label
+                >Ticks<input id="test-ticks" type="number" value="600" min="1" max="10000" /></label
+              ><label
+                >Seed<input
+                  id="test-seed"
+                  type="number"
+                  value="17"
+                  min="0"
+                  max="4294967295" /></label
+              ><button id="test-button" class="primary">Run native scenario</button
+              ><button id="compare-button">Compare with Wasm</button
+              ><span id="test-summary">Run the saved scene and inspect reproducible evidence.</span>
+            </div>
+            <pre id="test-report"></pre>
+          </section>
+        </div>
+      </main>
+      <aside class="inspector-panel">
+        <div class="section-heading">INSPECTOR <span id="inspector-mode">AUTHORED</span></div>
+        <div id="inspector-empty" class="inspector-empty">
+          <span>◇</span><strong>Select an entity</strong>
+          <p>Inspect its components or create something new.</p>
+        </div>
+        <div id="inspector" hidden>
+          <div class="entity-title">
+            <span id="entity-icon">▧</span><input id="entity-name" aria-label="Entity name" />
+          </div>
+          <div id="entity-id" class="entity-id mono"></div>
+          <label class="parent-field">Parent<select id="entity-parent"></select></label>
+          <div id="component-list"></div>
+          <div class="add-component">
+            <select id="component-type" aria-label="Component to add"></select
+            ><button id="add-component-button">+ Add component</button>
+          </div>
+          <div id="runtime-inspector" hidden>
+            <div class="section-heading">LIVE STATE</div>
+            <pre id="runtime-entity"></pre>
+          </div>
+        </div>
+      </aside>
+    </div>
+    <footer class="statusbar">
+      <div><span id="save-status">Initializing</span><span id="operation-status"></span></div>
+      <div>
+        <span id="schema-status"></span><span>60 Hz</span><span id="backend-status">—</span
+        ><span class="version">DEVELOPMENT</span>
+      </div>
+    </footer>
+    <div id="toast" class="toast" hidden role="status"></div>
+    <dialog id="contract-dialog">
+      <div class="dialog-header">
+        <h2>Agent contract</h2>
+        <button data-close="contract-dialog">×</button>
+      </div>
+      <p>
+        The editor and agents use the same guarded project operations. No model service is required
+        to build or run a game.
+      </p>
+      <div class="contract-grid">
+        <section>
+          <h3>Discover</h3>
+          <code>cargo engine project --project .</code><code>cargo engine schema</code>
+          <h3>Edit and verify</h3>
+          <code>cargo engine inspect scene.json</code
+          ><code>cargo engine apply scene.json --project . --request edit.json</code
+          ><code>cargo engine scenario --project . --request scenario.json</code>
+          <h3>Connect a coding agent</h3>
+          <code>cargo engine mcp --project .</code>
+        </section>
+        <section>
+          <h3>Current capabilities</h3>
+          <pre id="agent-capabilities"></pre>
+        </section>
+      </div>
+      <p class="muted">
+        A revision conflict preserves newer work. Read the latest scene, re-evaluate the change, and
+        submit a new request.
+      </p>
+    </dialog>
+    <dialog id="new-scene-dialog">
+      <div class="dialog-header">
+        <h2>Create a scene</h2>
+        <button data-close="new-scene-dialog">×</button>
+      </div>
+      <form id="new-scene-form">
+        <label
+          >Project path<input
+            id="new-scene-path"
+            value="scenes/untitled.scene.json"
+            required /></label
+        ><label
+          >Template<select id="new-scene-template">
+            <option value="empty">Empty scene</option>
+            <option value="arena">Arena game</option>
+          </select></label
+        >
+        <p>
+          Scenes are editable documents. Add components and register Rust systems to define
+          behavior.
+        </p>
+        <button class="primary" type="submit">Create scene</button>
+      </form>
+    </dialog>
+    <dialog id="export-dialog">
+      <div class="dialog-header">
+        <h2>Export web game</h2>
+        <button data-close="export-dialog">×</button>
+      </div>
+      <form id="export-form">
+        <label
+          >New project-relative output folder<input
+            id="export-path"
+            value="exports/workshop"
+            required
+        /></label>
+        <p>
+          Exports the saved scene, referenced assets, and browser runtime. The destination must not
+          already exist.
+        </p>
+        <button class="primary" type="submit">Build export</button>
+      </form>
+      <pre id="export-result"></pre>
+    </dialog>
+    <dialog id="save-game-dialog">
+      <div class="dialog-header">
+        <h2>Game saves</h2>
+        <button data-close="save-game-dialog">×</button>
+      </div>
+      <p>
+        Saves include simulation, physics, animation, UI and audio transport state. A different
+        compiled game version requires a new save.
+      </p>
+      <form id="save-game-form">
+        <label
+          >Save slot<input
+            id="save-slot"
+            value="quick"
+            pattern="[a-zA-Z0-9_-]{1,64}"
+            required /></label
+        ><button class="primary" type="submit">Save current game</button>
+      </form>
+      <div id="save-list"></div>
+      <div class="content-actions">
+        <button id="download-save">Download save</button
+        ><button id="import-save">Load save file</button
+        ><input type="file" id="save-file" accept=".json" hidden />
+      </div>
+    </dialog>
+    <dialog id="component-json-dialog">
+      <div class="dialog-header">
+        <h2 id="component-json-title">Component data</h2>
+        <button data-close="component-json-dialog">×</button>
+      </div>
+      <form id="component-json-form">
+        <textarea id="component-json-data" spellcheck="false" aria-label="Component JSON"></textarea
+        ><button class="primary" type="submit">Validate & save component</button>
+      </form>
+      <details>
+        <summary>Registered schema</summary>
+        <pre id="component-json-schema"></pre>
+      </details>
+    </dialog>
+    <dialog id="prefab-dialog">
+      <div class="dialog-header">
+        <h2>Create prefab</h2>
+        <button data-close="prefab-dialog">×</button>
+      </div>
+      <form id="prefab-form">
+        <label
+          >Project path<input id="prefab-path" value="prefabs/object.prefab.json" required /></label
+        ><label>Name<input id="prefab-label" value="Reusable object" required /></label>
+        <p>
+          Captures the selected entity and its children as a reusable source. Click the new prefab
+          to place an instance.
+        </p>
+        <button class="primary" type="submit">Create prefab</button>
+      </form>
+    </dialog>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,442 @@
+//! Loopback HTTP adapter. Project semantics live in Project/SceneStore.
+use crate::CliError;
+use crate::project::{MAX_ASSET_BYTES, Project, confined_path};
+use crate::store::{ApplyRequest, MAX_DOCUMENT_BYTES, read_bounded};
+use engine_runtime::InputFrame;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::io::Read;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
+
+pub struct ProjectService {
+    project: Project,
+    web: PathBuf,
+    server: Server,
+    address: SocketAddr,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ApplyBody {
+    path: String,
+    request: ApplyRequest,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UndoBody {
+    path: String,
+    transaction_id: String,
+    request_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateBody {
+    path: String,
+    template: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SimulateBody {
+    path: String,
+    ticks: u32,
+    #[serde(default = "default_seed")]
+    seed: u64,
+    #[serde(default)]
+    inputs: Vec<InputFrame>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExportBody {
+    path: String,
+    output: String,
+}
+fn default_seed() -> u64 {
+    1
+}
+
+impl ProjectService {
+    pub fn bind(project: &Path, web: &Path, port: u16) -> Result<Self, CliError> {
+        let project = Project::open(project)?;
+        let web = std::fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
+        if !web.is_dir() {
+            return Err(CliError::new(
+                "invalid_web_root",
+                "Web root must be a directory",
+                json!({"path":web}),
+            ));
+        }
+        let server = Server::http(("127.0.0.1", port))
+            .map_err(|e| CliError::new("server_bind", e.to_string(), json!({"port":port})))?;
+        let address = server
+            .server_addr()
+            .to_ip()
+            .ok_or_else(|| CliError::new("server_bind", "Expected a TCP listener", json!({})))?;
+        Ok(Self {
+            project,
+            web,
+            server,
+            address,
+        })
+    }
+
+    pub fn address(&self) -> SocketAddr {
+        self.address
+    }
+
+    pub fn run(&self) -> Result<Value, CliError> {
+        eprintln!(
+            "{}",
+            json!({"event":"server_ready","url":format!("http://{}",self.address),"project":self.project.root(),"web":self.web})
+        );
+        loop {
+            self.serve_one(Duration::from_secs(1))?;
+        }
+    }
+
+    pub fn serve_one(&self, timeout: Duration) -> Result<bool, CliError> {
+        let Some(mut request) = self
+            .server
+            .recv_timeout(timeout)
+            .map_err(|e| CliError::new("server_receive", e.to_string(), json!({})))?
+        else {
+            return Ok(false);
+        };
+        let result = self.route(&mut request);
+        let (status, content_type, bytes) = match result {
+            Ok(Reply::Json(value)) => (
+                200,
+                "application/json; charset=utf-8",
+                serde_json::to_vec(&json!({"ok":true,"result":value})).expect("response JSON"),
+            ),
+            Ok(Reply::Bytes(content_type, bytes)) => (200, content_type, bytes),
+            Err(error) => {
+                let status = match error.code.as_str() {
+                    "forbidden_origin"
+                    | "forbidden_host"
+                    | "path_outside_project"
+                    | "reserved_path" => 403,
+                    "route_not_found" => 404,
+                    "revision_conflict"
+                    | "value_conflict"
+                    | "undo_conflict"
+                    | "request_id_conflict"
+                    | "output_exists" => 409,
+                    "size_limit" | "tick_limit" => 413,
+                    _ => 400,
+                };
+                (
+                    status,
+                    "application/json; charset=utf-8",
+                    serde_json::to_vec(&json!({"ok":false,"error":error})).expect("error JSON"),
+                )
+            }
+        };
+        let response = Response::from_data(bytes)
+            .with_status_code(StatusCode(status))
+            .with_header(header("Content-Type", content_type))
+            .with_header(header("Cache-Control", "no-store"))
+            .with_header(header("X-Content-Type-Options", "nosniff"));
+        if let Err(error) = request.respond(response) {
+            eprintln!(
+                "{}",
+                json!({"event":"response_disconnected","message":error.to_string()})
+            );
+        }
+        Ok(true)
+    }
+
+    fn route(&self, request: &mut Request) -> Result<Reply, CliError> {
+        self.validate_origin(request)?;
+        let url = request.url().to_owned();
+        let (raw_path, query) = url.split_once('?').unwrap_or((&url, ""));
+        let path = percent_encoding::percent_decode_str(raw_path)
+            .decode_utf8()
+            .map_err(|_| {
+                CliError::new("invalid_path", "URL path must be valid UTF-8", json!({}))
+            })?;
+        let method = request.method().clone();
+        match (method.as_str(), path.as_ref()) {
+            ("GET", "/api/project") => {
+                let mut value = self.project.describe()?;
+                value["transport_limits"] = json!({"simulation_ticks":10000,"json_body_bytes":MAX_DOCUMENT_BYTES,"glb_body_bytes":MAX_ASSET_BYTES});
+                Ok(Reply::Json(value))
+            }
+            ("GET", "/api/schema") => Ok(Reply::Json(self.project.schema()?)),
+            ("GET", "/api/build/status") => {
+                Ok(Reply::Json(crate::toolchain::status(self.project.root())?))
+            }
+            ("GET", "/api/reload") => Ok(Reply::Json(crate::toolchain::reload_status(
+                self.project.root(),
+            )?)),
+            ("POST", "/api/build") => {
+                let _: Value = read_json(request)?;
+                Ok(Reply::Json(crate::toolchain::build(self.project.root())?))
+            }
+            ("POST", "/api/test") => {
+                let _: Value = read_json(request)?;
+                Ok(Reply::Json(crate::toolchain::test_project(
+                    self.project.root(),
+                )?))
+            }
+            ("GET", "/api/prefabs") => Ok(Reply::Json(
+                self.project.prefab_operation("list", json!({}))?,
+            )),
+            ("POST", route) if route.starts_with("/api/prefabs/") => {
+                let operation = route.trim_start_matches("/api/prefabs/");
+                if !["put", "capture", "instantiate", "rebase"].contains(&operation) {
+                    return Err(CliError::new(
+                        "not_found",
+                        "Unknown prefab operation",
+                        json!({}),
+                    ));
+                }
+                Ok(Reply::Json(
+                    self.project
+                        .prefab_operation(operation, read_json(request)?)?,
+                ))
+            }
+            ("GET", "/api/scene") => Ok(Reply::Json(self.project.inspect(&query_path(query)?)?)),
+            ("GET", "/api/assets") => Ok(Reply::Json(json!(self.project.assets()?))),
+            ("POST", "/api/apply") => {
+                let body: ApplyBody = read_json(request)?;
+                Ok(Reply::Json(self.project.apply(&body.path, body.request)?))
+            }
+            ("POST", "/api/undo") => {
+                let body: UndoBody = read_json(request)?;
+                Ok(Reply::Json(self.project.undo(
+                    &body.path,
+                    &body.transaction_id,
+                    body.request_id,
+                )?))
+            }
+            ("POST", "/api/scene/create") => {
+                let body: CreateBody = read_json(request)?;
+                Ok(Reply::Json(
+                    self.project.create_scene(&body.path, &body.template)?,
+                ))
+            }
+            ("POST", "/api/scenario") => {
+                let body: crate::scenario::ScenarioRequest = read_json(request)?;
+                if body.ticks > 10000 {
+                    return Err(CliError::new(
+                        "tick_limit",
+                        "HTTP scenarios are limited to 10000 ticks",
+                        json!({"maximum":10000}),
+                    ));
+                }
+                Ok(Reply::Json(self.project.scenario(body)?))
+            }
+            ("POST", "/api/simulate") => {
+                let body: SimulateBody = read_json(request)?;
+                if body.ticks > 10000 {
+                    return Err(CliError::new(
+                        "tick_limit",
+                        "HTTP simulation is limited to 10000 ticks per request",
+                        json!({"maximum":10000}),
+                    ));
+                }
+                Ok(Reply::Json(self.project.simulate(
+                    &body.path,
+                    body.ticks,
+                    body.seed,
+                    body.inputs,
+                )?))
+            }
+            ("POST", "/api/export") => {
+                let body: ExportBody = read_json(request)?;
+                let output = confined_path(self.project.root(), &body.output, true)?;
+                Ok(Reply::Json(
+                    self.project.export(&body.path, &self.web, &output)?,
+                ))
+            }
+            ("POST", "/api/assets/import") => {
+                let content_type = request
+                    .headers()
+                    .iter()
+                    .find(|h| h.field.equiv("Content-Type"))
+                    .map(|h| h.value.as_str())
+                    .unwrap_or("")
+                    .split(';')
+                    .next()
+                    .unwrap_or("");
+                if !matches!(
+                    content_type,
+                    "model/gltf-binary"
+                        | "application/octet-stream"
+                        | "image/png"
+                        | "image/jpeg"
+                        | "audio/wav"
+                        | "audio/x-wav"
+                ) {
+                    return Err(CliError::new(
+                        "invalid_content_type",
+                        "Asset import requires a supported GLB, image, WAV, or octet-stream content type",
+                        json!({}),
+                    ));
+                }
+                let bytes = read_body(request, MAX_ASSET_BYTES)?;
+                Ok(Reply::Json(self.project.import_asset(&bytes)?))
+            }
+            _ if method == Method::Get && path.starts_with("/assets/") => {
+                let name = path.strip_prefix("/assets/").unwrap_or("");
+                let id = name.split_once('.').map(|(id, _)| id).unwrap_or(name);
+                let bytes = self.project.asset_bytes(id)?;
+                let (_, mime) = crate::project::asset_format(&bytes)?;
+                Ok(Reply::Bytes(mime, bytes))
+            }
+            _ if method == Method::Get && !path.starts_with("/api/") => {
+                let relative = if path == "/" {
+                    "index.html"
+                } else {
+                    path.strip_prefix('/').unwrap_or(&path)
+                };
+                let selected_web = if crate::toolchain::has_manifest(self.project.root()) {
+                    crate::toolchain::selected_web(self.project.root())
+                        .unwrap_or_else(|| self.web.clone())
+                } else {
+                    self.web.clone()
+                };
+                let file = confined_path(&selected_web, relative, false)?;
+                if !file.is_file() {
+                    return Err(CliError::new(
+                        "route_not_found",
+                        "Static file does not exist",
+                        json!({}),
+                    ));
+                }
+                Ok(Reply::Bytes(
+                    mime_type(&file),
+                    read_bounded(&file, 128 * 1024 * 1024)?,
+                ))
+            }
+            _ => Err(CliError::new(
+                "route_not_found",
+                "No route matches this method and path",
+                json!({"method":method.as_str(),"path":path}),
+            )),
+        }
+    }
+
+    fn validate_origin(&self, request: &Request) -> Result<(), CliError> {
+        let hosts: Vec<_> = request
+            .headers()
+            .iter()
+            .filter(|h| h.field.equiv("Host"))
+            .collect();
+        let allowed = [
+            format!("127.0.0.1:{}", self.address.port()),
+            format!("localhost:{}", self.address.port()),
+        ];
+        if hosts.len() != 1 || !allowed.contains(&hosts[0].value.as_str().to_owned()) {
+            return Err(CliError::new(
+                "forbidden_host",
+                "Host must identify this loopback service",
+                json!({}),
+            ));
+        }
+        let origins: Vec<_> = request
+            .headers()
+            .iter()
+            .filter(|h| h.field.equiv("Origin"))
+            .collect();
+        if origins.len() > 1
+            || origins.first().is_some_and(|origin| {
+                origin.value.as_str() != format!("http://{}", hosts[0].value.as_str())
+            })
+        {
+            return Err(CliError::new(
+                "forbidden_origin",
+                "Browser requests must come from this service's exact origin",
+                json!({}),
+            ));
+        }
+        Ok(())
+    }
+}
+
+enum Reply {
+    Json(Value),
+    Bytes(&'static str, Vec<u8>),
+}
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name.as_bytes(), value.as_bytes()).expect("static header")
+}
+fn read_body(request: &mut Request, maximum: u64) -> Result<Vec<u8>, CliError> {
+    let length = request.body_length().ok_or_else(|| {
+        CliError::new(
+            "length_required",
+            "Request bodies require Content-Length",
+            json!({}),
+        )
+    })?;
+    if length as u64 > maximum {
+        return Err(CliError::new(
+            "size_limit",
+            "Request body exceeds its limit",
+            json!({"maximum":maximum}),
+        ));
+    }
+    let mut bytes = Vec::with_capacity(length.min(maximum as usize));
+    request
+        .as_reader()
+        .take(maximum + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| CliError::new("request_body", e.to_string(), json!({})))?;
+    if bytes.len() != length || bytes.len() as u64 > maximum {
+        return Err(CliError::new(
+            "request_body",
+            "Request body length is incomplete or exceeds its bound",
+            json!({}),
+        ));
+    }
+    Ok(bytes)
+}
+fn read_json<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T, CliError> {
+    let content_type = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Content-Type"))
+        .map(|h| h.value.as_str())
+        .unwrap_or("");
+    if content_type.split(';').next() != Some("application/json") {
+        return Err(CliError::new(
+            "invalid_content_type",
+            "Mutations require application/json",
+            json!({}),
+        ));
+    }
+    serde_json::from_slice(&read_body(request, MAX_DOCUMENT_BYTES)?)
+        .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))
+}
+fn query_path(query: &str) -> Result<String, CliError> {
+    let paths: Vec<_> = form_urlencoded::parse(query.as_bytes())
+        .filter(|(key, _)| key == "path")
+        .map(|(_, value)| value.into_owned())
+        .collect();
+    if paths.len() != 1 {
+        Err(CliError::new(
+            "invalid_query",
+            "Supply exactly one path query parameter",
+            json!({}),
+        ))
+    } else {
+        Ok(paths[0].clone())
+    }
+}
+fn mime_type(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "wasm" => "application/wasm",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "woff2" => "font/woff2",
+        _ => "application/octet-stream",
+    }
+}

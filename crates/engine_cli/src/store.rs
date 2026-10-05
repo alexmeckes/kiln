@@ -1,0 +1,1074 @@
+//! Guarded, durable transactions for one existing scene file.
+//!
+//! This journal does not provide isolation from writers ignoring its advisory lock.
+//! Recovery refuses a third file value instead of overwriting external work.
+//! Journal hashes detect corruption, not deliberate forgery by an actor with
+//! filesystem write access. Static symlinks are rejected; racing path replacement
+//! by such an actor is outside the lock's guarantees. Atomic replacement preserves
+//! permission bits, but does not copy ownership, ACLs, or extended attributes.
+
+use crate::CliError;
+use engine_model::Scene;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+pub const MAX_DOCUMENT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_OPERATIONS: usize = 1000;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyRequest {
+    pub protocol_version: String,
+    pub request_id: String,
+    pub method: String,
+    pub params: ApplyParams,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApplyParams {
+    pub documents: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_catalog: Option<String>,
+    pub operations: Vec<AuthoringOperation>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "op", deny_unknown_fields)]
+pub enum AuthoringOperation {
+    #[serde(rename = "entity.create")]
+    EntityCreate {
+        document_id: String,
+        entity_id: String,
+        entity: engine_model::EntityDef,
+    },
+    #[serde(rename = "entity.delete")]
+    EntityDelete {
+        document_id: String,
+        entity_id: String,
+        expected: Value,
+        children: ChildrenPolicy,
+    },
+    #[serde(rename = "entity.rename")]
+    EntityRename {
+        document_id: String,
+        entity_id: String,
+        expected: String,
+        value: String,
+    },
+    #[serde(rename = "entity.reparent")]
+    EntityReparent {
+        document_id: String,
+        entity_id: String,
+        expected: Value,
+        value: Value,
+    },
+    #[serde(rename = "component.add")]
+    ComponentAdd {
+        document_id: String,
+        entity_id: String,
+        component: String,
+        value: Value,
+    },
+    #[serde(rename = "component.remove")]
+    ComponentRemove {
+        document_id: String,
+        entity_id: String,
+        component: String,
+        expected: Value,
+    },
+    #[serde(rename = "component.set")]
+    ComponentSet {
+        document_id: String,
+        entity_id: String,
+        component: String,
+        pointer: String,
+        expected: Value,
+        value: Value,
+    },
+    #[serde(rename = "scene.replace")]
+    SceneReplace { document_id: String, value: Value },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChildrenPolicy {
+    Reject,
+    Cascade,
+}
+
+impl AuthoringOperation {
+    fn document_id(&self) -> &str {
+        match self {
+            Self::EntityCreate { document_id, .. }
+            | Self::EntityDelete { document_id, .. }
+            | Self::EntityRename { document_id, .. }
+            | Self::EntityReparent { document_id, .. }
+            | Self::ComponentAdd { document_id, .. }
+            | Self::ComponentRemove { document_id, .. }
+            | Self::ComponentSet { document_id, .. }
+            | Self::SceneReplace { document_id, .. } => document_id,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct Receipt {
+    pub protocol_version: String,
+    pub request_id: String,
+    pub request_digest: String,
+    pub transaction_id: String,
+    pub document_id: String,
+    pub before_revision: String,
+    pub after_revision: String,
+    pub scene_revision: String,
+    pub validation_catalog: String,
+    pub status: String,
+    pub kind: String,
+    pub undo_of: Option<String>,
+    pub runtime: String,
+}
+
+pub struct LoadedScene {
+    pub model: Scene,
+    pub value: Value,
+    pub bytes: Vec<u8>,
+    pub document_id: String,
+    pub document_revision: String,
+}
+
+pub struct SceneStore {
+    scene_path: PathBuf,
+    history: PathBuf,
+    // File closure releases the OS lock on success, error, panic, or process death.
+    _lock: File,
+}
+
+pub fn digest(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+pub fn catalog_revision() -> String {
+    digest(
+        &serde_json::to_vec(
+            &engine_runtime::application_registry()
+                .map(|registry| registry.catalog())
+                .unwrap_or_else(|error| json!({"registry_error":error})),
+        )
+        .expect("catalog is JSON"),
+    )
+}
+
+pub fn read_bounded(path: &Path, maximum: u64) -> Result<Vec<u8>, CliError> {
+    let file = File::open(path).map_err(|error| CliError::io(path, error))?;
+    let mut bytes = Vec::new();
+    file.take(maximum + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| CliError::io(path, error))?;
+    if bytes.len() as u64 > maximum {
+        return Err(CliError::new(
+            "size_limit",
+            "File exceeds the allowed byte limit",
+            json!({ "path": path, "maximum": maximum }),
+        ));
+    }
+    Ok(bytes)
+}
+
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    atomic_write_inner(path, bytes, true)
+}
+
+/// Publish a complete output only if its destination does not already exist.
+/// The final hard-link operation provides the no-clobber check atomically.
+pub fn atomic_write_new(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    atomic_write_inner(path, bytes, false)
+}
+
+fn atomic_write_inner(path: &Path, bytes: &[u8], replace: bool) -> Result<(), CliError> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(_) if !replace => return Err(output_exists(path)),
+        Ok(metadata) if metadata.is_file() => Some(metadata.permissions()),
+        Ok(_) => {
+            return Err(CliError::new(
+                "invalid_file_type",
+                "Refusing to replace a symlink or non-regular file",
+                json!({ "path": path }),
+            ));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(CliError::io(path, error)),
+    };
+    let temporary = parent.join(format!(".engine-write-{}", Uuid::new_v4()));
+    let result = (|| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options
+            .open(&temporary)
+            .map_err(|error| CliError::io(&temporary, error))?;
+        file.write_all(bytes)
+            .map_err(|error| CliError::io(&temporary, error))?;
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)
+                .map_err(|error| CliError::io(&temporary, error))?;
+        }
+        file.sync_all()
+            .map_err(|error| CliError::io(&temporary, error))?;
+        if replace {
+            fs::rename(&temporary, path).map_err(|error| CliError::io(path, error))?;
+        } else {
+            fs::hard_link(&temporary, path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    output_exists(path)
+                } else {
+                    CliError::io(path, error)
+                }
+            })?;
+            fs::remove_file(&temporary).map_err(|error| CliError::io(&temporary, error))?;
+        }
+        sync_directory(parent)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn output_exists(path: &Path) -> CliError {
+    CliError::new(
+        "output_exists",
+        "Output path already exists; choose a new path",
+        json!({ "path": path }),
+    )
+}
+
+fn sync_directory(path: &Path) -> Result<(), CliError> {
+    File::open(path)
+        .and_then(|directory| directory.sync_all())
+        .map_err(|error| CliError::io(path, error))
+}
+
+fn create_durable_directory(path: &Path) -> Result<(), CliError> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    match builder.create(path) {
+        Ok(()) => sync_directory(path.parent().expect("history directory has parent")),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let metadata = fs::symlink_metadata(path).map_err(|error| CliError::io(path, error))?;
+            if metadata.is_dir() {
+                Ok(())
+            } else {
+                Err(CliError::new(
+                    "invalid_history_path",
+                    "History paths must be real directories, not files or symlinks",
+                    json!({ "path": path }),
+                ))
+            }
+        }
+        Err(error) => Err(CliError::io(path, error)),
+    }
+}
+
+fn require_history_directory(path: &Path) -> Result<(), CliError> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| CliError::io(path, error))?;
+    if !metadata.is_dir() {
+        return Err(CliError::new(
+            "invalid_history_path",
+            "Journal directories cannot be symlinks or non-directories",
+            json!({ "path": path }),
+        ));
+    }
+    Ok(())
+}
+
+fn history_file_exists(path: &Path) -> Result<bool, CliError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(true),
+        Ok(_) => Err(CliError::new(
+            "invalid_history_path",
+            "Journal files cannot be symlinks or non-regular files",
+            json!({ "path": path }),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(CliError::io(path, error)),
+    }
+}
+
+fn read_history_file(path: &Path, maximum: u64) -> Result<Vec<u8>, CliError> {
+    if !history_file_exists(path)? {
+        return Err(CliError::new(
+            "journal_corrupt",
+            "A journal file is missing",
+            json!({ "path": path }),
+        ));
+    }
+    read_bounded(path, maximum)
+}
+
+fn write_json(path: &Path, value: &impl Serialize) -> Result<(), CliError> {
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| CliError::new("serialization_error", error.to_string(), Value::Null))?;
+    atomic_write(path, &bytes)
+}
+
+fn parse_receipt(path: &Path) -> Result<Receipt, CliError> {
+    let receipt: Receipt =
+        serde_json::from_slice(&read_history_file(path, 1024 * 1024)?).map_err(|error| {
+            CliError::new(
+                "journal_corrupt",
+                error.to_string(),
+                json!({ "path": path }),
+            )
+        })?;
+    let is_hash = |value: &str| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
+    if receipt.protocol_version != "1.0"
+        || receipt.status != "committed"
+        || receipt.runtime != "not_attached"
+        || !is_hash(&receipt.before_revision)
+        || !is_hash(&receipt.after_revision)
+        || !is_hash(&receipt.request_digest)
+        || !is_hash(&receipt.validation_catalog)
+        || transaction_uuid(&receipt.transaction_id).ok().as_ref() != Some(&receipt.transaction_id)
+        || Uuid::parse_str(&receipt.document_id).is_err()
+        || check_request_id(&receipt.request_id).is_err()
+        || !matches!(
+            (receipt.kind.as_str(), receipt.undo_of.as_ref()),
+            ("apply", None) | ("undo", Some(_))
+        )
+        || receipt
+            .undo_of
+            .as_ref()
+            .is_some_and(|id| transaction_uuid(id).ok().as_ref() != Some(id))
+    {
+        return Err(CliError::new(
+            "journal_corrupt",
+            "Journal receipt has invalid identities or metadata",
+            json!({ "path": path }),
+        ));
+    }
+    Ok(receipt)
+}
+
+fn check_request_id(request_id: &str) -> Result<(), CliError> {
+    if request_id.is_empty() || request_id.len() > 256 || request_id.chars().any(char::is_control) {
+        return Err(CliError::new(
+            "invalid_request_id",
+            "Request ID must contain 1 to 256 bytes and no control characters",
+            Value::Null,
+        ));
+    }
+    Ok(())
+}
+
+fn transaction_uuid(transaction_id: &str) -> Result<String, CliError> {
+    let id = Uuid::parse_str(transaction_id).map_err(|_| {
+        CliError::new(
+            "invalid_transaction_id",
+            "Transaction ID must be a UUID",
+            json!({ "transaction_id": transaction_id }),
+        )
+    })?;
+    Ok(id.to_string())
+}
+
+fn load_scene(bytes: Vec<u8>) -> Result<LoadedScene, CliError> {
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
+    let model = engine_runtime::Simulation::parse_scene(text).map_err(|diagnostics| {
+        CliError::new(
+            "validation_failed",
+            "Scene validation failed",
+            json!({ "diagnostics": diagnostics }),
+        )
+    })?;
+    let value: Value = serde_json::from_str(text)
+        .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
+    let document_id = value
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CliError::new("invalid_scene", "Scene has no document ID", Value::Null))?
+        .to_owned();
+    Ok(LoadedScene {
+        model,
+        value,
+        document_id,
+        document_revision: digest(&bytes),
+        bytes,
+    })
+}
+
+fn entities_mut(scene: &mut Value) -> Result<&mut serde_json::Map<String, Value>, CliError> {
+    scene
+        .get_mut("entities")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| {
+            CliError::new(
+                "invalid_scene",
+                "Scene requires an entities object",
+                json!({}),
+            )
+        })
+}
+
+fn entity_mut<'a>(scene: &'a mut Value, id: &str) -> Result<&'a mut Value, CliError> {
+    entities_mut(scene)?.get_mut(id).ok_or_else(|| {
+        CliError::new(
+            "entity_not_found",
+            "Entity does not exist",
+            json!({ "entity_id": id }),
+        )
+    })
+}
+
+fn components_mut<'a>(
+    scene: &'a mut Value,
+    id: &str,
+) -> Result<&'a mut serde_json::Map<String, Value>, CliError> {
+    entity_mut(scene, id)?
+        .get_mut("components")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(|| {
+            CliError::new(
+                "invalid_entity",
+                "Entity requires a components object",
+                json!({ "entity_id": id }),
+            )
+        })
+}
+
+fn expect_value(actual: &Value, expected: &Value) -> Result<(), CliError> {
+    if actual != expected {
+        Err(CliError::new(
+            "value_conflict",
+            "Value differs from the request's precondition",
+            json!({ "expected": expected, "actual": actual }),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn apply_operation(candidate: &mut Value, operation: &AuthoringOperation) -> Result<(), CliError> {
+    match operation {
+        AuthoringOperation::EntityCreate {
+            entity_id, entity, ..
+        } => {
+            let entities = entities_mut(candidate)?;
+            if entities.contains_key(entity_id) {
+                return Err(CliError::new(
+                    "entity_exists",
+                    "Entity creation requires an absent ID",
+                    json!({ "entity_id": entity_id }),
+                ));
+            }
+            entities.insert(
+                entity_id.clone(),
+                serde_json::to_value(entity).expect("entity is JSON"),
+            );
+        }
+        AuthoringOperation::EntityDelete {
+            entity_id,
+            expected,
+            children,
+            ..
+        } => {
+            expect_value(entity_mut(candidate, entity_id)?, expected)?;
+            let entities = entities_mut(candidate)?;
+            let mut removed = std::collections::BTreeSet::from([entity_id.clone()]);
+            loop {
+                let descendants: Vec<_> = entities
+                    .iter()
+                    .filter(|(id, entity)| {
+                        !removed.contains(*id)
+                            && entity
+                                .get("parent")
+                                .and_then(Value::as_str)
+                                .is_some_and(|parent| removed.contains(parent))
+                    })
+                    .map(|(id, _)| id.clone())
+                    .collect();
+                if descendants.is_empty() {
+                    break;
+                }
+                if matches!(children, ChildrenPolicy::Reject) {
+                    return Err(CliError::new(
+                        "entity_has_children",
+                        "Reparent children first or choose explicit cascade deletion",
+                        json!({ "entity_id": entity_id, "children": descendants }),
+                    ));
+                }
+                removed.extend(descendants);
+            }
+            for id in removed {
+                entities.remove(&id);
+            }
+        }
+        AuthoringOperation::EntityRename {
+            entity_id,
+            expected,
+            value,
+            ..
+        } => {
+            let entity = entity_mut(candidate, entity_id)?;
+            expect_value(&entity["label"], &json!(expected))?;
+            entity["label"] = json!(value);
+        }
+        AuthoringOperation::EntityReparent {
+            entity_id,
+            expected,
+            value,
+            ..
+        } => {
+            let entity = entity_mut(candidate, entity_id)?;
+            expect_value(&entity["parent"], expected)?;
+            if !value.is_null() && !value.is_string() {
+                return Err(CliError::new(
+                    "invalid_parent",
+                    "Parent must be an entity ID or null",
+                    json!({ "entity_id": entity_id }),
+                ));
+            }
+            entity["parent"] = value.clone();
+        }
+        AuthoringOperation::ComponentAdd {
+            entity_id,
+            component,
+            value,
+            ..
+        } => {
+            let components = components_mut(candidate, entity_id)?;
+            if components.contains_key(component) {
+                return Err(CliError::new(
+                    "component_exists",
+                    "Component addition requires an absent component",
+                    json!({ "entity_id": entity_id, "component": component }),
+                ));
+            }
+            components.insert(component.clone(), value.clone());
+        }
+        AuthoringOperation::ComponentRemove {
+            entity_id,
+            component,
+            expected,
+            ..
+        } => {
+            let components = components_mut(candidate, entity_id)?;
+            let actual = components.get(component).ok_or_else(|| {
+                CliError::new(
+                    "component_not_found",
+                    "Component does not exist",
+                    json!({ "component": component }),
+                )
+            })?;
+            expect_value(actual, expected)?;
+            components.remove(component);
+        }
+        AuthoringOperation::ComponentSet {
+            entity_id,
+            component,
+            pointer,
+            expected,
+            value,
+            ..
+        } => {
+            if !pointer.starts_with('/') {
+                return Err(CliError::new(
+                    "invalid_pointer",
+                    "Pointer must address an existing component field",
+                    json!({ "pointer": pointer }),
+                ));
+            }
+            let target = components_mut(candidate, entity_id)?.get_mut(component).and_then(|component| component.pointer_mut(pointer))
+                .ok_or_else(|| CliError::new("field_not_found", "Component or field does not exist", json!({ "entity_id": entity_id, "component": component, "pointer": pointer })))?;
+            expect_value(target, expected)?;
+            *target = value.clone();
+        }
+        AuthoringOperation::SceneReplace { document_id, value } => {
+            if value.get("id").and_then(Value::as_str) != Some(document_id.as_str()) {
+                return Err(CliError::new(
+                    "document_identity_conflict",
+                    "Scene replacement must preserve the guarded document ID",
+                    json!({ "document_id": document_id }),
+                ));
+            }
+            *candidate = value.clone();
+        }
+    }
+    Ok(())
+}
+
+pub fn authoring_schema() -> Value {
+    json!({
+        "protocol_version": "1.0", "method": "project.apply", "transaction_scope": "one_scene",
+        "required": ["protocol_version", "request_id", "method", "params"],
+        "params": { "required": ["documents", "operations"], "documents": "Exactly one scene UUID mapped to its exact document_revision", "validation_catalog": "Optional schema fingerprint guard" },
+        "operation_limit": MAX_OPERATIONS,
+        "operations": [
+            {"op":"entity.create","required":["document_id","entity_id","entity"],"precondition":"Entity ID must be absent","entity":{"label":"string","parent":"entity UUID or null","components":"component type to JSON value map"}},
+            {"op":"entity.delete","required":["document_id","entity_id","expected","children"],"precondition":"expected equals the complete current entity","children":["reject","cascade"]},
+            {"op":"entity.rename","required":["document_id","entity_id","expected","value"],"precondition":"expected equals the old label","value":"string"},
+            {"op":"entity.reparent","required":["document_id","entity_id","expected","value"],"precondition":"expected equals old parent ID or null","value":"parent UUID or null; cycles rejected"},
+            {"op":"component.add","required":["document_id","entity_id","component","value"],"precondition":"Component must be absent"},
+            {"op":"component.remove","required":["document_id","entity_id","component","expected"],"precondition":"expected equals complete component value"},
+            {"op":"component.set","required":["document_id","entity_id","component","pointer","expected","value"],"precondition":"JSON pointer addresses an existing field whose value equals expected"},
+            {"op":"scene.replace","required":["document_id","value"],"precondition":"Document revision guard matches; value is a complete scene retaining the document ID"}
+        ],
+        "validation": "All operations apply to a candidate; complete scene validation precedes durable commit. Intermediate batch states may be invalid.",
+        "retry": "Reusing a request ID with identical content returns its receipt; different content fails.",
+        "undo": "Requires the scene to still have the original transaction's after_revision; restores exact before bytes as a new transaction."
+    })
+}
+
+pub fn apply_request_schema() -> Value {
+    let id = json!({"type":"string","format":"uuid"});
+    let entity = json!({"type":"object","additionalProperties":false,"required":["label","parent","components"],"properties":{"label":{"type":"string"},"parent":{"type":["string","null"]},"components":{"type":"object"}}});
+    let variants = [
+        ("entity.create", vec!["entity_id", "entity"]),
+        ("entity.delete", vec!["entity_id", "expected", "children"]),
+        ("entity.rename", vec!["entity_id", "expected", "value"]),
+        ("entity.reparent", vec!["entity_id", "expected", "value"]),
+        ("component.add", vec!["entity_id", "component", "value"]),
+        (
+            "component.remove",
+            vec!["entity_id", "component", "expected"],
+        ),
+        (
+            "component.set",
+            vec!["entity_id", "component", "pointer", "expected", "value"],
+        ),
+        ("scene.replace", vec!["value"]),
+    ];
+    let operations:Vec<_>=variants.into_iter().map(|(name,fields)|{
+        let mut props=serde_json::Map::new();props.insert("op".into(),json!({"const":name}));props.insert("document_id".into(),id.clone());
+        let mut required=vec!["op","document_id"];
+        for field in fields{
+            required.push(field);
+            let schema=match field{"entity_id"=>id.clone(),"entity"=>entity.clone(),"component"=>json!({"type":"string"}),"pointer"=>json!({"type":"string","pattern":"^/"}),"children"=>json!({"enum":["reject","cascade"]}),
+                "expected"|"value" if name=="entity.rename"=>json!({"type":"string"}),"expected"|"value" if name=="entity.reparent"=>json!({"type":["string","null"]}),_=>json!({})};
+            props.insert(field.into(),schema);
+        }
+        json!({"type":"object","additionalProperties":false,"properties":props,"required":required})
+    }).collect();
+    json!({"type":"object","additionalProperties":false,"required":["protocol_version","request_id","method","params"],"properties":{
+        "protocol_version":{"const":"1.0"},"request_id":{"type":"string","minLength":1,"maxLength":256},"method":{"const":"project.apply"},"params":{
+            "type":"object","additionalProperties":false,"required":["documents","operations"],"properties":{
+                "documents":{"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":{"type":"string","pattern":"^[0-9a-f]{64}$"}},
+                "validation_catalog":{"type":"string","pattern":"^[0-9a-f]{64}$"},"operations":{"type":"array","minItems":1,"maxItems":MAX_OPERATIONS,"items":{"oneOf":operations}}
+            }
+        }
+    }})
+}
+
+impl SceneStore {
+    pub fn open(scene_path: &Path) -> Result<Self, CliError> {
+        let scene_path =
+            fs::canonicalize(scene_path).map_err(|error| CliError::io(scene_path, error))?;
+        if !scene_path.is_file() {
+            return Err(CliError::new(
+                "not_a_scene_file",
+                "Scene path must identify a regular file",
+                json!({ "path": scene_path }),
+            ));
+        }
+        let path_text = scene_path.to_str().ok_or_else(|| {
+            CliError::new(
+                "invalid_path",
+                "Scene path must be valid Unicode",
+                Value::Null,
+            )
+        })?;
+        let parent = scene_path.parent().expect("canonical file has parent");
+        let engine_directory = parent.join(".engine");
+        let scene_directory = engine_directory.join("scenes");
+        let history = scene_directory.join(digest(path_text.as_bytes()));
+        for directory in [
+            &engine_directory,
+            &scene_directory,
+            &history,
+            &history.join("requests"),
+            &history.join("transactions"),
+        ] {
+            create_durable_directory(directory)?;
+        }
+        let lock_path = history.join("lock");
+        history_file_exists(&lock_path)?;
+        let mut lock_options = OpenOptions::new();
+        lock_options
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true);
+        #[cfg(unix)]
+        lock_options.mode(0o600);
+        let lock = lock_options
+            .open(&lock_path)
+            .map_err(|error| CliError::io(&lock_path, error))?;
+        fs2::FileExt::lock_exclusive(&lock).map_err(|error| CliError::io(&lock_path, error))?;
+        let mut store = Self {
+            scene_path,
+            history,
+            _lock: lock,
+        };
+        store.recover()?;
+        Ok(store)
+    }
+
+    pub fn scene_path(&self) -> &Path {
+        &self.scene_path
+    }
+
+    pub fn read_scene(&self) -> Result<LoadedScene, CliError> {
+        load_scene(read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?)
+    }
+
+    fn request_path(&self, request_id: &str) -> PathBuf {
+        self.history
+            .join("requests")
+            .join(format!("{}.json", digest(request_id.as_bytes())))
+    }
+
+    fn transaction_path(&self, transaction_id: &str) -> Result<PathBuf, CliError> {
+        Ok(self
+            .history
+            .join("transactions")
+            .join(transaction_uuid(transaction_id)?))
+    }
+
+    fn deduplicate(
+        &self,
+        request_id: &str,
+        request_digest: &str,
+    ) -> Result<Option<Receipt>, CliError> {
+        let path = self.request_path(request_id);
+        if !history_file_exists(&path)? {
+            return Ok(None);
+        }
+        let receipt = parse_receipt(&path)?;
+        if receipt.request_id != request_id || receipt.request_digest != request_digest {
+            return Err(CliError::new(
+                "request_id_conflict",
+                "Request ID was already committed with different content",
+                json!({ "request_id": request_id, "transaction_id": receipt.transaction_id }),
+            ));
+        }
+        Ok(Some(receipt))
+    }
+
+    pub fn transaction(&self, request_id: &str) -> Result<Value, CliError> {
+        check_request_id(request_id)?;
+        let path = self.request_path(request_id);
+        if !history_file_exists(&path)? {
+            return Err(CliError::new(
+                "transaction_not_found",
+                "No committed receipt exists for this request ID",
+                json!({ "request_id": request_id }),
+            ));
+        }
+        let receipt = parse_receipt(&path)?;
+        if receipt.request_id != request_id {
+            return Err(CliError::new(
+                "journal_corrupt",
+                "Stored receipt has a mismatched request identity",
+                Value::Null,
+            ));
+        }
+        Ok(json!(receipt))
+    }
+
+    pub fn apply(&mut self, request: ApplyRequest) -> Result<Value, CliError> {
+        self.apply_with_validator(request, |_| Ok(()))
+    }
+
+    pub fn apply_with_validator(
+        &mut self,
+        request: ApplyRequest,
+        validate: impl FnOnce(&Scene) -> Result<(), CliError>,
+    ) -> Result<Value, CliError> {
+        check_request_id(&request.request_id)?;
+        if request.protocol_version != "1.0" || request.method != "project.apply" {
+            return Err(CliError::new(
+                "unsupported_request",
+                "Expected protocol 1.0 and method project.apply",
+                Value::Null,
+            ));
+        }
+        let request_digest = digest(&serde_json::to_vec(&request).expect("request is JSON"));
+        if let Some(receipt) = self.deduplicate(&request.request_id, &request_digest)? {
+            return Ok(json!(receipt));
+        }
+        let loaded = self.read_scene()?;
+        if request.params.documents.len() != 1
+            || !request.params.documents.contains_key(&loaded.document_id)
+        {
+            return Err(CliError::new(
+                "document_scope",
+                "This CLI requires exactly one document guard for the selected scene ID",
+                json!({ "document_id": loaded.document_id }),
+            ));
+        }
+        let expected_revision = &request.params.documents[&loaded.document_id];
+        if expected_revision != &loaded.document_revision {
+            return Err(CliError::new(
+                "revision_conflict",
+                "Scene bytes changed since this request was prepared",
+                json!({ "expected": expected_revision, "actual": loaded.document_revision }),
+            ));
+        }
+        let catalog = catalog_revision();
+        if request
+            .params
+            .validation_catalog
+            .as_ref()
+            .is_some_and(|expected| expected != &catalog)
+        {
+            return Err(CliError::new(
+                "catalog_conflict",
+                "Validation catalog does not match this engine build",
+                json!({ "actual": catalog }),
+            ));
+        }
+        if request.params.operations.is_empty() || request.params.operations.len() > MAX_OPERATIONS
+        {
+            return Err(CliError::new(
+                "operation_limit",
+                "A transaction requires between 1 and 1000 operations",
+                json!({ "count": request.params.operations.len() }),
+            ));
+        }
+        let mut candidate = loaded.value.clone();
+        for (index, operation) in request.params.operations.iter().enumerate() {
+            if operation.document_id() != loaded.document_id {
+                return Err(CliError::new(
+                    "document_scope",
+                    "Every operation must address the guarded scene",
+                    json!({ "operation_index": index }),
+                ));
+            }
+            apply_operation(&mut candidate, operation).map_err(|mut error| {
+                if let Some(details) = error.details.as_object_mut() {
+                    details.insert("operation_index".into(), json!(index));
+                }
+                error
+            })?;
+        }
+        let bytes = serde_json::to_vec_pretty(&candidate).expect("candidate is JSON");
+        if bytes.len() as u64 > MAX_DOCUMENT_BYTES {
+            return Err(CliError::new(
+                "size_limit",
+                "Candidate scene exceeds maximum document size",
+                Value::Null,
+            ));
+        }
+        let after = load_scene(bytes)?;
+        validate(&after.model)?;
+        self.commit(
+            loaded,
+            after,
+            request.request_id,
+            request_digest,
+            "apply",
+            None,
+        )
+    }
+
+    pub fn undo(&mut self, transaction_id: &str, request_id: String) -> Result<Value, CliError> {
+        check_request_id(&request_id)?;
+        let transaction_id = transaction_uuid(transaction_id)?;
+        let request_digest = digest(&serde_json::to_vec(&json!({ "protocol_version": "1.0", "request_id": request_id, "method": "project.undo", "transaction_id": transaction_id })).expect("undo is JSON"));
+        if let Some(receipt) = self.deduplicate(&request_id, &request_digest)? {
+            return Ok(json!(receipt));
+        }
+        let folder = self.transaction_path(&transaction_id)?;
+        require_history_directory(&folder)?;
+        let receipt_path = folder.join("receipt.json");
+        if !history_file_exists(&receipt_path)? {
+            return Err(CliError::new(
+                "transaction_not_found",
+                "Transaction does not exist in this scene's history",
+                json!({ "transaction_id": transaction_id }),
+            ));
+        }
+        let receipt = parse_receipt(&receipt_path)?;
+        if receipt.transaction_id != transaction_id {
+            return Err(CliError::new(
+                "journal_corrupt",
+                "Transaction receipt does not match its directory identity",
+                Value::Null,
+            ));
+        }
+        let current = self.read_scene()?;
+        if current.document_revision != receipt.after_revision
+            || current.document_id != receipt.document_id
+        {
+            return Err(CliError::new(
+                "undo_conflict",
+                "Scene changed after this transaction; undo would overwrite subsequent edits",
+                json!({ "expected": receipt.after_revision, "actual": current.document_revision }),
+            ));
+        }
+        let before = read_history_file(&folder.join("before.json"), MAX_DOCUMENT_BYTES)?;
+        if digest(&before) != receipt.before_revision {
+            return Err(CliError::new(
+                "journal_corrupt",
+                "Undo snapshot does not match its recorded revision",
+                Value::Null,
+            ));
+        }
+        let restored = load_scene(before)?;
+        self.commit(
+            current,
+            restored,
+            request_id,
+            request_digest,
+            "undo",
+            Some(transaction_id),
+        )
+    }
+
+    fn commit(
+        &mut self,
+        before: LoadedScene,
+        after: LoadedScene,
+        request_id: String,
+        request_digest: String,
+        kind: &str,
+        undo_of: Option<String>,
+    ) -> Result<Value, CliError> {
+        let transaction_id = Uuid::new_v4().to_string();
+        let folder = self.transaction_path(&transaction_id)?;
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder
+            .create(&folder)
+            .map_err(|error| CliError::io(&folder, error))?;
+        // Persist snapshot bytes before the pending decision can refer to them.
+        atomic_write(&folder.join("before.json"), &before.bytes)?;
+        atomic_write(&folder.join("after.json"), &after.bytes)?;
+        sync_directory(folder.parent().expect("transaction parent"))?;
+        let receipt = Receipt {
+            protocol_version: "1.0".into(),
+            request_id,
+            request_digest,
+            transaction_id,
+            document_id: before.document_id,
+            before_revision: before.document_revision,
+            after_revision: after.document_revision,
+            scene_revision: after.model.revision(),
+            validation_catalog: catalog_revision(),
+            status: "committed".into(),
+            kind: kind.into(),
+            undo_of,
+            runtime: "not_attached".into(),
+        };
+        // Detect a non-cooperating writer before recording the durable decision.
+        let current_revision = digest(&read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?);
+        if current_revision != receipt.before_revision {
+            return Err(CliError::new(
+                "revision_conflict",
+                "Scene changed while preparing this transaction",
+                json!({ "expected": receipt.before_revision, "actual": current_revision }),
+            ));
+        }
+        write_json(&self.history.join("pending.json"), &receipt)?;
+        self.recover()?;
+        Ok(json!(receipt))
+    }
+
+    fn recover(&mut self) -> Result<(), CliError> {
+        let pending = self.history.join("pending.json");
+        if !history_file_exists(&pending)? {
+            return Ok(());
+        }
+        let receipt = parse_receipt(&pending)?;
+        let folder = self.transaction_path(&receipt.transaction_id)?;
+        require_history_directory(&folder)?;
+        let before = read_history_file(&folder.join("before.json"), MAX_DOCUMENT_BYTES)?;
+        let after = read_history_file(&folder.join("after.json"), MAX_DOCUMENT_BYTES)?;
+        if digest(&before) != receipt.before_revision || digest(&after) != receipt.after_revision {
+            return Err(CliError::new(
+                "journal_corrupt",
+                "Pending transaction snapshots do not match their recorded hashes",
+                json!({ "transaction_id": receipt.transaction_id }),
+            ));
+        }
+        if let Some(existing) = self.deduplicate(&receipt.request_id, &receipt.request_digest)?
+            && existing.transaction_id != receipt.transaction_id
+        {
+            return Err(CliError::new(
+                "journal_corrupt",
+                "Pending request conflicts with another committed transaction",
+                Value::Null,
+            ));
+        }
+        if receipt.validation_catalog != catalog_revision() {
+            return Err(CliError::new(
+                "catalog_conflict",
+                "Pending transaction requires its original validation catalog",
+                json!({ "expected": receipt.validation_catalog, "actual": catalog_revision() }),
+            ));
+        }
+        let before_scene = load_scene(before)?;
+        let after_scene = load_scene(after.clone())?;
+        if before_scene.document_id != receipt.document_id
+            || after_scene.document_id != receipt.document_id
+            || after_scene.model.revision() != receipt.scene_revision
+        {
+            return Err(CliError::new(
+                "journal_corrupt",
+                "Snapshot content does not match the receipt's scene identity",
+                Value::Null,
+            ));
+        }
+        let current = read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?;
+        let actual = digest(&current);
+        if actual != receipt.before_revision && actual != receipt.after_revision {
+            return Err(CliError::new(
+                "reconciliation_required",
+                "Scene has an external value; recovery preserved it and requires manual reconciliation with retained snapshots",
+                json!({
+                    "transaction_id": receipt.transaction_id, "request_id": receipt.request_id,
+                    "before_revision": receipt.before_revision, "after_revision": receipt.after_revision,
+                    "actual_revision": actual, "history_path": folder,
+                }),
+            ));
+        }
+        if actual == receipt.before_revision {
+            atomic_write(&self.scene_path, &after)?;
+        }
+        if digest(&read_bounded(&self.scene_path, MAX_DOCUMENT_BYTES)?) != receipt.after_revision {
+            return Err(CliError::new(
+                "reconciliation_required",
+                "Scene changed during journal recovery; no successful receipt was acknowledged",
+                json!({ "transaction_id": receipt.transaction_id }),
+            ));
+        }
+        write_json(&folder.join("receipt.json"), &receipt)?;
+        write_json(&self.request_path(&receipt.request_id), &receipt)?;
+        fs::remove_file(&pending).map_err(|error| CliError::io(&pending, error))?;
+        sync_directory(&self.history)?;
+        Ok(())
+    }
+}

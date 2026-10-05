@@ -1,0 +1,1430 @@
+{
+  "entities": {
+    "a0000000-0000-4000-8000-000000000001": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.055,
+            0.085,
+            0.14
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            20.0,
+            0.6,
+            16.0
+          ],
+          "translation": [
+            0.0,
+            -0.3,
+            0.0
+          ]
+        }
+      },
+      "label": "Arena floor",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.body@1": {
+          "kind": "static",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            0.18,
+            0.24,
+            0.34
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            20.6,
+            1.3,
+            0.6
+          ],
+          "translation": [
+            0.0,
+            0.65,
+            -8.0
+          ]
+        }
+      },
+      "label": "North perimeter",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000003": {
+      "components": {
+        "engine.body@1": {
+          "kind": "static",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            0.18,
+            0.24,
+            0.34
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            20.6,
+            1.3,
+            0.6
+          ],
+          "translation": [
+            0.0,
+            0.65,
+            8.0
+          ]
+        }
+      },
+      "label": "South perimeter",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000004": {
+      "components": {
+        "engine.body@1": {
+          "kind": "static",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            0.18,
+            0.24,
+            0.34
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.6,
+            1.3,
+            16.0
+          ],
+          "translation": [
+            -10.0,
+            0.65,
+            0.0
+          ]
+        }
+      },
+      "label": "West perimeter",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000005": {
+      "components": {
+        "engine.body@1": {
+          "kind": "static",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            0.18,
+            0.24,
+            0.34
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.6,
+            1.3,
+            16.0
+          ],
+          "translation": [
+            10.0,
+            0.65,
+            0.0
+          ]
+        }
+      },
+      "label": "East perimeter",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000006": {
+      "components": {
+        "engine.body@1": {
+          "kind": "static",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            0.23,
+            0.31,
+            0.43
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.3,
+            1.6,
+            3.3
+          ],
+          "translation": [
+            -3.3,
+            0.8,
+            -1.8
+          ]
+        }
+      },
+      "label": "West bastion",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000007": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.68,
+            0.82
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.7939999999999998,
+            0.05,
+            0.09
+          ],
+          "translation": [
+            -3.3,
+            1.625,
+            -1.8
+          ]
+        }
+      },
+      "label": "West bastion light rail",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000008": {
+      "components": {
+        "engine.body@1": {
+          "kind": "static",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            0.23,
+            0.31,
+            0.43
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            3.2,
+            1.3,
+            1.2
+          ],
+          "translation": [
+            2.7,
+            0.65,
+            2.0
+          ]
+        }
+      },
+      "label": "Central cover",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000009": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.68,
+            0.82
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            2.4960000000000004,
+            0.05,
+            0.09
+          ],
+          "translation": [
+            2.7,
+            1.325,
+            2.0
+          ]
+        }
+      },
+      "label": "Central cover light rail",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000000a": {
+      "components": {
+        "engine.body@1": {
+          "kind": "static",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            0.23,
+            0.31,
+            0.43
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            1.0,
+            1.0,
+            2.0
+          ],
+          "translation": [
+            4.0,
+            0.5,
+            -4.3
+          ]
+        }
+      },
+      "label": "North relay",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000000b": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.68,
+            0.82
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.78,
+            0.05,
+            0.09
+          ],
+          "translation": [
+            4.0,
+            1.025,
+            -4.3
+          ]
+        }
+      },
+      "label": "North relay light rail",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000000c": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            0.12,
+            0.87,
+            0.96
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.75,
+            1.1,
+            0.75
+          ],
+          "translation": [
+            -6.0,
+            0.55,
+            4.3
+          ]
+        },
+        "game.player@1": {
+          "cooldown_ticks": 300,
+          "dash_speed": 17.0,
+          "dash_ticks": 10,
+          "health": 100,
+          "speed": 5.0
+        }
+      },
+      "label": "Player",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000000d": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": false
+        },
+        "engine.shape@1": {
+          "color": [
+            1.0,
+            0.68,
+            0.19
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.65,
+            0.65,
+            0.65
+          ],
+          "translation": [
+            -6.3,
+            0.6,
+            -1.2
+          ]
+        },
+        "game.pickup@1": {
+          "amount": 10,
+          "respawn_ticks": 0
+        }
+      },
+      "label": "Energy pickup 1",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000000e": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": false
+        },
+        "engine.shape@1": {
+          "color": [
+            1.0,
+            0.68,
+            0.19
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.65,
+            0.65,
+            0.65
+          ],
+          "translation": [
+            -1.3,
+            0.6,
+            -5.6
+          ]
+        },
+        "game.pickup@1": {
+          "amount": 10,
+          "respawn_ticks": 0
+        }
+      },
+      "label": "Energy pickup 2",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000000f": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": false
+        },
+        "engine.shape@1": {
+          "color": [
+            1.0,
+            0.68,
+            0.19
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.65,
+            0.65,
+            0.65
+          ],
+          "translation": [
+            1.0,
+            0.6,
+            0.0
+          ]
+        },
+        "game.pickup@1": {
+          "amount": 10,
+          "respawn_ticks": 0
+        }
+      },
+      "label": "Energy pickup 3",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000010": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": false
+        },
+        "engine.shape@1": {
+          "color": [
+            1.0,
+            0.68,
+            0.19
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.65,
+            0.65,
+            0.65
+          ],
+          "translation": [
+            6.6,
+            0.6,
+            -1.8
+          ]
+        },
+        "game.pickup@1": {
+          "amount": 10,
+          "respawn_ticks": 0
+        }
+      },
+      "label": "Energy pickup 4",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000011": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": false
+        },
+        "engine.shape@1": {
+          "color": [
+            1.0,
+            0.68,
+            0.19
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.65,
+            0.65,
+            0.65
+          ],
+          "translation": [
+            4.7,
+            0.6,
+            5.7
+          ]
+        },
+        "game.pickup@1": {
+          "amount": 10,
+          "respawn_ticks": 0
+        }
+      },
+      "label": "Energy pickup 5",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000012": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            1.0,
+            0.3,
+            0.37
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.95,
+            1.0,
+            0.95
+          ],
+          "translation": [
+            -7.0,
+            0.5,
+            -4.7
+          ]
+        },
+        "game.enemy@1": {
+          "damage": 10,
+          "speed": 1.4000000000000001
+        }
+      },
+      "label": "Sentinel 1",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000013": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            1.0,
+            0.3,
+            0.37
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.95,
+            1.0,
+            0.95
+          ],
+          "translation": [
+            6.6,
+            0.5,
+            -5.2
+          ]
+        },
+        "game.enemy@1": {
+          "damage": 10,
+          "speed": 1.5
+        }
+      },
+      "label": "Sentinel 2",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000014": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            1.0,
+            0.3,
+            0.37
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.95,
+            1.0,
+            0.95
+          ],
+          "translation": [
+            -0.6,
+            0.5,
+            5.8
+          ]
+        },
+        "game.enemy@1": {
+          "damage": 10,
+          "speed": 1.6
+        }
+      },
+      "label": "Sentinel 3",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000015": {
+      "components": {
+        "engine.body@1": {
+          "kind": "dynamic",
+          "solid": true
+        },
+        "engine.shape@1": {
+          "color": [
+            1.0,
+            0.3,
+            0.37
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.95,
+            1.0,
+            0.95
+          ],
+          "translation": [
+            7.1,
+            0.5,
+            4.7
+          ]
+        },
+        "game.enemy@1": {
+          "damage": 10,
+          "speed": 1.7000000000000002
+        }
+      },
+      "label": "Sentinel 4",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000016": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.3,
+            0.39,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.32,
+            1.9,
+            0.32
+          ],
+          "translation": [
+            -9.2,
+            0.95,
+            -7.2
+          ]
+        }
+      },
+      "label": "Corner beacon 1",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000017": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.15,
+            0.79,
+            0.92
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.44,
+            0.18,
+            0.44
+          ],
+          "translation": [
+            -9.2,
+            1.95,
+            -7.2
+          ]
+        }
+      },
+      "label": "Corner beacon 1 crown",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000018": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.3,
+            0.39,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.32,
+            1.9,
+            0.32
+          ],
+          "translation": [
+            9.2,
+            0.95,
+            -7.2
+          ]
+        }
+      },
+      "label": "Corner beacon 2",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000019": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.15,
+            0.79,
+            0.92
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.44,
+            0.18,
+            0.44
+          ],
+          "translation": [
+            9.2,
+            1.95,
+            -7.2
+          ]
+        }
+      },
+      "label": "Corner beacon 2 crown",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000001a": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.3,
+            0.39,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.32,
+            1.9,
+            0.32
+          ],
+          "translation": [
+            -9.2,
+            0.95,
+            7.2
+          ]
+        }
+      },
+      "label": "Corner beacon 3",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000001b": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.15,
+            0.79,
+            0.92
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.44,
+            0.18,
+            0.44
+          ],
+          "translation": [
+            -9.2,
+            1.95,
+            7.2
+          ]
+        }
+      },
+      "label": "Corner beacon 3 crown",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000001c": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.3,
+            0.39,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.32,
+            1.9,
+            0.32
+          ],
+          "translation": [
+            9.2,
+            0.95,
+            7.2
+          ]
+        }
+      },
+      "label": "Corner beacon 4",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000001d": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.15,
+            0.79,
+            0.92
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.44,
+            0.18,
+            0.44
+          ],
+          "translation": [
+            9.2,
+            1.95,
+            7.2
+          ]
+        }
+      },
+      "label": "Corner beacon 4 crown",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000001e": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.025,
+            0.016,
+            14.8
+          ],
+          "translation": [
+            -7.5,
+            0.008,
+            0.0
+          ]
+        }
+      },
+      "label": "Floor guide 1",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-00000000001f": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.025,
+            0.016,
+            14.8
+          ],
+          "translation": [
+            -5.0,
+            0.008,
+            0.0
+          ]
+        }
+      },
+      "label": "Floor guide 2",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000020": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.025,
+            0.016,
+            14.8
+          ],
+          "translation": [
+            -2.5,
+            0.008,
+            0.0
+          ]
+        }
+      },
+      "label": "Floor guide 3",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000021": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.025,
+            0.016,
+            14.8
+          ],
+          "translation": [
+            0.0,
+            0.008,
+            0.0
+          ]
+        }
+      },
+      "label": "Floor guide 4",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000022": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.025,
+            0.016,
+            14.8
+          ],
+          "translation": [
+            2.5,
+            0.008,
+            0.0
+          ]
+        }
+      },
+      "label": "Floor guide 5",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000023": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.025,
+            0.016,
+            14.8
+          ],
+          "translation": [
+            5.0,
+            0.008,
+            0.0
+          ]
+        }
+      },
+      "label": "Floor guide 6",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000024": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            0.025,
+            0.016,
+            14.8
+          ],
+          "translation": [
+            7.5,
+            0.008,
+            0.0
+          ]
+        }
+      },
+      "label": "Floor guide 7",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000025": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            18.8,
+            0.016,
+            0.025
+          ],
+          "translation": [
+            0.0,
+            0.009,
+            -5.0
+          ]
+        }
+      },
+      "label": "Floor cross guide 1",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000026": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            18.8,
+            0.016,
+            0.025
+          ],
+          "translation": [
+            0.0,
+            0.009,
+            -2.5
+          ]
+        }
+      },
+      "label": "Floor cross guide 2",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000027": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            18.8,
+            0.016,
+            0.025
+          ],
+          "translation": [
+            0.0,
+            0.009,
+            0.0
+          ]
+        }
+      },
+      "label": "Floor cross guide 3",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000028": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            18.8,
+            0.016,
+            0.025
+          ],
+          "translation": [
+            0.0,
+            0.009,
+            2.5
+          ]
+        }
+      },
+      "label": "Floor cross guide 4",
+      "parent": null
+    },
+    "a0000000-0000-4000-8000-000000000029": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.075,
+            0.13,
+            0.2
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ],
+          "scale": [
+            18.8,
+            0.016,
+            0.025
+          ],
+          "translation": [
+            0.0,
+            0.009,
+            5.0
+          ]
+        }
+      },
+      "label": "Floor cross guide 5",
+      "parent": null
+    }
+  },
+  "id": "74de34b8-2bde-4b22-930a-3c7342424010",
+  "label": "Signal Arena",
+  "schema_version": 1
+}

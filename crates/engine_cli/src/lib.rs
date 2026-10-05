@@ -1,0 +1,516 @@
+mod entry;
+pub use entry::main_entry;
+pub mod content;
+pub mod mcp;
+pub mod project;
+pub mod scenario;
+pub mod service;
+pub mod store;
+pub mod toolchain;
+
+use clap::{Parser, Subcommand};
+use engine_model::sample_scene;
+use engine_runtime::{InputFrame, Simulation};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::fs;
+use std::path::{Path, PathBuf};
+use store::{MAX_DOCUMENT_BYTES, SceneStore, atomic_write_new, catalog_revision, read_bounded};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "engine",
+    version,
+    about = "Inspectable Rust game scenes and reproducible simulation"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Discover component schemas and the validation catalog identity.
+    Schema,
+    /// List the capabilities implemented by this local CLI.
+    Capabilities,
+    /// Expose project tools through MCP 2025-11-25 stdio.
+    Mcp {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long, default_value = "web")]
+        web: PathBuf,
+    },
+    /// Discover scenes, imported assets, and supported project operations.
+    Project {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Serve the project API and browser editor on loopback.
+    Serve {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long, default_value_t = 4180)]
+        port: u16,
+        #[arg(long, default_value = "web")]
+        web: PathBuf,
+    },
+    /// Export a selected scene, referenced assets, and built web runtime.
+    Export {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        scene: String,
+        #[arg(long, default_value = "web")]
+        web: PathBuf,
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Create a new directory containing a playable sample scene.json.
+    New {
+        path: PathBuf,
+        #[arg(long, default_value = "scene")]
+        template: String,
+    },
+    /// Discover or mutate reusable prefab sources and instances.
+    Prefab {
+        #[arg(value_parser = ["list", "put", "capture", "instantiate", "rebase"])]
+        operation: String,
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: Option<PathBuf>,
+    },
+    /// Compile an independent application's native and browser runtimes.
+    Build {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Inspect source/build identities and diagnostics without compiling.
+    BuildStatus {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Build and watch a game project, serving its last successful build.
+    Dev {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long, default_value_t = 4180)]
+        port: u16,
+    },
+    /// Run the manifest's scenario assertion suite using its compiled application.
+    Test {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    #[command(hide = true)]
+    ProjectOperation {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        operation: String,
+    },
+    /// Validate a scene and return document and semantic revisions.
+    Check { scene: PathBuf },
+    /// Return validated scene content and the guards needed for an edit.
+    Inspect { scene: PathBuf },
+    /// Run fixed-tick native simulation. Inputs are a JSON array of frames.
+    Simulate {
+        scene: PathBuf,
+        #[arg(long, default_value_t = 60)]
+        ticks: u32,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long)]
+        inputs: Option<PathBuf>,
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Run named actions and evaluate assertions against generic engine state.
+    Scenario {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Apply a guarded project.apply request to exactly one scene file.
+    Apply {
+        scene: PathBuf,
+        /// Validate project assets and treat SCENE as a confined project-relative path.
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Create a new transaction restoring a transaction's previous bytes.
+    Undo {
+        scene: PathBuf,
+        /// Treat SCENE as a confined project-relative path.
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        transaction: String,
+        #[arg(long)]
+        request_id: Option<String>,
+    },
+    /// Recover a pending decision and retrieve its durable request receipt.
+    Transaction {
+        scene: PathBuf,
+        #[arg(long)]
+        request_id: String,
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct CliError {
+    pub code: String,
+    pub message: String,
+    pub details: Value,
+}
+
+impl CliError {
+    pub fn new(code: &str, message: impl Into<String>, details: Value) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            details,
+        }
+    }
+
+    pub fn io(path: &Path, error: std::io::Error) -> Self {
+        Self::new("io_error", error.to_string(), json!({ "path": path }))
+    }
+}
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for CliError {}
+
+pub fn execute(cli: Cli) -> Result<Value, CliError> {
+    if let Some(result) = toolchain::dispatch_cli(&cli) {
+        return result;
+    }
+    match cli.command {
+        Command::Schema => Ok(json!({
+            "validation_catalog": catalog_revision(),
+            "schema": engine_runtime::application_registry().map_err(runtime_error)?.catalog(),
+            "authoring": store::authoring_schema(),
+            "request_schema": store::apply_request_schema(),
+            "scenario_schema": scenario::request_schema(),
+            "runtime_catalog": engine_runtime::application_catalog().map_err(runtime_error)?,
+        })),
+        Command::Capabilities => Ok(json!({
+            "protocol_version": "1.0",
+            "scope": "local_project",
+            "transaction_scope": "one_existing_scene_file",
+            "document_revision": "sha256_of_exact_file_bytes",
+            "scene_revision": "canonical_model_revision",
+            "max_simulation_ticks": 100_000,
+            "max_seed": u32::MAX,
+            "max_asset_bytes": project::MAX_ASSET_BYTES,
+            "max_export_content_bytes": project::MAX_EXPORT_BYTES,
+            "max_document_bytes": MAX_DOCUMENT_BYTES,
+            "max_operations": store::MAX_OPERATIONS,
+            "validation_catalog": catalog_revision(),
+            "operations": [
+                "schema",
+                "new",
+                "project",
+                "check",
+                "inspect",
+                "simulate",
+                "project.apply",
+                "project.undo",
+                "transaction.get",
+                "scene.create",
+                "assets.import",
+                "assets.list",
+                "export",
+                "scenario",
+                "build",
+                "build.status",
+                "dev",
+                "test",
+                "prefab.list",
+                "prefab.put",
+                "prefab.capture",
+                "prefab.instantiate",
+                "prefab.rebase"
+            ],
+            "authoring_operations": [
+                "entity.create",
+                "entity.delete",
+                "entity.rename",
+                "entity.reparent",
+                "component.add",
+                "component.remove",
+                "component.set",
+                "scene.replace"
+            ],
+            "limitations": [
+                "No multi-file transaction service",
+                "No runtime hot application",
+                "External writers must honor the scene lock for transactional isolation"
+            ],
+        })),
+        Command::Scenario { project, request } => {
+            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
+            project::Project::open(&project)?.scenario(request)
+        }
+        Command::Project { project } => project::Project::open(&project)?.describe(),
+        Command::Mcp { project, web } => {
+            mcp::run_stdio(&project, &web)?;
+            Ok(Value::Null)
+        }
+        Command::Serve { project, port, web } => {
+            if toolchain::has_manifest(&project) && !engine_runtime::has_application() {
+                return toolchain::serve_project(&project, port);
+            }
+            service::ProjectService::bind(&project, &web, port)?.run()
+        }
+        Command::Export {
+            project,
+            scene,
+            web,
+            output,
+        } => project::Project::open(&project)?.export(&scene, &web, &output),
+        Command::Prefab {
+            operation,
+            project,
+            request,
+        } => {
+            let args = match request {
+                Some(path) => serde_json::from_slice(&read_bounded(&path, MAX_DOCUMENT_BYTES)?)
+                    .map_err(serialization_error)?,
+                None => json!({}),
+            };
+            project::Project::open(&project)?.prefab_operation(&operation, args)
+        }
+        Command::Build { project } => toolchain::build(&project),
+        Command::BuildStatus { project } => toolchain::status(&project),
+        Command::Dev { project, port } => toolchain::dev(&project, port),
+        Command::Test { project } => toolchain::test_project(&project),
+        Command::ProjectOperation { project, operation } => {
+            toolchain::execute_bridge(&project, &operation)
+        }
+        Command::New { path, template } => {
+            if template == "game" {
+                return toolchain::scaffold(&path);
+            }
+            if template != "scene" {
+                return Err(CliError::new(
+                    "unknown_template",
+                    "Templates are scene and game",
+                    json!({}),
+                ));
+            }
+            // create_dir refuses an existing directory, so new never replaces user files.
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
+            }
+            fs::create_dir(&path).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    CliError::new(
+                        "path_exists",
+                        "Project path already exists; choose a new directory",
+                        json!({ "path": path }),
+                    )
+                } else {
+                    CliError::io(&path, error)
+                }
+            })?;
+            let scene_path = path.join("scene.json");
+            let contents = sample_scene()
+                .to_pretty_json()
+                .map_err(serialization_error)?;
+            atomic_write_new(&scene_path, contents.as_bytes())?;
+            let store = SceneStore::open(&scene_path)?;
+            let scene = store.read_scene()?;
+            Ok(json!({
+                "project": fs::canonicalize(&path).map_err(|e| CliError::io(&path, e))?,
+                "scene": store.scene_path(),
+                "document_id": scene.document_id,
+                "document_revision": scene.document_revision,
+                "scene_revision": scene.model.revision(),
+            }))
+        }
+        Command::Check { scene } => {
+            let store = SceneStore::open(&scene)?;
+            let loaded = store.read_scene()?;
+            Ok(json!({
+                "valid": true,
+                "document_id": loaded.document_id,
+                "document_revision": loaded.document_revision,
+                "scene_revision": loaded.model.revision(),
+                "validation_catalog": catalog_revision(),
+                "diagnostics": [],
+            }))
+        }
+        Command::Inspect { scene } => inspect_scene(&scene, true),
+        Command::Simulate {
+            scene,
+            ticks,
+            seed,
+            inputs,
+            output,
+        } => {
+            if ticks > 100_000 {
+                return Err(CliError::new(
+                    "tick_limit",
+                    "A run may advance at most 100000 ticks",
+                    json!({ "requested": ticks, "maximum": 100_000 }),
+                ));
+            }
+            let store = SceneStore::open(&scene)?;
+            let loaded = store.read_scene()?;
+            let frames: Vec<InputFrame> = match inputs {
+                Some(path) => serde_json::from_slice(&read_bounded(&path, MAX_DOCUMENT_BYTES)?)
+                    .map_err(|error| {
+                        CliError::new("invalid_inputs", error.to_string(), json!({ "path": path }))
+                    })?,
+                None => Vec::new(),
+            };
+            if frames.len() > ticks as usize {
+                return Err(CliError::new(
+                    "unused_inputs",
+                    "Input array has frames beyond the requested run",
+                    json!({ "frames": frames.len(), "ticks": ticks }),
+                ));
+            }
+            let scene_revision = loaded.model.revision();
+            let document_revision = loaded.document_revision;
+            let mut simulation = Simulation::new(loaded.model, seed).map_err(runtime_error)?;
+            let mut frames = frames.into_iter();
+            // The input snapshot is now immutable; simulation does not hold an authoring lock.
+            let original_scene_path = store.scene_path().to_path_buf();
+            drop(store);
+            for _ in 0..ticks {
+                simulation
+                    .step(frames.next().unwrap_or_default())
+                    .map_err(runtime_error)?;
+            }
+            // Preserve the typed serializer's shortest round-trip f32 numbers.
+            // Direct conversion into Value widens them to f64 before formatting,
+            // producing a different wire representation from the Wasm bridge.
+            let snapshot = wire_value(&simulation.try_snapshot().map_err(crate::runtime_error)?)?;
+            let checkpoint =
+                wire_value(&simulation.try_checkpoint().map_err(crate::runtime_error)?)?;
+            let result = json!({
+                "document_revision": document_revision,
+                "scene_revision": scene_revision,
+                "ticks": ticks,
+                "seed": seed,
+                "snapshot": snapshot,
+                "checkpoint": checkpoint,
+            });
+            if let Some(path) = output {
+                if fs::canonicalize(&path).ok().as_ref() == Some(&original_scene_path) {
+                    return Err(CliError::new(
+                        "output_conflict",
+                        "Simulation output cannot replace its source scene",
+                        json!({ "path": path }),
+                    ));
+                }
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
+                }
+                atomic_write_new(
+                    &path,
+                    &serde_json::to_vec_pretty(&result).map_err(serialization_error)?,
+                )?;
+            }
+            Ok(result)
+        }
+        Command::Apply {
+            scene,
+            project,
+            request,
+        } => {
+            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|error| {
+                    CliError::new(
+                        "invalid_request",
+                        error.to_string(),
+                        json!({ "path": request }),
+                    )
+                })?;
+            match project {
+                Some(root) => {
+                    project::Project::open(&root)?.apply(relative_scene_text(&scene)?, request)
+                }
+                None => SceneStore::open(&scene)?.apply(request),
+            }
+        }
+        Command::Undo {
+            scene,
+            project,
+            transaction,
+            request_id,
+        } => {
+            let request_id = request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            match project {
+                Some(root) => project::Project::open(&root)?.undo(
+                    relative_scene_text(&scene)?,
+                    &transaction,
+                    request_id,
+                ),
+                None => SceneStore::open(&scene)?.undo(&transaction, request_id),
+            }
+        }
+        Command::Transaction { scene, request_id } => {
+            let store = SceneStore::open(&scene)?;
+            store.transaction(&request_id)
+        }
+    }
+}
+
+fn relative_scene_text(scene: &Path) -> Result<&str, CliError> {
+    scene.to_str().ok_or_else(|| {
+        CliError::new(
+            "invalid_path",
+            "Project-relative scene path must be valid Unicode",
+            json!({}),
+        )
+    })
+}
+
+/// Shared inspection envelope; discovery may omit expensive runtime composition.
+fn inspect_scene(scene: &Path, include_runtime: bool) -> Result<Value, CliError> {
+    let store = SceneStore::open(scene)?;
+    let loaded = store.read_scene()?;
+    let mut result = json!({
+        "path": store.scene_path(),
+        "document_id": loaded.document_id,
+        "document_revision": loaded.document_revision,
+        "scene_revision": loaded.model.revision(),
+        "validation_catalog": catalog_revision(),
+        "scene": loaded.value,
+    });
+    // Composition is read-only and must not keep authoring clients locked out.
+    drop(store);
+    if include_runtime {
+        match Simulation::new(loaded.model, 1) {
+            Ok(simulation) => result["runtime_catalog"] = simulation.catalog(),
+            Err(error) => result["runtime_diagnostic"] = json!(error),
+        }
+    }
+    Ok(result)
+}
+
+fn serialization_error(error: serde_json::Error) -> CliError {
+    CliError::new("serialization_error", error.to_string(), Value::Null)
+}
+
+fn wire_value(value: &impl Serialize) -> Result<Value, CliError> {
+    let bytes = serde_json::to_vec(value).map_err(serialization_error)?;
+    serde_json::from_slice(&bytes).map_err(serialization_error)
+}
+
+fn runtime_error(error: String) -> CliError {
+    CliError::new("simulation_error", error, Value::Null)
+}

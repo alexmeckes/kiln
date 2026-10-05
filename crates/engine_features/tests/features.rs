@@ -1,0 +1,393 @@
+#[path = "../examples/support/demo.rs"]
+mod demo;
+use engine_core::{EngineBuilder, InputState, Material, Transform};
+use engine_features::*;
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+fn engine(looped: bool) -> engine_core::Engine {
+    let builder = demo::builder().unwrap();
+    let scene = demo::scene(&builder, looped).unwrap();
+    builder.build(scene, 7).unwrap()
+}
+#[test]
+fn animation_endpoints_rotation_material_markers_and_audio_end_are_exact() {
+    let mut run = engine(false);
+    run.advance(3, InputState::default()).unwrap();
+    let transform = run.world().get::<Transform>(demo::ENTITY).unwrap();
+    assert_eq!(transform.translation, [3., 0., 0.]);
+    assert_eq!(transform.scale, [1.5; 3]);
+    assert!((transform.rotation.iter().map(|v| v * v).sum::<f32>() - 1.).abs() < 0.00001);
+    let material = run.world().get::<Material>(demo::ENTITY).unwrap();
+    assert_eq!(material.color, [0.5; 3]);
+    assert_eq!(material.roughness, 0.5);
+    assert_eq!(material.metallic, 0.5);
+    assert_eq!(
+        run.world()
+            .events()
+            .iter()
+            .filter(|e| e.kind == "animation.marker" && e.message == "middle")
+            .count(),
+        1
+    );
+    run.advance(3, InputState::default()).unwrap();
+    assert_eq!(
+        run.world()
+            .get::<Transform>(demo::ENTITY)
+            .unwrap()
+            .translation,
+        [6., 0., 0.]
+    );
+    assert!(
+        !run.world()
+            .get::<AnimationState>(demo::ENTITY)
+            .unwrap()
+            .playing
+    );
+    assert!(!run.world().get::<AudioState>(demo::ENTITY).unwrap().playing);
+    let events = run.world().events().len();
+    run.advance(4, InputState::default()).unwrap();
+    assert_eq!(events, run.world().events().len());
+}
+#[test]
+fn loop_pause_seek_resume_and_checkpoint_continue_all_registered_state() {
+    let mut run = engine(true);
+    run.advance(6, InputState::default()).unwrap();
+    let state = run.world().get::<AnimationState>(demo::ENTITY).unwrap();
+    assert_eq!(state.position_ticks, 0);
+    assert_eq!(state.cycles, 1);
+    run.step(demo::input("pause")).unwrap();
+    run.advance(4, InputState::default()).unwrap();
+    assert_eq!(
+        run.world()
+            .get::<AnimationState>(demo::ENTITY)
+            .unwrap()
+            .position_ticks,
+        0
+    );
+    run.step(demo::input("seek")).unwrap();
+    assert_eq!(
+        run.world()
+            .get::<Transform>(demo::ENTITY)
+            .unwrap()
+            .translation,
+        [4., 0., 0.]
+    );
+    assert_eq!(
+        run.world()
+            .get::<AudioState>(demo::ENTITY)
+            .unwrap()
+            .position_ticks,
+        4
+    );
+    run.step(demo::input("play")).unwrap();
+    assert_eq!(
+        run.world()
+            .get::<AnimationState>(demo::ENTITY)
+            .unwrap()
+            .position_ticks,
+        5
+    );
+    let checkpoint = run.checkpoint().unwrap();
+    run.advance(7, InputState::default()).unwrap();
+    let expected = run.snapshot().unwrap();
+    run.restore(checkpoint).unwrap();
+    run.advance(7, InputState::default()).unwrap();
+    assert_eq!(run.snapshot().unwrap(), expected);
+}
+#[test]
+fn ui_binding_layout_and_registered_button_actions_work() {
+    let mut run = engine(false);
+    assert_eq!(
+        run.world().get::<UiState>(demo::ENTITY).unwrap().text,
+        "Score: 0"
+    );
+    run.step(demo::input("score")).unwrap();
+    assert_eq!(
+        run.world().get::<UiState>(demo::ENTITY).unwrap().text,
+        "Score: 1"
+    );
+    let element = UiElement {
+        anchor: UiAnchor::BottomRight,
+        rect: [10., 20., 100., 30.],
+        ..Default::default()
+    };
+    assert_eq!(
+        layout_ui(&element, [800., 600.]).unwrap(),
+        [690., 550., 100., 30.]
+    );
+    let bad = UiElement {
+        z_index: i32::MIN,
+        ..Default::default()
+    };
+    assert!(validate_ui(&bad).is_err());
+    let builder = demo::builder().unwrap();
+    let mut scene = demo::scene(&builder, false).unwrap();
+    scene
+        .entities
+        .get_mut(demo::ENTITY)
+        .unwrap()
+        .components
+        .get_mut(UI)
+        .unwrap()["action"] = json!("typo");
+    assert!(builder.build(scene, 1).is_err());
+}
+#[test]
+fn device_mapping_merges_actions_rescales_deadzones_and_rejects_invalid_samples() {
+    let map = InputMap {
+        bindings: vec![
+            InputBinding::Keyboard {
+                code: "KeyD".into(),
+                action: "move".into(),
+                value: 1.,
+            },
+            InputBinding::Keyboard {
+                code: "KeyA".into(),
+                action: "move".into(),
+                value: -1.,
+            },
+            InputBinding::GamepadAxis {
+                gamepad: 0,
+                axis: 0,
+                action: "move".into(),
+                deadzone: 0.2,
+                scale: 1.,
+            },
+            InputBinding::MouseAxis {
+                axis: MouseAxis::X,
+                action: "look".into(),
+                sensitivity: 0.01,
+            },
+        ],
+    };
+    let sample = InputSample {
+        keys: BTreeSet::from(["KeyD".into(), "KeyA".into()]),
+        mouse_delta: [50., 0.],
+        gamepads: vec![GamepadSample {
+            buttons: vec![],
+            axes: vec![0.6],
+        }],
+        ..Default::default()
+    };
+    let input = map_input(&map, &sample).unwrap();
+    assert!((input.action("move") - 0.5).abs() < 0.00001);
+    assert_eq!(input.action("look"), 0.5);
+    let mut bad = sample.clone();
+    bad.gamepads[0].axes[0] = f32::NAN;
+    assert!(map_input(&map, &bad).is_err());
+    let invalid = InputMap {
+        bindings: vec![InputBinding::GamepadAxis {
+            gamepad: 0,
+            axis: 0,
+            action: "move".into(),
+            deadzone: 1.,
+            scale: 1.,
+        }],
+    };
+    assert!(validate_input_map(&invalid).is_err());
+}
+#[test]
+fn malformed_animation_and_spatial_audio_dependencies_fail_before_startup() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let mut scene = engine_model::Scene {
+        schema_version: 1,
+        id: "70000000-0000-4000-8000-000000000000".into(),
+        label: "Invalid".into(),
+        entities: BTreeMap::new(),
+    };
+    scene.entities.insert(
+        demo::ENTITY.into(),
+        engine_model::EntityDef {
+            label: "Audio".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                AUDIO_SOURCE.into(),
+                json!({"asset":"a".repeat(64),"spatial":true}),
+            )]),
+        },
+    );
+    assert!(builder.build(scene, 0).is_err());
+    let clip = AnimationClip {
+        duration_ticks: 6,
+        looped: false,
+        autoplay: true,
+        tracks: vec![AnimationTrack {
+            property: AnimationProperty::Translation,
+            keys: vec![Keyframe {
+                tick: 1,
+                value: vec![0.; 3],
+            }],
+        }],
+        markers: vec![],
+    };
+    assert!(validate_animation(&clip).is_err());
+}
+
+#[test]
+fn ui_binding_rejects_oversized_repetition_before_expansion() {
+    let element = UiElement {
+        binding: Some(UiBinding {
+            resource: "demo.large@1".into(),
+            pointer: "/text".into(),
+            format: "{value}".repeat(500),
+        }),
+        ..Default::default()
+    };
+    assert!(
+        resolve_ui_text(
+            &element,
+            Some(&serde_json::json!({"text":"x".repeat(8192)}))
+        )
+        .is_err()
+    );
+    assert_eq!(
+        resolve_ui_text(&element, Some(&serde_json::json!({"text":"ok"})))
+            .unwrap()
+            .len(),
+        1000
+    );
+}
+
+fn spawn_feature_entity(
+    world: &mut engine_core::EngineWorld,
+    context: &engine_core::TickContext,
+) -> Result<(), String> {
+    if context.tick != 0 {
+        return Ok(());
+    }
+    world.spawn(demo::ENTITY,engine_model::EntityDef{label:"Spawned features".into(),parent:None,components:BTreeMap::from([
+        ("engine.transform3d@1".into(),json!(Transform::default())),
+        (ANIMATION.into(),json!({"duration_ticks":10,"autoplay":true,"tracks":[{"property":"translation","keys":[{"tick":0,"value":[0,0,0]},{"tick":10,"value":[10,0,0]}]}]})),
+        (AUDIO_SOURCE.into(),json!({"asset":"a".repeat(64),"autoplay":true,"duration_ticks":10})),
+        (UI.into(),json!({"kind":"button","text":"Spawned","action":"score"})),
+        (INPUT_MAP.into(),json!({"bindings":[{"kind":"keyboard","code":"Space","action":"score","value":1}]})),
+    ])})
+}
+fn spawn_then_control(
+    world: &mut engine_core::EngineWorld,
+    context: &engine_core::TickContext,
+) -> Result<(), String> {
+    spawn_feature_entity(world, context)?;
+    if context.tick == 0 {
+        pause_animation(world, demo::ENTITY)?;
+        seek_animation(world, demo::ENTITY, 4)?;
+        play_animation(world, demo::ENTITY)?;
+        pause_audio(world, demo::ENTITY)?;
+        seek_audio(world, demo::ENTITY, 4)?;
+        play_audio(world, demo::ENTITY)?;
+    }
+    Ok(())
+}
+fn spawn_with_bad_action(
+    world: &mut engine_core::EngineWorld,
+    context: &engine_core::TickContext,
+) -> Result<(), String> {
+    spawn_feature_entity(world, context)?;
+    if context.tick == 0 {
+        world.get_mut::<UiElement>(demo::ENTITY).unwrap().action = Some("unregistered".into());
+    }
+    Ok(())
+}
+#[test]
+fn dynamic_features_initialize_before_or_after_updates_and_survive_checkpoint() {
+    for late in [false, true] {
+        let mut builder = demo::builder().unwrap();
+        let mut scene = demo::scene(&builder, false).unwrap();
+        scene.entities.clear();
+        let mut descriptor = engine_core::SystemDescriptor::new("demo.spawn");
+        for name in ["features.animation", "features.audio", "features.ui"] {
+            descriptor = if late {
+                descriptor.after(name)
+            } else {
+                descriptor.before(name)
+            };
+        }
+        builder
+            .add_system(descriptor, spawn_feature_entity)
+            .unwrap();
+        let mut run = builder.build(scene, 7).unwrap();
+        run.step(InputState::default()).unwrap();
+        if late {
+            assert!(run.world().get::<AnimationState>(demo::ENTITY).is_none());
+            assert!(run.world().get::<AudioState>(demo::ENTITY).is_none());
+            assert!(run.world().get::<UiState>(demo::ENTITY).is_none());
+        }
+        let checkpoint =
+            serde_json::from_str(&serde_json::to_string(&run.checkpoint().unwrap()).unwrap())
+                .unwrap();
+        run.advance(3, InputState::default()).unwrap();
+        let expected = run.snapshot().unwrap();
+        let ticks = if late { 3 } else { 4 };
+        assert_eq!(
+            run.world()
+                .get::<AnimationState>(demo::ENTITY)
+                .unwrap()
+                .position_ticks,
+            ticks
+        );
+        assert_eq!(
+            run.world()
+                .get::<AudioState>(demo::ENTITY)
+                .unwrap()
+                .position_ticks,
+            ticks as u64
+        );
+        assert_eq!(
+            run.world().get::<UiState>(demo::ENTITY).unwrap().text,
+            "Spawned"
+        );
+        run.restore(checkpoint).unwrap();
+        run.advance(3, InputState::default()).unwrap();
+        assert_eq!(run.snapshot().unwrap(), expected);
+    }
+}
+#[test]
+fn freshly_spawned_controls_initialize_immediately_and_late_action_typos_fail() {
+    for invalid in [false, true] {
+        let mut builder = demo::builder().unwrap();
+        let mut scene = demo::scene(&builder, false).unwrap();
+        scene.entities.clear();
+        builder
+            .add_system(
+                engine_core::SystemDescriptor::new("demo.spawn")
+                    .after("features.animation")
+                    .after("features.audio")
+                    .after("features.ui"),
+                if invalid {
+                    spawn_with_bad_action
+                } else {
+                    spawn_then_control
+                },
+            )
+            .unwrap();
+        let mut run = builder.build(scene, 7).unwrap();
+        let result = run.step(InputState::default());
+        if invalid {
+            assert!(result.unwrap_err().contains("unregistered"));
+        } else {
+            result.unwrap();
+            assert_eq!(
+                run.world()
+                    .get::<AnimationState>(demo::ENTITY)
+                    .unwrap()
+                    .position_ticks,
+                4
+            );
+            assert_eq!(
+                run.world()
+                    .get::<AudioState>(demo::ENTITY)
+                    .unwrap()
+                    .position_ticks,
+                4
+            );
+            run.step(InputState::default()).unwrap();
+            assert_eq!(
+                run.world()
+                    .get::<AnimationState>(demo::ENTITY)
+                    .unwrap()
+                    .position_ticks,
+                5
+            );
+        }
+    }
+}

@@ -1,0 +1,23 @@
+{
+  "path": "scenes/main.scene.json",
+  "ticks": 240,
+  "seed": 17,
+  "actions": [],
+  "assertions": [
+    {
+      "path": "/resources/workshop.state@1/score",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/resources/workshop.state@1/shots",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/scene/entities/10000000-0000-4000-8000-000000000053/components/engine.animation_state@1/cycles",
+      "op": "eq",
+      "value": 1
+    }
+  ]
+}
