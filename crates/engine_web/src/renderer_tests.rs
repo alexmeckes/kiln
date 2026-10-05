@@ -11,6 +11,8 @@ mod camera;
 mod glb;
 #[path = "renderer_primitives.rs"]
 mod primitives;
+#[path = "renderer_sprites.rs"]
+mod sprites;
 #[path = "renderer_texture.rs"]
 mod texture;
 use glam::Vec3;
@@ -44,7 +46,15 @@ fn fixture() -> Vec<u8> {
 }
 #[test]
 fn shader_validates_and_translates_every_entrypoint_to_webgl() {
-    let source = include_str!("arena.wgsl");
+    for source in [
+        include_str!("arena.wgsl"),
+        include_str!("sprites.wgsl"),
+        include_str!("present.wgsl"),
+    ] {
+        validate_shader(source);
+    }
+}
+fn validate_shader(source: &str) {
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
     let info = naga::valid::Validator::new(
@@ -415,4 +425,132 @@ fn parent_nonuniform_scale_and_child_rotation_keep_exact_shear_for_render_and_pi
         reconstructed.transform_point3(Vec3::X).distance(expected) > 0.01,
         "Regression fixture must distinguish matrix preservation from lossy TRS"
     );
+}
+
+fn sprite_entity(id: &str, layer: i32, z: f32) -> engine_core::RenderEntity {
+    serde_json::from_value(serde_json::json!({"id":id,"label":"Sprite","kind":"none","translation":[0,0,z],"rotation":[0,0,0,1],"scale":[1,1,1],"color":[1,1,1],"role":"object","active":true,"sprite":{"texture":"a".repeat(64),"layer":layer}})).unwrap()
+}
+#[test]
+fn sprite_layers_preserve_painter_order_and_picking_even_across_textures() {
+    let mut entities = vec![
+        sprite_entity("low", -1, 100.),
+        sprite_entity("top", 1, 0.),
+        sprite_entity("behind", 0, 3.),
+        sprite_entity("same-layer", 0, 4.),
+    ];
+    entities[1].sprite.as_mut().unwrap().texture = "b".repeat(64);
+    let quads = sprites::quads(&entities).unwrap();
+    assert_eq!(
+        quads.iter().map(|q| q.entity).collect::<Vec<_>>(),
+        ["low", "behind", "same-layer", "top"]
+    );
+    assert_eq!(
+        sprites::pick(&quads, Vec3::new(0., 0., 200.), -Vec3::Z),
+        Some("top")
+    );
+    entities[1].sprite.as_mut().unwrap().tint[3] = 0.;
+    let quads = sprites::quads(&entities).unwrap();
+    assert_eq!(
+        sprites::pick(&quads, Vec3::new(0., 0., 200.), -Vec3::Z),
+        Some("same-layer")
+    );
+}
+#[test]
+fn tilemaps_expand_top_left_rows_and_atlas_frames_without_picking_empty_cells() {
+    let mut map = sprite_entity("map", 0, 0.);
+    map.sprite = None;
+    map.translation = [10., 20., 0.];
+    map.tilemap = Some(engine_core::Tilemap {
+        texture: "a".repeat(64),
+        tile_size: [2., 3.],
+        atlas_columns: 2,
+        atlas_rows: 2,
+        columns: 2,
+        tiles: vec![Some(0), None, Some(3), Some(1)],
+        ..Default::default()
+    });
+    let entities = [map];
+    let quads = sprites::quads(&entities).unwrap();
+    assert_eq!(quads.len(), 3);
+    assert_eq!(quads[1].instance.uv_rect, [0.5, 0.5, 1., 1.]);
+    let center = glam::Mat4::from_cols_array_2d(&quads[1].instance.model)
+        .transform_point3(Vec3::new(0.5, 0.5, 0.));
+    assert_eq!(center, Vec3::new(11., 15.5, 0.));
+    assert_eq!(
+        sprites::pick(&quads, Vec3::new(13., 18.5, 10.), -Vec3::Z),
+        None
+    );
+    assert_eq!(
+        sprites::pick(&quads, Vec3::new(11., 18.5, 10.), -Vec3::Z),
+        Some("map")
+    );
+}
+#[test]
+fn flat_camera_frame_pan_and_inverse_ray_preserve_xy_board_coordinates() {
+    let mut camera = camera::Camera {
+        flat_2d: true,
+        perspective: false,
+        yaw: 0.,
+        pitch: 0.,
+        ..Default::default()
+    };
+    camera.frame(Vec3::new(-5., -4., 0.), Vec3::new(5., 4., 0.), 2.);
+    assert!((camera.ortho_height - 9.2).abs() < 0.001);
+    let world = Vec3::new(2., -1., 0.);
+    let projected = camera.matrix(2.).project_point3(world);
+    let (origin, direction) = camera.ray(2., projected.x * 0.5 + 0.5, 0.5 - projected.y * 0.5);
+    let unprojected = origin + direction * (-origin.z / direction.z);
+    assert!(world.distance(unprojected) < 0.001);
+    camera.pan(0.1, 0.2, 2.);
+    assert_eq!(camera.target.z, 0.);
+    assert!(camera.target.x < 0. && camera.target.y > 0.);
+    let parsed = camera::Camera::parse(&camera.json()).unwrap();
+    assert!(parsed.flat_2d);
+}
+
+#[test]
+fn authored_camera_reserves_css_ui_space_in_desktop_portrait_and_landscape() {
+    let center = Vec3::new(7., -3., 0.);
+    for viewport in [[994., 432.], [320., 568.], [740., 310.], [320., 240.]] {
+        let [width, height] = viewport;
+        let aspect = width / height;
+        let camera =
+            camera::Camera::authored_2d(center, 8.8, 11., [108., 12., 136., 12.], viewport, aspect);
+        let project = |point| {
+            let p = camera.matrix(aspect).project_point3(point);
+            [(p.x * 0.5 + 0.5) * width, (0.5 - p.y * 0.5) * height]
+        };
+        let top_left = project(center + Vec3::new(-5., 4., 0.));
+        let bottom_right = project(center + Vec3::new(5., -4., 0.));
+        let scale = ((height - 1.) / 244.).min(1.);
+        assert!(top_left[0] >= 12. - 0.01 && bottom_right[0] <= width - 12. + 0.01);
+        assert!(top_left[1] >= 108. * scale - 0.01);
+        assert!(bottom_right[1] <= height - 136. * scale + 0.01);
+        let projected = project(center);
+        let (o, d) = camera.ray(aspect, projected[0] / width, projected[1] / height);
+        assert!((o + d * (-o.z / d.z)).distance(center) < 0.01);
+        let restored = camera::Camera::parse(&camera.json()).unwrap();
+        assert_eq!(restored.target, camera.target);
+    }
+    // A Retina-sized framebuffer uses the same aspect and CSS reservations.
+    let a = camera::Camera::authored_2d(
+        center,
+        8.8,
+        11.,
+        [108., 12., 136., 12.],
+        [320., 568.],
+        320. / 568.,
+    );
+    let b = camera::Camera::authored_2d(
+        center,
+        8.8,
+        11.,
+        [108., 12., 136., 12.],
+        [320., 568.],
+        640. / 1136.,
+    );
+    assert_eq!(a.json(), b.json());
+    let extreme = camera::Camera::authored_2d(center, 4000., 4000., [4096.; 4], [800., 800.], 1.);
+    assert!(extreme.matrix(1.).is_finite());
+    assert!(camera::Camera::parse(&extreme.json()).is_ok());
 }

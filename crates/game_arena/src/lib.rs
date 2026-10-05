@@ -284,6 +284,9 @@ impl ArenaSimulation {
                     color: shape.map_or([0.5; 3], |v| number(v, "color")),
                     role: role.into(),
                     active: true,
+                    sprite: None,
+                    tilemap: None,
+                    camera2d: None,
                     mesh_id: entity
                         .components
                         .get("engine.mesh@1")

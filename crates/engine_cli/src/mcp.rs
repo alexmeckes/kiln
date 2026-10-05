@@ -176,6 +176,14 @@ impl McpAdapter {
             name if name.starts_with("engine_prefab_") => self
                 .project
                 .prefab_operation(name.trim_start_matches("engine_prefab_"), args),
+            "engine_debug" => {
+                self.project
+                    .debug(
+                        serde_json::from_value(args["request"].clone()).map_err(|e| {
+                            CliError::new("invalid_debug_request", e.to_string(), json!({}))
+                        })?,
+                    )
+            }
             "engine_project" => self.project.describe(),
             "engine_schema" => self.project.schema(),
             "engine_build" => crate::toolchain::build(self.project.root()),
@@ -327,6 +335,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "Import a GLB, PNG, JPEG or WAV source file already inside the project into immutable content-addressed storage",
             json!({"path":path}),
             vec!["path"],
+            false,
+        ),
+        (
+            "engine_debug",
+            "Create isolated paused game experiments, step with guards, query bounded state, inspect event provenance, replay, restore checkpoints, and export evidence. Game callbacks execute in deadline-supervised processes.",
+            json!({"request":crate::debug::schema::request_schema()}),
+            vec!["request"],
             false,
         ),
         (

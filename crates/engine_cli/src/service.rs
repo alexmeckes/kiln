@@ -49,6 +49,11 @@ struct SimulateBody {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct DebugFrameBody {
+    session_id: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ExportBody {
     path: String,
     output: String,
@@ -164,6 +169,14 @@ impl ProjectService {
                 value["transport_limits"] = json!({"simulation_ticks":10000,"json_body_bytes":MAX_DOCUMENT_BYTES,"glb_body_bytes":MAX_ASSET_BYTES});
                 Ok(Reply::Json(value))
             }
+            ("POST", "/api/debug/frame") => {
+                let body: DebugFrameBody = read_json(request)?;
+                Ok(Reply::Json(crate::debug::browser_frame(
+                    &self.project,
+                    &body.session_id,
+                )?))
+            }
+            ("POST", "/api/debug") => Ok(Reply::Json(self.project.debug(read_json(request)?)?)),
             ("GET", "/api/schema") => Ok(Reply::Json(self.project.schema()?)),
             ("GET", "/api/build/status") => {
                 Ok(Reply::Json(crate::toolchain::status(self.project.root())?))

@@ -25,6 +25,12 @@ pub enum InputBinding {
         action: String,
         sensitivity: f32,
     },
+    PointerAxis {
+        axis: MouseAxis,
+        action: String,
+        min: f32,
+        max: f32,
+    },
     GamepadButton {
         gamepad: u8,
         button: u8,
@@ -51,6 +57,7 @@ impl InputBinding {
             Self::Keyboard { action, .. }
             | Self::MouseButton { action, .. }
             | Self::MouseAxis { action, .. }
+            | Self::PointerAxis { action, .. }
             | Self::GamepadButton { action, .. }
             | Self::GamepadAxis { action, .. } => action,
         }
@@ -63,6 +70,7 @@ pub struct InputSample {
     pub mouse_buttons: BTreeSet<u8>,
     pub mouse_delta: [f32; 2],
     pub wheel: f32,
+    pub pointer_world: Option<[f32; 2]>,
     pub gamepads: Vec<GamepadSample>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -98,6 +106,12 @@ pub fn validate_input_map(map: &InputMap) -> Result<(), String> {
             InputBinding::MouseAxis { sensitivity, .. } => {
                 finite(*sensitivity, -10., 10.) && *sensitivity != 0.
             }
+            InputBinding::PointerAxis { axis, min, max, .. } => {
+                *axis != MouseAxis::Wheel
+                    && finite(*min, -10000., 10000.)
+                    && finite(*max, -10000., 10000.)
+                    && max > min
+            }
             InputBinding::GamepadButton {
                 gamepad, button, ..
             } => *gamepad < 8 && *button < 32,
@@ -124,6 +138,9 @@ fn validate_sample(sample: &InputSample) -> Result<(), String> {
         || sample.keys.iter().any(|s| s.len() > 64)
         || sample.mouse_buttons.iter().any(|b| *b >= 8)
         || sample.gamepads.len() > 8
+        || sample
+            .pointer_world
+            .is_some_and(|point| point.iter().any(|value| !finite(*value, -10000., 10000.)))
         || !sample
             .mouse_delta
             .iter()
@@ -178,6 +195,13 @@ pub fn map_inputs(maps: &[InputMap], sample: &InputSample) -> Result<InputState,
                         MouseAxis::Wheel => sample.wheel,
                     }) * sensitivity
                 }
+                InputBinding::PointerAxis { axis, min, max, .. } => sample
+                    .pointer_world
+                    .map(|point| {
+                        let value = point[if *axis == MouseAxis::X { 0 } else { 1 }];
+                        (2. * (value - min) / (max - min) - 1.).clamp(-1., 1.)
+                    })
+                    .unwrap_or(0.),
                 InputBinding::GamepadButton {
                     gamepad, button, ..
                 } => sample

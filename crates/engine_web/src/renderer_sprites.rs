@@ -1,0 +1,163 @@
+//! CPU-side quad expansion and stable painter ordering shared by GPU rendering and picking.
+use engine_core::{RenderEntity, Sprite, Tilemap};
+use glam::{Mat4, Vec3};
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+pub(super) struct Instance {
+    pub model: [[f32; 4]; 4],
+    pub uv_rect: [f32; 4],
+    pub tint: [f32; 4],
+}
+
+pub(super) struct Quad<'a> {
+    pub entity: &'a str,
+    pub texture: &'a str,
+    pub linear: bool,
+    pub layer: i32,
+    pub depth: f32,
+    pub index: usize,
+    pub instance: Instance,
+}
+
+pub(super) fn local_bounds(entity: &RenderEntity) -> Option<(Vec3, Vec3)> {
+    if let Some(sprite) = &entity.sprite {
+        let min = Vec3::new(
+            -sprite.anchor[0] * sprite.size[0],
+            -sprite.anchor[1] * sprite.size[1],
+            0.,
+        );
+        Some((min, min + Vec3::new(sprite.size[0], sprite.size[1], 0.)))
+    } else if let Some(map) = &entity.tilemap {
+        let rows = map.tiles.len() / map.columns.max(1) as usize;
+        Some((
+            Vec3::new(0., -(rows as f32) * map.tile_size[1], 0.),
+            Vec3::new(map.columns as f32 * map.tile_size[0], 0., 0.),
+        ))
+    } else {
+        None
+    }
+}
+
+fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) -> Quad<'a> {
+    let min = Vec3::new(
+        -sprite.anchor[0] * sprite.size[0],
+        -sprite.anchor[1] * sprite.size[1],
+        0.,
+    );
+    let model = world
+        * Mat4::from_translation(min)
+        * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.));
+    Quad {
+        entity: &entity.id,
+        texture: &sprite.texture,
+        linear: sprite.filter == "linear",
+        layer: sprite.layer,
+        depth: model.transform_point3(Vec3::new(0.5, 0.5, 0.)).z,
+        index: 0,
+        instance: Instance {
+            model: model.to_cols_array_2d(),
+            uv_rect: sprite.uv_rect,
+            tint: sprite.tint,
+        },
+    }
+}
+fn tile_quad<'a>(
+    entity: &'a RenderEntity,
+    map: &'a Tilemap,
+    world: Mat4,
+    index: usize,
+    tile: u32,
+) -> Quad<'a> {
+    let column = index % map.columns as usize;
+    let row = index / map.columns as usize;
+    let min = Vec3::new(
+        column as f32 * map.tile_size[0],
+        -(row as f32 + 1.) * map.tile_size[1],
+        0.,
+    );
+    let model = world
+        * Mat4::from_translation(min)
+        * Mat4::from_scale(Vec3::new(map.tile_size[0], map.tile_size[1], 1.));
+    let uv_size = [1. / map.atlas_columns as f32, 1. / map.atlas_rows as f32];
+    let uv = [
+        (tile % map.atlas_columns) as f32 * uv_size[0],
+        (tile / map.atlas_columns) as f32 * uv_size[1],
+    ];
+    Quad {
+        entity: &entity.id,
+        texture: &map.texture,
+        linear: map.filter == "linear",
+        layer: map.layer,
+        depth: model.transform_point3(Vec3::new(0.5, 0.5, 0.)).z,
+        index,
+        instance: Instance {
+            model: model.to_cols_array_2d(),
+            uv_rect: [uv[0], uv[1], uv[0] + uv_size[0], uv[1] + uv_size[1]],
+            tint: map.tint,
+        },
+    }
+}
+
+pub(super) fn quads(entities: &[RenderEntity]) -> Result<Vec<Quad<'_>>, String> {
+    // Reserve once from the validated authored bound, including empty cells. Do not allocate
+    // an unbounded intermediate before applying the limit when called on untrusted presentation.
+    let count = entities
+        .iter()
+        .filter(|e| e.active)
+        .try_fold(0usize, |count, e| {
+            count
+                .checked_add(
+                    usize::from(e.sprite.is_some())
+                        + e.tilemap.as_ref().map_or(0, |m| m.tiles.len()),
+                )
+                .ok_or("2D quad count overflow")
+        })?;
+    if count > engine_model::MAX_2D_QUADS {
+        return Err("2D presentation exceeds 65,536 sprite/tile cells".into());
+    }
+    let mut result = Vec::with_capacity(count);
+    for entity in entities.iter().filter(|e| e.active) {
+        let world = super::transform::entity_matrix(entity);
+        if let Some(sprite) = &entity.sprite {
+            if sprite.tint[3] > 0. {
+                result.push(sprite_quad(entity, sprite, world));
+            }
+        } else if let Some(map) = &entity.tilemap {
+            if map.columns == 0 || map.atlas_columns == 0 || map.atlas_rows == 0 {
+                return Err("Tilemap dimensions must be positive".into());
+            }
+            if map.tint[3] > 0. {
+                result.extend(map.tiles.iter().enumerate().filter_map(|(i, tile)| {
+                    tile.map(|tile| tile_quad(entity, map, world, i, tile))
+                }));
+            }
+        }
+    }
+    result.sort_by(|a, b| {
+        a.layer
+            .cmp(&b.layer)
+            .then_with(|| a.depth.total_cmp(&b.depth))
+            .then_with(|| a.entity.cmp(b.entity))
+            .then_with(|| a.index.cmp(&b.index))
+    });
+    Ok(result)
+}
+
+/// Rectangle picking intentionally ignores per-pixel alpha; empty tilemap cells never pick.
+/// Rendering and picking share painter order so visually higher layers win deterministically.
+pub(super) fn pick<'a>(quads: &[Quad<'a>], origin: Vec3, direction: Vec3) -> Option<&'a str> {
+    quads.iter().rev().find_map(|quad| {
+        let inverse = Mat4::from_cols_array_2d(&quad.instance.model).inverse();
+        let origin = inverse.transform_point3(origin);
+        let direction = inverse.transform_vector3(direction);
+        if direction.z.abs() < 1e-7 {
+            return None;
+        }
+        let t = -origin.z / direction.z;
+        let point = origin + direction * t;
+        (t >= 0. && point.x >= 0. && point.x <= 1. && point.y >= 0. && point.y <= 1.)
+            .then_some(quad.entity)
+    })
+}

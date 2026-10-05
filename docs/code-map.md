@@ -22,6 +22,10 @@ Start with `AGENTS.md`, then this map and `docs/implementation-status.md`. The d
 | Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `tests/prefabs.rs`; persistence tests if source writes change |
 | Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `tests/project_service.rs` |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
+| Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, matching-build browser capture |
+| Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_web/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends |
+| Change grid navigation or sight | `crates/engine_features/src/grid.rs` | `tests/grid.rs`, tactics movement/combat and full campaign |
+| Change standalone packaging or lifecycle | `web/player*.js`, `engine_cli/src/project.rs` export allowlist | `scripts/check-player.mjs`, player measurements, capture negative controls |
 | Change scene transactions | `crates/engine_cli/src/store.rs` | `tests/workflows.rs`, editor recovery harness, real MCP workflow |
 | Change compilation or code reload | `crates/engine_cli/src/toolchain.rs` | `scripts/check-project-workflow.py` from a fresh project |
 | Change HTTP/MCP/CLI surfaces | `service.rs`, `mcp.rs`, `lib.rs`; delegate work to `Project` | Real transport tests in `tests/project_service.rs` |
@@ -31,6 +35,7 @@ Start with `AGENTS.md`, then this map and `docs/implementation-status.md`. The d
 
 ## State and identity contracts
 
+- **Debug session** pins one source/build. Its controller token grants mutations; generation/tick guards reject stale controls. Durable admission receipts make uncertain worker attempts recover as faulted, without executing them again. Ordinary queries are projections; full evidence is an explicit artifact.
 - **Authored scene** and **running scene** are distinct. Play creates a new runtime; stopping must not copy gameplay mutations into authored data.
 - **Entity UUID** identifies an object. Labels are editable display text. Prefab local IDs differ from expanded instance IDs; remap only declared references.
 - **Document revision** hashes exact persisted bytes and guards edits. **Scene revision** is semantic. **Validation catalog** identifies authoring descriptors. **Application identity** binds the runtime catalog and saves to compiled source inputs.

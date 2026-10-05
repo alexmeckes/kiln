@@ -1,6 +1,6 @@
 // Real host module against device/DOM mocks; GPU and IndexedDB need browser acceptance.
 import assert from 'node:assert/strict';
-import { GameHost, cameraListener, wavDecodedBytes } from '../web/game-host.js';
+import { GameHost, cameraListener, wavDecodedBytes, fittedUiRect } from '../web/game-host.js';
 class Surface {
   constructor(tag = 'DIV') {
     this.tagName = tag;
@@ -117,6 +117,15 @@ assert.deepEqual(host.sample().mouse_delta, [0, 0]);
 assert.deepEqual(host.pulses, {});
 window.emit('blur');
 assert.equal(host.keys.size, 0);
+window.emit('keydown', { code: 'KeyE', repeat: false });
+window.emit('keyup', { code: 'KeyE' });
+assert.deepEqual(host.sample().keys, ['KeyE'], 'A tap between ticks must survive one sample');
+assert.deepEqual(host.sample().keys, [], 'A released tap must not repeat');
+window.emit('keydown', { code: 'KeyE', repeat: false });
+assert.deepEqual(host.sample().keys, ['KeyE']);
+assert.deepEqual(host.sample().keys, ['KeyE'], 'Held keys remain active across ticks');
+window.emit('blur');
+assert.deepEqual(host.sample().keys, [], 'Focus loss clears held and pending keys');
 const camera = cameraListener({ yaw: 0, pitch: Math.PI / 2, distance: 10, target: [2, 3, 4] });
 assert(Math.abs(camera.eye[0] - 2) < 1e-10);
 assert(Math.abs(camera.eye[1] - 13) < 1e-10);
@@ -236,3 +245,27 @@ console.log(
     2,
   ),
 );
+
+// A tap that ends before the next tick is still delivered once, at its world point.
+canvas.getBoundingClientRect = () => ({ left: 10, top: 20, width: 200, height: 100 });
+host.pointerWorld = (x, y) => [x * 10, y * 8, 0];
+host.enabled = true;
+canvas.emit('pointerdown', { button: 0, pointerType: 'touch', clientX: 110, clientY: 70 });
+window.emit('pointerup', { button: 0 });
+const tap = host.sample();
+assert.deepEqual(tap.pointer_world, [5, 4]);
+assert.deepEqual(tap.mouse_buttons, [0]);
+assert.deepEqual(host.sample().mouse_buttons, []);
+assert.deepEqual(
+  fittedUiRect({ anchor: 'top_left', rect: [12, 10, 600, 40] }, 320, 480),
+  [12, 10, 296, 40],
+);
+assert.deepEqual(
+  fittedUiRect({ anchor: 'center', rect: [999, 999, 600, 600] }, 320, 480),
+  [0, 0, 320, 480],
+);
+console.log('Pointer/touch sampling and responsive UI bounds passed');
+
+globalThis.fetch = async () => new Response(wav);
+await assert.rejects(host.loadAudio('c'.repeat(64)), /SHA256 integrity check/);
+console.log('Audio bytes are verified before decode');

@@ -1,0 +1,182 @@
+[
+  {
+    "name": "01 / THE OUTER RELAY",
+    "briefing": "Clear the relay. Cyan cells are reachable; amber cells are in firing range.",
+    "rows": [
+      "..........",
+      "..##......",
+      ".....#....",
+      "..........",
+      "...##.....",
+      "......#...",
+      "..........",
+      ".........."
+    ],
+    "players": [
+      {
+        "role": "vanguard",
+        "cell": [
+          1,
+          6
+        ]
+      },
+      {
+        "role": "scout",
+        "cell": [
+          2,
+          6
+        ]
+      }
+    ],
+    "enemies": [
+      {
+        "role": "drone",
+        "cell": [
+          6,
+          4
+        ]
+      },
+      {
+        "role": "drone",
+        "cell": [
+          8,
+          2
+        ]
+      },
+      {
+        "role": "drone",
+        "cell": [
+          7,
+          6
+        ]
+      }
+    ]
+  },
+  {
+    "name": "02 / THE QUIET FOUNDRY",
+    "briefing": "Sentries can fire from range. Use the machinery to break line of sight.",
+    "rows": [
+      "..........",
+      "...#..#...",
+      "...#......",
+      "......##..",
+      "..##......",
+      "......#...",
+      "...#..#...",
+      ".........."
+    ],
+    "players": [
+      {
+        "role": "vanguard",
+        "cell": [
+          1,
+          6
+        ]
+      },
+      {
+        "role": "scout",
+        "cell": [
+          1,
+          7
+        ]
+      }
+    ],
+    "enemies": [
+      {
+        "role": "sentry",
+        "cell": [
+          8,
+          1
+        ]
+      },
+      {
+        "role": "drone",
+        "cell": [
+          5,
+          3
+        ]
+      },
+      {
+        "role": "drone",
+        "cell": [
+          8,
+          6
+        ]
+      },
+      {
+        "role": "drone",
+        "cell": [
+          5,
+          7
+        ]
+      }
+    ]
+  },
+  {
+    "name": "03 / THE SIGNAL SPIRE",
+    "briefing": "The last signal is guarded. Keep the squad together and focus your fire.",
+    "rows": [
+      "..........",
+      "..#....#..",
+      "..#....#..",
+      "....##....",
+      "..........",
+      "..##..##..",
+      "..........",
+      ".........."
+    ],
+    "players": [
+      {
+        "role": "vanguard",
+        "cell": [
+          1,
+          6
+        ]
+      },
+      {
+        "role": "scout",
+        "cell": [
+          2,
+          7
+        ]
+      }
+    ],
+    "enemies": [
+      {
+        "role": "sentry",
+        "cell": [
+          8,
+          1
+        ]
+      },
+      {
+        "role": "sentry",
+        "cell": [
+          5,
+          1
+        ]
+      },
+      {
+        "role": "drone",
+        "cell": [
+          6,
+          4
+        ]
+      },
+      {
+        "role": "drone",
+        "cell": [
+          8,
+          5
+        ]
+      },
+      {
+        "role": "drone",
+        "cell": [
+          7,
+          7
+        ]
+      }
+    ]
+  }
+]

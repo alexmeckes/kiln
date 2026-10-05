@@ -5,6 +5,7 @@ import init, {
   default_scene_json,
 } from './pkg/engine_web.js';
 import { GameHost, SaveSlots } from './game-host.js';
+import { mountDebugger } from './debug-panel.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
@@ -54,6 +55,10 @@ const state = {
 const gameHost = new GameHost(canvas, $('game-ui'), {
   onError: (error) => fail(error),
   assetUrl: (id) => (state.connected ? `/assets/${id}` : `./assets/${id}`),
+  pointerWorld: (x, y) =>
+    state.renderer && JSON.parse(state.renderer.camera_json()).projection === '2d'
+      ? JSON.parse(state.renderer.screen_to_world_2d(x, y, 0))
+      : null,
 });
 const keys = new Set();
 let dash = false,
@@ -207,6 +212,8 @@ async function loadAssets(scene) {
   for (const entity of Object.values(scene.entities)) {
     if (entity.components['engine.mesh@1']?.asset)
       ids.set(entity.components['engine.mesh@1'].asset, 'mesh');
+    for (const name of ['engine.sprite@1', 'engine.tilemap@1'])
+      if (entity.components[name]?.texture) ids.set(entity.components[name].texture, 'texture');
     if (entity.components['engine.material@1']?.color_texture)
       ids.set(entity.components['engine.material@1'].color_texture, 'texture');
   }
@@ -1130,11 +1137,9 @@ function startGame() {
     updateTransport();
     renderInspector();
     record('play', 'Started a separate runtime from the authored scene');
-    if (playMode) {
-      state.renderer.set_grid(false);
-      state.renderer.set_gizmos(false);
-      state.renderer.select('');
-    }
+    state.renderer.set_grid(false);
+    state.renderer.set_gizmos(false);
+    state.renderer.select('');
     canvas.focus();
   } catch (error) {
     fail(error);
@@ -1147,6 +1152,9 @@ function stopGame(refresh = true) {
   state.playing = false;
   state.game?.free();
   state.game = null;
+  state.renderer?.set_grid(state.grid);
+  state.renderer?.set_gizmos(state.tool === 'move');
+  state.renderer?.select(state.selected);
   keys.clear();
   dash = false;
   accumulator = 0;
@@ -1160,6 +1168,9 @@ function stopGame(refresh = true) {
 }
 function syncState() {
   if (!live()) return;
+  $('projection').value = JSON.parse(state.renderer.camera_json()).projection;
+  $('projection').disabled = state.playing;
+  $('grid-button').disabled = state.playing;
   state.snapshot = JSON.parse(live().snapshot_json());
   state.hostSnapshot = JSON.parse(live().host_state_json());
   gameHost.update(state.hostSnapshot, {
@@ -1313,7 +1324,7 @@ canvas.addEventListener('pointerup', (event) => {
     commit([fieldOperation(TRANSFORM, 'translation', finished.value)], 'Move entity').catch(fail);
   } else if (finished.button === 0 && !finished.changed) {
     const [x, y] = coords(event);
-    select(state.renderer.pick(live(), x, y));
+    if (!state.playing) select(state.renderer.pick(live(), x, y));
   }
 });
 canvas.addEventListener('pointercancel', () => {
@@ -1400,7 +1411,7 @@ $('touch-dash').addEventListener('pointerdown', () => {
 });
 function setTool(tool) {
   state.tool = tool;
-  state.renderer?.set_gizmos(tool === 'move');
+  state.renderer?.set_gizmos(!state.playing && tool === 'move');
   $('select-tool').classList.toggle('active', tool === 'select');
   $('move-tool').classList.toggle('active', tool === 'move');
 }
@@ -1697,6 +1708,7 @@ function animate(now) {
   try {
     if (state.renderer && live()) {
       resize();
+      if (state.playing) state.renderer.set_scene_camera(live());
       const elapsed = Math.min(now - lastTime, 100);
       lastTime = now;
       if (!state.assetError && !state.assetLoading) {
@@ -2241,3 +2253,42 @@ async function boot() {
   }
 }
 boot();
+
+// Exact-state previews never copy debugger state into the authored document.
+mountDebugger({
+  api,
+  scenePath: () => state.path,
+  projectId: () => state.project?.project_id || location.origin,
+  onError: fail,
+  preview: async (bundle) => {
+    await loadAssets(bundle.scene);
+    const candidate = new WasmSimulation(JSON.stringify(bundle.scene), bundle.seed);
+    try {
+      candidate.restore_checkpoint(JSON.stringify(bundle.checkpoint));
+      const observed = JSON.parse(candidate.state_json());
+      if (observed.state_hash !== bundle.identity.state_hash)
+        throw new Error(
+          'Browser state does not match the pinned debugger experiment. Reload its matching build.',
+        );
+    } catch (error) {
+      candidate.free();
+      throw error;
+    }
+    stopGame(false);
+    state.game = candidate;
+    state.playing = true;
+    state.running = false;
+    gameHost.configure(bundle.scene);
+    state.renderer.frame_scene(candidate);
+    state.renderer.set_grid(false);
+    state.renderer.set_gizmos(false);
+    state.renderer.select('');
+    syncState();
+    updateTransport();
+    renderInspector();
+    record(
+      'debugger preview',
+      `${bundle.identity.session_id} · generation ${bundle.identity.generation} · tick ${bundle.identity.tick}`,
+    );
+  },
+});

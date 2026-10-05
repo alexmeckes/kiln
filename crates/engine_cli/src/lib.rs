@@ -1,6 +1,7 @@
 mod entry;
 pub use entry::main_entry;
 pub mod content;
+pub mod debug;
 pub mod mcp;
 pub mod project;
 pub mod scenario;
@@ -30,6 +31,15 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Run a guarded isolated debugger operation described by engine schema.
+    Debug {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    #[command(hide = true)]
+    DebugWorker,
     /// Discover component schemas and the validation catalog identity.
     Schema,
     /// List the capabilities implemented by this local CLI.
@@ -195,12 +205,19 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         return result;
     }
     match cli.command {
+        Command::Debug { project, request } => {
+            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| CliError::new("invalid_debug_request", e.to_string(), json!({})))?;
+            project::Project::open(&project)?.debug(request)
+        }
+        Command::DebugWorker => debug::worker::run_stdio(),
         Command::Schema => Ok(json!({
             "validation_catalog": catalog_revision(),
             "schema": engine_runtime::application_registry().map_err(runtime_error)?.catalog(),
             "authoring": store::authoring_schema(),
             "request_schema": store::apply_request_schema(),
             "scenario_schema": scenario::request_schema(),
+            "debug_schema": debug::schema::request_schema(),
             "runtime_catalog": engine_runtime::application_catalog().map_err(runtime_error)?,
         })),
         Command::Capabilities => Ok(json!({
@@ -215,9 +232,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "max_export_content_bytes": project::MAX_EXPORT_BYTES,
             "max_document_bytes": MAX_DOCUMENT_BYTES,
             "max_operations": store::MAX_OPERATIONS,
+            "debug_limits": debug::schema::limits(),
             "validation_catalog": catalog_revision(),
             "operations": [
                 "schema",
+                "debug",
                 "new",
                 "project",
                 "check",

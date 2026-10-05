@@ -1,0 +1,74 @@
+{
+  "actions": [
+    {
+      "actions": {
+        "pointer_press": 1.0,
+        "pointer_x": -0.15625,
+        "pointer_y": -0.15625
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "pointer_press": 1.0,
+        "pointer_x": 0.21875,
+        "pointer_y": 0.09375
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "pointer_press": 1.0,
+        "pointer_x": -0.03125,
+        "pointer_y": -0.15625
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "pointer_press": 1.0,
+        "pointer_x": 0.15625,
+        "pointer_y": -0.15625
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "pointer_press": 1.0,
+        "pointer_x": 0.15625,
+        "pointer_y": -0.15625
+      }
+    },
+    {
+      "actions": {}
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/tactics.state@1/moves",
+      "value": 1
+    },
+    {
+      "op": "eq",
+      "path": "/resources/tactics.state@1/attacks",
+      "value": 1
+    },
+    {
+      "op": "eq",
+      "path": "/scene/entities/20000000-0000-4000-8000-000000000202/components/tactics.unit@1/hp",
+      "value": 1
+    }
+  ],
+  "path": "scenes/main.scene.json",
+  "seed": 17,
+  "ticks": 10
+}

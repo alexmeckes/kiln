@@ -40,6 +40,8 @@ pub struct UiElement {
     pub z_index: i32,
     pub action: Option<String>,
     pub binding: Option<UiBinding>,
+    /// Clamp the rectangle to the viewport after anchoring, preserving edge margins.
+    pub fit_viewport: bool,
 }
 impl Default for UiElement {
     fn default() -> Self {
@@ -55,6 +57,7 @@ impl Default for UiElement {
             z_index: 0,
             action: None,
             binding: None,
+            fit_viewport: false,
         }
     }
 }
@@ -144,7 +147,16 @@ pub fn layout_ui(element: &UiElement, viewport: [f32; 2]) -> Result<[f32; 4], St
     {
         return Err("Invalid UI viewport".into());
     }
-    let [x, y, w, h] = element.rect;
+    let [x, y, mut w, mut h] = element.rect;
+    if element.fit_viewport {
+        let margins = if element.anchor == UiAnchor::Center {
+            [0., 0.]
+        } else {
+            [2. * x.max(0.), 2. * y.max(0.)]
+        };
+        w = w.min((viewport[0] - margins[0]).max(1.));
+        h = h.min((viewport[1] - margins[1]).max(1.));
+    }
     let [x, y] = match element.anchor {
         UiAnchor::TopLeft => [x, y],
         UiAnchor::TopRight => [viewport[0] - w - x, y],
@@ -152,6 +164,14 @@ pub fn layout_ui(element: &UiElement, viewport: [f32; 2]) -> Result<[f32; 4], St
         UiAnchor::BottomRight => [viewport[0] - w - x, viewport[1] - h - y],
         UiAnchor::Center => [(viewport[0] - w) / 2. + x, (viewport[1] - h) / 2. + y],
     };
+    if element.fit_viewport {
+        return Ok([
+            x.clamp(0., viewport[0] - w),
+            y.clamp(0., viewport[1] - h),
+            w,
+            h,
+        ]);
+    }
     Ok([x, y, w, h])
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {

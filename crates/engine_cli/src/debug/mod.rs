@@ -1,0 +1,578 @@
+//! Durable, isolated experiments shared by CLI, HTTP and MCP.
+//!
+//! Sessions advance only by explicit bounded steps. A controller token plus
+//! generation/tick guards prevents accidental competing writers. Each request's
+//! receipt and its resulting state are published in one atomic replacement.
+mod process;
+mod query;
+pub mod schema;
+pub mod types;
+pub mod worker;
+
+use crate::{
+    CliError,
+    project::Project,
+    store::{atomic_write, atomic_write_new, digest, read_bounded},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    path::{Path, PathBuf},
+};
+use types::*;
+
+pub fn error(code: &str, message: impl Into<String>) -> CliError {
+    CliError::new(code, message, json!({}))
+}
+pub fn valid_uuid(id: &str) -> Result<(), CliError> {
+    if uuid::Uuid::parse_str(id).is_err() || id.len() != 36 {
+        return Err(error(
+            "invalid_debug_id",
+            "Debug IDs must be canonical UUID strings",
+        ));
+    }
+    Ok(())
+}
+fn lock(directory: &Path) -> Result<File, CliError> {
+    fs::create_dir_all(directory).map_err(|e| CliError::io(directory, e))?;
+    let path = directory.join("coordinator.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)
+        .map_err(|e| CliError::io(&path, e))?;
+    fs2::FileExt::lock_exclusive(&file).map_err(|e| CliError::io(&path, e))?;
+    Ok(file)
+}
+fn read_session(path: &Path) -> Result<Session, CliError> {
+    serde_json::from_slice(&read_bounded(path, MAX_SESSION_BYTES)?)
+        .map_err(crate::serialization_error)
+}
+fn save_session(path: &Path, session: &Session) -> Result<(), CliError> {
+    let bytes = serde_json::to_vec(session).map_err(crate::serialization_error)?;
+    if bytes.len() as u64 > MAX_SESSION_BYTES {
+        return Err(error(
+            "debug_storage_limit",
+            "Session exceeds 32 MiB; start a smaller experiment",
+        ));
+    }
+    atomic_write(path, &bytes)
+}
+fn worker_request(session: &Session) -> WorkerRequest {
+    WorkerRequest {
+        scene: session.scene.clone(),
+        seed: session.seed,
+        checkpoint: Some(session.checkpoint.clone()),
+        actions: vec![],
+        ticks: 0,
+        assertions: vec![],
+        watch: vec![],
+        replay_hashes: None,
+        baseline_hash: None,
+    }
+}
+pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliError> {
+    let base = project.root().join(".engine/debug");
+    if let Some(id) = request.session_id() {
+        valid_uuid(id)?;
+    }
+    let lock_dir = match &request {
+        DebugRequest::Start { .. } | DebugRequest::List => base.clone(),
+        _ => base.join("locks").join(request.session_id().unwrap()),
+    };
+    let _lock = lock(&lock_dir)?;
+    let sessions = base.join("sessions");
+    fs::create_dir_all(&sessions).map_err(|e| CliError::io(&sessions, e))?;
+    if let DebugRequest::List = request {
+        let mut results = Vec::new();
+        for file in fs::read_dir(&sessions).map_err(|e| CliError::io(&sessions, e))? {
+            let path = file.map_err(|e| CliError::io(&sessions, e))?.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                results.push(read_session(&path)?.summary());
+            }
+        }
+        results.sort_by_key(|s| {
+            s["identity"]["session_id"]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        });
+        return query::bounded(json!({"sessions":results,"limits":schema::limits()}));
+    }
+    let id = request.session_id().unwrap();
+    valid_uuid(id)?;
+    let path = sessions.join(format!("{id}.json"));
+    let request_digest = engine_core::canonical_hash(&request).map_err(crate::runtime_error)?;
+    if let DebugRequest::Start {
+        request_id,
+        path: scene_path,
+        seed,
+        timeout_ms,
+    } = &request
+    {
+        if path.exists() {
+            let session = read_session(&path)?;
+            if session.start_digest != request_digest {
+                return Err(error(
+                    "request_id_conflict",
+                    "Start request ID was used with another payload",
+                ));
+            }
+            return Ok(session.start_result);
+        }
+        if fs::read_dir(&sessions)
+            .map_err(|e| CliError::io(&sessions, e))?
+            .count()
+            >= 32
+        {
+            return Err(error(
+                "debug_session_limit",
+                "Project retains at most 32 debug sessions; archive old .engine/debug/sessions files before creating more",
+            ));
+        }
+        let mut session = start(
+            project,
+            request_id,
+            scene_path,
+            *seed,
+            *timeout_ms,
+            request_digest,
+        )?;
+        let mut result = session.summary();
+        result["control_token"] = json!(session.token);
+        result["semantics"] = json!(
+            "Paused between explicit steps; controller token and generation/tick guards required. Builds and authored edits never alter this experiment."
+        );
+        session.start_result = result.clone();
+        save_session(&path, &session)?;
+        return query::bounded(result);
+    }
+    let mut session = read_session(&path)?;
+    if let Some(control) = request.control() {
+        valid_uuid(&control.request_id)?;
+        if control.token != session.token {
+            return Err(error(
+                "debug_controller",
+                "Controller token does not own this session",
+            ));
+        }
+        if let Some(receipt) = session.receipts.get(&control.request_id) {
+            if receipt.digest != request_digest {
+                return Err(error(
+                    "request_id_conflict",
+                    "Mutation request ID was used with another payload",
+                ));
+            }
+            return Ok(receipt.result.clone());
+        }
+        if control.generation != session.generation
+            || control.expected_tick != session.checkpoint.tick
+        {
+            return Err(CliError::new(
+                "stale_control",
+                "Control generation or expected tick changed",
+                session.identity(),
+            ));
+        }
+        if session.status == "stopped" {
+            return Err(error(
+                "debug_stopped",
+                "Session is stopped; its evidence remains readable",
+            ));
+        }
+        if session.receipts.len() >= MAX_RECEIPTS {
+            return Err(error(
+                "debug_receipt_limit",
+                "Session has256 retained mutations; start a fresh session",
+            ));
+        }
+    }
+    let result = match &request {
+        DebugRequest::Status { .. } => session.summary(),
+        DebugRequest::Query {
+            generation,
+            tick,
+            after,
+            limit,
+            components,
+            paths,
+            ..
+        } => query::query(
+            &session,
+            *generation,
+            *tick,
+            after,
+            *limit,
+            components,
+            paths,
+        )?,
+        DebugRequest::Trace {
+            generation,
+            after_tick,
+            limit,
+            ..
+        } => {
+            if *generation != session.generation {
+                return Err(error("stale_observation", "Trace generation changed"));
+            }
+            if !(1..=100).contains(limit) {
+                return Err(error("invalid_projection", "Trace page limit must be1–100"));
+            }
+            let rows: Vec<_> = session
+                .trace
+                .iter()
+                .filter(|r| after_tick.is_none_or(|t| r["tick"].as_u64().unwrap_or(0) > t))
+                .take(*limit)
+                .collect();
+            query::bounded(json!({
+                "identity": session.identity(),
+                "records": rows,
+                "next_after_tick": rows.last().map(|r|r["tick"].clone()),
+                "dropped_ticks": session.trace_dropped,
+                "coverage": "Scheduled system attribution for emitted events; declared writes are advisory. Arbitrary writes have no causal provenance."
+            }))?
+        }
+        DebugRequest::Step {
+            ticks,
+            actions,
+            assertions,
+            watch,
+            timeout_ms,
+            control,
+        } => {
+            if session.status == "faulted" {
+                return Err(error(
+                    "debug_faulted",
+                    "Restore a checkpoint or start another experiment before stepping",
+                ));
+            }
+            if *ticks == 0
+                || *ticks as usize + session.actions.len() > MAX_TICKS
+                || actions.len() > *ticks as usize
+            {
+                return Err(error(
+                    "debug_limit",
+                    "Step requires1–10000 ticks, at most10000 total, and no excess actions",
+                ));
+            }
+            if !assertions.is_empty() {
+                crate::scenario::validate_assertions(assertions)?;
+            }
+            query::validate_paths(watch)?;
+            for action in actions {
+                action.validate().map_err(crate::runtime_error)?;
+            }
+            let mut work = worker_request(&session);
+            if !(100..=10000).contains(timeout_ms) {
+                return Err(error(
+                    "invalid_timeout",
+                    "Timeout must be100–10000 milliseconds",
+                ));
+            }
+            session.last_attempt = Some(json!({
+                "start_tick": session.checkpoint.tick,
+                "ticks": ticks,
+                "actions": actions,
+                "assertions": assertions,
+                "watch": watch,
+                "timeout_ms": timeout_ms
+            }));
+            work.ticks = *ticks;
+            work.actions = actions.clone();
+            work.assertions = assertions.clone();
+            work.watch = watch.clone();
+            // Admit a recoverable attempt before executing any game callback.
+            // A crash or oversized final state leaves this last-good fault receipt;
+            // an identical retry must never execute the admitted attempt again.
+            session.status = "faulted".into();
+            session.last_failure = Some(json!({
+                "kind": "debug_interrupted",
+                "message": "Worker result was not committed. Execution may have started; restore a checkpoint for a new experiment step.",
+                "attempted_tick": session.checkpoint.tick,
+                "last_good_tick": session.checkpoint.tick
+            }));
+            let mut admitted = session.summary();
+            admitted["passed"] = json!(false);
+            session.receipts.insert(
+                control.request_id.clone(),
+                Receipt {
+                    digest: request_digest.clone(),
+                    result: admitted,
+                },
+            );
+            save_session(&path, &session)?;
+            session.status = "paused".into();
+            session.last_failure = None;
+            match process::invoke(
+                &session.executable,
+                &session.executable_hash,
+                &work,
+                *timeout_ms,
+            ) {
+                Ok(output) => {
+                    session.actions.extend(
+                        (0..output.advanced).map(|i| actions.get(i).cloned().unwrap_or_default()),
+                    );
+                    session.hashes.extend(output.hashes);
+                    session.checkpoint = output.checkpoint;
+                    session.snapshot = output.snapshot;
+                    session.trace_dropped +=
+                        output.advanced.saturating_sub(output.trace.len()) as u64;
+                    session.trace.extend(output.trace);
+                    while session.trace.len() > MAX_TRACE_TICKS {
+                        session.trace.remove(0);
+                        session.trace_dropped += 1;
+                    }
+                    session.last_failure = output.failure;
+                    if session
+                        .last_failure
+                        .as_ref()
+                        .is_some_and(|f| f["kind"] == "runtime_fault")
+                    {
+                        session.status = "faulted".into();
+                    }
+                }
+                Err(e) => {
+                    session.status = "faulted".into();
+                    session.last_failure = Some(json!({
+                        "kind": e.code,
+                        "message": e.message,
+                        "details": e.details,
+                        "attempted_tick": session.checkpoint.tick,
+                        "last_good_tick": session.checkpoint.tick
+                    }));
+                }
+            }
+            let mut result = session.summary();
+            result["passed"] = json!(session.last_failure.is_none());
+            result
+        }
+        DebugRequest::Checkpoint { name, .. } => {
+            if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
+                return Err(error(
+                    "invalid_checkpoint_name",
+                    "Checkpoint names require1–64 printable bytes",
+                ));
+            }
+            if session.points.len() >= 8 || session.points.contains_key(name) {
+                return Err(error(
+                    "debug_checkpoint_limit",
+                    "Keep at most8 uniquely named checkpoints per session",
+                ));
+            }
+            session.points.insert(
+                name.clone(),
+                SavedPoint {
+                    checkpoint: session.checkpoint.clone(),
+                    snapshot: session.snapshot.clone(),
+                    actions: session.actions.clone(),
+                    hashes: session.hashes.clone(),
+                },
+            );
+            session.summary()
+        }
+        DebugRequest::Restore { name, .. } => {
+            let saved =
+                session.points.get(name).cloned().ok_or_else(|| {
+                    error("checkpoint_not_found", "Named checkpoint does not exist")
+                })?;
+            session.generation += 1;
+            session.checkpoint = saved.checkpoint;
+            session.snapshot = saved.snapshot;
+            session.actions = saved.actions;
+            session.hashes = saved.hashes;
+            session.trace.clear();
+            session.trace_dropped = 0;
+            session.last_failure = None;
+            session.last_attempt = None;
+            session.status = "paused".into();
+            session.summary()
+        }
+        DebugRequest::Replay { timeout_ms, .. } => {
+            let mut work = worker_request(&session);
+            work.checkpoint = None;
+            work.ticks = session.actions.len() as u32;
+            work.actions = session.actions.clone();
+            work.replay_hashes = Some(session.hashes.clone());
+            work.baseline_hash = session.points["initial"].snapshot["state_hash"]
+                .as_str()
+                .map(str::to_owned);
+            let output = process::invoke(
+                &session.executable,
+                &session.executable_hash,
+                &work,
+                *timeout_ms,
+            )?;
+            json!({
+                "identity": session.identity(),
+                "replay": output.replay,
+                "failure": output.failure,
+                "passed": output.failure.is_none() && output.replay.as_ref().is_some_and(|r|r["matched"]==true)
+            })
+        }
+        DebugRequest::Bundle { .. } => write_bundle(project, &session)?,
+        DebugRequest::Stop { .. } => {
+            session.status = "stopped".into();
+            session.summary()
+        }
+        DebugRequest::Start { .. } | DebugRequest::List => unreachable!(),
+    };
+    let result = query::bounded(result)?;
+    if let Some(control) = request.control() {
+        session.receipts.insert(
+            control.request_id.clone(),
+            Receipt {
+                digest: request_digest,
+                result: result.clone(),
+            },
+        );
+        save_session(&path, &session)?;
+    }
+    Ok(result)
+}
+fn start(
+    project: &Project,
+    id: &str,
+    relative: &str,
+    seed: u64,
+    timeout_ms: u64,
+    start_digest: String,
+) -> Result<Session, CliError> {
+    if seed > u32::MAX as u64 {
+        return Err(error("invalid_seed", "Seed must fit in unsigned32 bits"));
+    }
+    let bytes = read_bounded(
+        &project.scene_path(relative)?,
+        crate::store::MAX_DOCUMENT_BYTES,
+    )?;
+    let scene: Value = serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
+    let (executable, build_id, web_root) = if crate::toolchain::has_manifest(project.root()) {
+        let build = crate::toolchain::status(project.root())?;
+        if build["status"] != "ready" || build["stale"] == true {
+            return Err(error(
+                "debug_build_required",
+                "Build the current game first; experiments pin one coherent published application",
+            ));
+        }
+        let build = crate::toolchain::current_build(project.root())?;
+        (
+            PathBuf::from(build["native"].as_str().unwrap()),
+            build["build_id"].as_str().unwrap().to_string(),
+            Some(PathBuf::from(build["web"].as_str().unwrap())),
+        )
+    } else {
+        let executable =
+            std::env::current_exe().map_err(|e| error("debug_executable", e.to_string()))?;
+        let hash = digest(&fs::read(&executable).map_err(|e| CliError::io(&executable, e))?);
+        let directory = project.root().join(".engine/debug/bin");
+        fs::create_dir_all(&directory).map_err(|e| CliError::io(&directory, e))?;
+        let pinned = directory.join(&hash);
+        if !pinned.exists() {
+            fs::copy(&executable, &pinned).map_err(|e| CliError::io(&pinned, e))?;
+        }
+        // Bundled legacy projects have no coherent published browser build. A native
+        // experiment works, but capture requires an independent application's build.
+        (pinned, hash, None)
+    };
+    let executable_hash = digest(&fs::read(&executable).map_err(|e| CliError::io(&executable, e))?);
+    let request = WorkerRequest {
+        scene: scene.clone(),
+        seed,
+        checkpoint: None,
+        actions: vec![],
+        ticks: 0,
+        assertions: vec![],
+        watch: vec![],
+        replay_hashes: None,
+        baseline_hash: None,
+    };
+    let initial = process::invoke(&executable, &executable_hash, &request, timeout_ms)?;
+    let point = SavedPoint {
+        checkpoint: initial.checkpoint.clone(),
+        snapshot: initial.snapshot.clone(),
+        actions: vec![],
+        hashes: vec![],
+    };
+    Ok(Session {
+        id: id.into(),
+        start_digest,
+        token: uuid::Uuid::new_v4().to_string(),
+        generation: 0,
+        status: "paused".into(),
+        path: relative.into(),
+        seed,
+        document_revision: digest(&bytes),
+        scene,
+        executable,
+        executable_hash,
+        build_id,
+        web_root,
+        checkpoint: initial.checkpoint,
+        snapshot: initial.snapshot,
+        actions: vec![],
+        hashes: vec![],
+        trace: vec![],
+        trace_dropped: 0,
+        points: BTreeMap::from([("initial".into(), point)]),
+        receipts: BTreeMap::new(),
+        last_failure: None,
+        last_attempt: None,
+        start_result: Value::Null,
+    })
+}
+fn write_bundle(project: &Project, session: &Session) -> Result<Value, CliError> {
+    let bundle = json!({
+        "format": "engine-debug-bundle",
+        "version": 1,
+        "identity": session.identity(),
+        "project_root": project.root(),
+        "web_root": session.web_root,
+        "scene": session.scene,
+        "checkpoint": session.checkpoint,
+        "seed": session.seed,
+        "actions": session.actions,
+        "tick_hashes": session.hashes,
+        "trace": session.trace,
+        "trace_dropped": session.trace_dropped,
+        "failure": session.last_failure,
+        "last_attempt": session.last_attempt,
+        "capture_status": "not_captured",
+        "reproduction": {
+            "executable": session.executable,
+            "sha256": session.executable_hash
+        }
+    });
+    let bytes = serde_json::to_vec(&bundle).map_err(crate::serialization_error)?;
+    let hash = digest(&bytes);
+    let directory = project.root().join(".engine/debug/bundles");
+    fs::create_dir_all(&directory).map_err(|e| CliError::io(&directory, e))?;
+    let path = directory.join(format!("{hash}.json"));
+    if !path.exists() {
+        atomic_write_new(&path, &bytes)?;
+    }
+    Ok(json!({
+        "identity": session.identity(),
+        "artifact": path,
+        "sha256": hash,
+        "bytes": bytes.len(),
+        "capture_status": "not_captured"
+    }))
+}
+
+/// Explicit large artifact transfer for Studio's matching-build browser preview.
+/// This does not change the session or transfer its controller token.
+pub fn browser_frame(project: &Project, id: &str) -> Result<Value, CliError> {
+    valid_uuid(id)?;
+    let base = project.root().join(".engine/debug");
+    let _lock = lock(&base.join("locks").join(id))?;
+    let session = read_session(&base.join("sessions").join(format!("{id}.json")))?;
+    Ok(json!({
+        "identity": session.identity(),
+        "scene": session.scene,
+        "checkpoint": session.checkpoint,
+        "seed": session.seed
+    }))
+}

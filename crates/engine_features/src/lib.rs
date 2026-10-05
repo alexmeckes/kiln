@@ -2,6 +2,7 @@
 //! Browser device APIs remain in the host; checkpointed intent lives in the kernel.
 pub mod animation;
 pub mod audio;
+pub mod grid;
 pub mod input;
 pub mod prefab;
 pub mod ui;
@@ -9,6 +10,7 @@ pub use animation::*;
 pub use audio::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_model::{Diagnostic, Scene};
+pub use grid::*;
 pub use input::*;
 pub use prefab::*;
 use serde_json::{Value, json};
@@ -136,6 +138,11 @@ fn descriptor(name: &str) -> Value {
                         "type": "boolean",
                         "default": true
                     },
+                    "fit_viewport": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Shrink to viewport preserving symmetric positive edge margins, then anchor and clamp."
+                    },
                     "z_index": {
                         "type": "integer",
                         "minimum": -10000,
@@ -254,6 +261,12 @@ fn descriptor(name: &str) -> Value {
                                     "action": "registered action",
                                     "sensitivity": "nonzero[-10,10]"
                                 },
+                                "pointer_axis": {
+                                    "axis": "x|y",
+                                    "action": "registered action",
+                                    "min": "finite world minimum [-10000,10000]",
+                                    "max": "finite world maximum greater than minimum; normalized to [-1,1]"
+                                },
                                 "gamepad_button": {
                                     "gamepad": "0..7",
                                     "button": "0..31",
@@ -333,6 +346,29 @@ impl Plugin for FeaturesTypesPlugin {
                 }
             }
         }),validate_prefab_link)?;
+        builder.register_component::<GridMap>(GRID_MAP, json!({
+            "description": "Bounded four-neighbor grid; zero terrain cost blocks travel and line of sight.",
+            "fields": {
+                "width": {"type":"integer","minimum":1,"maximum":256},
+                "height": {"type":"integer","minimum":1,"maximum":256},
+                "costs": {"type":"integer_array","minimum":0,"maximum":1000,"max_length":16384}
+            }
+        }), validate_grid)?;
+        builder.register_component::<GridOccupant>(
+            GRID_OCCUPANT,
+            json!({
+                "entity_references": ["/map"],
+                "fields": {
+                    "map": {"type":"string","format":"uuid"},
+                    "cell": {"type":"integer_array","length":2},
+                    "blocking": {"type":"boolean"}
+                }
+            }),
+            validate_occupant,
+        )?;
+        builder
+            .model_registry_mut()
+            .register_scene_validator("engine.grid.scene@1", grid::validate_scene)?;
         builder
             .model_registry_mut()
             .register_scene_validator("engine.features.dependencies@1", validate_scene)?;

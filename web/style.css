@@ -1313,10 +1313,11 @@ body.play-mode .viewport-bottom #interaction-hint {
   position: absolute;
   box-sizing: border-box;
   margin: 0;
-  padding: 6px 10px;
+  padding: 0;
+  border: 0;
   white-space: pre-wrap;
   overflow: hidden;
-  line-height: 1.35;
+  line-height: 1.1;
   pointer-events: none;
 }
 .game-ui-button {
@@ -1410,4 +1411,45 @@ body.play-mode .viewport-bottom #interaction-hint {
 .game-ui-element[hidden],
 .game-ui[hidden] {
   display: none;
+}
+
+.debug-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 8px 12px;
+}
+.debug-controls label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.debug-controls input {
+  width: 90px;
+}
+.debug-inputs {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  gap: 10px;
+  padding: 0 12px;
+}
+.debug-inputs label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.debug-inputs textarea {
+  min-height: 55px;
+  resize: vertical;
+  font: 11px var(--mono, monospace);
+}
+#debug-report {
+  white-space: pre-wrap;
+  padding: 8px 12px;
+  max-height: 180px;
+  overflow: auto;
+}
+#canvas {
+  touch-action: none;
 }

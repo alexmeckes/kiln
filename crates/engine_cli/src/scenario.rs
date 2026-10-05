@@ -5,7 +5,7 @@ use engine_runtime::Simulation;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioRequest {
     pub path: String,
@@ -20,7 +20,7 @@ fn default_seed() -> u64 {
     1
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Assertion {
     pub path: String,
@@ -32,7 +32,7 @@ fn present_value<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Value>, D
     Value::deserialize(input).map(Some)
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Operator {
     Eq,
@@ -51,37 +51,7 @@ pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliErro
             json!({}),
         ));
     }
-    if request.assertions.is_empty() || request.assertions.len() > 128 {
-        return Err(CliError::new(
-            "assertion_limit",
-            "Scenarios require between 1 and 128 assertions",
-            json!({}),
-        ));
-    }
-    for assertion in &request.assertions {
-        if assertion.path.len() > 4096
-            || (!assertion.path.is_empty() && !assertion.path.starts_with('/'))
-            || !valid_escapes(&assertion.path)
-        {
-            return Err(CliError::new(
-                "invalid_assertion",
-                "Assertion path must be a JSON pointer of at most 4096 bytes",
-                json!({"path":assertion.path}),
-            ));
-        }
-        let valid = match assertion.op {
-            Operator::Exists => assertion.value.as_ref().is_none_or(Value::is_boolean),
-            Operator::Eq => assertion.value.is_some(),
-            _ => assertion.value.as_ref().is_some_and(Value::is_number),
-        };
-        if !valid {
-            return Err(CliError::new(
-                "invalid_assertion",
-                "eq requires a value; numeric comparisons require a number; exists accepts an optional boolean",
-                json!({"path":assertion.path,"op":assertion.op}),
-            ));
-        }
-    }
+    validate_assertions(&request.assertions)?;
     for action in &request.actions {
         action
             .validate()
@@ -114,8 +84,63 @@ pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliErro
     if fault.is_none() {
         fault = snapshot["fault"].as_str().map(str::to_owned);
     }
-    let assertions: Vec<_> = request
-        .assertions
+    let assertions = evaluate_assertions(&snapshot, &request.assertions, fault.is_some());
+    Ok(json!({
+        "passed": fault.is_none() && assertions.iter().all(|a| a["passed"] == true),
+        "assertions": assertions,
+        "tick": simulation.engine().tick(),
+        "requested_ticks": request.ticks,
+        "seed": request.seed,
+        "document_revision": loaded.document_revision,
+        "state_hash": snapshot["state_hash"],
+        "scene_revision": scene_revision,
+        "catalog": simulation.catalog(),
+        "fault": fault,
+        "snapshot": snapshot
+    }))
+}
+
+pub(crate) fn validate_assertions(assertions: &[Assertion]) -> Result<(), CliError> {
+    if assertions.is_empty() || assertions.len() > 128 {
+        return Err(CliError::new(
+            "assertion_limit",
+            "Scenarios require between 1 and 128 assertions",
+            json!({}),
+        ));
+    }
+    for assertion in assertions {
+        if assertion.path.len() > 4096
+            || (!assertion.path.is_empty() && !assertion.path.starts_with('/'))
+            || !valid_escapes(&assertion.path)
+        {
+            return Err(CliError::new(
+                "invalid_assertion",
+                "Assertion path must be a JSON pointer of at most 4096 bytes",
+                json!({"path":assertion.path}),
+            ));
+        }
+        let valid = match assertion.op {
+            Operator::Exists => assertion.value.as_ref().is_none_or(Value::is_boolean),
+            Operator::Eq => assertion.value.is_some(),
+            _ => assertion.value.as_ref().is_some_and(Value::is_number),
+        };
+        if !valid {
+            return Err(CliError::new(
+                "invalid_assertion",
+                "eq requires a value; numeric comparisons require a number; exists accepts an optional boolean",
+                json!({"path":assertion.path,"op":assertion.op}),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn evaluate_assertions(
+    snapshot: &Value,
+    assertions: &[Assertion],
+    faulted: bool,
+) -> Vec<Value> {
+    assertions
         .iter()
         .map(|assertion| {
             let actual = snapshot.pointer(&assertion.path);
@@ -143,23 +168,10 @@ pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliErro
                 "expected": expected,
                 "actual": actual,
                 "actual_exists": actual.is_some(),
-                "passed": fault.is_none() && matches,
+                "passed": !faulted && matches,
             })
         })
-        .collect();
-    Ok(json!({
-        "passed": fault.is_none() && assertions.iter().all(|a| a["passed"] == true),
-        "assertions": assertions,
-        "tick": simulation.engine().tick(),
-        "requested_ticks": request.ticks,
-        "seed": request.seed,
-        "document_revision": loaded.document_revision,
-        "state_hash": snapshot["state_hash"],
-        "scene_revision": scene_revision,
-        "catalog": simulation.catalog(),
-        "fault": fault,
-        "snapshot": snapshot
-    }))
+        .collect()
 }
 
 fn valid_escapes(path: &str) -> bool {
@@ -312,7 +324,7 @@ pub fn request_schema() -> Value {
 
 // Match the engine's browser-compatible JSON identity: 1 and 1.0 (also
 // nested values and signed zero) are equal without introducing an epsilon.
-fn semantic_equal(actual: &Value, expected: &Value) -> bool {
+pub(crate) fn semantic_equal(actual: &Value, expected: &Value) -> bool {
     actual == expected
         || engine_core::canonical_hash(actual)
             .ok()

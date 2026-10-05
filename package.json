@@ -5,11 +5,15 @@
     "node": ">=22"
   },
   "scripts": {
-    "format": "cargo fmt --all && prettier --write web scripts/*.mjs crates/*/examples/*.mjs examples/workshop-game/tools/*.mjs",
-    "format:check": "cargo fmt --all -- --check && prettier --check web scripts/*.mjs crates/*/examples/*.mjs examples/workshop-game/tools/*.mjs",
-    "test:host": "node scripts/check-editor-recovery.mjs && node scripts/check-game-host.mjs"
+    "format": "cargo fmt --all && prettier --write web scripts/*.mjs crates/*/examples/*.mjs examples/*/tools/*.mjs",
+    "format:check": "cargo fmt --all -- --check && prettier --check web scripts/*.mjs crates/*/examples/*.mjs examples/*/tools/*.mjs",
+    "test:host": "node scripts/check-editor-recovery.mjs && node scripts/check-game-host.mjs && node scripts/check-debug-panel.mjs",
+    "performance:player": "node scripts/performance-player.mjs",
+    "capture:debug": "node scripts/capture-debug-session.mjs",
+    "test:player": "node scripts/check-player.mjs"
   },
   "devDependencies": {
+    "playwright": "1.63.0",
     "prettier": "3.9.9"
   }
 }

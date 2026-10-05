@@ -1,12 +1,20 @@
 // Browser devices, UI and local storage adapt the engine's serialized contracts.
 // Simulation decisions, input mapping and playback clocks remain in Rust.
 export class GameHost {
-  constructor(canvas, layer, { onError = () => {}, assetUrl = (id) => `./assets/${id}` } = {}) {
+  constructor(
+    canvas,
+    layer,
+    { onError = () => {}, assetUrl = (id) => `./assets/${id}`, pointerWorld = () => null } = {},
+  ) {
     this.canvas = canvas;
     this.layer = layer;
     this.onError = onError;
     this.assetUrl = assetUrl;
+    this.pointerWorld = pointerWorld;
+    this.pointer = null;
+    this.pointerButtons = new Set();
     this.keys = new Set();
+    this.keysPressed = new Set();
     this.buttons = new Set();
     this.delta = [0, 0];
     this.wheel = 0;
@@ -31,23 +39,33 @@ export class GameHost {
     window.addEventListener('keydown', (event) => {
       if (!this.enabled || editing(event)) return;
       this.keys.add(event.code);
+      if (!event.repeat) this.keysPressed.add(event.code);
       if (!event.repeat) this.unlockAudio().catch(onError);
       if (this.keyboardCodes.has(event.code)) event.preventDefault();
     });
     window.addEventListener('keyup', (event) => this.keys.delete(event.code));
     canvas.addEventListener('pointerdown', (event) => {
       if (this.enabled) {
+        this.updatePointer(event);
         this.buttons.add(event.button);
+        this.pointerButtons.add(event.button);
+        canvas.setPointerCapture?.(event.pointerId);
+        if (event.pointerType === 'touch') event.preventDefault();
         this.unlockAudio().catch(onError);
       }
     });
     window.addEventListener('pointerup', (event) => this.buttons.delete(event.button));
-    window.addEventListener('pointercancel', () => this.buttons.clear());
+    window.addEventListener('pointercancel', () => {
+      this.buttons.clear();
+      this.pointerButtons.clear();
+      this.pointer = null;
+    });
     canvas.addEventListener('lostpointercapture', () => this.buttons.clear());
     canvas.addEventListener('pointermove', (event) => {
       if (this.enabled) {
-        this.delta[0] = clamp(this.delta[0] + event.movementX, -10000, 10000);
-        this.delta[1] = clamp(this.delta[1] + event.movementY, -10000, 10000);
+        this.updatePointer(event);
+        this.delta[0] = clamp(this.delta[0] + (event.movementX || 0), -10000, 10000);
+        this.delta[1] = clamp(this.delta[1] + (event.movementY || 0), -10000, 10000);
       }
     });
     canvas.addEventListener(
@@ -64,6 +82,25 @@ export class GameHost {
         this.stopVoices();
       }
     });
+  }
+  updatePointer(event) {
+    const rect = this.canvas.getBoundingClientRect?.();
+    if (
+      !rect?.width ||
+      !rect?.height ||
+      !Number.isFinite(event.clientX) ||
+      !Number.isFinite(event.clientY)
+    )
+      return;
+    const nx = (event.clientX - rect.left) / rect.width,
+      ny = (event.clientY - rect.top) / rect.height;
+    try {
+      const point = this.pointerWorld(nx, ny);
+      this.pointer = point && point.slice(0, 2).every(Number.isFinite) ? point.slice(0, 2) : null;
+    } catch (error) {
+      this.pointer = null;
+      this.onError(error);
+    }
   }
   configure(scene) {
     this.clearInput();
@@ -87,7 +124,10 @@ export class GameHost {
   }
   clearInput() {
     this.keys.clear();
+    this.keysPressed.clear();
     this.buttons.clear();
+    this.pointerButtons.clear();
+    this.pointer = null;
     this.delta = [0, 0];
     this.wheel = 0;
     this.pulses = {};
@@ -111,14 +151,18 @@ export class GameHost {
           : { buttons: [], axes: [] },
       );
     const sample = {
-      keys: [...this.keys],
-      mouse_buttons: [...this.buttons],
+      // Preserve a complete press/release between fixed ticks for one sample.
+      keys: [...new Set([...this.keys, ...this.keysPressed])],
+      mouse_buttons: [...new Set([...this.buttons, ...this.pointerButtons])],
+      pointer_world: this.pointer,
       mouse_delta: [...this.delta],
       wheel: this.wheel,
       gamepads: pads,
     };
     this.delta = [0, 0];
     this.wheel = 0;
+    this.pointerButtons.clear();
+    this.keysPressed.clear();
     return sample;
   }
   input(simulation, fallback = { actions: {} }) {
@@ -151,6 +195,12 @@ export class GameHost {
       const response = await fetch(this.assetUrl(id));
       if (!response.ok) throw new Error(`Audio ${id.slice(0, 12)} failed to load`);
       const bytes = await boundedBody(response, 32 * 1024 * 1024);
+      if (!globalThis.crypto?.subtle)
+        throw new Error('Asset integrity verification requires HTTPS or localhost');
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+      const actual = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      if (actual !== id)
+        throw new Error(`Audio ${id.slice(0, 12)} failed its SHA256 integrity check`);
       // Only PCM/float WAV is part of the asset contract. Bound allocation before decode.
       const estimate = wavDecodedBytes(bytes);
       if (estimate > 32 * 1024 * 1024) throw new Error('Decoded sound exceeds 32 MiB');
@@ -340,7 +390,13 @@ export class GameHost {
       style.right = 'auto';
       style.bottom = 'auto';
       style.transform = '';
-      if (ui.anchor === 'center') {
+      if (ui.fit_viewport) {
+        const rect = fittedUiRect(ui, this.layer.clientWidth, this.layer.clientHeight);
+        style.left = `${rect[0]}px`;
+        style.top = `${rect[1]}px`;
+        style.width = `${rect[2]}px`;
+        style.height = `${rect[3]}px`;
+      } else if (ui.anchor === 'center') {
         style.left = `calc(50% + ${x}px)`;
         style.top = `calc(50% + ${y}px)`;
         style.transform = 'translate(-50%,-50%)';
@@ -368,6 +424,20 @@ function setAudioPosition(target, position, time) {
       param.setValueAtTime(position[i], time),
     );
   } else target.setPosition?.(...position);
+}
+
+// Same pixel-layout contract as engine_features::layout_ui. Viewport fitting
+// changes presentation only; simulation still decides UI text, visibility and actions.
+export function fittedUiRect(ui, width, height) {
+  width = Math.max(1, width || 1);
+  height = Math.max(1, height || 1);
+  const [x, y, authoredW, authoredH] = ui.rect;
+  const centered = ui.anchor === 'center';
+  const w = Math.max(1, Math.min(authoredW, width - (centered ? 0 : 2 * Math.max(0, x))));
+  const h = Math.max(1, Math.min(authoredH, height - (centered ? 0 : 2 * Math.max(0, y))));
+  const left = centered ? (width - w) / 2 + x : ui.anchor.endsWith('right') ? width - x - w : x;
+  const top = centered ? (height - h) / 2 + y : ui.anchor.startsWith('bottom') ? height - y - h : y;
+  return [clamp(left, 0, width - w), clamp(top, 0, height - h), w, h];
 }
 
 export function cameraListener(camera) {

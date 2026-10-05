@@ -19,6 +19,8 @@ pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub const CORE_VERSION: &str = "generic-kernel-v2";
+mod presentation2d;
+pub use presentation2d::{Camera2d, Sprite, Tilemap};
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +106,12 @@ pub struct RenderEntity {
     /// Exact composed column-major matrix; TRS fields are inspection conveniences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_matrix: Option<[[f32; 4]; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sprite: Option<Sprite>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tilemap: Option<Tilemap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera2d: Option<Camera2d>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -113,6 +121,18 @@ pub struct GameEvent {
     pub entity_id: String,
     pub other_id: Option<String>,
     pub message: String,
+}
+/// Opt-in observation of one scheduled system. Declared access is advisory;
+/// events are attributed at emission, but arbitrary component writes have no causal claim.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SystemTrace {
+    pub system: String,
+    pub tick: u64,
+    pub events: Vec<GameEvent>,
+    pub events_dropped: usize,
+    pub declared_reads: Vec<String>,
+    pub declared_writes: Vec<String>,
+    pub fault: Option<String>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -252,6 +272,9 @@ impl EngineBuilder {
         out.bind_component::<Body>("engine.body@1").unwrap();
         out.bind_component::<Mesh>("engine.mesh@1").unwrap();
         out.bind_component::<Material>("engine.material@1").unwrap();
+        out.bind_component::<Sprite>("engine.sprite@1").unwrap();
+        out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
+        out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
         out.register_component::<Presentation>("engine.presentation@1",json!({"fields":{"active":{"type":"boolean"},"role":{"type":"string","max_length":96}}}),|v|if v.role.len()<=96{Ok(())}else{Err("Presentation role too long".into())}).unwrap();
         out
     }
@@ -586,6 +609,9 @@ pub struct EngineWorld {
     tick: u64,
     seed: u64,
     events: Vec<GameEvent>,
+    // Debug observations are ephemeral and never participate in checkpoints or gameplay.
+    trace_events: Option<Vec<GameEvent>>,
+    trace_events_dropped: usize,
 }
 impl EngineWorld {
     fn from_scene(scene: Scene, seed: u64, registry: Arc<Registry>) -> Result<Self, String> {
@@ -607,6 +633,8 @@ impl EngineWorld {
             tick: 0,
             seed,
             events: vec![],
+            trace_events: None,
+            trace_events_dropped: 0,
         };
         for (id, entity) in scene.entities {
             world.insert_entity(&id, entity)?;
@@ -787,13 +815,21 @@ impl EngineWorld {
         if self.events.len() == 256 {
             self.events.remove(0);
         }
-        self.events.push(GameEvent {
+        let event = GameEvent {
             tick: self.tick,
             kind: kind.into(),
             entity_id: entity_id.into(),
             other_id: other_id.map(str::to_owned),
             message: message.into(),
-        });
+        };
+        if let Some(observed) = &mut self.trace_events {
+            if observed.len() < 256 {
+                observed.push(event.clone());
+            } else {
+                self.trace_events_dropped += 1;
+            }
+        }
+        self.events.push(event);
     }
     pub fn events(&self) -> &[GameEvent] {
         &self.events
@@ -917,6 +953,9 @@ impl EngineWorld {
                     material_override: material.is_some(),
                     color_texture: material.and_then(|m| m.color_texture.clone()),
                     world_matrix: Some(self.world_matrix(id)?.to_cols_array_2d()),
+                    sprite: self.get::<Sprite>(id).cloned(),
+                    tilemap: self.get::<Tilemap>(id).cloned(),
+                    camera2d: self.get::<Camera2d>(id).cloned(),
                 })
             })
             .collect()
@@ -997,6 +1036,20 @@ impl Engine {
         self.presentation.clone()
     }
     pub fn step(&mut self, input: InputState) -> Result<(), String> {
+        self.step_inner(input, None)
+    }
+    /// Run the same simulation schedule while collecting bounded event provenance.
+    /// Observation does not change state hashes. On failure the trace includes the failing system.
+    pub fn step_traced(&mut self, input: InputState) -> (Result<(), String>, Vec<SystemTrace>) {
+        let mut trace = Vec::new();
+        let result = self.step_inner(input, Some(&mut trace));
+        (result, trace)
+    }
+    fn step_inner(
+        &mut self,
+        input: InputState,
+        mut trace: Option<&mut Vec<SystemTrace>>,
+    ) -> Result<(), String> {
         input.validate()?;
         for (name, value) in &input.actions {
             let action = self
@@ -1022,7 +1075,23 @@ impl Engine {
             input,
         };
         for system in &self.systems {
-            if let Err(error) = (system.run)(&mut self.world, &context) {
+            if trace.is_some() {
+                self.world.trace_events = Some(Vec::new());
+                self.world.trace_events_dropped = 0;
+            }
+            let result = (system.run)(&mut self.world, &context);
+            if let Some(trace) = &mut trace {
+                trace.push(SystemTrace {
+                    system: system.descriptor.name.clone(),
+                    tick: context.tick,
+                    events: self.world.trace_events.take().unwrap_or_default(),
+                    events_dropped: self.world.trace_events_dropped,
+                    declared_reads: system.descriptor.reads.clone(),
+                    declared_writes: system.descriptor.writes.clone(),
+                    fault: result.as_ref().err().cloned(),
+                });
+            }
+            if let Err(error) = result {
                 self.fault = Some(format!("{}: {error}", system.descriptor.name));
                 return Err(self.fault.clone().unwrap());
             }

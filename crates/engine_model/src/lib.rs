@@ -9,6 +9,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+mod presentation2d;
+pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap};
 
 pub const TRANSFORM: &str = "engine.transform3d@1";
 pub const SHAPE: &str = "engine.shape@1";
@@ -780,6 +782,7 @@ pub fn builtin_registry() -> ComponentRegistry {
             if let Some(texture)=material.color_texture && (texture.len()!=64 || !texture.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))) { diagnostics.push(Diagnostic::new("invalid_asset",format!("{path}/color_texture"),"Texture must be a lowercase SHA-256 asset ID.")); }
         } diagnostics
     }).unwrap();
+    presentation2d::register(&mut registry);
     registry
 }
 

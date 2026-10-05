@@ -1,0 +1,1202 @@
+{
+  "actions": [
+    {
+      "actions": {
+        "end_turn": 1.0
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "end_turn": 1.0
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "end_turn": 1.0
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "end_turn": 1.0
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "end_turn": 1.0
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/tactics.state@1/phase",
+      "value": "defeat"
+    },
+    {
+      "op": "eq",
+      "path": "/resources/tactics.state@1/selected",
+      "value": null
+    }
+  ],
+  "path": "scenes/main.scene.json",
+  "seed": 17,
+  "ticks": 391
+}

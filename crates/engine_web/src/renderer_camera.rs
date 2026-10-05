@@ -8,6 +8,7 @@ pub(super) struct Camera {
     pub distance: f32,
     pub ortho_height: f32,
     pub perspective: bool,
+    pub flat_2d: bool,
     pub fov_y: f32,
     pub near: f32,
     pub far: f32,
@@ -22,6 +23,7 @@ impl Default for Camera {
             distance: 28.0,
             ortho_height: 22.0,
             perspective: true,
+            flat_2d: false,
             fov_y: std::f32::consts::FRAC_PI_4,
             near: 0.05,
             far: 4000.0,
@@ -30,6 +32,47 @@ impl Default for Camera {
 }
 
 impl Camera {
+    /// Fit a world rectangle into the remaining CSS viewport. Projection still
+    /// uses the actual render-target aspect (which can differ at texture limits).
+    pub fn authored_2d(
+        center: Vec3,
+        height: f32,
+        minimum_width: f32,
+        insets: [f32; 4],
+        viewport: [f32; 2],
+        aspect: f32,
+    ) -> Self {
+        let [width, viewport_height] = viewport;
+        let [mut top, mut right, mut bottom, mut left] = insets;
+        // Degenerate small viewports retain one logical pixel, with reserved
+        // edges reduced proportionally rather than shifting content offscreen.
+        let horizontal = ((width - 1.).max(0.) / (left + right).max(1.)).min(1.);
+        let vertical = ((viewport_height - 1.).max(0.) / (top + bottom).max(1.)).min(1.);
+        left *= horizontal;
+        right *= horizontal;
+        top *= vertical;
+        bottom *= vertical;
+        let available_width = (width - left - right).max(1.) / width;
+        let available_height = (viewport_height - top - bottom).max(1.) / viewport_height;
+        let ortho_height =
+            (height / available_height).max(minimum_width / (aspect * available_width));
+        let ndc_x = (left - right) / width;
+        let ndc_y = (bottom - top) / viewport_height;
+        Self {
+            target: center
+                - Vec3::new(
+                    ndc_x * ortho_height * aspect * 0.5,
+                    ndc_y * ortho_height * 0.5,
+                    0.,
+                ),
+            yaw: 0.,
+            pitch: 0.,
+            perspective: false,
+            flat_2d: true,
+            ortho_height,
+            ..Self::default()
+        }
+    }
     pub fn eye(&self) -> Vec3 {
         self.target
             + Vec3::new(
@@ -73,13 +116,19 @@ impl Camera {
     }
     pub fn frame(&mut self, min: Vec3, max: Vec3, aspect: f32) {
         self.target = (min + max) * 0.5;
+        if self.flat_2d {
+            self.ortho_height =
+                ((max.y - min.y).max((max.x - min.x) / aspect) * 1.15).clamp(0.1, 4000.);
+            self.distance = ((max.z - min.z) * 0.5 + 10.).clamp(0.1, 1800.);
+            return;
+        }
         let radius = ((max - min).length() * 0.5).max(0.25);
         let half_angle = (self.fov_y * 0.5).min(((self.fov_y * 0.5).tan() * aspect).atan());
         self.distance = (radius / half_angle.sin() * 1.2).clamp(0.1, 1800.0);
         self.ortho_height = (radius * 2.5 / aspect.min(1.0)).clamp(0.1, 4000.0);
     }
     pub fn json(&self) -> String {
-        json!({"projection":if self.perspective {"perspective"} else {"orthographic"},"target":self.target.to_array(),"yaw":self.yaw,"pitch":self.pitch,"distance":self.distance,"ortho_height":self.ortho_height,"fov_y":self.fov_y,"near":self.near,"far":self.far}).to_string()
+        json!({"projection":if self.flat_2d {"2d"} else if self.perspective {"perspective"} else {"orthographic"},"target":self.target.to_array(),"yaw":self.yaw,"pitch":self.pitch,"distance":self.distance,"ortho_height":self.ortho_height,"fov_y":self.fov_y,"near":self.near,"far":self.far}).to_string()
     }
     pub fn parse(json: &str) -> Result<Self, String> {
         let value: Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
@@ -93,12 +142,18 @@ impl Camera {
         let perspective = match value["projection"].as_str() {
             Some("perspective") => true,
             Some("orthographic") => false,
-            _ => return Err("Camera projection must be perspective or orthographic".into()),
+            Some("2d") => false,
+            _ => return Err("Camera projection must be perspective, orthographic, or 2d".into()),
         };
-        let target = vector(&value["target"])?;
+        let flat_2d = value["projection"] == "2d";
+        // Insets can expand a valid authored rectangle well beyond the usual
+        // editor zoom range. Preserve that derived camera in capture roundtrips.
+        let extent_limit: f32 = if flat_2d { 1.0e14 } else { 100_000. };
+        let target = vector_bounded(&value["target"], f64::from(extent_limit))?;
         let candidate = Self {
             target,
             perspective,
+            flat_2d,
             yaw: number("yaw")?,
             pitch: number("pitch")?,
             distance: number("distance")?,
@@ -107,11 +162,11 @@ impl Camera {
             near: number("near")?,
             far: number("far")?,
         };
-        if target.abs().max_element() > 100_000.0
-            || candidate.yaw.abs() > 100_000.0
+        if candidate.yaw.abs() > 100_000.0
             || candidate.pitch.abs() > 1.54
             || !(0.1..=1800.0).contains(&candidate.distance)
-            || !(0.1..=4000.0).contains(&candidate.ortho_height)
+            || !(0.1..=if flat_2d { extent_limit } else { 4000.0 })
+                .contains(&candidate.ortho_height)
             || !(0.1..=2.5).contains(&candidate.fov_y)
             || !(0.001..=10.0).contains(&candidate.near)
             || candidate.far <= candidate.near
@@ -119,11 +174,20 @@ impl Camera {
         {
             return Err("Camera values are outside supported ranges".into());
         }
+        let mut candidate = candidate;
+        if candidate.flat_2d {
+            candidate.yaw = 0.;
+            candidate.pitch = 0.;
+        }
         Ok(candidate)
     }
 }
 
 pub(super) fn vector(value: &Value) -> Result<Vec3, String> {
+    vector_bounded(value, 100_000.)
+}
+
+fn vector_bounded(value: &Value, limit: f64) -> Result<Vec3, String> {
     let a = value
         .as_array()
         .filter(|a| a.len() == 3)
@@ -132,7 +196,7 @@ pub(super) fn vector(value: &Value) -> Result<Vec3, String> {
     for (i, v) in a.iter().enumerate() {
         result[i] = v
             .as_f64()
-            .filter(|x| x.is_finite() && x.abs() <= 100_000.0)
+            .filter(|x| x.is_finite() && x.abs() <= limit)
             .ok_or("Vector components must be finite and bounded")? as f32;
     }
     Ok(Vec3::from_array(result))

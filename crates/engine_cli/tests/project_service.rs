@@ -56,6 +56,24 @@ impl Fixture {
         )
         .unwrap();
         fs::write(web.join("app.js"), "fetch('./scene.json')").unwrap();
+        fs::write(
+            web.join("player.html"),
+            "<!doctype html><title>Player fixture</title>",
+        )
+        .unwrap();
+        for file in [
+            "player.js",
+            "player.css",
+            "player-runtime.js",
+            "game-host.js",
+            "pkg/engine_web.js",
+        ] {
+            fs::write(web.join(file), "/* runtime fixture */").unwrap();
+        }
+        fs::write(web.join("package.json"), r#"{"type":"module"}"#).unwrap();
+        fs::write(web.join("studio-secret.js"), "This must never ship").unwrap();
+        fs::create_dir(web.join("api")).unwrap();
+        fs::write(web.join("api/private.json"), "{}").unwrap();
         fs::write(web.join("pkg/engine_web_bg.wasm"), b"\0asm\x01\0\0\0").unwrap();
         let project = Project::open(&root).unwrap();
         project
@@ -386,6 +404,18 @@ fn glb_import_is_content_addressed_and_export_contains_selected_scene_and_assets
     );
     assert_eq!(exported["manifest"]["development_service_required"], false);
     assert!(output.join("pkg/engine_web_bg.wasm").is_file());
+    assert_eq!(exported["manifest"]["package_kind"], "standalone_player");
+    assert_eq!(exported["manifest"]["studio_included"], false);
+    assert!(!output.join("app.js").exists());
+    assert!(!output.join("studio-secret.js").exists());
+    assert!(!output.join("api").exists());
+    assert!(
+        fs::read_to_string(output.join("index.html"))
+            .unwrap()
+            .contains("Player fixture")
+    );
+    assert!(output.join("player.js").is_file());
+
     assert_eq!(
         fixture
             .project
@@ -432,6 +462,12 @@ fn texture_and_audio_assets_serve_by_content_id_and_export_with_their_references
     assert_eq!(texture["kind"], "texture");
     assert_eq!(audio["mime"], "audio/wav");
     fixture.apply(fixture.request("texture-audio",vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Media","parent":null,"components":{"engine.material@1":{"color":[1,1,1],"roughness":0.5,"metallic":0,"color_texture":texture["asset_id"]},"engine.audio_source@1":{"asset":audio["asset_id"]}}}})])).unwrap();
+    let sprite = json!({"texture": texture["asset_id"]});
+    let tilemap = json!({"texture": texture["asset_id"], "tile_size":[1,1], "atlas_columns":1,"atlas_rows":1,"columns":1,"tiles":[0]});
+    fixture.apply(fixture.request("sprite-atlas", vec![
+        json!({"op":"entity.create","entity_id":CHILD,"entity":{"label":"Sprite","parent":null,"components":{"engine.transform3d@1":transform(),"engine.sprite@1":sprite}}}),
+        json!({"op":"entity.create","entity_id":uuid::Uuid::new_v4().to_string(),"entity":{"label":"Tiles","parent":null,"components":{"engine.transform3d@1":transform(),"engine.tilemap@1":tilemap}}}),
+    ])).unwrap();
     let server = HttpServer::new(&fixture);
     let (status, bytes) =
         server.request("GET", texture["content_url"].as_str().unwrap(), "", &[], "");
@@ -455,6 +491,12 @@ fn texture_and_audio_assets_serve_by_content_id_and_export_with_their_references
         wav
     );
     assert!(output.join(texture["path"].as_str().unwrap()).is_file());
+    let exported: Value =
+        serde_json::from_slice(&fs::read(output.join("scene.json")).unwrap()).unwrap();
+    assert_eq!(
+        exported["entities"][CHILD]["components"]["engine.sprite@1"]["texture"],
+        texture["asset_id"]
+    );
 }
 
 #[test]
@@ -635,7 +677,39 @@ impl HttpServer {
             .unwrap();
         let head = std::str::from_utf8(&response[..split]).unwrap();
         let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
-        (status, response[split + 4..].to_vec())
+        let mut body = response[split + 4..].to_vec();
+        // tiny_http legitimately streams larger discovery schemas as chunks.
+        if head
+            .to_ascii_lowercase()
+            .contains("transfer-encoding: chunked")
+        {
+            let mut decoded = Vec::new();
+            let mut remaining = body.as_slice();
+            loop {
+                let line_end = remaining
+                    .windows(2)
+                    .position(|bytes| bytes == b"\r\n")
+                    .unwrap();
+                let length = usize::from_str_radix(
+                    std::str::from_utf8(&remaining[..line_end])
+                        .unwrap()
+                        .split(';')
+                        .next()
+                        .unwrap(),
+                    16,
+                )
+                .unwrap();
+                remaining = &remaining[line_end + 2..];
+                if length == 0 {
+                    break;
+                }
+                decoded.extend_from_slice(&remaining[..length]);
+                assert_eq!(&remaining[length..length + 2], b"\r\n");
+                remaining = &remaining[length + 2..];
+            }
+            body = decoded;
+        }
+        (status, body)
     }
     fn json(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
         let body = if method == "GET" {

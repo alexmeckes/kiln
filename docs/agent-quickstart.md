@@ -22,10 +22,11 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | `engine_apply`, `engine_undo` | Commit structural transactions and guarded undo |
 | `engine_assets`, `engine_asset_import` | List assets; import a project-local GLB into content-addressed storage |
 | `engine_simulate` | Run the bundled compatibility input format and return a checkpoint |
+| `engine_debug` | Isolated sessions, guarded stepping, bounded queries, event traces, replay and evidence bundles; see [debugger guide](debugger.md) |
 | `engine_scenario` | Run named actions and assert generic components, resources and events |
 | `engine_export` | Export a selected scene, runtime, referenced meshes and hash manifest |
 
-The HTTP service uses the same `Project` methods. Start it with `cargo engine serve --project . --web web --port 4180`. Studio saves immediately through those operations. External CLI changes require Refresh in Studio; there is no automatic file watcher yet.
+The HTTP service uses the same `Project` methods. Start it with `cargo engine serve --project . --web web --port 4180`. Studio saves immediately through those operations. Studio polls external authored changes, and `engine dev` watches Rust builds while preserving the last successful application. Debugger experiments remain pinned to their original scene/build.
 
 ## Create, inspect, edit, verify, undo
 

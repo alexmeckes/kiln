@@ -7,13 +7,13 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 - `engine_model`: authored scenes, UUIDs, schemas, validation and source revisions.
 - `engine_core`: generic typed components/resources, plugins, logical actions, serial systems, hierarchy, snapshots and checkpoints. No `game.*` dependencies.
 - `engine_physics`: reusable Rapier plugin. Physical bodies may descend from nonphysical anchors with positive uniform composed scale and no shear; nested rigid-body authority is rejected.
-- `engine_features`: prefabs, timeline animation, audio transport, UI/resource bindings and input maps.
+- `engine_features`: prefabs, timeline animation, audio transport, UI/resource bindings, input maps and bounded grid navigation.
 - `game_arena`: the example game's rules. Put game behavior here or in another plugin, not in core/rendering.
 - `engine_runtime`: application factory composition and save envelopes. `engine.toml` projects compile one matching native/Wasm game factory.
 - `engine_cli`: shared project operations, transactions, scenarios, MCP, HTTP and export.
 - `engine_web`: Wasm bindings and renderer. `web/` is Studio, a client of project operations.
 
-Use `docs/code-map.md` for entrypoints, state identities and the shortest relevant verification path. Read `docs/implementation-status.md` before assuming a proposed feature in `docs/design.md` exists. `README.md` gives the current launch and verification commands.
+Use `docs/code-map.md` for entrypoints, state identities and the shortest relevant verification path. Read `docs/implementation-status.md` before assuming a proposed feature in `docs/design.md` exists. `README.md` gives the current launch and verification commands. `docs/debugger.md` defines isolated runtime experiments and `docs/performance.md` records measurement methods and limits.
 
 ## Build and run
 
@@ -48,6 +48,9 @@ cargo fmt --all -- --check
 node scripts/check-conformance.mjs
 node scripts/check-physics-conformance.mjs
 node scripts/check-game-host.mjs
+node scripts/check-player.mjs
+cargo build -p engine_cli --example debug_faults --locked
+python3 scripts/check-debug-workflow.py
 python3 scripts/check-project-workflow.py
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs

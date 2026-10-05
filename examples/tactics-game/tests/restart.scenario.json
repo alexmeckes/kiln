@@ -1,0 +1,173 @@
+{
+  "actions": [
+    {
+      "actions": {
+        "pointer_press": 1.0,
+        "pointer_x": -0.21875,
+        "pointer_y": 0.03125
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "end_turn": 1.0
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "restart": 1.0
+      }
+    },
+    {
+      "actions": {}
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/tactics.state@1/turn",
+      "value": 1
+    },
+    {
+      "op": "eq",
+      "path": "/resources/tactics.state@1/phase",
+      "value": "player"
+    },
+    {
+      "op": "eq",
+      "path": "/scene/entities/20000000-0000-4000-8000-000000000100/components/engine.grid_occupant@1/cell",
+      "value": [
+        1,
+        6
+      ]
+    }
+  ],
+  "path": "scenes/main.scene.json",
+  "seed": 17,
+  "ticks": 46
+}

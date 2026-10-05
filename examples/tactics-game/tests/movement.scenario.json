@@ -1,0 +1,49 @@
+{
+  "actions": [
+    {
+      "actions": {
+        "pointer_press": 1.0,
+        "pointer_x": -0.21875,
+        "pointer_y": 0.03125
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "pointer_press": 1.0,
+        "pointer_x": -0.15625,
+        "pointer_y": 0.15625
+      }
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "pointer_press": 1.0,
+        "pointer_x": 0.28125,
+        "pointer_y": -0.21875
+      }
+    },
+    {
+      "actions": {}
+    }
+  ],
+  "assertions": [
+    {
+      "op": "eq",
+      "path": "/resources/tactics.state@1/moves",
+      "value": 1
+    },
+    {
+      "op": "eq",
+      "path": "/resources/tactics.state@1/phase",
+      "value": "player"
+    }
+  ],
+  "path": "scenes/main.scene.json",
+  "seed": 17,
+  "ticks": 6
+}

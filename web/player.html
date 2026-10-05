@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>Game</title>
+    <link rel="stylesheet" href="./player.css" />
+  </head>
+  <body>
+    <main id="game" aria-label="Game player">
+      <canvas id="canvas" tabindex="0" aria-label="Game viewport"></canvas>
+      <div id="game-ui" aria-label="Game interface"></div>
+      <div id="loading" role="status">Loading game…</div>
+      <div id="error" role="alert" hidden></div>
+    </main>
+    <nav aria-label="Player controls">
+      <span id="game-title">Game</span>
+      <button id="pause" type="button" disabled>Pause</button>
+      <button id="restart" type="button" disabled>Restart</button>
+      <button id="sound" type="button" aria-pressed="false">Enable sound</button>
+      <button id="fullscreen" type="button">Fullscreen</button>
+    </nav>
+    <script type="module" src="./player.js"></script>
+  </body>
+</html>

@@ -83,7 +83,8 @@
           <div class="tool-group">
             <select id="projection" aria-label="Camera projection">
               <option value="perspective">Perspective</option>
-              <option value="orthographic">Orthographic</option></select
+              <option value="orthographic">Orthographic</option>
+              <option value="2d">2D</option></select
             ><button id="grid-button" class="active" title="Toggle grid">▦</button>
           </div>
         </div>
@@ -131,7 +132,8 @@
             ><button data-bottom="prefabs">Prefabs</button><button data-bottom="build">Build</button
             ><button data-bottom="console">Events <span id="event-count">0</span></button
             ><button data-bottom="source">Scene JSON</button
-            ><button data-bottom="tests">Scenario runner</button>
+            ><button data-bottom="tests">Scenario runner</button
+            ><button data-bottom="debug">Debugger</button>
             <div class="bottom-actions">
               <span id="tick-label" class="mono">TICK 0</span
               ><button id="checkpoint-button">Capture checkpoint</button
@@ -174,6 +176,48 @@
               ><button id="import-scene-button">Import JSON</button
               ><input id="scene-file" type="file" accept=".json" hidden />
             </div>
+          </section>
+          <section id="debug-panel" class="bottom-content">
+            <div class="content-actions">
+              <button data-debug="start">New experiment</button
+              ><button data-debug="resume">Resume session</button>
+              <span id="debug-session">Isolated native runtime · paused between steps</span>
+              <button data-debug="retry">Retry pending request</button>
+            </div>
+            <div class="debug-controls">
+              <label
+                >Ticks<input id="debug-ticks" type="number" min="1" max="10000" value="1"
+              /></label>
+              <button data-debug="step">Step</button><button data-debug="query">Inspect</button
+              ><button data-debug="status">Refresh status</button
+              ><button data-debug="trace">Trace</button>
+              <button data-debug="preview">Preview exact state</button
+              ><button data-debug="replay">Verify replay</button>
+              <label>Checkpoint<input id="debug-checkpoint" value="initial" /></label>
+              <button data-debug="checkpoint">Create</button
+              ><button data-debug="restore">Restore</button>
+              <button data-debug="bundle">Evidence bundle</button
+              ><button data-debug="stop">Stop</button>
+            </div>
+            <div class="debug-inputs">
+              <label
+                >State paths<textarea id="debug-paths" aria-label="Debugger JSON pointer paths">
+/tick</textarea>
+              </label>
+              <label
+                >Input frames<textarea id="debug-actions" aria-label="Debugger named action frames">
+[]</textarea>
+              </label>
+              <label
+                >Assertions after each tick<textarea
+                  id="debug-assertions"
+                  aria-label="Debugger per-tick assertions"
+                >
+[]</textarea>
+              </label>
+            </div>
+            <pre id="debug-report">
+Queries select fields; evidence bundles retain full state. Trace attributes emitted events to systems, without claiming causality for arbitrary writes.</pre>
           </section>
           <section id="tests-panel" class="bottom-content">
             <div class="scenario-controls">

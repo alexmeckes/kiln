@@ -170,6 +170,11 @@ impl Project {
         self.inspect(relative)
     }
 
+    /// Debug coordination runs outside the selected game's worker process.
+    pub fn debug(&self, request: crate::debug::types::DebugRequest) -> Result<Value, CliError> {
+        crate::debug::execute(self, request)
+    }
+
     pub fn scenario(&self, request: crate::scenario::ScenarioRequest) -> Result<Value, CliError> {
         if let Some(result) = crate::toolchain::dispatch(
             &self.root,
@@ -323,6 +328,8 @@ impl Project {
             for (component, field, expected) in [
                 ("engine.mesh@1", "asset", "mesh"),
                 ("engine.material@1", "color_texture", "texture"),
+                ("engine.sprite@1", "texture", "texture"),
+                ("engine.tilemap@1", "texture", "texture"),
                 ("engine.audio_source@1", "asset", "audio"),
             ] {
                 if let Some(id) = entity
@@ -368,19 +375,9 @@ impl Project {
             .map_err(crate::runtime_error)?
             .catalog();
         let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
-        let mut files = Vec::new();
-        collect_files(&web, &web, &mut files, false)?;
-        if !files.iter().any(|p| p == &web.join("index.html"))
-            || !files
-                .iter()
-                .any(|p| p.extension().is_some_and(|ext| ext == "wasm"))
-        {
-            return Err(CliError::new(
-                "web_build_missing",
-                "Export requires index.html and a built WebAssembly payload in the web directory",
-                json!({"web":web}),
-            ));
-        }
+        // Export a positive allowlist. Studio source and service adapters never
+        // enter the production package, even if the supplied web root grows.
+        let files = player_payloads(&web)?;
         if fs::symlink_metadata(output).is_ok() {
             return Err(CliError::new(
                 "output_exists",
@@ -406,16 +403,10 @@ impl Project {
         fs::create_dir(&staging).map_err(|e| CliError::io(&staging, e))?;
         let build = (|| {
             let mut payloads = Vec::new();
-            for file in &files {
-                let name = relative_string(&web, file)?;
-                if matches!(name.as_str(), "scene.json" | "export-manifest.json")
-                    || name.starts_with("assets/")
-                {
-                    continue;
-                }
+            for (name, file) in &files {
                 let bytes = read_bounded(file, 128 * 1024 * 1024)?;
                 account_export_bytes(&mut export_bytes, bytes.len())?;
-                let target = staging.join(&name);
+                let target = staging.join(name);
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent).map_err(|e| CliError::io(parent, e))?;
                 }
@@ -459,6 +450,10 @@ impl Project {
                 "format_version": 1,
                 "engine_version": env!("CARGO_PKG_VERSION"),
                 "entry_scene": "scene.json",
+                "entrypoint": "index.html",
+                "package_kind": "standalone_player",
+                "studio_included": false,
+                "service_routes": [],
                 "document_revision": loaded.document_revision,
                 "scene_revision": loaded.model.revision(),
                 "validation_catalog": catalog_revision(),
@@ -471,7 +466,11 @@ impl Project {
                 "payloads": payloads,
                 "assets": ids,
                 "development_service_required": false,
-                "application_build": application_build
+                "application_build": application_build.as_ref().map(|build| json!({
+                    "build_id": build["build_id"],
+                    "source_hash": build["source_hash"],
+                    "provenance": build["provenance"],
+                }))
             });
             atomic_write_new(
                 &staging.join("export-manifest.json"),
@@ -515,12 +514,46 @@ pub fn is_asset_id(id: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
+    [
+        ("index.html", "player.html"),
+        ("player.js", "player.js"),
+        ("player.css", "player.css"),
+        ("player-runtime.js", "player-runtime.js"),
+        ("game-host.js", "game-host.js"),
+        ("package.json", "package.json"),
+        ("pkg/engine_web.js", "pkg/engine_web.js"),
+        ("pkg/engine_web_bg.wasm", "pkg/engine_web_bg.wasm"),
+    ]
+    .into_iter()
+    .map(|(destination, source)| {
+        let file = confined_path(web, source, false).map_err(|error| {
+            CliError::new(
+                "web_build_missing",
+                "Export requires the standalone player sources and compiled Wasm bindings",
+                json!({"file":source,"cause":error}),
+            )
+        })?;
+        if !file.is_file() {
+            return Err(CliError::new(
+                "web_build_missing",
+                "Player payload is not a regular file",
+                json!({"file":source}),
+            ));
+        }
+        Ok((destination.into(), file))
+    })
+    .collect()
+}
+
 fn referenced_assets(scene: &Scene) -> Result<BTreeSet<String>, CliError> {
     let mut ids = BTreeSet::new();
     for entity in scene.entities.values() {
         for (component, field) in [
             ("engine.mesh@1", "asset"),
             ("engine.material@1", "color_texture"),
+            ("engine.sprite@1", "texture"),
+            ("engine.tilemap@1", "texture"),
             ("engine.audio_source@1", "asset"),
         ] {
             if let Some(value) = entity

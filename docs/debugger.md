@@ -1,0 +1,108 @@
+# Isolated runtime debugging
+
+The debugger runs the selected game's native executable in a supervised child process. An experiment pins its original scene, seed, executable digest and, for independent game projects, the matching published native/Wasm build. Editing source or rebuilding a game does not change an existing experiment.
+
+Experiments are paused between explicit steps. There is no wall-clock background simulation or shared live controller. The same operations are available through `engine debug --project ROOT --request request.json`, MCP `engine_debug` with a `request` argument, and `POST /api/debug`. Studio's **Debugger** tab calls that HTTP interface.
+
+## Start and inspect
+
+Build an independent project first, then send a start request with a fresh UUID:
+
+```json
+{
+  "operation": "start",
+  "request_id": "10000000-0000-4000-8000-000000000001",
+  "path": "scenes/main.scene.json",
+  "seed": 17
+}
+```
+
+The receipt supplies `identity` and `control_token`. The start request ID is also its session ID. Repeating the exact start request recovers its original receipt and controller token. A different payload using that ID fails.
+
+Query fields selectively. Ordinary responses are limited to 64 KiB; entity pages contain labels and component names unless particular component values are requested. JSON pointers address the generic engine snapshot, including `/scene/entities/<UUID>/components/<type>` and `/resources/<type>`.
+
+```json
+{
+  "operation": "query",
+  "session_id": "10000000-0000-4000-8000-000000000001",
+  "generation": 0,
+  "tick": 0,
+  "limit": 10,
+  "components": ["engine.grid_occupant@1"],
+  "paths": ["/resources/tactics.state@1/phase", "/resources/tactics.state@1/selected"]
+}
+```
+
+Use `next_after` as the next query's `after`, retaining the same generation and tick. Queries reject changed observations rather than silently paging through a moving world. `status` and `list` return summaries without opaque solver state. Request a `bundle` when complete state is needed.
+
+## Step, assert, and trace
+
+Every mutation requires a `control` object with the session ID, controller token, observed generation, expected current tick, and a new UUID request ID. An uncertain retry must repeat that complete request. A last-good interrupted receipt is durably admitted before game callbacks execute, then atomically replaced with the resulting state and receipt. A crashed coordinator or failed final publication leaves that admitted receipt; retries do not rerun uncertain callbacks. Read-only operations do not need the controller token.
+
+```json
+{
+  "operation": "step",
+  "control": {
+    "session_id": "10000000-0000-4000-8000-000000000001",
+    "token": "REPLACE_WITH_CONTROL_TOKEN",
+    "generation": 0,
+    "expected_tick": 0,
+    "request_id": "10000000-0000-4000-8000-000000000002"
+  },
+  "ticks": 60,
+  "actions": [{"actions": {"end_turn": 1}}],
+  "watch": ["/resources/tactics.state@1/phase"],
+  "assertions": [{"path": "/resources/tactics.state@1/turn", "op": "lte", "value": 2}],
+  "timeout_ms": 5000
+}
+```
+
+Actions are one logical input frame per tick. Missing frames have no active actions. Assertions are evaluated after every completed tick; execution stops at the first failure. Assertions describe invariants during this step, not only the requested final state. Use the existing `scenario` operation for final-state assertions.
+
+Check `passed` even when the transport returns `ok:true`. A failing assertion preserves its completed state for inspection. A system error reports the failing system and keeps the last valid checkpoint. A panic or deadline failure discards the uncommitted worker attempt and retains the previously committed checkpoint. Faulted sessions must restore a checkpoint before stepping again.
+
+The `trace` operation accepts `session_id`, `generation`, optional `after_tick`, and a page `limit`. Each retained tick records its input, state hash, watched value changes and ordered systems. Events are attributed to the system executing when they were emitted. Declared reads/writes remain advisory metadata. Arbitrary component writes have no inferred causal explanation. Per-system event truncation and dropped trace ticks are explicit. Tracing is outside authoritative state and does not affect hashes.
+
+## Checkpoints and replay
+
+Start creates the named checkpoint `initial`. `checkpoint` and `restore` take `control` and `name`; names are unique and bounded. Restore increments the session generation, restores the input/hash history at that point, clears traces from the abandoned branch, and rejects later controls from the old generation. Retrying a previously completed restore still returns its original receipt.
+
+`replay` takes `session_id` and optional `timeout_ms`. It starts a new worker from the original scene and seed, replays committed inputs, and compares every recorded state hash. A mismatch identifies the first divergent tick. Failed worker attempts are retained separately in `last_attempt` evidence rather than presented as committed replay history.
+
+`stop` takes `control`. It prevents further mutation while preserving readable evidence and receipts. Tokens are local experiment control capabilities, not remote authentication. This trusted-workspace debugger does not sandbox native Cargo scripts or malicious plugins.
+
+## Evidence and exact browser capture
+
+`bundle` takes `session_id` and returns a content-addressed artifact path, digest and byte size. The bundle contains the pinned authored scene, checkpoint, input tape, per-tick hashes, retained traces, failure and last attempted request, plus executable/build identities. It deliberately reports `capture_status:not_captured`.
+
+For an independent game with a published matching Wasm build:
+
+```sh
+node scripts/capture-debug-session.mjs \
+  --bundle /absolute/project/.engine/debug/bundles/HASH.json \
+  --output /absolute/project/.engine/captures/experiment-1 \
+  --backend webgl
+```
+
+The capture tool verifies build provenance, restores the checkpoint in Wasm, compares its tick and state hash, renders without advancing simulation, and rechecks state. It writes `capture.png` and `capture.json` with generation, tick, build, backend, camera, dimensions and artifact hashes. Output must be a new directory. Browser dependencies are development tools; exported games do not require Node or Playwright.
+
+Studio's **Preview exact state** transfers the complete checkpoint explicitly and verifies the current browser build can reproduce it. It does not overwrite authored data. If a retained session belongs to a different build, use its bundle capture tool rather than trying to migrate the checkpoint. Legacy scene-only experiments have no coherent published browser bundle and support native inspection only.
+
+## Bounds and verification
+
+Defaults and ceilings are discoverable through `engine schema` (`debug_schema`) and capabilities (`debug_limits`). Current bounds: 32 retained sessions per project, 10,000 committed ticks per session, 128 retained trace ticks, 8 checkpoints including `initial`, 256 mutation receipts, 32 MiB session/worker payloads, 64 KiB ordinary replies, and 100–10,000 ms worker deadlines. Large queries fail explicitly with a remedy. Fault details exceeding 128 KiB are explicitly truncated; compact receipt summaries point to the evidence operation. No receipt is silently evicted. Stopped sessions count toward retention; archive their files from `.engine/debug/sessions` when their experiment is no longer needed.
+
+```sh
+cargo test -p engine_cli --test debug_sessions
+cargo test -p engine_core --test debug_trace
+cargo build -p engine_cli --example debug_faults --locked
+python3 scripts/check-debug-workflow.py
+```
+
+The black-box fixture exercises actual Rust infinite loops, panics, returned system errors, exact retries, first failing assertions, event provenance, replay, evidence artifacts and MCP queries. Browser capture and game behavior require their separate acceptance checks. This is correctness evidence, not a measured claim about agent completion rates.
+
+## Observed repair exercise
+
+In a copied tactics project, one authored `KeyS` binding was deliberately changed from `cursor_down` to `cursor_up`. A coding agent used public inspection, the Wasm physical-input mapper, bounded debugger queries, stepping, traces and replay to locate the wrong field. One revision-guarded `component.set` restored `/bindings/7/action`; an identical retry recovered the same transaction receipt. Independent verification confirmed the resulting scene equaled the pre-injection baseline, all unrelated authored content was unchanged, and the same physical input moved the cursor from `[1,6]` to `[1,7]` instead of `[1,5]`. Both recorded sessions replayed successfully.
+
+This single exercise was not blinded: the repairing agent had previously worked on the game. It demonstrates the tool workflow, not general task success, cost, or an advantage over another engine.

@@ -15,6 +15,10 @@ mod camera;
 mod glb;
 #[path = "renderer_primitives.rs"]
 mod primitives;
+#[path = "renderer_sprites.rs"]
+mod sprites;
+#[path = "renderer_sprites_gpu.rs"]
+mod sprites_gpu;
 #[path = "renderer_texture.rs"]
 mod texture;
 #[path = "renderer_texture_gpu.rs"]
@@ -104,6 +108,8 @@ enum TextureKey {
 }
 struct TextureAsset {
     group: wgpu::BindGroup,
+    sprite_nearest: wgpu::BindGroup,
+    sprite_linear: wgpu::BindGroup,
     bytes: usize,
 }
 struct Batch {
@@ -115,6 +121,7 @@ struct Batch {
 
 #[wasm_bindgen]
 pub struct ArenaRenderer {
+    canvas: web_sys::HtmlCanvasElement,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -123,6 +130,15 @@ pub struct ArenaRenderer {
     shadow_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
+    sprite_pipeline: wgpu::RenderPipeline,
+    sprite_buffer: wgpu::Buffer,
+    sprite_capacity: usize,
+    sprite_count: u32,
+    sprite_batch_count: u32,
+    present_pipeline: wgpu::RenderPipeline,
+    present_layout: wgpu::BindGroupLayout,
+    scene_color: wgpu::TextureView,
+    scene_color_group: wgpu::BindGroup,
     camera_buffer: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     shadow_group: wgpu::BindGroup,
@@ -347,12 +363,21 @@ impl ArenaRenderer {
             bind_group_layouts: &[Some(&camera_layout)],
             immediate_size: 0,
         });
-        let pipeline = geometry_pipeline(&device, &shader, &material_layout, config.format, false);
+        let scene_format = sprites_gpu::SCENE_FORMAT;
+        let pipeline = geometry_pipeline(&device, &shader, &material_layout, scene_format, false);
         let shadow_pipeline =
             geometry_pipeline(&device, &shader, &simple_layout, config.format, true);
-        let line_pipeline = line_pipeline(&device, &shader, &simple_layout, config.format, false);
+        let line_pipeline = line_pipeline(&device, &shader, &simple_layout, scene_format, false);
         let overlay_pipeline =
-            line_pipeline_fn(&device, &shader, &simple_layout, config.format, true);
+            line_pipeline_fn(&device, &shader, &simple_layout, scene_format, true);
+        let sprite_pipeline = sprites_gpu::pipeline(&device, &camera_layout, &texture_layout);
+        let sprite_capacity = 256;
+        let sprite_buffer = sprites_gpu::instance_buffer(&device, sprite_capacity);
+        let present_layout = sprites_gpu::present_layout(&device);
+        let present_pipeline =
+            sprites_gpu::present_pipeline(&device, &present_layout, config.format);
+        let (scene_color, scene_color_group) =
+            sprites_gpu::scene_target(&device, &present_layout, width, height);
         let cube_geometry = primitives::cube_geometry();
         let sphere_geometry = primitives::sphere_geometry();
         let cube = mesh(
@@ -389,6 +414,7 @@ impl ArenaRenderer {
         );
         let capabilities = serde_json::json!({"backend":format!("{:?}",info.backend),"adapter":info.name,"requested_backend":backend,"renderer":"Rust / wgpu 30.0.1","profile":"scene renderer","max_texture_dimension":max_dimension,"instancing":true,"depth_buffer":true,"meshes":["box","sphere","GLB static triangle primitives"],"lighting":"GGX metallic/roughness + directional + ambient","shadows":true,"shadow_map_size":shadow_size,"shadow_filter":"four-tap comparison PCF","tone_mapping":"ACES approximation","fog":"exponential squared","camera":["perspective","orthographic","orbit","pan","zoom"],"selection":"ray/triangle mesh picking + world bounds and axis gizmo","mesh_limitations":["base-color PNG/JPEG UV0 textures only","no skins","no morph targets","opaque materials only","static animation pose"],"textures":{"formats":["PNG 8-bit","JPEG 8-bit"],"color_space":"sRGB decoded to linear before filtering and factors","mipmaps":"linear-light box filtering","external_sampler":"repeat / trilinear","max_dimension":texture::MAX_DIMENSION,"max_decoded_bytes":texture::MAX_DECODED_BYTES,"cache_budget_bytes":texture::MAX_TEXTURE_CACHE_BYTES},"persistence":"renderer GPU cache; project asset persistence belongs to host"});
         let mut result = Self {
+            canvas,
             surface,
             device,
             queue,
@@ -397,6 +423,15 @@ impl ArenaRenderer {
             shadow_pipeline,
             line_pipeline,
             overlay_pipeline,
+            sprite_pipeline,
+            sprite_buffer,
+            sprite_capacity,
+            sprite_count: 0,
+            sprite_batch_count: 0,
+            present_pipeline,
+            present_layout,
+            scene_color,
+            scene_color_group,
             camera_buffer,
             camera_group,
             shadow_group,
@@ -442,6 +477,10 @@ impl ArenaRenderer {
             .sum::<usize>()
             .into();
         value["shadow_enabled"] = self.shadows.into();
+        value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS,"blend":"straight alpha in linear-light sRGB render target","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"rectangle or occupied tile, no alpha mask","compositing":"2D overlays after opaque3D"});
+        value["scene_color_bytes"] =
+            (u64::from(self.config.width) * u64::from(self.config.height) * 4).into();
+        value["camera_modes"] = serde_json::json!(["perspective", "orthographic", "2d"]);
         value.to_string()
     }
     pub fn frame_count(&self) -> u32 {
@@ -468,17 +507,71 @@ impl ArenaRenderer {
         self.camera.perspective = match projection {
             "perspective" => true,
             "orthographic" => false,
-            _ => return Err(error("Projection must be perspective or orthographic")),
+            "2d" => false,
+            _ => return Err(error("Projection must be perspective, orthographic, or 2d")),
         };
+        self.camera.flat_2d = projection == "2d";
+        if self.camera.flat_2d {
+            self.camera.yaw = 0.;
+            self.camera.pitch = 0.;
+        }
         self.update_camera();
         Ok(())
     }
     pub fn orbit(&mut self, dx: f32, dy: f32) -> Result<(), JsValue> {
         finite_pair(dx, dy)?;
+        if self.camera.flat_2d {
+            return Ok(());
+        }
         self.camera.yaw = (self.camera.yaw + dx).rem_euclid(std::f32::consts::TAU);
         self.camera.pitch = (self.camera.pitch + dy).clamp(-1.54, 1.54);
         self.update_camera();
         Ok(())
+    }
+    /// Flat XY camera; height is the visible world-space vertical span.
+    pub fn set_camera_2d(
+        &mut self,
+        center_x: f32,
+        center_y: f32,
+        height: f32,
+    ) -> Result<(), JsValue> {
+        finite_pair(center_x, center_y)?;
+        if center_x.abs() > 100_000.
+            || center_y.abs() > 100_000.
+            || !height.is_finite()
+            || !(0.1..=4000.).contains(&height)
+        {
+            return Err(error(
+                "2D camera center or height is outside supported bounds",
+            ));
+        }
+        self.camera = Camera {
+            target: Vec3::new(center_x, center_y, 0.),
+            yaw: 0.,
+            pitch: 0.,
+            perspective: false,
+            flat_2d: true,
+            ortho_height: height,
+            ..Camera::default()
+        };
+        self.update_camera();
+        Ok(())
+    }
+    /// Normalized canvas coordinates have top-left origin. Intersect the world XY plane at Z.
+    pub fn screen_to_world_2d(&self, nx: f32, ny: f32, z: f32) -> Result<String, JsValue> {
+        finite_pair(nx, ny)?;
+        if !z.is_finite() || z.abs() > 100_000. {
+            return Err(error("2D plane Z must be finite and bounded"));
+        }
+        let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
+        if direction.z.abs() < 1e-7 {
+            return Err(error("Camera ray is parallel to the requested XY plane"));
+        }
+        let distance = (z - origin.z) / direction.z;
+        if distance < 0. {
+            return Err(error("XY plane is behind the camera"));
+        }
+        Ok(serde_json::json!((origin + direction * distance).to_array()).to_string())
     }
     pub fn pan(&mut self, dx: f32, dy: f32) -> Result<(), JsValue> {
         finite_pair(dx, dy)?;
@@ -512,9 +605,31 @@ impl ArenaRenderer {
         Ok(())
     }
     pub fn frame_scene(&mut self, simulation: &WasmSimulation) {
-        let (min, max) = self.scene_bounds(&simulation.simulation.presentation());
+        let entities = simulation.simulation.presentation();
+        if self.apply_scene_camera(&entities) {
+            return;
+        }
+        if entities
+            .iter()
+            .any(|e| e.active && (e.sprite.is_some() || e.tilemap.is_some()))
+            && !entities
+                .iter()
+                .any(|e| e.active && (e.mesh_id.is_some() || e.kind == "box" || e.kind == "sphere"))
+        {
+            self.camera.perspective = false;
+            self.camera.flat_2d = true;
+            self.camera.yaw = 0.;
+            self.camera.pitch = 0.;
+        } else if self.camera.flat_2d {
+            self.camera = Camera::default();
+        }
+        let (min, max) = self.scene_bounds(&entities);
         self.camera.frame(min, max, self.aspect());
         self.update_camera();
+    }
+    /// Follow the active authored camera. Hosts call this during play, leaving edit-camera control independent.
+    pub fn set_scene_camera(&mut self, simulation: &WasmSimulation) -> bool {
+        self.apply_scene_camera(&simulation.simulation.presentation())
     }
     pub fn frame_entity(&mut self, simulation: &WasmSimulation, id: &str) -> bool {
         let entities = simulation.simulation.presentation();
@@ -713,7 +828,7 @@ impl ArenaRenderer {
             ));
         }
         let image = texture::decode(bytes).map_err(error)?;
-        self.check_texture_budget(image.bytes(), 1)?;
+        self.check_texture_budget(image.bytes(), 3)?;
         let first = &image.levels[0];
         if first.width > self.max_dimension || first.height > self.max_dimension {
             return Err(error("Texture exceeds this adapter's maximum dimension"));
@@ -726,10 +841,24 @@ impl ArenaRenderer {
             &view,
             texture::Sampler::default(),
         );
+        let sampler = |linear| texture::Sampler {
+            u: texture::Wrap::Clamp,
+            v: texture::Wrap::Clamp,
+            mag_linear: linear,
+            min_linear: linear,
+            mip_linear: false,
+            mipmaps: false,
+        };
+        let sprite_nearest =
+            texture_gpu::bind(&self.device, &self.texture_layout, &view, sampler(false));
+        let sprite_linear =
+            texture_gpu::bind(&self.device, &self.texture_layout, &view, sampler(true));
         self.textures.insert(
             asset_id.into(),
             TextureAsset {
                 group,
+                sprite_nearest,
+                sprite_linear,
                 bytes: image.bytes(),
             },
         );
@@ -743,7 +872,15 @@ impl ArenaRenderer {
             .simulation
             .presentation()
             .iter()
-            .filter_map(|e| e.color_texture.as_ref())
+            .flat_map(|e| {
+                [
+                    e.color_texture.as_ref(),
+                    e.sprite.as_ref().map(|s| &s.texture),
+                    e.tilemap.as_ref().map(|m| &m.texture),
+                ]
+                .into_iter()
+                .flatten()
+            })
             .filter(|id| !self.textures.contains_key(*id))
             .cloned()
             .collect();
@@ -785,6 +922,8 @@ impl ArenaRenderer {
                 false,
                 "Scene depth",
             );
+            (self.scene_color, self.scene_color_group) =
+                sprites_gpu::scene_target(&self.device, &self.present_layout, width, height);
             self.update_camera();
         }
         Ok(())
@@ -795,8 +934,14 @@ impl ArenaRenderer {
             return String::new();
         }
         let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
+        let entities = simulation.simulation.presentation();
+        if let Ok(quads) = sprites::quads(&entities)
+            && let Some(id) = sprites::pick(&quads, origin, direction)
+        {
+            return id.to_owned();
+        }
         let mut best = (f32::INFINITY, String::new());
-        for entity in simulation.simulation.presentation() {
+        for entity in entities {
             if !entity.active {
                 continue;
             }
@@ -921,7 +1066,7 @@ impl ArenaRenderer {
                 "Texture GPU cache including staged replacement exceeds 128 MiB; remove unused assets first",
             ));
         }
-        let current_bindings = self.textures.len()
+        let current_bindings = self.textures.len() * 3
             + self
                 .assets
                 .values()
@@ -973,6 +1118,9 @@ impl ArenaRenderer {
         }
     }
     fn bounds(&self, entity: &RenderEntity) -> Option<(Vec3, Vec3)> {
+        if let Some(bounds) = sprites::local_bounds(entity) {
+            return Some(bounds);
+        }
         if let Some(id) = &entity.mesh_id {
             self.assets.get(id).map(|a| (a.min, a.max))
         } else if entity.kind == "box" || entity.kind == "sphere" {
@@ -980,6 +1128,25 @@ impl ArenaRenderer {
         } else {
             None
         }
+    }
+    fn apply_scene_camera(&mut self, entities: &[RenderEntity]) -> bool {
+        let Some(entity) = entities.iter().find(|e| e.active && e.camera2d.is_some()) else {
+            return false;
+        };
+        let settings = entity.camera2d.as_ref().unwrap();
+        self.camera = Camera::authored_2d(
+            entity_matrix(entity).transform_point3(Vec3::ZERO),
+            settings.height,
+            settings.minimum_width,
+            settings.viewport_insets,
+            [
+                self.canvas.client_width().max(1) as f32,
+                self.canvas.client_height().max(1) as f32,
+            ],
+            self.aspect(),
+        );
+        self.update_camera();
+        true
     }
     fn scene_bounds(&self, entities: &[RenderEntity]) -> (Vec3, Vec3) {
         let mut min = Vec3::splat(f32::INFINITY);
@@ -1011,6 +1178,35 @@ impl ArenaRenderer {
             && let Some(message) = slot.as_ref()
         {
             return Err(error(message));
+        }
+        let sprite_quads = sprites::quads(entities).map_err(error)?;
+        let mut sprite_batches: Vec<(&str, bool, u32, u32)> = Vec::new();
+        for (index, quad) in sprite_quads.iter().enumerate() {
+            if !self.textures.contains_key(quad.texture) {
+                return Err(error(format!(
+                    "Sprite texture {} is not loaded",
+                    quad.texture
+                )));
+            }
+            if let Some(last) = sprite_batches.last_mut()
+                && last.0 == quad.texture
+                && last.1 == quad.linear
+            {
+                last.3 = index as u32 + 1;
+                continue;
+            }
+            sprite_batches.push((quad.texture, quad.linear, index as u32, index as u32 + 1));
+        }
+        self.sprite_count = sprite_quads.len() as u32;
+        self.sprite_batch_count = sprite_batches.len() as u32;
+        if sprite_quads.len() > self.sprite_capacity {
+            self.sprite_capacity = sprite_quads.len().next_power_of_two();
+            self.sprite_buffer = sprites_gpu::instance_buffer(&self.device, self.sprite_capacity);
+        }
+        if !sprite_quads.is_empty() {
+            let instances: Vec<_> = sprite_quads.iter().map(|q| q.instance).collect();
+            self.queue
+                .write_buffer(&self.sprite_buffer, 0, bytemuck::cast_slice(&instances));
         }
         let mut groups: BTreeMap<(Geometry, TextureKey), Vec<Instance>> = BTreeMap::new();
         for e in entities.iter().filter(|e| e.active) {
@@ -1102,7 +1298,7 @@ impl ArenaRenderer {
             fog_color_density: self.fog_color.extend(self.fog_density).to_array(),
             settings: [
                 1. / self.shadow_size as f32,
-                if self.config.format.is_srgb() { 0. } else { 1. },
+                0., // All scene blending happens in the sRGB offscreen target's linear space.
                 if self.shadows { 1. } else { 0. },
                 0.,
             ],
@@ -1135,16 +1331,12 @@ impl ArenaRenderer {
             }
         };
         let view = frame.texture.create_view(&Default::default());
-        // Match the intended display background on unorm WebGPU and sRGB WebGL swapchains.
+        // The scene target decodes/encodes sRGB around blending on both browser backends.
         let clear_channel = |value: f64| {
-            if self.config.format.is_srgb() {
-                if value <= 0.04045 {
-                    value / 12.92
-                } else {
-                    ((value + 0.055) / 1.055).powf(2.4)
-                }
+            if value <= 0.04045 {
+                value / 12.92
             } else {
-                value
+                ((value + 0.055) / 1.055).powf(2.4)
             }
         };
         let mut encoder = self
@@ -1182,7 +1374,7 @@ impl ArenaRenderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lit scene and editor overlays"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: &self.scene_color,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1224,12 +1416,48 @@ impl ArenaRenderer {
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..mesh.count, 0, batch.start..batch.end);
             }
+            if !sprite_batches.is_empty() {
+                pass.set_pipeline(&self.sprite_pipeline);
+                pass.set_bind_group(0, &self.camera_group, &[]);
+                pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
+                for (id, linear, start, end) in sprite_batches {
+                    let texture = &self.textures[id];
+                    pass.set_bind_group(
+                        1,
+                        if linear {
+                            &texture.sprite_linear
+                        } else {
+                            &texture.sprite_nearest
+                        },
+                        &[],
+                    );
+                    pass.draw(0..6, start..end);
+                }
+            }
             if lines.len() as u32 > grid_count {
                 pass.set_vertex_buffer(0, self.line_buffer.slice(..));
                 pass.set_pipeline(&self.overlay_pipeline);
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.draw(grid_count..lines.len() as u32, 0..1);
             }
+        }
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Present linear-blended scene"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&self.present_pipeline);
+            pass.set_bind_group(0, &self.scene_color_group, &[]);
+            pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
@@ -1249,7 +1477,13 @@ impl ArenaRenderer {
             let center = Vec3::new(
                 (self.camera.target.x / unit).floor() * unit,
                 0.,
-                (self.camera.target.z / unit).floor() * unit,
+                (if self.camera.flat_2d {
+                    self.camera.target.y
+                } else {
+                    self.camera.target.z
+                } / unit)
+                    .floor()
+                    * unit,
             );
             for i in -20..=20 {
                 let offset = i as f32 * unit;
@@ -1285,6 +1519,11 @@ impl ArenaRenderer {
                         b
                     },
                 );
+            }
+        }
+        if self.camera.flat_2d {
+            for vertex in &mut lines {
+                vertex.position = [vertex.position[0], vertex.position[2], -0.002];
             }
         }
         let grid_count = lines.len() as u32;

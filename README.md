@@ -1,6 +1,6 @@
 # Rust Web Game Engine
 
-A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, timeline animation, game UI, mapped input, audio, saves, and structured tests. Its CLI, MCP server, and browser editor share the same guarded project operations.
+A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics, batched 2D sprites/tilemaps, grid navigation, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, timeline animation, game UI, mapped input, audio, saves, structured tests, and isolated runtime debugging. Its CLI, MCP server, and browser editor share the same guarded project operations.
 
 **Engine Studio** opens the Physics Workshop: 53 entities, 37 rigid bodies, imported GLB columns, materials, shadows, a collapsing stack, rolling spheres, and dominoes. The arena is a separate gameplay plugin. An independent motion plugin demonstrates adding new Rust components, resources, systems, and actions without changing the kernel.
 
@@ -18,6 +18,19 @@ target/debug/engine test --project /tmp/my-game
 
 [`examples/workshop-game`](examples/workshop-game) is a separate kinetic workshop game that combines the new systems without adding game rules to the engine. Run `target/debug/engine build --project examples/workshop-game`, then `target/debug/engine dev --project examples/workshop-game --port 4180`.
 
+## Play and debug the reference games
+
+`examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. Both compile as independent game projects using the same SDK.
+
+```sh
+cargo engine build --project examples/tactics-game
+cargo engine dev --project examples/tactics-game --port 4180
+cargo engine test --project examples/tactics-game
+node examples/tactics-game/tools/check_conformance.mjs
+```
+
+The [debugger guide](docs/debugger.md) covers isolated sessions, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets.
+
 ## Run the bundled Studio
 
 Install [Rust with rustup](https://rustup.rs/). The repository pins Rust and the Wasm target; the build script installs its matching `wasm-bindgen` into `.tools/` on first use.
@@ -31,7 +44,7 @@ Open <http://127.0.0.1:4180>. Select entities, edit components, create objects, 
 
 - `?backend=webgl` exercises WebGL2; `?backend=webgpu` explicitly requests WebGPU.
 - `?play=1&scene=examples/physics.scene.json` runs the selected project scene with the editor hidden.
-- An exported build uses `?play=1` and its bundled `scene.json` without a server.
+- An exported build opens its standalone player directly. Serve the package over HTTPS or localhost; it needs no engine service.
 - `./scripts/build-web.sh --dev` trades download size for faster builds.
 
 ## Build games through the agent interface
@@ -96,4 +109,4 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
 | `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
 
-This is an engine under active development. The implemented profile includes transform/material keyframes, base-color textures, anchored prefabs, component-driven UI, keyboard/mouse/gamepad mapping, WAV audio and version-bound saves. Skeletal animation, joints/mesh colliders, a dedicated 2D renderer, save migrations and measured mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.
+This is an engine under active development. The implemented profile includes transform/material keyframes, base-color textures, anchored prefabs, component-driven UI, keyboard/mouse/gamepad mapping, WAV audio and version-bound saves. Skeletal animation, joints/mesh colliders, save migrations and physical-mobile performance gates remain ahead. Static export ships a dedicated player with no Studio authoring code. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.

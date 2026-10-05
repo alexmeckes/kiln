@@ -1,0 +1,14 @@
+[package]
+name = "engine_project_web"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+game = { path = "../game" }
+engine_runtime = { path = "../../../crates/engine_runtime" }
+engine_web = { path = "../../../crates/engine_web", features = ["webgl"] }
+wasm-bindgen = "=0.2.129"

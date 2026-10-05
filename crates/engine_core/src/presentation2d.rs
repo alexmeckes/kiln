@@ -1,0 +1,92 @@
+//! Serializable 2D presentation. Sprites use XY local space; tile rows advance down (-Y).
+use crate::Component;
+use serde::{Deserialize, Serialize};
+
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Sprite {
+    pub texture: String,
+    #[serde(default = "unit_size")]
+    pub size: [f32; 2],
+    #[serde(default = "center_anchor")]
+    pub anchor: [f32; 2],
+    #[serde(default = "full_uv")]
+    pub uv_rect: [f32; 4],
+    #[serde(default = "white")]
+    pub tint: [f32; 4],
+    #[serde(default)]
+    pub layer: i32,
+    #[serde(default = "nearest")]
+    pub filter: String,
+}
+impl Default for Sprite {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            size: unit_size(),
+            anchor: center_anchor(),
+            uv_rect: full_uv(),
+            tint: white(),
+            layer: 0,
+            filter: nearest(),
+        }
+    }
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Tilemap {
+    pub texture: String,
+    pub tile_size: [f32; 2],
+    pub atlas_columns: u32,
+    pub atlas_rows: u32,
+    pub columns: u32,
+    pub tiles: Vec<Option<u32>>,
+    #[serde(default = "white")]
+    pub tint: [f32; 4],
+    #[serde(default)]
+    pub layer: i32,
+    #[serde(default = "nearest")]
+    pub filter: String,
+}
+impl Default for Tilemap {
+    fn default() -> Self {
+        Self {
+            texture: String::new(),
+            tile_size: unit_size(),
+            atlas_columns: 1,
+            atlas_rows: 1,
+            columns: 1,
+            tiles: vec![],
+            tint: white(),
+            layer: 0,
+            filter: nearest(),
+        }
+    }
+}
+fn unit_size() -> [f32; 2] {
+    [1.; 2]
+}
+fn center_anchor() -> [f32; 2] {
+    [0.5; 2]
+}
+fn full_uv() -> [f32; 4] {
+    [0., 0., 1., 1.]
+}
+fn white() -> [f32; 4] {
+    [1.; 4]
+}
+fn nearest() -> String {
+    "nearest".into()
+}
+
+/// An authored flat XY camera. Transform translation is its world-space center.
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Camera2d {
+    pub height: f32,
+    #[serde(default)]
+    pub minimum_width: f32,
+    /// Reserved CSS pixels, ordered top, right, bottom, left.
+    #[serde(default)]
+    pub viewport_insets: [f32; 4],
+}
