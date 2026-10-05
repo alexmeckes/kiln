@@ -913,6 +913,9 @@ impl EngineWorld {
         Ok(matrix)
     }
     /// Decomposed world transform for inspection. Use world_matrix for exact geometry.
+    /// These values also appear in serialized presentation, so the workspace
+    /// pins glam's scalar/libm path across native and Wasm. Do not normalize or
+    /// round the result to hide differences between arithmetic implementations.
     pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
         let (s, r, t) = self.world_matrix(id)?.to_scale_rotation_translation();
         if !s.is_finite() || !r.is_finite() || !t.is_finite() {

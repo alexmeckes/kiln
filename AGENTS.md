@@ -61,6 +61,8 @@ The Node conformance checks require freshly built `target/debug/engine` and `web
 
 Project builds bind checkpoint identity to the project/SDK source, lockfiles and declared build environment, as well as catalog/schedule and initial scene. Legacy direct builders must version declarations or set application identity when behavior changes. Saves do not migrate across builds. JSON numeric transport normalizes signed zero and requires string/binary encoding for values outside supported bounds. Never bypass validation just to make native/Wasm evidence agree.
 
+Shared transform math pins glam's `scalar-math` and `libm` features so native and Wasm use the same arithmetic path. Keep exact snapshot comparisons; `engine_core/tests/presentation_math.rs` covers the x86 SIMD decomposition regression with immutable floating-point bits.
+
 
 ## Readability
 
