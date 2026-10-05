@@ -200,6 +200,7 @@ def main():
             'memory': 'Not measured by this native process harness',
             'mcp': 'Persistent initialized stdio session; same bounded query; full JSON-RPC response bytes',
         },
+        'runtime_application_identity': inspected.get('runtime_catalog', {}).get('application_identity'),
         'scene_revision': inspected['scene_revision'],
         'document_revision': inspected['document_revision'],
         'inspect_roundtrip_ms': distribution(inspections),

@@ -4,6 +4,30 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Measured local baseline — 2026-10-05
+
+Machine: Apple M5 Pro, 18 logical CPUs, 48 GiB RAM, macOS 26.6.2, Chrome 154.0.8037.93. Power mode and thermal state were not controlled. These are headless hardware-backend runs with the methodology below. Browser viewport is 1280×720; the game canvas is 1280×670 after player controls. Each row contains three 600-frame windows after 120-frame warm-up. First draw shows median / maximum across three starts; frame columns show the range of per-run p95 values.
+
+| Idle workload | Backend | First draw median / max | Requested bodies | CPU frame p95 | RAF interval p95 | Wasm linear memory |
+|---|---|---:|---:|---:|---:|---:|
+| Kinetic Workshop | WebGPU | 126.0 / 133.6 ms | 2.00 MiB | 3.0–3.3 ms | 16.7–16.8 ms | 2.31–2.31 MiB |
+| Kinetic Workshop | WebGL2 | 184.3 / 194.7 ms | 2.00 MiB | 3.2–3.4 ms | 16.7–16.7 ms | 2.62–2.62 MiB |
+| Lumen Tactics | WebGPU | 131.0 / 131.4 ms | 2.04 MiB | 2.8–3.3 ms | 16.7–16.8 ms | 2.38–2.38 MiB |
+| Lumen Tactics | WebGL2 | 198.7 / 208.2 ms | 2.04 MiB | 2.9–3.1 ms | 16.7–16.8 ms | 2.56–2.69 MiB |
+
+All 12 runs advanced simulation with zero reported dropped time and made no Studio/API requests. Lumen Tactics presented 110 quads in one sprite batch. The tracked scene-color framebuffer is 3,430,400 bytes; complete GPU memory is not measured. Package sizes include duplicate asset aliases; requested-body totals include only fetched payloads. Shader/driver and OS caches were not cleared, so first-draw figures must not be interpreted as cold-device or internet load times.
+
+| Native operation, 7 samples | Kinetic Workshop median / p95 | Lumen Tactics median / p95 |
+|---|---:|---:|
+| Full CLI inspection | 85.95 / 88.86 ms | 124.94 / 132.66 ms |
+| Bounded CLI query | 11.01 / 11.68 ms | 8.84 / 9.08 ms |
+| 600 idle ticks through CLI | 409.23 / 418.48 ms | 361.68 / 399.40 ms |
+| Persistent MCP bounded query | 6.16 / 10.74 ms | 4.74 / 5.38 ms |
+
+The bounded query returns `/tick` and up to 10 entity headers: 5,379 bytes for Workshop and 4,643 bytes for Tactics as complete MCP responses. Full inspection includes considerably more work and data. These are seven observations, so nearest-rank p95 equals the largest sample; the native run was not isolated from all integration activity.
+
+The checked-in [baseline JSON](performance-baseline.json) records exact build/scene identities, every native sample, browser method, per-run summaries and capture image hashes. Full per-frame measurements and screenshots are generated in `test-results/performance`; CI uploads the same report format. Both final-game captures passed positive checkpoint rendering and negative wrong-state/changed-asset tests.
+
 ## Reproduce browser measurements
 
 Build the SDK CLI once, then select and export a coherent application build:
@@ -23,7 +47,7 @@ node scripts/performance-player.mjs --export test-results/tactics-player \
 
 Use `--backend webgl` to require the fallback backend. Backend mismatch fails the run. On macOS the harness prefers installed Google Chrome; elsewhere it uses Playwright Chromium. `--executable PATH` overrides that choice. `--software` explicitly selects SwiftShader for reproducible CI smoke tests; its timings do not describe hardware GPU performance.
 
-Each run starts a new browser process and context at 1280×720, DPR 1. A loopback server precompresses text and Wasm with Brotli quality5 before the browser clock starts. Browser caching is disabled; shared OS and GPU-driver caches are not evicted. Startup ends when the first draw is submitted, not when a display scans it out. After 120 warm-up frames, 600 frame samples record simulation, host query, host presentation, render submission, total CPU and RAF interval durations. Render submission excludes GPU execution. Raw samples, nearest-rank p95/p99, requests, bytes, resource timing, exact build/scene identity, browser/GPU information and a screenshot are saved.
+Each run starts a new browser process and context at 1280×720, DPR 1. A loopback server precompresses text and Wasm with Brotli quality 5 before the browser clock starts. Browser caching is disabled; shared OS and GPU-driver caches are not evicted. Startup ends when the first draw is submitted, not when a display scans it out. After 120 warm-up frames, 600 frame samples record simulation, host query, host presentation, render submission, total CPU and RAF interval durations. Render submission excludes GPU execution. Raw samples, nearest-rank p95/p99, requests, bytes, resource timing, exact build/scene identity, browser/GPU information and a screenshot are saved.
 
 Reports distinguish total package raw/gzip/Brotli sizes from actual requested bodies. Assets have extension and extensionless aliases in the package; only requested bytes count toward transfer. Wasm linear memory and Chromium CDP heap metrics are reported separately: neither is physical process memory or GPU residency. Instrumentation itself adds some CPU work. These local idle-scene workloads do not establish mobile, battery, high-latency-network or worst-case gameplay budgets.
 

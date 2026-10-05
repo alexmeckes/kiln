@@ -1,0 +1,503 @@
+{
+  "format": "engine-performance-baseline",
+  "version": 1,
+  "recorded_at": "2026-10-05T15:41:20.296967+00:00",
+  "scope": "Local idle workloads; not the design acceptance gate",
+  "browser": [
+    {
+      "workload": "Kinetic Workshop: idle scene",
+      "backend": "webgpu",
+      "browser": "154.0.8037.93",
+      "build_id": "716ca8d0f1db0b84c16bf303eeea6db325c2cb513f0f079f9a4ae0b64e0dd466",
+      "scene_revision": "57af784470cf727190ac2b939b903331ae43deacb4199c270c71915a87e972da",
+      "method": {
+        "runs": 3,
+        "warmup_frames": 120,
+        "measured_frames_per_run": 600,
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "device_pixel_ratio": 1,
+        "requested_backend": "webgpu",
+        "software_forced": false,
+        "browser_mode": "headless",
+        "network": "loopback static server; Brotli quality5 precompressed before browser launch; no-store; new browser process/context per run; shared OS/GPU driver caches are not evicted",
+        "inputs": "idle named workload; no synthetic actions",
+        "frame_timing": "CPU instrumentation and RAF intervals; render_submit_ms excludes GPU execution",
+        "startup": "milliseconds from browser navigation time origin; first_frame_submitted ends at draw submission, not display scanout",
+        "memory": "Wasm linear-memory pages plus Chromium JS/CDP metrics; not physical browser process or GPU residency",
+        "package_sizes": "raw/gzip9/Brotli5 file sizes, including duplicate asset aliases; actual requested transfer is separate",
+        "claims": "Local machine only. No mobile, network latency, battery, or physical-device claim."
+      },
+      "canvas": {
+        "width": 1280,
+        "height": 670,
+        "css_width": 1280,
+        "css_height": 670
+      },
+      "package_bytes": {
+        "raw_bytes": 10672380,
+        "gzip_bytes": 2703420,
+        "brotli_bytes": 2141848
+      },
+      "first_frame_submitted_ms": [124, 126, 133.59999990463257],
+      "transferred_body_bytes": [2100441, 2100441, 2100441],
+      "cpu_frame_p95_ms": [3, 3.3000001907348633, 3],
+      "raf_interval_p95_ms": [16.799999999999272, 16.700000000000728, 16.700000000000728],
+      "wasm_linear_memory_bytes": [2424832, 2424832, 2424832],
+      "tracked_scene_color_bytes": 3430400,
+      "sprites": {
+        "atlas_sampling": "clamp to frame, mip zero; nearest or linear",
+        "batch_count": 0,
+        "blend": "straight alpha in linear-light sRGB render target",
+        "compositing": "2D overlays after opaque3D",
+        "maximum_quads": 65536,
+        "order": "layer, world Z, UUID, tile index",
+        "picking": "rectangle or occupied tile, no alpha mask",
+        "quad_count": 0
+      },
+      "simulation_tick_observations": [718, 718, 718],
+      "dropped_seconds": [0, 0, 0],
+      "raw_report": "test-results/performance/workshop-webgpu.json"
+    },
+    {
+      "workload": "Kinetic Workshop: idle scene",
+      "backend": "webgl",
+      "browser": "154.0.8037.93",
+      "build_id": "716ca8d0f1db0b84c16bf303eeea6db325c2cb513f0f079f9a4ae0b64e0dd466",
+      "scene_revision": "57af784470cf727190ac2b939b903331ae43deacb4199c270c71915a87e972da",
+      "method": {
+        "runs": 3,
+        "warmup_frames": 120,
+        "measured_frames_per_run": 600,
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "device_pixel_ratio": 1,
+        "requested_backend": "webgl",
+        "software_forced": false,
+        "browser_mode": "headless",
+        "network": "loopback static server; Brotli quality5 precompressed before browser launch; no-store; new browser process/context per run; shared OS/GPU driver caches are not evicted",
+        "inputs": "idle named workload; no synthetic actions",
+        "frame_timing": "CPU instrumentation and RAF intervals; render_submit_ms excludes GPU execution",
+        "startup": "milliseconds from browser navigation time origin; first_frame_submitted ends at draw submission, not display scanout",
+        "memory": "Wasm linear-memory pages plus Chromium JS/CDP metrics; not physical browser process or GPU residency",
+        "package_sizes": "raw/gzip9/Brotli5 file sizes, including duplicate asset aliases; actual requested transfer is separate",
+        "claims": "Local machine only. No mobile, network latency, battery, or physical-device claim."
+      },
+      "canvas": {
+        "width": 1280,
+        "height": 670,
+        "css_width": 1280,
+        "css_height": 670
+      },
+      "package_bytes": {
+        "raw_bytes": 10672380,
+        "gzip_bytes": 2703420,
+        "brotli_bytes": 2141848
+      },
+      "first_frame_submitted_ms": [194.70000004768372, 178.19999980926514, 184.30000019073486],
+      "transferred_body_bytes": [2100441, 2100441, 2100441],
+      "cpu_frame_p95_ms": [3.200000047683716, 3.4000000953674316, 3.4000000953674316],
+      "raf_interval_p95_ms": [16.700000000000728, 16.700000000000728, 16.700000000000728],
+      "wasm_linear_memory_bytes": [2752512, 2752512, 2752512],
+      "tracked_scene_color_bytes": 3430400,
+      "sprites": {
+        "atlas_sampling": "clamp to frame, mip zero; nearest or linear",
+        "batch_count": 0,
+        "blend": "straight alpha in linear-light sRGB render target",
+        "compositing": "2D overlays after opaque3D",
+        "maximum_quads": 65536,
+        "order": "layer, world Z, UUID, tile index",
+        "picking": "rectangle or occupied tile, no alpha mask",
+        "quad_count": 0
+      },
+      "simulation_tick_observations": [719, 719, 718],
+      "dropped_seconds": [0, 0, 0],
+      "raw_report": "test-results/performance/workshop-webgl.json"
+    },
+    {
+      "workload": "Lumen Tactics: first mission idle",
+      "backend": "webgpu",
+      "browser": "154.0.8037.93",
+      "build_id": "35be60487efdd15aa4496053c5d2a91bb26fc2f6dabc6bd22418ead3f2815c94",
+      "scene_revision": "cf5e5086e97edcaa28982183586b22497986cd3624c46d30917f7d99ade91f83",
+      "method": {
+        "runs": 3,
+        "warmup_frames": 120,
+        "measured_frames_per_run": 600,
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "device_pixel_ratio": 1,
+        "requested_backend": "webgpu",
+        "software_forced": false,
+        "browser_mode": "headless",
+        "network": "loopback static server; Brotli quality5 precompressed before browser launch; no-store; new browser process/context per run; shared OS/GPU driver caches are not evicted",
+        "inputs": "idle named workload; no synthetic actions",
+        "frame_timing": "CPU instrumentation and RAF intervals; render_submit_ms excludes GPU execution",
+        "startup": "milliseconds from browser navigation time origin; first_frame_submitted ends at draw submission, not display scanout",
+        "memory": "Wasm linear-memory pages plus Chromium JS/CDP metrics; not physical browser process or GPU residency",
+        "package_sizes": "raw/gzip9/Brotli5 file sizes, including duplicate asset aliases; actual requested transfer is separate",
+        "claims": "Local machine only. No mobile, network latency, battery, or physical-device claim."
+      },
+      "canvas": {
+        "width": 1280,
+        "height": 670,
+        "css_width": 1280,
+        "css_height": 670
+      },
+      "package_bytes": {
+        "raw_bytes": 10913829,
+        "gzip_bytes": 2731791,
+        "brotli_bytes": 2153378
+      },
+      "first_frame_submitted_ms": [131.39999985694885, 131, 126.39999985694885],
+      "transferred_body_bytes": [2138657, 2138657, 2138657],
+      "cpu_frame_p95_ms": [3.200000047683716, 3.299999952316284, 2.799999952316284],
+      "raf_interval_p95_ms": [16.799999999999272, 16.700000000000728, 16.799999999999272],
+      "wasm_linear_memory_bytes": [2490368, 2490368, 2490368],
+      "tracked_scene_color_bytes": 3430400,
+      "sprites": {
+        "atlas_sampling": "clamp to frame, mip zero; nearest or linear",
+        "batch_count": 1,
+        "blend": "straight alpha in linear-light sRGB render target",
+        "compositing": "2D overlays after opaque3D",
+        "maximum_quads": 65536,
+        "order": "layer, world Z, UUID, tile index",
+        "picking": "rectangle or occupied tile, no alpha mask",
+        "quad_count": 110
+      },
+      "simulation_tick_observations": [718, 718, 718],
+      "dropped_seconds": [0, 0, 0],
+      "raw_report": "test-results/performance/tactics-webgpu.json"
+    },
+    {
+      "workload": "Lumen Tactics: first mission idle",
+      "backend": "webgl",
+      "browser": "154.0.8037.93",
+      "build_id": "35be60487efdd15aa4496053c5d2a91bb26fc2f6dabc6bd22418ead3f2815c94",
+      "scene_revision": "cf5e5086e97edcaa28982183586b22497986cd3624c46d30917f7d99ade91f83",
+      "method": {
+        "runs": 3,
+        "warmup_frames": 120,
+        "measured_frames_per_run": 600,
+        "viewport": {
+          "width": 1280,
+          "height": 720
+        },
+        "device_pixel_ratio": 1,
+        "requested_backend": "webgl",
+        "software_forced": false,
+        "browser_mode": "headless",
+        "network": "loopback static server; Brotli quality5 precompressed before browser launch; no-store; new browser process/context per run; shared OS/GPU driver caches are not evicted",
+        "inputs": "idle named workload; no synthetic actions",
+        "frame_timing": "CPU instrumentation and RAF intervals; render_submit_ms excludes GPU execution",
+        "startup": "milliseconds from browser navigation time origin; first_frame_submitted ends at draw submission, not display scanout",
+        "memory": "Wasm linear-memory pages plus Chromium JS/CDP metrics; not physical browser process or GPU residency",
+        "package_sizes": "raw/gzip9/Brotli5 file sizes, including duplicate asset aliases; actual requested transfer is separate",
+        "claims": "Local machine only. No mobile, network latency, battery, or physical-device claim."
+      },
+      "canvas": {
+        "width": 1280,
+        "height": 670,
+        "css_width": 1280,
+        "css_height": 670
+      },
+      "package_bytes": {
+        "raw_bytes": 10913829,
+        "gzip_bytes": 2731791,
+        "brotli_bytes": 2153378
+      },
+      "first_frame_submitted_ms": [198.69999980926514, 208.20000004768372, 177.69999980926514],
+      "transferred_body_bytes": [2138657, 2138657, 2138657],
+      "cpu_frame_p95_ms": [2.9000000953674316, 2.9000000953674316, 3.1000001430511475],
+      "raf_interval_p95_ms": [16.700000000000728, 16.700000000000728, 16.799999999999272],
+      "wasm_linear_memory_bytes": [2818048, 2686976, 2686976],
+      "tracked_scene_color_bytes": 3430400,
+      "sprites": {
+        "atlas_sampling": "clamp to frame, mip zero; nearest or linear",
+        "batch_count": 1,
+        "blend": "straight alpha in linear-light sRGB render target",
+        "compositing": "2D overlays after opaque3D",
+        "maximum_quads": 65536,
+        "order": "layer, world Z, UUID, tile index",
+        "picking": "rectangle or occupied tile, no alpha mask",
+        "quad_count": 110
+      },
+      "simulation_tick_observations": [720, 718, 718],
+      "dropped_seconds": [0, 0, 0],
+      "raw_report": "test-results/performance/tactics-webgl.json"
+    }
+  ],
+  "native": [
+    {
+      "format": "engine-native-performance-report",
+      "version": 1,
+      "workload": "Kinetic Workshop: native idle",
+      "measured_at_unix": 1791214404.615317,
+      "machine": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu": "arm",
+        "logical_cpus": 18
+      },
+      "method": {
+        "bounded_query": "Complete CLI debugger query process; one /tick path plus up to 10 entity headers, pinned generation/tick; response bytes include JSON envelope",
+        "inspect": "Complete CLI inspect process including project/build resolution, file I/O, scene validation, catalog and JSON",
+        "scenario": "Complete CLI scenario process, initial world creation, fixed idle steps, final snapshot and assertions",
+        "cache": "Same running OS; samples reuse compiled application artifacts; no forced disk/CPU cache eviction",
+        "timing_unit": "milliseconds",
+        "memory": "Not measured by this native process harness",
+        "mcp": "Persistent initialized stdio session; same bounded query; full JSON-RPC response bytes"
+      },
+      "runtime_application_identity": "baa06cbb6d8a39569ebbb4e1f4c495fdeca8ccc140356bddce8c8cc380a84ca1",
+      "scene_revision": "57af784470cf727190ac2b939b903331ae43deacb4199c270c71915a87e972da",
+      "document_revision": "ffea28802e5490d22ed7e74e5a93f5eed67002aca3e81b3b8264c0f7892170b4",
+      "inspect_roundtrip_ms": {
+        "count": 7,
+        "min": 85.213917,
+        "median": 85.953,
+        "p95": 88.857167,
+        "max": 88.857167,
+        "samples": [85.953, 88.857167, 88.597917, 88.71125, 85.863375, 85.213917, 85.592166]
+      },
+      "bounded_query_roundtrip_ms": {
+        "count": 7,
+        "min": 10.242084,
+        "median": 11.007875,
+        "p95": 11.6825,
+        "max": 11.6825,
+        "samples": [10.919792, 10.242084, 11.196084, 11.007875, 11.6825, 11.340417, 10.986583]
+      },
+      "bounded_query_response_bytes": {
+        "count": 7,
+        "min": 3743,
+        "median": 3743,
+        "p95": 3743,
+        "max": 3743,
+        "samples": [3743, 3743, 3743, 3743, 3743, 3743, 3743]
+      },
+      "scenario_roundtrip_ms": {
+        "count": 7,
+        "min": 375.098834,
+        "median": 409.230667,
+        "p95": 418.481333,
+        "max": 418.481333,
+        "samples": [
+          375.098834, 416.502625, 409.506708, 381.929459, 418.481333, 409.230667, 390.00125
+        ]
+      },
+      "persistent_mcp": {
+        "startup_initialize_ms": 5.931,
+        "query_roundtrip_ms": {
+          "count": 7,
+          "min": 5.459125,
+          "median": 6.161708,
+          "p95": 10.735791,
+          "max": 10.735791,
+          "samples": [5.825625, 5.459125, 6.9895, 6.161708, 10.735791, 7.075083, 5.587792]
+        },
+        "query_response_bytes": {
+          "count": 7,
+          "min": 5379,
+          "median": 5379,
+          "p95": 5379,
+          "max": 5379,
+          "samples": [5379, 5379, 5379, 5379, 5379, 5379, 5379]
+        }
+      },
+      "scenario_ticks": 600,
+      "final_state_hash": "88e076f84989916841e57ef8222229fad70e82727fee2efe8393b0480910ac04",
+      "build": null
+    },
+    {
+      "format": "engine-native-performance-report",
+      "version": 1,
+      "workload": "Lumen Tactics: native idle",
+      "measured_at_unix": 1791214408.527458,
+      "machine": {
+        "platform": "macOS-26.6.2-arm64-arm-64bit",
+        "cpu": "arm",
+        "logical_cpus": 18
+      },
+      "method": {
+        "bounded_query": "Complete CLI debugger query process; one /tick path plus up to 10 entity headers, pinned generation/tick; response bytes include JSON envelope",
+        "inspect": "Complete CLI inspect process including project/build resolution, file I/O, scene validation, catalog and JSON",
+        "scenario": "Complete CLI scenario process, initial world creation, fixed idle steps, final snapshot and assertions",
+        "cache": "Same running OS; samples reuse compiled application artifacts; no forced disk/CPU cache eviction",
+        "timing_unit": "milliseconds",
+        "memory": "Not measured by this native process harness",
+        "mcp": "Persistent initialized stdio session; same bounded query; full JSON-RPC response bytes"
+      },
+      "runtime_application_identity": "f5182bed92d08114061ac162c7f0028470c484504888dfaf1f66171dd0f1b700",
+      "scene_revision": "cf5e5086e97edcaa28982183586b22497986cd3624c46d30917f7d99ade91f83",
+      "document_revision": "e2a9aa75f1775fe7034d9f65795ce33af76269ca3a5075c399484083310a01d5",
+      "inspect_roundtrip_ms": {
+        "count": 7,
+        "min": 119.31925,
+        "median": 124.938583,
+        "p95": 132.656167,
+        "max": 132.656167,
+        "samples": [
+          124.938583, 121.167917, 124.783208, 132.656167, 128.861959, 119.31925, 127.141875
+        ]
+      },
+      "bounded_query_roundtrip_ms": {
+        "count": 7,
+        "min": 8.472334,
+        "median": 8.836708,
+        "p95": 9.078083,
+        "max": 9.078083,
+        "samples": [8.836708, 8.472334, 8.984625, 8.810584, 9.078083, 8.562958, 9.007042]
+      },
+      "bounded_query_response_bytes": {
+        "count": 7,
+        "min": 3205,
+        "median": 3205,
+        "p95": 3205,
+        "max": 3205,
+        "samples": [3205, 3205, 3205, 3205, 3205, 3205, 3205]
+      },
+      "scenario_roundtrip_ms": {
+        "count": 7,
+        "min": 351.381708,
+        "median": 361.679875,
+        "p95": 399.40475,
+        "max": 399.40475,
+        "samples": [
+          359.350958, 361.679875, 366.659625, 399.40475, 352.440875, 351.381708, 367.971083
+        ]
+      },
+      "persistent_mcp": {
+        "startup_initialize_ms": 5.382666,
+        "query_roundtrip_ms": {
+          "count": 7,
+          "min": 4.38225,
+          "median": 4.735459,
+          "p95": 5.382333,
+          "max": 5.382333,
+          "samples": [5.382333, 4.654791, 4.406375, 4.735459, 4.847667, 4.38225, 4.940042]
+        },
+        "query_response_bytes": {
+          "count": 7,
+          "min": 4643,
+          "median": 4643,
+          "p95": 4643,
+          "max": 4643,
+          "samples": [4643, 4643, 4643, 4643, 4643, 4643, 4643]
+        }
+      },
+      "scenario_ticks": 600,
+      "final_state_hash": "4e82da924477ca05535cbc2f64b5a5eb9d09f34057f4a35c190c33b12b6ad7af",
+      "build": null
+    }
+  ],
+  "captures": [
+    {
+      "workload": "Kinetic Workshop",
+      "identity": {
+        "build_id": "716ca8d0f1db0b84c16bf303eeea6db325c2cb513f0f079f9a4ae0b64e0dd466",
+        "document_revision": "ffea28802e5490d22ed7e74e5a93f5eed67002aca3e81b3b8264c0f7892170b4",
+        "generation": 0,
+        "scene_revision": "57af784470cf727190ac2b939b903331ae43deacb4199c270c71915a87e972da",
+        "session_id": "008e4f06-4b78-429f-b194-78308f925559",
+        "state_hash": "e87cef0e0076f7c5026a573cc069c8ba5bfbcba5cf07d226300443a5c2030eb9",
+        "tick": 30
+      },
+      "backend": "Gl",
+      "dimensions": {
+        "width": 1280,
+        "height": 720
+      },
+      "image_sha256": "f11905efb0340027162c621355b6b66f26980beea4d6d83736f073eca28ebfb0",
+      "checks": [
+        "real native debugger checkpoint restores and renders at the identical Wasm tick/hash",
+        "incorrect pinned state hash fails before creating an image or success receipt",
+        "changed asset bytes under unchanged content IDs fail before screenshot publication"
+      ],
+      "evidence_directory": "test-results/capture/workshop-measured"
+    },
+    {
+      "workload": "Lumen Tactics",
+      "identity": {
+        "build_id": "35be60487efdd15aa4496053c5d2a91bb26fc2f6dabc6bd22418ead3f2815c94",
+        "document_revision": "e2a9aa75f1775fe7034d9f65795ce33af76269ca3a5075c399484083310a01d5",
+        "generation": 0,
+        "scene_revision": "cf5e5086e97edcaa28982183586b22497986cd3624c46d30917f7d99ade91f83",
+        "session_id": "53c6d4dd-8932-485e-80f9-1d520ac42151",
+        "state_hash": "c67b1ed39dbf4a57347291a6d89e31c81583a817e46202f1c888995d6fb1febf",
+        "tick": 30
+      },
+      "backend": "BrowserWebGpu",
+      "dimensions": {
+        "width": 1280,
+        "height": 720
+      },
+      "image_sha256": "288a9fc58a5b2fbb53ad6c529638f56ba6be83b8a236bb3f87c3cb2d147db44e",
+      "checks": [
+        "real native debugger checkpoint restores and renders at the identical Wasm tick/hash",
+        "incorrect pinned state hash fails before creating an image or success receipt",
+        "changed asset bytes under unchanged content IDs fail before screenshot publication"
+      ],
+      "evidence_directory": "test-results/capture/tactics-measured"
+    }
+  ],
+  "machine": {
+    "platform": "darwin",
+    "release": "25.6.0",
+    "cpu_model": "Apple M5 Pro",
+    "logical_cpus": 18,
+    "physical_memory_bytes": 51539607552
+  },
+  "rust_build_feedback": {
+    "format": "engine-build-performance-report",
+    "version": 1,
+    "measured_at_unix": 1791213238.814593,
+    "machine": "macOS-26.6.2-arm64-arm-64bit",
+    "workload": "Generated counter game: one-line speed multiplier changes from1 to2",
+    "method": {
+      "samples_per_condition": 1,
+      "clock": "perf_counter_ns wall time",
+      "cold": "fresh private project Cargo target; shared registry and OS caches left intact",
+      "unchanged": "same project and source identity; published build may be reused",
+      "edit": "one gameplay expression changed; build native + release Wasm + bindgen + coherent publication",
+      "limitations": "One local trial per condition, not a statistical performance budget or universal compiler claim"
+    },
+    "measurements": [
+      {
+        "name": "scaffold",
+        "seconds": 0.137457375,
+        "build_id": null,
+        "source_hash": null
+      },
+      {
+        "name": "fresh_private_target_native_and_wasm",
+        "seconds": 194.523578834,
+        "build_id": "99500a62ddc765fb753843791af71043a18a2f245e8a0939e2834bd17142af6e",
+        "source_hash": "d224e96e9b780537ab8b51bf105effd0ea38c93f6273c42cb3ab8b2620311d68"
+      },
+      {
+        "name": "unchanged_ready_project",
+        "seconds": 0.364012417,
+        "build_id": "99500a62ddc765fb753843791af71043a18a2f245e8a0939e2834bd17142af6e",
+        "source_hash": "d224e96e9b780537ab8b51bf105effd0ea38c93f6273c42cb3ab8b2620311d68"
+      },
+      {
+        "name": "one_line_gameplay_edit_native_and_wasm",
+        "seconds": 14.134642834,
+        "build_id": "fd8d84467377e6112fb0f68850474972b699d0f75afc0be4f87c3cedbd72c7a5",
+        "source_hash": "004142d7ebb3fa3e472fd593c46ec0dbcd39aa8b1a484a233eb8bb9d02b9eed9"
+      },
+      {
+        "name": "modified_gameplay_scenario",
+        "seconds": 0.412929792,
+        "build_id": null,
+        "source_hash": null
+      }
+    ],
+    "gameplay_change_verified": true
+  }
+}
