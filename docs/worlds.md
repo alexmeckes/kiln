@@ -177,6 +177,15 @@ construction also allocate memory, so they are not peak process-memory guarantee
 
 The browser harness owns its service, static server and browser context. It checks Studio and the player on both WebGPU and WebGL2 by default; `--backend webgl --software` selects the explicit CI scope. Studio replays the complete campaign through logical input; the player checks physical travel and save controls. These are separate evidence scopes, and the player check does not establish physical full-campaign completion.
 
+Browser harness gate revision 2 reports functional/content-integrity acceptance
+separately from `transport_clean` for uninjected requests. Deliberate failure
+controls remain recorded separately. Chromium can report a CDP abort after the
+application reader has consumed a complete payload; that outcome remains
+transport-unclean and is explained only when the exact request reaches EOF with
+the pinned byte count and SHA256. Missing, partial, ambiguous or mismatched
+consumption fails acceptance. Reports pin the harness/observer sources and retain
+raw request, CDP and actual-reader evidence. Earlier failed runs remain unchanged.
+
 Native tests establish state and failure semantics. Verify actual transitions,
 save/load, input ownership and repeated travel in both browser backends after
 rebuilding the matching native/Wasm application.

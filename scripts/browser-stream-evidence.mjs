@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict';
+
+// Observe only the bytes returned to the application's actual stream reader.
+// Never clone/tee a Response, pull another chunk, replace a response, or issue an
+// extra request. Hashing observation copies is deliberately outside app timing.
+export async function installStreamObserver(page, expectedPaths) {
+  await page.addInitScript(
+    ({ expectedPaths }) => {
+      const records = [];
+      const hashes = [];
+      const originalFetch = window.fetch.bind(window);
+      window.__engineConsumedBodies = async () => {
+        await Promise.all(hashes);
+        return JSON.parse(JSON.stringify(records));
+      };
+      window.fetch = function (input, options) {
+        const url = new URL(
+          typeof input === 'string' || input instanceof URL ? String(input) : input.url,
+          location.href,
+        );
+        const expected = url.origin === location.origin && expectedPaths[url.pathname];
+        if (!expected) return originalFetch(input, options);
+        const record = {
+          document_time_origin: performance.timeOrigin,
+          document_url: location.href,
+          url: url.href,
+          method: options?.method || input?.method || 'GET',
+          started_ms: Date.now(),
+          sequence: records.length,
+          readers: 0,
+          read_calls: 0,
+          bytes: 0,
+          done: false,
+          cancelled: false,
+          overflow: false,
+        };
+        records.push(record);
+        return originalFetch(input, options).then(
+          (response) => {
+            record.status = response.status;
+            if (!response.body) {
+              record.error = 'No body';
+              return response;
+            }
+            const originalGetReader = response.body.getReader.bind(response.body);
+            response.body.getReader = function (...args) {
+              record.readers++;
+              const reader = originalGetReader(...args);
+              const originalRead = reader.read.bind(reader);
+              const originalCancel = reader.cancel.bind(reader);
+              const chunks = [];
+              reader.read = function (...readArgs) {
+                record.read_calls++;
+                return originalRead(...readArgs).then(
+                  (result) => {
+                    if (result.done) {
+                      record.done = true;
+                      record.completed_ms = Date.now();
+                      if (!record.overflow) {
+                        const bytes = new Uint8Array(record.bytes);
+                        let offset = 0;
+                        for (const chunk of chunks) {
+                          bytes.set(chunk, offset);
+                          offset += chunk.byteLength;
+                        }
+                        chunks.length = 0;
+                        hashes.push(
+                          crypto.subtle
+                            .digest('SHA-256', bytes)
+                            .then((hash) => {
+                              record.sha256 = Array.from(new Uint8Array(hash), (b) =>
+                                b.toString(16).padStart(2, '0'),
+                              ).join('');
+                            })
+                            .catch((error) => {
+                              record.hash_error = String(error);
+                            }),
+                        );
+                      }
+                    } else {
+                      record.bytes += result.value.byteLength;
+                      if (record.bytes <= expected.bytes) chunks.push(result.value.slice());
+                      else {
+                        record.overflow = true;
+                        chunks.length = 0;
+                      }
+                    }
+                    return result;
+                  },
+                  (error) => {
+                    record.error = String(error);
+                    throw error;
+                  },
+                );
+              };
+              reader.cancel = function (...cancelArgs) {
+                record.cancelled = true;
+                record.cancel_reason = String(cancelArgs[0] ?? '').slice(0, 256);
+                return originalCancel(...cancelArgs);
+              };
+              return reader;
+            };
+            return response;
+          },
+          (error) => {
+            record.error = String(error);
+            throw error;
+          },
+        );
+      };
+    },
+    { expectedPaths },
+  );
+  const documents = new Map();
+  return {
+    async capture() {
+      const records = await page.evaluate(() => window.__engineConsumedBodies?.() ?? []);
+      for (const record of records)
+        documents.set(`${record.document_time_origin}:${record.sequence}`, record);
+      return [...documents.values()];
+    },
+    records() {
+      return [...documents.values()];
+    },
+  };
+}
+
+// CDP can report ERR_ABORTED after the fetch reader has delivered its entire
+// response. Explain only an exact request instance, correlated by document
+// loader and per-URL ordinal; this does not turn its transport outcome clean.
+export function assessStreamFailures({ events, records, failures, expectedPaths, origin }) {
+  const requests = events.filter((event) => event.event === 'request');
+  const documents = requests.filter((event) => event.type === 'Document');
+  const failed = events.filter((event) => event.event === 'failed');
+  const result = { transport_clean: false, explained: [], injected: [], unexplained: [] };
+  const usedFailures = new Set();
+  for (const failure of failures) {
+    try {
+      const matches = failed.filter((event) => {
+        const request = requests.find((entry) => entry.id === event.id);
+        return (
+          !usedFailures.has(event.id) &&
+          request?.url === failure.url &&
+          event.error === failure.failure?.errorText
+        );
+      });
+      assert(matches.length > 0, 'No matching CDP request failure');
+      // Both event streams preserve failure order for a repeated URL.
+      const networkFailure = matches[0];
+      usedFailures.add(networkFailure.id);
+      const request = requests.find((entry) => entry.id === networkFailure.id);
+      if (failure.injection_id) {
+        result.injected.push({
+          request_id: request.id,
+          injection_id: failure.injection_id,
+          failure,
+        });
+        continue;
+      }
+      const url = new URL(request.url);
+      const expected = expectedPaths[url.pathname];
+      assert.equal(url.origin, origin);
+      assert(expected, 'Failure is not a pinned payload');
+      assert.equal(request.method, 'GET');
+      assert.equal(request.type, 'Fetch');
+      assert.equal(networkFailure.error, 'net::ERR_ABORTED');
+      assert.equal(networkFailure.cancelled, true);
+      const document = documents.filter((entry) => entry.loader === request.loader);
+      assert.equal(document.length, 1, 'Request document loader is ambiguous');
+      const origins = [...new Set(records.map((entry) => entry.document_time_origin))].filter(
+        (time) => Math.abs(time - document[0].wall * 1000) < 100,
+      );
+      assert.equal(origins.length, 1, 'Application document observation is missing or ambiguous');
+      const requestInstances = requests.filter(
+        (entry) =>
+          entry.loader === request.loader && entry.url === request.url && entry.type === 'Fetch',
+      );
+      const bodies = records.filter(
+        (entry) => entry.document_time_origin === origins[0] && entry.url === request.url,
+      );
+      assert.equal(bodies.length, requestInstances.length, 'Request/body instance counts differ');
+      const index = requestInstances.findIndex((entry) => entry.id === request.id);
+      const body = bodies[index];
+      assert.equal(
+        bodies.filter((entry) => Math.abs(entry.started_ms - request.wall * 1000) < 250).length,
+        1,
+        'Overlapping same-URL fetches make request/body attribution ambiguous',
+      );
+      assert.equal(body.document_url, document[0].url);
+      assert(
+        Math.abs(body.started_ms - request.wall * 1000) < 250,
+        'Request/body start times differ',
+      );
+      const response = events.filter(
+        (entry) => entry.event === 'response' && entry.id === request.id,
+      );
+      assert.equal(response.length, 1, 'Response is missing or ambiguous');
+      assert.equal(response[0].status, 200);
+      assert.equal(body.method, 'GET');
+      assert.equal(body.status, 200);
+      assert.equal(body.readers, 1);
+      assert.equal(body.done, true);
+      assert.equal(body.cancelled, false);
+      assert.equal(body.overflow, false);
+      assert(!body.error && !body.hash_error, 'Reader or observer hash failed');
+      assert.equal(body.bytes, expected.bytes);
+      assert.equal(body.sha256, expected.sha256);
+      result.explained.push({
+        request_id: request.id,
+        failure,
+        request,
+        response: response[0],
+        body,
+        expected,
+        classification: 'reader_completed_verified_payload_with_CDP_abort',
+      });
+    } catch (error) {
+      result.unexplained.push({ failure, reason: String(error.message || error) });
+    }
+  }
+  for (const event of failed) {
+    if (!usedFailures.has(event.id))
+      result.unexplained.push({
+        failure: event,
+        reason: 'CDP failure has no matching Playwright request outcome',
+      });
+  }
+  result.transport_clean = result.explained.length === 0 && result.unexplained.length === 0;
+  return result;
+}
+
+export async function observeNetwork(page) {
+  const client = await page.context().newCDPSession(page);
+  await client.send('Network.enable');
+  const events = [];
+  client.on('Network.requestWillBeSent', (event) =>
+    events.push({
+      event: 'request',
+      id: event.requestId,
+      loader: event.loaderId,
+      url: event.request.url,
+      method: event.request.method,
+      type: event.type,
+      wall: event.wallTime,
+      timestamp: event.timestamp,
+    }),
+  );
+  client.on('Network.responseReceived', (event) =>
+    events.push({
+      event: 'response',
+      id: event.requestId,
+      status: event.response.status,
+      url: event.response.url,
+      timestamp: event.timestamp,
+    }),
+  );
+  client.on('Network.loadingFailed', (event) =>
+    events.push({
+      event: 'failed',
+      id: event.requestId,
+      error: event.errorText,
+      cancelled: event.canceled === true,
+      timestamp: event.timestamp,
+    }),
+  );
+  client.on('Network.loadingFinished', (event) =>
+    events.push({
+      event: 'finished',
+      id: event.requestId,
+      encoded_bytes: event.encodedDataLength,
+      timestamp: event.timestamp,
+    }),
+  );
+  return events;
+}

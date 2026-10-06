@@ -123,6 +123,11 @@ Do not substitute developer transition controls for player eligibility.
 Run the frozen world-browser harness against Studio and the supplied standalone
 export, on both WebGPU and WebGL2. Retain actual screenshots, full session
 observations, consumed asset hashes, console/network errors and control steps.
+Report functional/content-integrity admission separately from raw transport
+cleanliness. A known Chromium/CDP `net::ERR_ABORTED` observation is admissible only
+when the exact application's reader completed that request and its consumed bytes
+match the expected length and SHA-256; retain `transport_clean:false`. Unknown,
+partial, mismatched or ambiguously associated failures reject the browser gate.
 Use physical keys/buttons to establish the selected mission and pointer/UI paths;
 explicit test controls may establish separate lifecycle failure cases. Verify
 save/load from another active scene, retained progression, fresh local state,

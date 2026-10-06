@@ -110,7 +110,7 @@ python3 scripts/check-project-workflow.py
 cargo engine export --project . --scene examples/physics.scene.json --web web --output dist
 ```
 
-Export requires a fresh output directory. It includes the selected scene, referenced content-addressed assets, standalone browser runtime, and a manifest of payload hashes. An optional UTF-8 project `CREDITS.md` (at most 64 KiB) is copied and hashed in that manifest. Serve the result on any static host with Wasm MIME support; use HTTPS on public hosts. Studio authoring code is excluded.
+Export requires a fresh output directory. It includes the selected scene or complete reachable world, referenced content-addressed assets, standalone browser runtime, and a manifest of payload hashes. An optional UTF-8 project `CREDITS.md` (at most 64 KiB) is copied and hashed in that manifest. Serve the result on any static host with Wasm MIME support; use HTTPS on public hosts. Studio authoring code is excluded.
 
 ## Contributor navigation
 

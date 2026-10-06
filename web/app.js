@@ -1968,22 +1968,56 @@ async function runScenario(compare = false) {
     seed > 4294967295
   )
     throw new Error('HTTP scenarios support 1–10,000 ticks and a 32-bit seed.');
-  $('test-summary').textContent = 'Running saved scene…';
+  const path = state.path,
+    revision = state.revision,
+    scene = structuredClone(state.scene),
+    world = Object.values(scene.entities).some((entity) => entity.components['engine.world@1']);
+  $('test-summary').textContent = world ? 'Running saved world…' : 'Running saved scene…';
+  // Resolve once before native execution. Comparing its revision afterward
+  // rejects edits to any destination, not just changes to the open root file.
+  const graph = world ? await api('/api/world', { path, op: 'bundle' }) : null;
   const assertions = [
-    { path: '/tick', op: 'eq', value: ticks },
-    { path: '/fault', op: 'eq', value: null },
+    { path: world ? '/session_tick' : '/tick', op: 'eq', value: ticks },
+    { path: world ? '/active/fault' : '/fault', op: 'eq', value: null },
   ];
-  const result = await api('/api/scenario', { path: state.path, ticks, seed, assertions });
-  if (result.document_revision !== state.revision)
-    throw new Error(
-      'The saved scene changed externally. Refresh the project before comparing runs.',
-    );
+  const result = await api('/api/scenario', {
+    path,
+    ticks,
+    seed,
+    assertions,
+    ...(world ? { mode: 'session' } : {}),
+  });
+  if (
+    result.document_revision !== revision ||
+    state.path !== path ||
+    state.revision !== revision ||
+    (world &&
+      (graph.document_revision !== revision ||
+        graph.world_revision !== result.world_revision ||
+        graph.world_id !== result.world_id))
+  )
+    throw new Error('The saved scene or world changed. Refresh the project before comparing runs.');
   let match = null;
   if (compare) {
-    const run = new WasmSimulation(JSON.stringify(state.scene), seed);
+    const run = new WasmSimulation(JSON.stringify(graph?.bundle || scene), seed);
     try {
-      for (let remaining = ticks; remaining > 0; remaining -= Math.min(remaining, 3600))
-        run.action_step(Math.min(remaining, 3600), '{"actions":{}}');
+      if (world) {
+        const initial = sessionStatus(run);
+        if (initial.world_revision !== graph.world_revision || initial.world_id !== graph.world_id)
+          throw new Error('The resolved world differs from the Wasm runtime identity.');
+        // Scenario comparison has no device admission stage. Match native
+        // session execution by activating each candidate between logical ticks.
+        for (let tick = 0; tick < ticks; tick++) {
+          run.action_step(1, '{"actions":{}}');
+          const status = sessionStatus(run);
+          if (status.phase === 'prepared') run.activate_prepared(run.take_prepared(status.epoch));
+          else if (status.phase !== 'active')
+            throw new Error(status.failure?.message || 'World scenario did not remain active.');
+        }
+      } else {
+        for (let remaining = ticks; remaining > 0; remaining -= Math.min(remaining, 3600))
+          run.action_step(Math.min(remaining, 3600), '{"actions":{}}');
+      }
       match = JSON.parse(run.state_json()).state_hash === result.state_hash;
     } finally {
       run.free();
@@ -2156,6 +2190,8 @@ if (!playMode)
     state: () => JSON.parse(live().state_json()),
     session: () => sessionStatus(live()),
     transition: async (edge, epoch) => {
+      if (state.runtimeLoading || state.runtimeStepping || state.transitionLoading)
+        throw new Error('Another runtime control operation is in progress');
       if (!state.playing) throw new Error('Start a world session before transitioning');
       state.running = false;
       state.game.prepare_transition(edge, epoch);
@@ -2163,6 +2199,8 @@ if (!playMode)
       return JSON.parse(state.game.state_json());
     },
     cancelTransition: () => {
+      if (state.runtimeLoading || state.runtimeStepping)
+        throw new Error('Another runtime control operation is in progress');
       const status = sessionStatus(state.game);
       runtimeGeneration.invalidate();
       state.game.cancel_transition(status.epoch);

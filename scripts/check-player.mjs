@@ -311,6 +311,20 @@ await vm.runInContext('loadSlot()', context);
 assert.equal(vm.runInContext('simulation.tick', context), 40);
 assert.equal(vm.runInContext('running', context), false);
 
+// A successful retry replaces an obsolete rejection message at its committed
+// admission boundary, without changing how the failed attempt was reported.
+context.admitPreparedScene = async ({ onActivated }) => onActivated();
+vm.runInContext(
+  `saveMessage('Transition rejected; current scene retained: injected failure', true);
+   simulation.session_status_json = () => JSON.stringify({phase: 'prepared', epoch: 1});
+   preparePendingTransition();`,
+  context,
+);
+await new Promise((done) => setImmediate(done));
+assert.equal(element('save-status').textContent, 'Scene transition complete.');
+assert.equal(element('save-status').dataset.error, 'false');
+assert.equal(vm.runInContext('transitionLoading', context), false);
+
 const cancelled = [];
 await assert.rejects(
   readBounded(
@@ -374,6 +388,7 @@ console.log(
         'malformed, incompatible, corrupt and over-limit saves preserve active state',
         'asset, renderer and storage errors preserve the runtime and release busy controls',
         'invalid slot names and missing saves report bounded nonfatal errors',
+        'successful scene admission replaces a retained earlier transition rejection message',
         'asset stream limits cancel downloads and reject malformed IDs',
         'SHA256 asset verification rejects changed bytes before GPU import',
       ],

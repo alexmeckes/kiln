@@ -477,6 +477,7 @@ impl WorldSession {
         }
         Ok(())
     }
+    /// Lightweight control observation; unlike snapshot(), this does not hash state.
     pub fn status(&self) -> SessionStatus {
         SessionStatus {
             epoch: self.epoch,
@@ -584,6 +585,10 @@ impl WorldSession {
         Ok(())
     }
 
+    /// Privileged graph control: callers supply the current status epoch, and the
+    /// returned ticket carries a new epoch for take/activate/cancel. Gameplay
+    /// unlock rules belong to the requesting game system, not this operation.
+    /// A construction failure retains the source and requires cancel or restore.
     pub fn prepare_transition(
         &mut self,
         edge_id: &str,
@@ -703,6 +708,8 @@ impl WorldSession {
         }
     }
 
+    /// Move the candidate to a device host. The source remains paused and owns
+    /// the pending ticket until that candidate is activated or cancelled.
     pub fn take_prepared(&mut self, epoch: u32) -> Result<PreparedScene, SessionError> {
         self.guard_epoch(epoch)?;
         self.prepared.take().ok_or_else(|| {
@@ -714,6 +721,8 @@ impl WorldSession {
         })
     }
 
+    /// Consume an admitted candidate. Foreign/stale candidates are discarded;
+    /// every fallible check precedes replacement of the authoritative source.
     pub fn activate(&mut self, candidate: PreparedScene) -> Result<(), SessionError> {
         if !Arc::ptr_eq(&candidate.owner, &self.owner) {
             return Err(SessionError::new(
@@ -767,6 +776,8 @@ impl WorldSession {
         Ok(())
     }
 
+    /// Clear a queued request and invalidate any externally held candidate.
+    /// Cancellation cannot recover a quarantined engine; load or restart it.
     pub fn cancel(&mut self, epoch: u32) -> Result<(), SessionError> {
         self.guard_epoch(epoch)?;
         let next_epoch = self.next_epoch()?;
@@ -840,6 +851,8 @@ impl WorldSession {
         Ok(())
     }
 
+    /// Restore into a separately validated runtime, then replace atomically.
+    /// The control epoch advances even when saved deterministic counters rewind.
     pub fn load_game(&mut self, save: SessionSave) -> Result<(), SessionError> {
         Self::check_save_size(&save)?;
         if save.format != "engine-session-save"

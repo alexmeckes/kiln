@@ -73,7 +73,9 @@ def mission_ui(entities, title):
     # Source mission HUD remains recognizable; new travel/progression controls
     # occupy separate rows and explicitly say that revisits reset local state.
     entities[uid(600)]["components"]["engine.ui@1"]["text"] = title
-    add_ui(entities, 920, "Return to dispatch", [120, 18, 146, 32], "Dispatch / H",
+    # Leave the Studio host sound/save/load strip clear; this is authored HUD space.
+    entities[uid(605)]["components"]["engine.ui@1"]["rect"][1] = 82
+    add_ui(entities, 920, "Return to dispatch", [120, 82, 146, 32], "Dispatch / H",
            anchor="top_right", font=12, action="return_hub", background=(0.06, 0.26, 0.29, 0.96))
     add_ui(entities, 921, "Persistent campaign progress", [20, 115, 560, 26], field="progress", font=12)
     add_ui(entities, 922, "Campaign travel status", [20, 146, 610, 38], field="status", font=11)
@@ -118,8 +120,8 @@ def build_hub(source, scene_id, scene_ids):
     add_ui(entities, 601, "Dispatch subtitle", [24, 67, 520, 27], "TWO SECTORS. ONE NETWORK.", font=13)
     add_ui(entities, 602, "Campaign progress", [24, 104, 560, 30], field="progress", font=14)
     add_ui(entities, 603, "Dispatch status", [24, 142, 630, 44], field="status", font=13)
-    add_ui(entities, 604, "Deploy District", [24, 104, 340, 62], "01 / DISTRICT · [1]\nRestore three relay checkpoints", anchor="bottom_left", font=14, action="mission_district", background=(0.055, 0.32, 0.33, 0.98))
-    add_ui(entities, 605, "Deploy Relay Yard", [24, 32, 340, 62], "02 / RELAY YARD · [2]\nFour sentinels · requires District clear", anchor="bottom_left", font=13, action="mission_yard", background=(0.37, 0.22, 0.085, 0.98))
+    add_ui(entities, 604, "Deploy District", [24, 120, 340, 62], "01 / DISTRICT · [1]\nRestore three relay checkpoints", anchor="bottom_left", font=14, action="mission_district", background=(0.055, 0.32, 0.33, 0.98))
+    add_ui(entities, 605, "Deploy Relay Yard", [24, 48, 340, 62], "02 / RELAY YARD · [2]\nFour sentinels · requires District clear", anchor="bottom_left", font=13, action="mission_yard", background=(0.37, 0.22, 0.085, 0.98))
     add_ui(entities, 606, "Hub controls", [24, 18, 620, 25], "WASD explore · Q/E orbit · Select a mission below · Save retains campaign progress", font=11, anchor="bottom_right")
     return {"schema_version": 1, "id": scene_id, "label": "Signal Run · dispatch hub", "entities": entities}
 

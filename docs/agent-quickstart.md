@@ -163,10 +163,11 @@ The default workbench exposes `window.engineStudio` for local inspection and con
 | `engineStudio.catalog()` | Active world's declarations and application identity; preview disables systems, so compare runtime catalogs with runtime catalogs |
 | `engineStudio.hostState()` | Full live scene plus presentation/events, without resources or a state hash |
 | `engineStudio.progress()` | Read-only loading/build/frame telemetry; submitted frames do not establish physical display presentation |
+| `engineStudio.session()` | Cheap world control phase, epoch, pending edge and failure; does not hash the full state |
 
 Internally, `WasmSimulation.game_host_state_json()` supplies a typed device projection: input-map, UI/UI-state and audio/audio-state components plus presentation/events. It intentionally omits rigs, gameplay components and resources. It is neither a complete observation nor a save format; its partial `scene` must not be persisted as authored content.
 
-Use play/stop/pause, named `actionStep`, checkpoint/restore and `runScenario` for controlled experiments. Persistent changes use guarded `apply`. For bounded queries, replay and retained evidence through CLI/MCP, follow the [debugger guide](debugger.md).
+Use play/stop/pause, named `actionStep`, checkpoint/restore and `runScenario` for controlled experiments. Await `play()`, `actionStep(...)`, `actionTape(...)`, `restore(...)` and save loading before observing their results: world transitions and candidate admission can load assets asynchronously. `actionTape` accepts up to 3,600 ordinary `{actions:{...}}` frames and pauses at admission boundaries. Studio scenarios select session mode for a world root. Persistent changes use guarded `apply`. For bounded queries, replay and retained evidence through CLI/MCP, follow the [debugger guide](debugger.md).
 
 Frame rate, browser visibility, and GPU rendering never advance simulation independently: the host explicitly admits fixed ticks. Read-only snapshot and render calls do not mutate gameplay state. Checkpoint compatibility requires the same initial scene revision and declared runtime catalog. Manifest-based builds include the project/SDK source identity in the runtime catalog. Legacy custom builders must set an application identity or version their declared IDs for behavior changes. No save migration is implicit. Registered resources and physics solver state are captured. Returned system errors quarantine the runtime until reset/restore; arbitrary callbacks are not rolled back transactionally.
 

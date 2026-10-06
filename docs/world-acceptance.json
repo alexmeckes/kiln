@@ -1,0 +1,164 @@
+{
+  "format": "engine-world-acceptance-v1",
+  "date": "2026-10-06",
+  "scope": "Implementation and development acceptance; not a public-preview release or population-level agent result.",
+  "identities": {
+    "dev_build_id": "8a119cc3b0f663616e36ddc26da08c54d3e5c58c475db55d8f5108f5cce53893",
+    "release_build_id": "6f796d2441e4eabb5a2eedf1f881055f0ff1e6c5c236609b8fb1c529bb1ec8dd",
+    "world_revision": "d092b4febed3160e862b31b32bb795128b95d55ba7bafe8624f6fbb0fba0f486",
+    "hub": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+    "district": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+    "isolated_asset": "3f5b3c1dfbd76be78a62af809d985af77fed422cdb6c58ed20d2aa16d4593860",
+    "campaign_sha256": "f2c9f368c5393361128e2409d414b36e71102ab2306e8bbdb3241a7485dd9330"
+  },
+  "environment": {
+    "machine": "macOS-26.6.2-arm64-arm-64bit",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "node": "v24.15.0"
+  },
+  "verification": {
+    "workspace_tests": 257,
+    "signal_run_tests": 18,
+    "strict_workspace_and_wasm_clippy": true,
+    "formatting": true,
+    "sdk_native_wasm_conformance": [
+      "legacy arena",
+      "physics",
+      "motion plugin",
+      "features",
+      "rig/camera",
+      "character assets"
+    ],
+    "public_workflows": [
+      "agent operations",
+      "isolated debugger",
+      "independent project build/failure/recovery/export/cache isolation"
+    ],
+    "actual_wasm_session_bindings": true,
+    "host_player_regressions": true,
+    "stream_evidence_negative_controls": 15
+  },
+  "campaign": {
+    "passed": true,
+    "profile": "dev native and dev Wasm",
+    "ticks": 1813,
+    "transitions": 4,
+    "save_cuts": [
+      {
+        "transition_sequence": 2,
+        "session_tick": 1058,
+        "active_scene": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+        "state_hash": "798e795bcb62daca717287d2955ba5008a320eec0c081b3883e955c3b798c0c3"
+      },
+      {
+        "transition_sequence": 3,
+        "session_tick": 1080,
+        "active_scene": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a",
+        "state_hash": "c1da31201f41a3bdcc56da8e36792cf039bd8b19083e3737660521b6e489a984"
+      },
+      {
+        "transition_sequence": 4,
+        "session_tick": 1812,
+        "active_scene": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+        "state_hash": "df2b1d84d1ceb9bb83496455cb932aea24a626a97d1d2380ebc983b3db89c7f4"
+      }
+    ],
+    "state_hash": "2d90ba8769db506080d7214e7747de4b760ee3c667bb3abf3d8329c69a55b0d4",
+    "evidence": {
+      "path": "test-results/worlds/campaign-checks/campaign-reviewed.json",
+      "bytes": 1304,
+      "sha256": "1ef7f9fbb019575e8b3eaaecd8e6fb2847e24c94d8f4a9825e44fa65abea2c3d"
+    }
+  },
+  "browser": {
+    "functional_content_integrity_passed": true,
+    "gate_revision": 2,
+    "checks": 28,
+    "scope": {
+      "studio": "Physical hub travel plus public actionTape full campaign, campaign UI saves, backend and device lifecycle",
+      "player": "Physical hub/District travel, UI save/reload and runtime ownership; no player mutation bridge or claim of physical full-campaign completion",
+      "visual": "Retained screenshots show submitted states; no human artistic or enjoyment review",
+      "performance": "Functional acceptance only; no frame-time or hardware performance claim",
+      "transport": "transport_clean assesses uninjected requests. Exact controlled503/cancellation requests remain separately identified; verified full-body CDP failures are explained delivery anomalies, never clean transport."
+    },
+    "transport_clean": false,
+    "runs": [
+      {
+        "name": "studio-webgpu",
+        "passed": true,
+        "checks": 8,
+        "transport_clean": true,
+        "explained_delivery_anomalies": 0,
+        "unexplained_failures": 0
+      },
+      {
+        "name": "studio-webgl",
+        "passed": true,
+        "checks": 8,
+        "transport_clean": true,
+        "explained_delivery_anomalies": 0,
+        "unexplained_failures": 0
+      },
+      {
+        "name": "player-webgpu",
+        "passed": true,
+        "checks": 6,
+        "transport_clean": false,
+        "explained_delivery_anomalies": 2,
+        "unexplained_failures": 0
+      },
+      {
+        "name": "player-webgl",
+        "passed": true,
+        "checks": 6,
+        "transport_clean": false,
+        "explained_delivery_anomalies": 1,
+        "unexplained_failures": 0
+      }
+    ],
+    "evidence": {
+      "path": "test-results/worlds/browser-04/report.json",
+      "bytes": 467710,
+      "sha256": "7ba001e7ca1cbec1deb80591ef627ecaf1249c2e41f9a85e3e36ad5d2e492a67"
+    }
+  },
+  "retained_development_runs": [
+    {
+      "path": "test-results/worlds/browser-01/report.json",
+      "bytes": 69608,
+      "sha256": "785635f34fd317e39c632f3b1fc713ce8baf188e068413013e03acacd2f32299"
+    },
+    {
+      "path": "test-results/worlds/browser-02/report.json",
+      "bytes": 200331,
+      "sha256": "52296e048273b5fc0e9fb66389ab658c3d00222df1c9356df82226823a3448d8"
+    },
+    {
+      "path": "test-results/worlds/browser-03/report.json",
+      "bytes": 468196,
+      "sha256": "5bfc608e7b4edb7e9630e502f81d764ef881c3d110dee3c96a949e1ca6f43192"
+    }
+  ],
+  "technical_visual_review": {
+    "path": "test-results/worlds/campaign-checks/technical-visual-review.json",
+    "bytes": 2730,
+    "sha256": "1a3a6aa34fa88813c5233322eded4e40ff5058e1fbecda5b9d1bc0ca1a77ff2a"
+  },
+  "adversarial_fixes": [
+    "Session candidates use private Arc ownership rather than thread-local numeric identities.",
+    "Pinned entry edges and world definitions cannot be substituted by game systems.",
+    "Prepared worlds reject mutation, stale activation and duplicate JSON keys.",
+    "Studio replacement guards prevent a bridge cancellation from stranding an async restart.",
+    "Studio scenario comparison follows the same session semantics and world revision as Play.",
+    "HUD controls clear the host toolbar/footer; save-name patterns compile in Chromium."
+  ],
+  "fresh_agent_trials": "Planned separately under docs/world-evaluation.md; no participant results in this implementation report.",
+  "limitations": [
+    "One active scene plus one prepared replacement; no additive streaming or unloaded-scene simulation.",
+    "Saves require the same authored world and compiled application; no migration.",
+    "Full campaign browser completion uses Studio logical input. Static player coverage is physical travel and UI save/load, not physical full-campaign completion.",
+    "Three player CDP abort observations remain transport-unclean; exact actual-reader EOF/byte/SHA evidence proves delivered payload integrity.",
+    "Desktop Chrome WebGPU/WebGL2 only; no mobile, Safari/Firefox, GPU-loss, human enjoyment or new performance-budget claim.",
+    "The prior 10.14-second edit-to-play p95 remains above its 10-second target."
+  ]
+}

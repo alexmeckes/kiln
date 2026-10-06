@@ -224,6 +224,7 @@ function preparePendingTransition() {
       snapshot = JSON.parse(owner.game_host_state_json());
       host.configure(snapshot.scene);
       errorPanel.hidden = true;
+      saveMessage('Scene transition complete.');
     },
   })
     .catch((error) => {
