@@ -183,6 +183,7 @@ pub struct ArenaRenderer {
     view_projection: Mat4,
     capabilities: serde_json::Value,
     selected: String,
+    last_interpolation_alpha: f32,
     fault: Arc<Mutex<Option<String>>>,
     frame_count: u32,
     max_dimension: u32,
@@ -525,6 +526,7 @@ impl ArenaRenderer {
             view_projection: Mat4::IDENTITY,
             capabilities,
             selected: String::new(),
+            last_interpolation_alpha: 1.,
             fault,
             frame_count: 0,
             max_dimension,
@@ -725,6 +727,27 @@ impl ArenaRenderer {
         self.apply_follow_camera(simulation)
             || self.apply_scene_camera(&simulation.simulation().presentation())
     }
+    /// Camera presentation uses the same fixed-tick bracket and alpha as geometry.
+    pub fn set_scene_camera_interpolated(
+        &mut self,
+        simulation: &WasmSimulation,
+        alpha: f32,
+    ) -> Result<bool, JsValue> {
+        let alpha = crate::presentation::checked_alpha(alpha).map_err(error)?;
+        if let Some(view) = simulation
+            .presentation
+            .camera(simulation.simulation().engine(), alpha)
+        {
+            self.apply_follow_view(view);
+            return Ok(true);
+        }
+        let entities = simulation
+            .presentation
+            .entities(simulation.simulation().engine(), alpha)
+            .map_err(error)?;
+        Ok(self.apply_scene_camera(&entities))
+    }
+
     pub fn frame_entity(&mut self, simulation: &WasmSimulation, id: &str) -> bool {
         let entities = simulation.simulation().presentation();
         let Some(entity) = entities.iter().find(|e| e.id == id) else {
@@ -1146,7 +1169,12 @@ impl ArenaRenderer {
             return String::new();
         }
         let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
-        let entities = simulation.simulation().presentation();
+        let Ok(entities) = simulation.presentation.entities(
+            simulation.simulation().engine(),
+            self.last_interpolation_alpha,
+        ) else {
+            return String::new();
+        };
         if let Ok(quads) = sprites::quads(&entities)
             && let Some(id) = sprites::pick(&quads, origin, direction)
         {
@@ -1280,7 +1308,26 @@ impl ArenaRenderer {
         Ok(serde_json::json!((axis * distance.clamp(-100_000., 100_000.)).to_array()).to_string())
     }
     pub fn draw(&mut self, simulation: &WasmSimulation) -> Result<(), JsValue> {
-        self.draw_entities(&simulation.simulation().presentation())
+        self.draw_entities(simulation.simulation().engine().presentation_ref())?;
+        self.last_interpolation_alpha = 1.;
+        Ok(())
+    }
+
+    /// Submit a presentation-only interpolated pose. GPU work still uses one
+    /// coherent matrix hierarchy for color, shadows, bounds and skin palettes.
+    pub fn draw_interpolated(
+        &mut self,
+        simulation: &WasmSimulation,
+        alpha: f32,
+    ) -> Result<(), JsValue> {
+        let alpha = crate::presentation::checked_alpha(alpha).map_err(error)?;
+        let entities = simulation
+            .presentation
+            .entities(simulation.simulation().engine(), alpha)
+            .map_err(error)?;
+        self.draw_entities(&entities)?;
+        self.last_interpolation_alpha = alpha;
+        Ok(())
     }
 }
 
@@ -1382,6 +1429,10 @@ impl ArenaRenderer {
         else {
             return false;
         };
+        self.apply_follow_view(view);
+        true
+    }
+    fn apply_follow_view(&mut self, view: engine_features::FollowCameraView) {
         self.camera = Camera {
             target: Vec3::from_array(view.target),
             yaw: view.yaw,
@@ -1395,7 +1446,6 @@ impl ArenaRenderer {
             ..Camera::default()
         };
         self.update_camera();
-        true
     }
     fn apply_scene_camera(&mut self, entities: &[RenderEntity]) -> bool {
         let Some(entity) = entities.iter().find(|e| e.active && e.camera2d.is_some()) else {

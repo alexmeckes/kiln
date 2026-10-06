@@ -4,6 +4,7 @@ pub mod character;
 pub mod content;
 pub mod debug;
 pub mod mcp;
+pub mod profile;
 pub mod project;
 pub mod scenario;
 pub mod service;
@@ -161,6 +162,13 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
+    /// Measure a pinned scenario on a fresh selected build without rebuilding.
+    Profile {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Apply a guarded project.apply request to exactly one scene file.
     Apply {
         scene: PathBuf,
@@ -235,6 +243,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "authoring": store::authoring_schema(),
             "request_schema": store::apply_request_schema(),
             "scenario_schema": scenario::request_schema(),
+            "profile_schema": profile::request_schema(),
             "debug_schema": debug::schema::request_schema(),
             "character_schema": character::request_schema(),
             "world_schema": world::request_schema(),
@@ -254,6 +263,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "max_world_bytes": world::MAX_WORLD_BYTES,
             "max_operations": store::MAX_OPERATIONS,
             "debug_limits": debug::schema::limits(),
+            "profile_limits": profile::limits(),
             "validation_catalog": catalog_revision(),
             "build_profiles": {
                 "supported": ["dev", "release"],
@@ -284,6 +294,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "scenario.session",
                 "export",
                 "scenario",
+                "profile",
                 "build",
                 "build.status",
                 "dev",
@@ -314,6 +325,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
             project::Project::open(&project)?.scenario(request)
+        }
+        Command::Profile { project, request } => {
+            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|error| {
+                    CliError::new("invalid_profile_request", error.to_string(), json!({}))
+                })?;
+            project::Project::open(&project)?.profile(request)
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
         Command::Character { project, request } => project::Project::open(&project)?.character(

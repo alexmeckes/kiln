@@ -249,6 +249,10 @@ impl ProjectService {
                 }
                 Ok(Reply::Json(self.project.scenario(body)?))
             }
+            ("POST", "/api/profile") => {
+                let body: crate::profile::ProfileRequest = read_json(request)?;
+                Ok(Reply::Json(self.project.profile(body)?))
+            }
             ("POST", "/api/simulate") => {
                 let body: SimulateBody = read_json(request)?;
                 if body.ticks > 10000 {

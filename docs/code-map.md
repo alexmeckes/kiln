@@ -29,6 +29,9 @@ still include the vendored code.
 | Change world lifecycle or progression transfer | `crates/engine_runtime/src/session.rs`, `crates/engine_features/src/world.rs` | Runtime session tests, core resource-scope tests, `scripts/check-world-bindings.mjs`, Signal Run campaign conformance |
 | Change world graph discovery or packaging | `crates/engine_cli/src/world.rs`, `project.rs`, `scenario.rs` | `crates/engine_cli/tests/worlds.rs`, world export and browser transitions |
 | Change authored scene validation | `crates/engine_model/src/lib.rs`, relevant plugin descriptor/validator | Model/plugin boundary tests, native/Wasm scene parsing |
+| Reuse typed validation decoding | `crates/engine_model/src/validation.rs`, opt-in registry methods | `crates/engine_model/tests/validation_context.rs`, ordered diagnostics and later-tick mutation tests |
+| Change agent profiling | `crates/engine_cli/src/profile.rs`, shared `scenario.rs`, `crates/engine_core/src/profiling.rs` | CLI profiling tests, core profiling tests, `scripts/check-profile-conformance.mjs`; see [profiling API](performance-api.md) |
+| Change interpolation or browser timing | `crates/engine_web/src/{presentation,profile}.rs`, `web/player-runtime.js` | Web presentation/shader tests, host clock tests, `scripts/check-browser-profiler.mjs`, both GPU backends |
 | Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `crates/engine_features/tests/features.rs`, `crates/engine_features/examples/verify_features.mjs` |
 | Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `crates/engine_features/tests/prefabs.rs`; persistence tests if source writes change |
 | Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `crates/engine_cli/tests/project_service.rs` |
@@ -76,9 +79,14 @@ Toolchain responsibilities:
 - **Prefab source update** and **scene instance rebase** are separate transactions. Instantiation/rebase use the latest source under the content lock and record the exact chosen expansion for retry.
 - **Authored feature data** describes intent; runtime state stores playback/UI results. Newly spawned feature data may have implicit default runtime state until its next scheduled update. Existing playback is never reset merely because a frame is observed.
 - **Host clocks** render and play sound. **Simulation ticks** decide game state. Browser audio completion and frame rate must not become hidden gameplay inputs.
+- **Profiling clocks** are optional observations of the ordinary schedule. Timings, interpolation history and presentation discontinuity epochs never enter authoritative snapshots or checkpoints. Browser counters declare their lifetime; a newly admitted save candidate has a new runtime owner and observation history.
 - **World revision** binds every declared scene and graph edge. **Session tick** spans scene-local ticks; **transition sequence** is replayed game history. Control **epochs** and browser owner generations invalidate async work and never roll back when a save is loaded.
 
 For browser evidence, `engineStudio.state()` / `WasmSimulation.state_json()` returns all registered components/resources, presentation, events, fault and state hash. `snapshot()` / `snapshot_json()` returns the compatibility render/HUD view and omits custom gameplay state. `scene()` returns authored data. `hostState()` contains a full live scene plus presentation/events, but no resources or state hash. The internal typed [game-host projection](../crates/engine_web/src/game_host.rs) includes only device components (input/UI/audio) plus presentation/events; never use it as a complete scene, assertion source or save. The [quickstart observation table](agent-quickstart.md#browser-observations) lists the browser entrypoints.
+
+`Engine::restored_candidate`, `Simulation::saved_candidate` and `WorldSession::saved_candidate` validate independent live state without running startup. Sessions share immutable authored world data only. Browser hosts admit assets and a first draw before replacing their current owner. In-place load retains the owner and advances its control epoch; independent candidates cannot borrow another owner's prepared transitions.
+
+Typed validation reuse is confined to one immutable scene validation. Every semantic validator still executes; no result is retained across ticks. Raw callbacks and ordinary typed registrations retain their existing behavior unless they explicitly opt into the context.
 
 ## Readable changes
 

@@ -7,6 +7,10 @@ import {
   readBounded,
   loadRenderAssets,
   RuntimeGeneration,
+  PresentationClock,
+  BrowserProfiler,
+  FixedStepAccounting,
+  observeFixedTick,
   sessionStatus,
   recoverableTransition,
   retainRenderAssets,
@@ -91,6 +95,12 @@ class FakeSimulation {
       checkpoint: { tick: this.tick ?? 1 },
     });
   }
+  saved_candidate(json) {
+    const candidate = new FakeSimulation();
+    candidate.load_game(json);
+    counts.savedCandidates = (counts.savedCandidates ?? 0) + 1;
+    return candidate;
+  }
   load_game(json) {
     const save = JSON.parse(json);
     if (save.build !== 'fixture-a') throw new Error('Incompatible compiled application');
@@ -136,6 +146,10 @@ const renderer = {
 const context = vm.createContext({
   GameHost: FakeHost,
   RuntimeGeneration,
+  PresentationClock,
+  BrowserProfiler,
+  FixedStepAccounting,
+  observeFixedTick,
   sessionStatus,
   recoverableTransition,
   retainRenderAssets,
@@ -191,9 +205,12 @@ assert.equal(element('pause').disabled, false);
 assert.equal(counts.draws, 3, 'Restart preflights the replacement and resumes one RAF loop');
 assert.equal(callbacks.length, 1);
 assert.deepEqual(Object.keys(context.window.enginePlayer).sort(), [
+  'profile',
   'progress',
   'ready',
   'report',
+  'resetProfile',
+  'setProfiling',
   'snapshot',
 ]);
 
@@ -397,3 +414,40 @@ console.log(
     2,
   ),
 );
+
+vm.runInContext('clockAccounting.admit(.05,.05); accumulator += .05;', context);
+const debtBefore = context.window.enginePlayer.progress().clock.accumulator_seconds;
+for (const reason of ['pause', 'visibility', 'transition', 'load', 'runtime', 'assets']) {
+  vm.runInContext(`resetClock('${reason}', true)`, context);
+  assert.equal(context.window.enginePlayer.progress().clock.accumulator_seconds, debtBefore);
+}
+assert(Math.abs(context.window.enginePlayer.progress().clock.reconciliation_error_seconds) < 1e-12);
+vm.runInContext("resetClock('fault')", context);
+assert.equal(context.window.enginePlayer.progress().clock.accumulator_seconds, 0);
+assert(Math.abs(context.window.enginePlayer.progress().clock.reconciliation_error_seconds) < 1e-12);
+
+assert(counts.savedCandidates > 0, 'Player loads use an independently validated saved candidate');
+
+// Actual RAF branches preserve already-admitted debt while excluding long pause
+// and asset waits; resumption consumes only that debt, not the suspended wall span.
+vm.runInContext(
+  'delete simulation.session_status_json; clockAccounting.admit(.04,.04); accumulator += .04; running=false; loadingAssets=false; previous=1000;',
+  context,
+);
+let beforeWaitSteps = counts.steps;
+const beforeWaitDiscarded = context.window.enginePlayer.progress().clock.reset_discarded_seconds;
+vm.runInContext('draw(11000)', context);
+assert.equal(counts.steps, beforeWaitSteps);
+assert(Math.abs(context.window.enginePlayer.progress().clock.accumulator_seconds - 0.04) < 1e-12);
+vm.runInContext('running=true; loadingAssets=true; draw(31000)', context);
+assert.equal(counts.steps, beforeWaitSteps, 'Loading cannot consume a queued fixed tick');
+vm.runInContext('loadingAssets=false; draw(31000)', context);
+assert.equal(
+  counts.steps - beforeWaitSteps,
+  2,
+  'Resume consumes two admitted ticks, not30seconds of waiting',
+);
+const afterWaitClock = context.window.enginePlayer.progress().clock;
+assert(Math.abs(afterWaitClock.accumulator_seconds - (0.04 - 2 / 60)) < 1e-12);
+assert.equal(afterWaitClock.reset_discarded_seconds, beforeWaitDiscarded);
+assert(Math.abs(afterWaitClock.reconciliation_error_seconds) < 1e-12);

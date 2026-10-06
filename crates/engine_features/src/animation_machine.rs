@@ -2,7 +2,7 @@
 //! The machine owns playback selection; Rig owns time, poses and crossfades.
 use crate::{Rig, RigState, play_rig, restart_rig};
 use engine_core::{Component, EngineBuilder, EngineWorld, MAX_TICK, TickContext};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, ValidationContext};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -197,24 +197,22 @@ fn validate_mapping(
     }
     Ok(())
 }
-fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    let scene = context.scene();
     let mut diagnostics = Vec::new();
-    for (id, entity) in &scene.entities {
-        let Some(machine) = entity
-            .components
-            .get(ANIMATION_MACHINE)
-            .and_then(|value| AnimationMachine::deserialize(value).ok())
+    for id in scene.entities.keys() {
+        let Some(machine) = context
+            .decode::<AnimationMachine>(id, ANIMATION_MACHINE)
+            .ok()
+            .flatten()
         else {
             continue;
         };
-        let parameters = entity
-            .components
-            .get(ANIMATION_PARAMETERS)
-            .and_then(|value| AnimationParameters::deserialize(value).ok());
-        let rig = entity
-            .components
-            .get(crate::RIG)
-            .and_then(|value| Rig::deserialize(value).ok());
+        let parameters = context
+            .decode::<AnimationParameters>(id, ANIMATION_PARAMETERS)
+            .ok()
+            .flatten();
+        let rig = context.decode::<Rig>(id, crate::RIG).ok().flatten();
         if let (Some(parameters), Some(rig)) = (parameters, rig)
             && let Err(message) = validate_mapping(&machine, &parameters, &rig)
         {
@@ -242,9 +240,11 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description":"Inspectable selected state and last transition. Restored alongside RigState, not a second animation clock.",
         "fields":{"state":{"type":"string"},"previous":{"type":"string_or_null"},"changed_tick":{"type":"integer"},"transition":{"type":"integer_or_null"},"reason":{"type":"string"}}
     }), validate_state)?;
-    builder
-        .model_registry_mut()
-        .register_scene_validator("engine.animation_machine.scene@1", validate_scene)?;
+    let registry = builder.model_registry_mut();
+    registry.cache_component_decode::<AnimationMachine>(ANIMATION_MACHINE)?;
+    registry.cache_component_decode::<AnimationParameters>(ANIMATION_PARAMETERS)?;
+    registry
+        .register_context_scene_validator("engine.animation_machine.scene@1", validate_scene)?;
     Ok(())
 }
 fn ensure_initialized(world: &mut EngineWorld, id: &str) -> Result<(), String> {

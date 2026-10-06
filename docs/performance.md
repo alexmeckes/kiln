@@ -4,6 +4,84 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Campaign profiling and interpolation — 2026-10-06
+
+The [profiling API](performance-api.md) exposes the normal simulation schedule to
+CLI, MCP and HTTP callers, with bounded phase/system timings, exact reference replay
+and pinned source/build/workload identities. Browser reports separate runtime, frame
+and lifecycle timings. The [campaign protocol](performance-milestone.md) defines
+active gameplay, save/load, clock accounting, retention checks and negative controls.
+
+Three native measured repetitions of the same 1,813-tick Signal Run campaign,
+following one unprofiled reference and one warmup, produced these pooled timings:
+
+| Native tick phase | Before median / p95 | After median / p95 |
+| --- | ---: | ---: |
+| Complete tick | 7.65 / 9.21 ms | 4.60 / 5.63 ms |
+| World validation | 3.63 / 4.50 ms | 2.03 / 2.78 ms |
+| Restore-invariant validation | 3.67 / 4.67 ms | 2.06 / 2.86 ms |
+
+Median complete-tick time was 40% lower in this observed comparison. Validation
+previously accounted for about 94% of measured tick time. Typed animation components
+now reuse decoding within one immutable validation call; every semantic validator
+still runs. The [compact evidence](performance-native-campaign.json) records the
+complete timings, identities and raw-report hashes. The source and input identities,
+assertions, clocks and exact reference comparisons passed in both cohorts.
+
+These sequential measurements used an Apple M5 Pro with warm caches and no
+team-owned competing benchmark or compilation. Unrelated applications remained
+active, and power/thermal conditions were uncontrolled. Unchanged physics timings
+also moved, so the overall difference is not an isolated causal estimate or a
+universal performance guarantee.
+
+An additional check compared every complete snapshot across all 1,813 ticks and four
+transitions between the prior release, optimized ordinary runtime, profiled runtime
+and an independently restored save. No fields were removed and no numeric tolerance
+was used. This comparison used the optimized build before a final descriptive-only
+report/comment correction; retained hashes identify both revisions. Both native/Wasm campaign comparison and real WebGPU/WebGL2 interpolation
+checks passed. Physical movement, camera input and jumping exercised interpolated
+mesh transforms, skin palettes and camera poses; rendering left complete state
+unchanged, while pause, restore and scene activation snapped history. The browser
+functional evidence remains in `test-results/performance/interpolation-final-01`;
+it ran alongside correctness checks and is not a performance measurement.
+
+The final browser cohort used release `2665f563…` at an exact 1920×1080 canvas,
+DPR 1, on the same contended M5 Pro. Each backend ran three ordinary trials and
+one profiled trial, with 120 seconds of active play per trial. All eight completed
+four campaigns (including the warmup), restored identical complete state through
+the player’s Save/Load controls, and passed active pacing, independent clock
+progress, zero discarded time and observed memory bounds. Inclusive intervals also
+stayed below 100 ms in every trial.
+
+| Backend | Active RAF p95 across all trials | Worst inclusive interval | Largest observed Wasm memory |
+| --- | ---: | ---: | ---: |
+| WebGPU | 10.0–10.1 ms | 83.0 ms | 45.94 MiB |
+| WebGL2 | 10.1 ms | 76.7 ms | 46.25 MiB |
+
+The tracked render-allocation sum peaked at 13.71 MiB on both backends. These are
+sampled counters, not complete GPU residency or between-sample peak measurements.
+Asset/cache counters stayed bounded, but some runs increased Wasm linear memory
+again by about 4 MiB on the third or fourth restart. The observed bounds passed;
+a universal plateau or long-duration absence of retention has not been established.
+The profiled trials observed saved-candidate restoration at 31.0 ms (WebGPU) and
+28.8 ms (WebGL2), one observation each. The earlier diagnostic had measured fresh
+candidate construction at 78.23 ms on average plus a 48.1 ms restore; those small,
+unequal samples identify removed work rather than establishing latency percentiles.
+
+[Portable campaign evidence](performance-campaign.json) records every final verdict,
+raw-report and protocol hashes, reproduction commands, counters, and prior failed or
+interrupted attempts. The measurement includes a bounded reader observer for pinned
+payloads. Some browser abort events occurred after exact bytes and hashes had been
+delivered; they remain recorded as transport events, with request-specific evidence,
+rather than being relabeled clean. No unexplained delivery failures occurred in the
+final cohort. Observer copying/hashing overhead remains included in startup and
+lifecycle timings; baseline transport coverage and observation methods were weaker.
+
+This passes the declared local campaign workload on the named desktop. It does not
+close physical-mobile, cold internet startup, active-audio retention, GPU-completion
+or physical-display gates. Earlier protocol failures and the incomplete first final
+cohort remain visible; no unsuccessful attempt was substituted into a success claim.
+
 ## Measured local baseline — 2026-10-05
 
 This baseline was refreshed after pinning `glam 0.30.10` with `scalar-math` and `libm`. CI had exposed an x86 SIMD versus Wasm/ARM scalar difference in transform decomposition. The exact-bit regression and tested game conformance cases cover that fix; this does not claim arbitrary game code is deterministic. Earlier measurements remain in Git history and their original local raw reports.

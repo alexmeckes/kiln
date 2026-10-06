@@ -127,8 +127,20 @@ impl Project {
     }
 
     pub(crate) fn resolve_world(&self, relative: &str) -> Result<ResolvedWorld, CliError> {
+        self.resolve_world_with(relative, SceneStore::open)
+    }
+
+    pub(crate) fn observe_world(&self, relative: &str) -> Result<ResolvedWorld, CliError> {
+        self.resolve_world_with(relative, SceneStore::open_for_observation)
+    }
+
+    fn resolve_world_with(
+        &self,
+        relative: &str,
+        open: fn(&std::path::Path) -> Result<SceneStore, CliError>,
+    ) -> Result<ResolvedWorld, CliError> {
         let root_path = self.scene_path(relative)?;
-        let initial = SceneStore::open(&root_path)?.read_scene()?;
+        let initial = open(&root_path)?.read_scene()?;
         let definition = definition(&initial.model)?;
         let root_source = definition.scenes.get(&initial.document_id).ok_or_else(|| {
             invalid(
@@ -161,7 +173,7 @@ impl Project {
         }
         let stores = paths
             .iter()
-            .map(|(path, id)| SceneStore::open(path).map(|store| (id, store)))
+            .map(|(path, id)| open(path).map(|store| (id, store)))
             .collect::<Result<Vec<_>, _>>()?;
         let mut scenes = BTreeMap::new();
         let mut observations = Vec::new();

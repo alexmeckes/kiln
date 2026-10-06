@@ -65,6 +65,7 @@ fn reset(world: &mut EngineWorld) -> Result<(), String> {
         ..Default::default()
     };
     set_world_position(world, PLAYER, Vec3::from_array(spawn))?;
+    world.mark_presentation_discontinuity();
     world.insert(PLAYER, CharacterMotor::default())?;
     for id in world.query::<Relay>() {
         world.get_mut::<Relay>(&id).unwrap().activated = initial_relays.contains(&id);
@@ -105,6 +106,7 @@ pub fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), St
     // cached body poses and checkpoints always describe the same physical world.
     if state.respawn_pending {
         set_world_position(world, PLAYER, Vec3::from_array(state.respawn))?;
+        world.mark_presentation_discontinuity();
         world.insert(PLAYER, CharacterMotor::default())?;
         state.respawn_pending = false;
     }

@@ -133,6 +133,78 @@ fn travel(session: &mut WorldSession) {
 }
 
 #[test]
+fn session_profiling_preserves_transition_and_save_history() {
+    let mut ordinary = session();
+    let mut measured = session();
+    let mut time = 0.;
+    let mut clock = || {
+        time += 0.125;
+        time
+    };
+    for transition in 0..4 {
+        let input = InputState {
+            actions: BTreeMap::from([("travel".into(), 1.)]),
+        };
+        ordinary.step(input.clone()).unwrap();
+        let (result, profile) = measured.step_profiled(input, &mut clock);
+        result.unwrap();
+        assert!(profile.clock_valid);
+        assert_eq!(profile.session_before, transition);
+        assert_eq!(profile.session_after, transition + 1);
+        assert!(profile.transition_prepare_ms > 0.);
+        assert_eq!(profile.tick.as_ref().unwrap().tick_after, 1);
+        assert_eq!(ordinary.snapshot().unwrap(), measured.snapshot().unwrap());
+        // A paused attempt has no tick sample and never consumes gameplay input.
+        let (result, paused) = measured.step_profiled(InputState::default(), &mut clock);
+        assert_eq!(result.unwrap_err().code, "session_paused");
+        assert!(paused.tick.is_none());
+        assert_eq!(paused.session_before, paused.session_after);
+        ordinary.activate_pending().unwrap();
+        measured.activate_pending().unwrap();
+        assert_eq!(ordinary.snapshot().unwrap(), measured.snapshot().unwrap());
+    }
+}
+
+#[test]
+fn saved_candidates_share_only_authored_data_and_skip_startup_on_both_restore_paths() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static STARTUPS: AtomicUsize = AtomicUsize::new(0);
+    let mut composition = builder();
+    composition
+        .add_startup_system(SystemDescriptor::new("count.startup"), |_, _| {
+            STARTUPS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+    let mut original = WorldSession::from_builder(bundle(), 17, composition).unwrap();
+    travel(&mut original);
+    let save = original.save_game("Level checkpoint").unwrap();
+    let expected = original.snapshot().unwrap();
+    let mut same_scene = original.saved_candidate(save.clone()).unwrap();
+    assert_eq!(same_scene.snapshot().unwrap(), expected);
+    assert_eq!(STARTUPS.load(Ordering::SeqCst), 2);
+    same_scene.step(InputState::default()).unwrap();
+    assert_eq!(original.snapshot().unwrap(), expected);
+    travel(&mut original);
+    let before = original.snapshot().unwrap();
+    let mut other_scene = original.saved_candidate(save.clone()).unwrap();
+    assert_eq!(other_scene.snapshot().unwrap(), expected);
+    assert_eq!(STARTUPS.load(Ordering::SeqCst), 3);
+    assert_eq!(original.snapshot().unwrap(), before);
+    // A same-source session is still a distinct candidate owner.
+    original
+        .prepare_transition(OUT, original.status().epoch)
+        .unwrap();
+    let foreign = original.take_prepared(original.status().epoch).unwrap();
+    assert!(other_scene.activate(foreign).is_err());
+    assert_eq!(other_scene.snapshot().unwrap(), expected);
+    let mut corrupt = save;
+    corrupt.session_tick += 1;
+    assert!(original.saved_candidate(corrupt).is_err());
+    assert_eq!(original.snapshot().unwrap(), before);
+}
+
+#[test]
 fn gameplay_requests_freeze_and_transfer_only_session_resources_before_startup() {
     let mut game = session();
     game.step(InputState::default()).unwrap();

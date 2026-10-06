@@ -683,6 +683,17 @@ pub fn apply_request_schema() -> Value {
 
 impl SceneStore {
     pub fn open(scene_path: &Path) -> Result<Self, CliError> {
+        Self::open_with_recovery(scene_path, true)
+    }
+
+    /// Acquire the normal cooperative lock without publishing a previous write
+    /// decision. Coordination directories/locks may be created, but an observer
+    /// must ask the caller to recover a pending transaction explicitly.
+    pub(crate) fn open_for_observation(scene_path: &Path) -> Result<Self, CliError> {
+        Self::open_with_recovery(scene_path, false)
+    }
+
+    fn open_with_recovery(scene_path: &Path, recover: bool) -> Result<Self, CliError> {
         let scene_path =
             fs::canonicalize(scene_path).map_err(|error| CliError::io(scene_path, error))?;
         if !scene_path.is_file() {
@@ -731,7 +742,15 @@ impl SceneStore {
             history,
             _lock: lock,
         };
-        store.recover()?;
+        if recover {
+            store.recover()?;
+        } else if history_file_exists(&store.history.join("pending.json"))? {
+            return Err(CliError::new(
+                "pending_recovery",
+                "Read-only observation requires the pending scene transaction to be recovered first",
+                json!({"path":store.scene_path}),
+            ));
+        }
         Ok(store)
     }
 

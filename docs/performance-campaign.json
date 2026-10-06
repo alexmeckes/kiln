@@ -1,0 +1,2110 @@
+{
+  "format": "engine-campaign-performance-portable-v1",
+  "measured_started_at": "2026-10-06T20:47:40.179Z",
+  "measured_completed_at": "2026-10-06T21:04:53.863Z",
+  "scope": "Contended named desktop release campaign; actual RAF gameplay, not CPU-only stepping. No mobile, GPU completion, physical scanout, total GPU residency or human enjoyment claim.",
+  "overall_passed": true,
+  "requested_runs": [
+    {
+      "name": "webgpu-ordinary-1",
+      "backend": "webgpu",
+      "mode": "ordinary"
+    },
+    {
+      "name": "webgpu-ordinary-2",
+      "backend": "webgpu",
+      "mode": "ordinary"
+    },
+    {
+      "name": "webgpu-ordinary-3",
+      "backend": "webgpu",
+      "mode": "ordinary"
+    },
+    {
+      "name": "webgpu-instrumented-1",
+      "backend": "webgpu",
+      "mode": "instrumented"
+    },
+    {
+      "name": "webgl-ordinary-1",
+      "backend": "webgl",
+      "mode": "ordinary"
+    },
+    {
+      "name": "webgl-ordinary-2",
+      "backend": "webgl",
+      "mode": "ordinary"
+    },
+    {
+      "name": "webgl-ordinary-3",
+      "backend": "webgl",
+      "mode": "ordinary"
+    },
+    {
+      "name": "webgl-instrumented-1",
+      "backend": "webgl",
+      "mode": "instrumented"
+    }
+  ],
+  "completed_runs": 8,
+  "valid_runs": 8,
+  "inclusive_stall_gate_passed": true,
+  "invocation": "node scripts/performance-campaign.mjs --export test-results/performance-campaign/player-final --scenario examples/action-game/tests/campaign.scenario.json --output test-results/performance-campaign/final-02 --backend all --mode both --runs 3 --instrumented-runs 1 --seconds 120",
+  "configuration": {
+    "seconds": 120,
+    "runs": 3,
+    "instrumentedRuns": 1,
+    "negativeControl": "none",
+    "backend": "all",
+    "mode": "both",
+    "width": 1920,
+    "canvas_height": 1080,
+    "dpr": 1,
+    "warmup_ms": 2000,
+    "budget": {
+      "p95_interval_ms": 17,
+      "max_interval_ms_exclusive": 100,
+      "fraction_above_33_4_ms_exclusive": 0.01,
+      "dropped_seconds": 0,
+      "wasm_bytes": 134217728,
+      "tracked_gpu_bytes": 134217728
+    }
+  },
+  "machine": {
+    "cpu": "Apple M5 Pro",
+    "logical_cpus": 18,
+    "memory_bytes": 51539607552,
+    "platform": "darwin",
+    "release": "25.6.0",
+    "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=22806627)\t89%; charging; (no estimate) present: true\n"
+  },
+  "gpu_devices": [
+    {
+      "vendorId": 4203,
+      "deviceId": 0,
+      "vendorString": "Google Inc. (Apple)",
+      "deviceString": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Version 26.6.2 (Build 25G83))",
+      "driverVendor": "Apple",
+      "driverVersion": "26.6.2"
+    }
+  ],
+  "identities": {
+    "application_build": {
+      "build_id": "2665f56372547b146fce6fe5870eb4ae94f740e5a03f72aad072bd708e43557d",
+      "source_hash": "b8e846cb97f27b4cfc1995cf8ccefc2ac1d405879e9abdf23b150d7c24a8e954"
+    },
+    "world_revision": "d092b4febed3160e862b31b32bb795128b95d55ba7bafe8624f6fbb0fba0f486",
+    "workload": {
+      "path": "examples/action-game/tests/campaign.scenario.json",
+      "sha256": "f2c9f368c5393361128e2409d414b36e71102ab2306e8bbdb3241a7485dd9330",
+      "ticks": 1813
+    },
+    "reproduction": {
+      "performance-campaign.mjs": {
+        "bytes": 20389,
+        "sha256": "e28c60c5206f008a4cedfe1422d67d4afe0e9afa911a0acfaddc9202fe1d06fc"
+      },
+      "performance-campaign-probe.mjs": {
+        "bytes": 9960,
+        "sha256": "96295dfe957a4c4d62f79ddaf438cc421a1b937383e2ceb955497c57b97c24bd"
+      },
+      "performance-campaign-metrics.mjs": {
+        "bytes": 5182,
+        "sha256": "aa3e8d7cd3a82a9e7a83bbf457e2a50dc21c05d4f4066eb2919efada2c98717c"
+      },
+      "performance-campaign-acceptance.mjs": {
+        "bytes": 5739,
+        "sha256": "92b7e6a90be07c2b94e9bcbb8e0b552bb996c54db4cbcbf4bcd181aa0772e85e"
+      },
+      "performance-browser.mjs": {
+        "bytes": 6619,
+        "sha256": "b92e4f866332646f05390cde12009394cc3aeaa6500cf3d30d6aa30b18423969"
+      },
+      "browser-stream-evidence.mjs": {
+        "bytes": 10660,
+        "sha256": "4f12a3af76af7a6892c7dd7623d88f09eae7de65536077f37405065396a72840"
+      },
+      "performance-milestone.md": {
+        "bytes": 15024,
+        "sha256": "65b5c4825cffb594ac3b674eb12c5832ce695a1f989651b1e26984139e7525f3"
+      }
+    },
+    "raw_report": {
+      "path": "test-results/performance-campaign/final-02/report.json",
+      "sha256": "31e12f55859f356981fc3f6b9fa3cd0de4bb6f02ce9f4ee5557ecce381ee92dc"
+    },
+    "acceptance": {
+      "path": "test-results/performance-campaign/final-02/acceptance.json",
+      "sha256": "f14b77cba872a4da9c94bc31a4f387c32f9318048b0edfb7b9284d24fd2f388c"
+    },
+    "summary": {
+      "path": "test-results/performance-campaign/final-02/summary.json",
+      "sha256": "93b85aa3acd92f1e5d7e3c8b54d0eb506a71db169821c838971dc4dd71cc5da1"
+    },
+    "portable_generator": {
+      "path": "test-results/performance-campaign/final-02/create-portable.py",
+      "sha256": "82a078eeea996c5197147a6a1a3e5448a52c36f126e0aab60f5f8ce20d7a9c54"
+    }
+  },
+  "baseline": {
+    "summary": {
+      "path": "test-results/performance-campaign/baseline-02/summary.json",
+      "sha256": "e4c65955dd6636bb25bc464dadd19394b9c0d194d8005e030c579cfde709b776"
+    },
+    "raw_report": {
+      "path": "test-results/performance-campaign/baseline-02/report.json",
+      "sha256": "1d3990fe5c426b3c18304cf3762b6aef02f0dc1d5e4429b3510d6b83606225e2"
+    },
+    "runs": [
+      {
+        "name": "webgpu-ordinary-1",
+        "valid_workload": true,
+        "cycles": 3,
+        "canvas": {
+          "width": 1920,
+          "height": 1081,
+          "css_width": 1920,
+          "css_height": 1081
+        },
+        "raf_ms": {
+          "active": {
+            "count": 13777,
+            "min": 6.2,
+            "median": 8.3,
+            "p95": 10.3,
+            "p99": 16.9,
+            "max": 91.8
+          },
+          "inclusive": {
+            "count": 13929,
+            "min": 6.2,
+            "median": 8.3,
+            "p95": 10.3,
+            "p99": 17,
+            "max": 141.4
+          }
+        },
+        "resource_peaks": {
+          "wasm_bytes": 52035584,
+          "mesh_resident_bytes": 487385,
+          "texture_resident_bytes": 5592404,
+          "scene_color_bytes": 8471040
+        }
+      },
+      {
+        "name": "webgpu-instrumented-1",
+        "valid_workload": true,
+        "cycles": 3,
+        "canvas": {
+          "width": 1920,
+          "height": 1081,
+          "css_width": 1920,
+          "css_height": 1081
+        },
+        "raf_ms": {
+          "active": {
+            "count": 13935,
+            "min": 6.2,
+            "median": 8.3,
+            "p95": 10.3,
+            "p99": 16.7,
+            "max": 91.6
+          },
+          "inclusive": {
+            "count": 14090,
+            "min": 6.2,
+            "median": 8.3,
+            "p95": 10.3,
+            "p99": 16.7,
+            "max": 116.5
+          }
+        },
+        "resource_peaks": {
+          "wasm_bytes": 52035584,
+          "mesh_resident_bytes": 487385,
+          "texture_resident_bytes": 5592404,
+          "scene_color_bytes": 8302080
+        }
+      },
+      {
+        "name": "webgl-ordinary-1",
+        "valid_workload": true,
+        "cycles": 3,
+        "canvas": {
+          "width": 1920,
+          "height": 1081,
+          "css_width": 1920,
+          "css_height": 1081
+        },
+        "raf_ms": {
+          "active": {
+            "count": 13667,
+            "min": 6.3,
+            "median": 8.3,
+            "p95": 10.4,
+            "p99": 16.9,
+            "max": 91.9
+          },
+          "inclusive": {
+            "count": 13820,
+            "min": 6.3,
+            "median": 8.3,
+            "p95": 10.4,
+            "p99": 16.9,
+            "max": 116.5
+          }
+        },
+        "resource_peaks": {
+          "wasm_bytes": 52363264,
+          "mesh_resident_bytes": 487385,
+          "texture_resident_bytes": 5592404,
+          "scene_color_bytes": 8302080
+        }
+      },
+      {
+        "name": "webgl-instrumented-1",
+        "valid_workload": true,
+        "cycles": 3,
+        "canvas": {
+          "width": 1920,
+          "height": 1081,
+          "css_width": 1920,
+          "css_height": 1081
+        },
+        "raf_ms": {
+          "active": {
+            "count": 13647,
+            "min": 6.3,
+            "median": 8.3,
+            "p95": 10.4,
+            "p99": 16.9,
+            "max": 91.6
+          },
+          "inclusive": {
+            "count": 13805,
+            "min": 6.3,
+            "median": 8.3,
+            "p95": 10.4,
+            "p99": 16.9,
+            "max": 158.3
+          }
+        },
+        "resource_peaks": {
+          "wasm_bytes": 52494336,
+          "mesh_resident_bytes": 487385,
+          "texture_resident_bytes": 5592404,
+          "scene_color_bytes": 8302080
+        }
+      }
+    ],
+    "comparison_limits": [
+      "One ordinary and one instrumented baseline sample per backend versus three ordinary and one instrumented final sample.",
+      "Baseline canvas was1920x1081; final canvas is1920x1080.",
+      "Baseline lacks complete clock ledger and complete delivery-event observation; no retrospective progress or transport certification.",
+      "Final observer copies/hashes exact fetched payloads, including later ramp loads; its additional CPU overhead is not isolated.",
+      "OS applications and scheduling were uncontrolled; these are observed budgets, not paired causal confidence estimates."
+    ]
+  },
+  "prior_attempts": {
+    "baseline_01": {
+      "path": "test-results/performance-campaign/baseline-01/interruption.json",
+      "sha256": "b52d5efeb40f3107ff94e7fc74d1757304236ba5d3cfb92feef87440b319fc2d",
+      "completed_samples": 0,
+      "reason": "Observer held a consumed candidate; interrupted and corrected, not an engine performance result."
+    },
+    "final_01": {
+      "path": "test-results/performance-campaign/final-01/report.json",
+      "sha256": "115ab8dcb8b996c6d6e8a774c71a038b114f9e57c958b0bf698d09c8136dcd29",
+      "interruption": {
+        "path": "test-results/performance-campaign/final-01/interruption.json",
+        "sha256": "098d5a12b434a45706a7c397e86265347f0d81c38ad1e690448969a2dd384897"
+      },
+      "completed_samples": 3,
+      "valid_samples": 2,
+      "reason": "Stopped after third run to extend exact delivery evidence; first run invalid from unobserved character-asset abort. Incomplete cohort retained unchanged.",
+      "samples": [
+        {
+          "name": "webgpu-ordinary-1",
+          "passed": false,
+          "error": "AssertionError [ERR_ASSERTION]: Unexplained browser delivery failure"
+        },
+        {
+          "name": "webgpu-instrumented-1",
+          "passed": true,
+          "error": null
+        },
+        {
+          "name": "webgpu-ordinary-2",
+          "passed": true,
+          "error": null
+        }
+      ]
+    },
+    "controls": [
+      {
+        "path": "test-results/performance-campaign/negative-freeze-01/report.json",
+        "sha256": "5258d700176393be1011be585725a6481e9e24812277d9a6d51c129b1c8ffe22",
+        "control": "freeze",
+        "validity_passed": true,
+        "expected_gate_rejected": true,
+        "error": null,
+        "budget": {
+          "p95": true,
+          "active_stalls": false,
+          "inclusive_stalls": false,
+          "pacing": true,
+          "discarded": false,
+          "progress": true,
+          "independent_segments": false,
+          "clock_matches_actual_steps": true,
+          "clock_conservation": true
+        },
+        "max_active_interval_ms": 2000,
+        "observed_ticks": 486,
+        "discarded_seconds": 1.9,
+        "transport_events_clean": null
+      },
+      {
+        "path": "test-results/performance-campaign/negative-freeze-02/report.json",
+        "sha256": "0fdd0b1abd8f69538bdfc24aebf54f7fc514a1cba9b99644903d6fa53726a862",
+        "control": "freeze",
+        "validity_passed": true,
+        "expected_gate_rejected": true,
+        "error": null,
+        "budget": {
+          "p95": true,
+          "active_stalls": false,
+          "inclusive_stalls": false,
+          "pacing": true,
+          "discarded": false,
+          "progress": true,
+          "independent_segments": false,
+          "clock_matches_actual_steps": true,
+          "clock_conservation": true
+        },
+        "max_active_interval_ms": 2000.5,
+        "observed_ticks": 486,
+        "discarded_seconds": 1.9005,
+        "transport_events_clean": true
+      },
+      {
+        "path": "test-results/performance-campaign/negative-freeze-03/report.json",
+        "sha256": "d97d0ddcf55b29c1f1b6efbbef7180c177fc0ce85bc5da7725ca492de998896c",
+        "control": "freeze",
+        "validity_passed": true,
+        "expected_gate_rejected": true,
+        "error": null,
+        "budget": {
+          "p95": true,
+          "active_stalls": false,
+          "inclusive_stalls": false,
+          "pacing": true,
+          "discarded": false,
+          "progress": true,
+          "independent_segments": false,
+          "clock_matches_actual_steps": true,
+          "clock_conservation": true
+        },
+        "max_active_interval_ms": 2000.9,
+        "observed_ticks": 486,
+        "discarded_seconds": 1.9009,
+        "transport_events_clean": false
+      },
+      {
+        "path": "test-results/performance-campaign/negative-freeze-04/report.json",
+        "sha256": "5886fb5b10d0d27f74b05a53d4eda520b350e339720dcb6d36411a739e105c65",
+        "control": "freeze",
+        "validity_passed": true,
+        "expected_gate_rejected": true,
+        "error": null,
+        "budget": {
+          "p95": true,
+          "active_stalls": false,
+          "inclusive_stalls": false,
+          "pacing": true,
+          "discarded": false,
+          "progress": true,
+          "independent_segments": false,
+          "clock_matches_actual_steps": true,
+          "clock_conservation": true
+        },
+        "max_active_interval_ms": 2007.9,
+        "observed_ticks": 485,
+        "discarded_seconds": 1.9079,
+        "transport_events_clean": false
+      },
+      {
+        "path": "test-results/performance-campaign/negative-half-rate-01/report.json",
+        "sha256": "a2dcfd8bf831b6fb6a4db18f882f762aa4f6d07ee971b5a962f62b09e4cf07b2",
+        "control": "half-rate",
+        "validity_passed": false,
+        "expected_gate_rejected": true,
+        "error": "AssertionError [ERR_ASSERTION]: Unexplained browser delivery failure",
+        "budget": {
+          "p95": true,
+          "active_stalls": true,
+          "inclusive_stalls": true,
+          "pacing": true,
+          "discarded": true,
+          "progress": true,
+          "independent_segments": false,
+          "clock_matches_actual_steps": true,
+          "clock_conservation": true
+        },
+        "max_active_interval_ms": 10.4,
+        "observed_ticks": 300,
+        "discarded_seconds": 0,
+        "transport_events_clean": null
+      },
+      {
+        "path": "test-results/performance-campaign/negative-half-rate-02/report.json",
+        "sha256": "c45cf3495a24708ea27febb75db3a855df4e9e5c367bbe4f7cd09702312cb1d5",
+        "control": "half-rate",
+        "validity_passed": true,
+        "expected_gate_rejected": true,
+        "error": null,
+        "budget": {
+          "p95": true,
+          "active_stalls": true,
+          "inclusive_stalls": true,
+          "pacing": true,
+          "discarded": true,
+          "progress": true,
+          "independent_segments": false,
+          "clock_matches_actual_steps": true,
+          "clock_conservation": true
+        },
+        "max_active_interval_ms": 10.4,
+        "observed_ticks": 300,
+        "discarded_seconds": 0,
+        "transport_events_clean": false
+      },
+      {
+        "path": "test-results/performance-campaign/negative-half-rate-03/report.json",
+        "sha256": "88b80a386be8a8914a3cdd74b2415111964e7a8bde789145ed766731af61778b",
+        "control": "half-rate",
+        "validity_passed": true,
+        "expected_gate_rejected": true,
+        "error": null,
+        "budget": {
+          "p95": true,
+          "active_stalls": true,
+          "inclusive_stalls": true,
+          "pacing": true,
+          "discarded": true,
+          "progress": true,
+          "independent_segments": false,
+          "clock_matches_actual_steps": true,
+          "clock_conservation": true
+        },
+        "max_active_interval_ms": 10.4,
+        "observed_ticks": 299,
+        "discarded_seconds": 0,
+        "transport_events_clean": false
+      },
+      {
+        "path": "test-results/performance-campaign/negative-half-rate-04/report.json",
+        "sha256": "ec5aa9fa0918f7b38387404b63ccadda6d6a4045d6129216de2ce42b1dff42e6",
+        "control": "half-rate",
+        "validity_passed": true,
+        "expected_gate_rejected": true,
+        "error": null,
+        "budget": {
+          "p95": true,
+          "active_stalls": true,
+          "inclusive_stalls": true,
+          "pacing": true,
+          "discarded": true,
+          "progress": true,
+          "independent_segments": false,
+          "clock_matches_actual_steps": true,
+          "clock_conservation": true
+        },
+        "max_active_interval_ms": 10.4,
+        "observed_ticks": 300,
+        "discarded_seconds": 0,
+        "transport_events_clean": true
+      }
+    ]
+  },
+  "retention_assessment": {
+    "observed_memory_budget_passed": true,
+    "plateau_established": false,
+    "finding": "Wasm remained under budget but several runs grew by about 4 MiB at restart 3 or 4. A universal plateau or long-duration leak-free claim is not established. Scene cache counts stayed bounded through the observed repeats.",
+    "audio_scope": "Disabled; zero voices/buffers does not establish active-audio retention.",
+    "js_heap_scope": "Raw Chromium metrics include benchmark arrays and full saved/campaign snapshots; do not attribute all JS heap growth to the engine.",
+    "shared_scene_cache_device_ranges": {
+      "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+        "meshes": {
+          "min": 2,
+          "max": 2
+        },
+        "external_textures": {
+          "min": 0,
+          "max": 0
+        },
+        "texture_bytes": {
+          "min": 5592404,
+          "max": 5592404
+        },
+        "devices": {
+          "generation": {
+            "min": 4,
+            "max": 46
+          },
+          "voices": {
+            "min": 0,
+            "max": 0
+          },
+          "audio_buffers": {
+            "min": 0,
+            "max": 0
+          },
+          "audio_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "audio_loads": {
+            "min": 0,
+            "max": 0
+          },
+          "held_keys": {
+            "min": 0,
+            "max": 0
+          },
+          "held_buttons": {
+            "min": 0,
+            "max": 0
+          },
+          "queued_pulses": {
+            "min": 0,
+            "max": 0
+          }
+        }
+      },
+      "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+        "meshes": {
+          "min": 1,
+          "max": 1
+        },
+        "external_textures": {
+          "min": 0,
+          "max": 0
+        },
+        "texture_bytes": {
+          "min": 5592404,
+          "max": 5592404
+        },
+        "devices": {
+          "generation": {
+            "min": 10,
+            "max": 40
+          },
+          "voices": {
+            "min": 0,
+            "max": 0
+          },
+          "audio_buffers": {
+            "min": 0,
+            "max": 0
+          },
+          "audio_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "audio_loads": {
+            "min": 0,
+            "max": 0
+          },
+          "held_keys": {
+            "min": 0,
+            "max": 0
+          },
+          "held_buttons": {
+            "min": 0,
+            "max": 0
+          },
+          "queued_pulses": {
+            "min": 0,
+            "max": 0
+          }
+        }
+      },
+      "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+        "meshes": {
+          "min": 1,
+          "max": 1
+        },
+        "external_textures": {
+          "min": 0,
+          "max": 0
+        },
+        "texture_bytes": {
+          "min": 5592404,
+          "max": 5592404
+        },
+        "devices": {
+          "generation": {
+            "min": 18,
+            "max": 42
+          },
+          "voices": {
+            "min": 0,
+            "max": 0
+          },
+          "audio_buffers": {
+            "min": 0,
+            "max": 0
+          },
+          "audio_bytes": {
+            "min": 0,
+            "max": 0
+          },
+          "audio_loads": {
+            "min": 0,
+            "max": 0
+          },
+          "held_keys": {
+            "min": 0,
+            "max": 0
+          },
+          "held_buttons": {
+            "min": 0,
+            "max": 0
+          },
+          "queued_pulses": {
+            "min": 0,
+            "max": 0
+          }
+        }
+      }
+    }
+  },
+  "limits": [
+    "Active quantiles cover the complete 120 active seconds; inclusive RAF intervals cover the post-warmup interval including declared lifecycle suspensions. Startup navigation-to-first-submission is reported separately.",
+    "Per-run cumulative host profile includes warmup and lifecycle; p50/p95 on public phase series describe only the bounded retained window.",
+    "All exact matched active segments stayed within two ticks. Global boundary proxy discrepancies remain diagnostic, not an exact global wall-time guarantee.",
+    "Observed memory samples can miss between-sample peaks. The partial tracked-render sum includes CPU/GPU geometry metadata and excludes unreported device allocations.",
+    "Four runs have delivery-complete abort events with exact request/body proof; raw transport is not clean in those runs.",
+    "Startup is loopback, not the design 30-trial, 20 Mbps / 50 ms cold-network gate.",
+    "Portable floating-point display values are rounded to eight significant digits; exact original observations and acceptance inputs remain hash-pinned in raw reports."
+  ],
+  "runs": [
+    {
+      "name": "webgpu-ordinary-1",
+      "backend": "webgpu",
+      "mode": "ordinary",
+      "workload_valid": true,
+      "overall_passed": true,
+      "browser": "154.0.8037.98",
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "css_width": 1920,
+        "css_height": 1080
+      },
+      "active_seconds": 120.0032,
+      "complete_campaigns": 4,
+      "partial_tape_ticks": 109,
+      "observed_ticks_including_warmup": 7361,
+      "ui_save_load_full_snapshot_equal": true,
+      "raf_interval_ms": {
+        "active": {
+          "count": 14397,
+          "min": 6.2,
+          "median": 8.3,
+          "p95": 10,
+          "p99": 10.3,
+          "max": 18.3
+        },
+        "inclusive": {
+          "count": 14641,
+          "min": 6.2,
+          "median": 8.3,
+          "p95": 10,
+          "p99": 10.3,
+          "max": 83
+        }
+      },
+      "fraction_active_over_33_4_ms": 0,
+      "gates": {
+        "p95": true,
+        "active_stalls": true,
+        "inclusive_stalls": true,
+        "pacing": true,
+        "discarded": true,
+        "progress": true,
+        "independent_segments": true,
+        "clock_matches_actual_steps": true,
+        "clock_conservation": true
+      },
+      "observed_memory": {
+        "samples": 155,
+        "incomplete_samples": 0,
+        "wasm_peak_bytes": 48103424,
+        "tracked_render_peak_bytes": 14374189,
+        "limit_bytes": 134217728,
+        "passed": true
+      },
+      "clock": {
+        "delta": {
+          "wall_accepted_seconds": 120.7003,
+          "simulated_ticks": 7242,
+          "consumed_seconds": 120.7,
+          "clamp_discarded_seconds": 0,
+          "overload_discarded_seconds": 0,
+          "reset_discarded_seconds": 0,
+          "excluded_wall_seconds": 3.4172,
+          "reset_count": 50
+        },
+        "observed_ticks": 7242,
+        "progress_error_ticks": -0.018,
+        "independent_expected_ticks": 7200.192,
+        "global_boundary_proxy_error_ticks": 41.808,
+        "global_boundary_proxy_scope": "Diagnostic only: whole-frame exclusions do not allocate initiating transition ticks.",
+        "conservation": {
+          "start": {
+            "residual_seconds": 1.2524703e-15,
+            "reported_residual_seconds": 1.2524703e-15,
+            "passed": true
+          },
+          "end": {
+            "residual_seconds": 7.8169068e-13,
+            "reported_residual_seconds": 7.8169068e-13,
+            "passed": true
+          }
+        },
+        "total_discarded_seconds": 0,
+        "independent_segment_count": 10,
+        "maximum_absolute_segment_error_ticks": 1.03
+      },
+      "startup_ms": {
+        "first_draw_submitted": 362.1,
+        "first_logical_input": 363.9,
+        "reader_preflight_settled": 511.8
+      },
+      "lifecycle": null,
+      "whole_enabled_host_profile": null,
+      "retention": {
+        "wasm_bytes_by_completed_restart": {
+          "0": {
+            "min": 35192832,
+            "max": 35192832
+          },
+          "1": {
+            "min": 44040192,
+            "max": 44040192
+          },
+          "2": {
+            "min": 48103424,
+            "max": 48103424
+          },
+          "3": {
+            "min": 48103424,
+            "max": 48103424
+          },
+          "4": {
+            "min": 48103424,
+            "max": 48103424
+          }
+        },
+        "scope": "1Hz resource observations; iteration counts completed UI restarts by timestamp, not assumed tape length."
+      },
+      "delivery": {
+        "transport_events_clean": false,
+        "verified_startup_world": true,
+        "explained_count": 2,
+        "unexplained_count": 0,
+        "explained": [
+          {
+            "request_id": "20114.13",
+            "path": "world.json",
+            "classification": "reader_completed_verified_payload_with_CDP_abort",
+            "bytes": 1341834,
+            "sha256": "e181fb990bb890384ce74474de259c6fd60f253d5215e17892956f7b0174efc9"
+          },
+          {
+            "request_id": "20114.14",
+            "path": "assets/b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9",
+            "classification": "reader_completed_verified_payload_with_CDP_abort",
+            "bytes": 438044,
+            "sha256": "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9"
+          }
+        ],
+        "reader_observation": {
+          "observed_requests": 8,
+          "observed_bytes": 1842924,
+          "startup_requests": 4,
+          "startup_bytes": 1838492,
+          "later_requests": 4,
+          "scope": "Copies and SHA computations observe only bytes returned by actual application readers; later loads are included in lifecycle and frame timing. Additional observer CPU overhead is not isolated."
+        }
+      },
+      "image": {
+        "path": "test-results/performance-campaign/final-02/webgpu-ordinary-1.png",
+        "sha256": "02729f4a8b1b4dd7dfd8ba13b94374780477d8dfc8ea82dc870b7a5ae33277e1"
+      }
+    },
+    {
+      "name": "webgpu-instrumented-1",
+      "backend": "webgpu",
+      "mode": "instrumented",
+      "workload_valid": true,
+      "overall_passed": true,
+      "browser": "154.0.8037.98",
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "css_width": 1920,
+        "css_height": 1080
+      },
+      "active_seconds": 120.0042,
+      "complete_campaigns": 4,
+      "partial_tape_ticks": 109,
+      "observed_ticks_including_warmup": 7361,
+      "ui_save_load_full_snapshot_equal": true,
+      "raf_interval_ms": {
+        "active": {
+          "count": 14397,
+          "min": 6.3,
+          "median": 8.3,
+          "p95": 10,
+          "p99": 10.3,
+          "max": 18.6
+        },
+        "inclusive": {
+          "count": 14623,
+          "min": 6.3,
+          "median": 8.3,
+          "p95": 10,
+          "p99": 10.3,
+          "max": 76.1
+        }
+      },
+      "fraction_active_over_33_4_ms": 0,
+      "gates": {
+        "p95": true,
+        "active_stalls": true,
+        "inclusive_stalls": true,
+        "pacing": true,
+        "discarded": true,
+        "progress": true,
+        "independent_segments": true,
+        "clock_matches_actual_steps": true,
+        "clock_conservation": true
+      },
+      "observed_memory": {
+        "samples": 155,
+        "incomplete_samples": 0,
+        "wasm_peak_bytes": 44105728,
+        "tracked_render_peak_bytes": 14374189,
+        "limit_bytes": 134217728,
+        "passed": true
+      },
+      "clock": {
+        "delta": {
+          "wall_accepted_seconds": 120.6907,
+          "simulated_ticks": 7242,
+          "consumed_seconds": 120.7,
+          "clamp_discarded_seconds": 0,
+          "overload_discarded_seconds": 0,
+          "reset_discarded_seconds": 0,
+          "excluded_wall_seconds": 3.2908,
+          "reset_count": 50
+        },
+        "observed_ticks": 7242,
+        "progress_error_ticks": 0.55799999,
+        "independent_expected_ticks": 7200.252,
+        "global_boundary_proxy_error_ticks": 41.748,
+        "global_boundary_proxy_scope": "Diagnostic only: whole-frame exclusions do not allocate initiating transition ticks.",
+        "conservation": {
+          "start": {
+            "residual_seconds": 1.047773e-15,
+            "reported_residual_seconds": 1.047773e-15,
+            "passed": true
+          },
+          "end": {
+            "residual_seconds": 1.896084e-12,
+            "reported_residual_seconds": 1.896084e-12,
+            "passed": true
+          }
+        },
+        "total_discarded_seconds": 0,
+        "independent_segment_count": 10,
+        "maximum_absolute_segment_error_ticks": 1.04
+      },
+      "startup_ms": {
+        "first_draw_submitted": 328.3,
+        "first_logical_input": 330.1,
+        "reader_preflight_settled": 481.4
+      },
+      "lifecycle": {
+        "load.candidate_construct": {
+          "observed": 5,
+          "failures": 0,
+          "retained": 5,
+          "cumulative_total_ms": 364.4,
+          "cumulative_mean_ms": 72.88,
+          "cumulative_max_ms": 99,
+          "p50_ms": 67.1,
+          "p95_ms": 99
+        },
+        "load.assets": {
+          "observed": 6,
+          "failures": 0,
+          "retained": 6,
+          "cumulative_total_ms": 73.3,
+          "cumulative_mean_ms": 12.216667,
+          "cumulative_max_ms": 73.1,
+          "p50_ms": 0,
+          "p95_ms": 73.1
+        },
+        "save.serialize": {
+          "observed": 1,
+          "failures": 0,
+          "retained": 1,
+          "cumulative_total_ms": 27.1,
+          "cumulative_mean_ms": 27.1,
+          "cumulative_max_ms": 27.1,
+          "p50_ms": 27.1,
+          "p95_ms": 27.1
+        },
+        "save.storage": {
+          "observed": 1,
+          "failures": 0,
+          "retained": 1,
+          "cumulative_total_ms": 13,
+          "cumulative_mean_ms": 13,
+          "cumulative_max_ms": 13,
+          "p50_ms": 13,
+          "p95_ms": 13
+        },
+        "load.storage": {
+          "observed": 1,
+          "failures": 0,
+          "retained": 1,
+          "cumulative_total_ms": 7,
+          "cumulative_mean_ms": 7,
+          "cumulative_max_ms": 7,
+          "p50_ms": 7,
+          "p95_ms": 7
+        },
+        "load.saved_candidate": {
+          "observed": 1,
+          "failures": 0,
+          "retained": 1,
+          "cumulative_total_ms": 31,
+          "cumulative_mean_ms": 31,
+          "cumulative_max_ms": 31,
+          "p50_ms": 31,
+          "p95_ms": 31
+        },
+        "load.first_draw_submission": {
+          "observed": 5,
+          "failures": 0,
+          "retained": 5,
+          "cumulative_total_ms": 1.4999998,
+          "cumulative_mean_ms": 0.29999995,
+          "cumulative_max_ms": 0.4000001,
+          "p50_ms": 0.29999995,
+          "p95_ms": 0.4000001
+        }
+      },
+      "whole_enabled_host_profile": {
+        "observed_frames": 14853,
+        "quantile_scope": "Last retained window only; cumulative fields cover whole enabled host interval, including warmup and lifecycle.",
+        "series": {
+          "interval_ms": {
+            "observed": 14853,
+            "retained": 240,
+            "cumulative_mean_ms": 8.3982293,
+            "cumulative_max_ms": 75.0,
+            "p95_ms": 9.9
+          },
+          "simulation_ms": {
+            "observed": 14853,
+            "retained": 240,
+            "cumulative_mean_ms": 3.8518212,
+            "cumulative_max_ms": 62.6,
+            "p95_ms": 9.9000001
+          },
+          "host_query_ms": {
+            "observed": 14853,
+            "retained": 240,
+            "cumulative_mean_ms": 0.71104154,
+            "cumulative_max_ms": 10.4,
+            "p95_ms": 0.80000019
+          },
+          "host_update_ms": {
+            "observed": 14853,
+            "retained": 240,
+            "cumulative_mean_ms": 0.37620009,
+            "cumulative_max_ms": 10,
+            "p95_ms": 0.5
+          },
+          "camera_ms": {
+            "observed": 14853,
+            "retained": 240,
+            "cumulative_mean_ms": 0.0056486903,
+            "cumulative_max_ms": 0.20000005,
+            "p95_ms": 0
+          },
+          "render_submit_ms": {
+            "observed": 14853,
+            "retained": 240,
+            "cumulative_mean_ms": 0.36980408,
+            "cumulative_max_ms": 1.8999999,
+            "p95_ms": 0.5
+          },
+          "total_cpu_ms": {
+            "observed": 14853,
+            "retained": 240,
+            "cumulative_mean_ms": 5.3628627,
+            "cumulative_max_ms": 66.1,
+            "p95_ms": 11.5
+          }
+        }
+      },
+      "retention": {
+        "wasm_bytes_by_completed_restart": {
+          "0": {
+            "min": 35192832,
+            "max": 35192832
+          },
+          "1": {
+            "min": 44105728,
+            "max": 44105728
+          },
+          "2": {
+            "min": 44105728,
+            "max": 44105728
+          },
+          "3": {
+            "min": 44105728,
+            "max": 44105728
+          },
+          "4": {
+            "min": 44105728,
+            "max": 44105728
+          }
+        },
+        "scope": "1Hz resource observations; iteration counts completed UI restarts by timestamp, not assumed tape length."
+      },
+      "delivery": {
+        "transport_events_clean": false,
+        "verified_startup_world": true,
+        "explained_count": 1,
+        "unexplained_count": 0,
+        "explained": [
+          {
+            "request_id": "20703.14",
+            "path": "assets/b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9",
+            "classification": "reader_completed_verified_payload_with_CDP_abort",
+            "bytes": 438044,
+            "sha256": "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9"
+          }
+        ],
+        "reader_observation": {
+          "observed_requests": 8,
+          "observed_bytes": 1842924,
+          "startup_requests": 4,
+          "startup_bytes": 1838492,
+          "later_requests": 4,
+          "scope": "Copies and SHA computations observe only bytes returned by actual application readers; later loads are included in lifecycle and frame timing. Additional observer CPU overhead is not isolated."
+        }
+      },
+      "image": {
+        "path": "test-results/performance-campaign/final-02/webgpu-instrumented-1.png",
+        "sha256": "02729f4a8b1b4dd7dfd8ba13b94374780477d8dfc8ea82dc870b7a5ae33277e1"
+      }
+    },
+    {
+      "name": "webgpu-ordinary-2",
+      "backend": "webgpu",
+      "mode": "ordinary",
+      "workload_valid": true,
+      "overall_passed": true,
+      "browser": "154.0.8037.98",
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "css_width": 1920,
+        "css_height": 1080
+      },
+      "active_seconds": 120.0067,
+      "complete_campaigns": 4,
+      "partial_tape_ticks": 104,
+      "observed_ticks_including_warmup": 7356,
+      "ui_save_load_full_snapshot_equal": true,
+      "raf_interval_ms": {
+        "active": {
+          "count": 14401,
+          "min": 6.2,
+          "median": 8.3,
+          "p95": 10.1,
+          "p99": 10.3,
+          "max": 15.2
+        },
+        "inclusive": {
+          "count": 14626,
+          "min": 6.2,
+          "median": 8.3,
+          "p95": 10.1,
+          "p99": 10.4,
+          "max": 81.8
+        }
+      },
+      "fraction_active_over_33_4_ms": 0,
+      "gates": {
+        "p95": true,
+        "active_stalls": true,
+        "inclusive_stalls": true,
+        "pacing": true,
+        "discarded": true,
+        "progress": true,
+        "independent_segments": true,
+        "clock_matches_actual_steps": true,
+        "clock_conservation": true
+      },
+      "observed_memory": {
+        "samples": 155,
+        "incomplete_samples": 0,
+        "wasm_peak_bytes": 48168960,
+        "tracked_render_peak_bytes": 14374189,
+        "limit_bytes": 134217728,
+        "passed": true
+      },
+      "clock": {
+        "delta": {
+          "wall_accepted_seconds": 120.6165,
+          "simulated_ticks": 7237,
+          "consumed_seconds": 120.61667,
+          "clamp_discarded_seconds": 0,
+          "overload_discarded_seconds": 0,
+          "reset_discarded_seconds": 0,
+          "excluded_wall_seconds": 3.219,
+          "reset_count": 50
+        },
+        "observed_ticks": 7237,
+        "progress_error_ticks": 0.0099999915,
+        "independent_expected_ticks": 7200.402,
+        "global_boundary_proxy_error_ticks": 36.598,
+        "global_boundary_proxy_scope": "Diagnostic only: whole-frame exclusions do not allocate initiating transition ticks.",
+        "conservation": {
+          "start": {
+            "residual_seconds": 1.700029e-15,
+            "reported_residual_seconds": 1.700029e-15,
+            "passed": true
+          },
+          "end": {
+            "residual_seconds": -1.0596697e-12,
+            "reported_residual_seconds": -1.0596697e-12,
+            "passed": true
+          }
+        },
+        "total_discarded_seconds": 0,
+        "independent_segment_count": 10,
+        "maximum_absolute_segment_error_ticks": 0.988
+      },
+      "startup_ms": {
+        "first_draw_submitted": 308.3,
+        "first_logical_input": 309.6,
+        "reader_preflight_settled": 461.4
+      },
+      "lifecycle": null,
+      "whole_enabled_host_profile": null,
+      "retention": {
+        "wasm_bytes_by_completed_restart": {
+          "0": {
+            "min": 35192832,
+            "max": 35192832
+          },
+          "1": {
+            "min": 44040192,
+            "max": 44040192
+          },
+          "2": {
+            "min": 44105728,
+            "max": 44105728
+          },
+          "3": {
+            "min": 48168960,
+            "max": 48168960
+          },
+          "4": {
+            "min": 48168960,
+            "max": 48168960
+          }
+        },
+        "scope": "1Hz resource observations; iteration counts completed UI restarts by timestamp, not assumed tape length."
+      },
+      "delivery": {
+        "transport_events_clean": true,
+        "verified_startup_world": true,
+        "explained_count": 0,
+        "unexplained_count": 0,
+        "explained": [],
+        "reader_observation": {
+          "observed_requests": 8,
+          "observed_bytes": 1842924,
+          "startup_requests": 4,
+          "startup_bytes": 1838492,
+          "later_requests": 4,
+          "scope": "Copies and SHA computations observe only bytes returned by actual application readers; later loads are included in lifecycle and frame timing. Additional observer CPU overhead is not isolated."
+        }
+      },
+      "image": {
+        "path": "test-results/performance-campaign/final-02/webgpu-ordinary-2.png",
+        "sha256": "f5c71983d75e2983448bc9b722a198bb8305025e7d9a7bb1039d9c01eb43f871"
+      }
+    },
+    {
+      "name": "webgpu-ordinary-3",
+      "backend": "webgpu",
+      "mode": "ordinary",
+      "workload_valid": true,
+      "overall_passed": true,
+      "browser": "154.0.8037.98",
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "css_width": 1920,
+        "css_height": 1080
+      },
+      "active_seconds": 120.0074,
+      "complete_campaigns": 4,
+      "partial_tape_ticks": 105,
+      "observed_ticks_including_warmup": 7357,
+      "ui_save_load_full_snapshot_equal": true,
+      "raf_interval_ms": {
+        "active": {
+          "count": 14402,
+          "min": 6.2,
+          "median": 8.3,
+          "p95": 10.1,
+          "p99": 10.3,
+          "max": 10.4
+        },
+        "inclusive": {
+          "count": 14634,
+          "min": 6.2,
+          "median": 8.3,
+          "p95": 10.1,
+          "p99": 10.4,
+          "max": 76.6
+        }
+      },
+      "fraction_active_over_33_4_ms": 0,
+      "gates": {
+        "p95": true,
+        "active_stalls": true,
+        "inclusive_stalls": true,
+        "pacing": true,
+        "discarded": true,
+        "progress": true,
+        "independent_segments": true,
+        "clock_matches_actual_steps": true,
+        "clock_conservation": true
+      },
+      "observed_memory": {
+        "samples": 155,
+        "incomplete_samples": 0,
+        "wasm_peak_bytes": 48168960,
+        "tracked_render_peak_bytes": 14374189,
+        "limit_bytes": 134217728,
+        "passed": true
+      },
+      "clock": {
+        "delta": {
+          "wall_accepted_seconds": 120.6239,
+          "simulated_ticks": 7238,
+          "consumed_seconds": 120.63333,
+          "clamp_discarded_seconds": 0,
+          "overload_discarded_seconds": 0,
+          "reset_discarded_seconds": 0,
+          "excluded_wall_seconds": 3.2999,
+          "reset_count": 50
+        },
+        "observed_ticks": 7238,
+        "progress_error_ticks": 0.56600001,
+        "independent_expected_ticks": 7200.444,
+        "global_boundary_proxy_error_ticks": 37.556,
+        "global_boundary_proxy_scope": "Diagnostic only: whole-frame exclusions do not allocate initiating transition ticks.",
+        "conservation": {
+          "start": {
+            "residual_seconds": 1.5820678e-15,
+            "reported_residual_seconds": 1.5820678e-15,
+            "passed": true
+          },
+          "end": {
+            "residual_seconds": 1.0758928e-12,
+            "reported_residual_seconds": 1.0758928e-12,
+            "passed": true
+          }
+        },
+        "total_discarded_seconds": 0,
+        "independent_segment_count": 10,
+        "maximum_absolute_segment_error_ticks": 0.98
+      },
+      "startup_ms": {
+        "first_draw_submitted": 304.3,
+        "first_logical_input": 305.7,
+        "reader_preflight_settled": 458.1
+      },
+      "lifecycle": null,
+      "whole_enabled_host_profile": null,
+      "retention": {
+        "wasm_bytes_by_completed_restart": {
+          "0": {
+            "min": 35192832,
+            "max": 35192832
+          },
+          "1": {
+            "min": 44040192,
+            "max": 44040192
+          },
+          "2": {
+            "min": 44105728,
+            "max": 44105728
+          },
+          "3": {
+            "min": 44105728,
+            "max": 44105728
+          },
+          "4": {
+            "min": 48168960,
+            "max": 48168960
+          }
+        },
+        "scope": "1Hz resource observations; iteration counts completed UI restarts by timestamp, not assumed tape length."
+      },
+      "delivery": {
+        "transport_events_clean": true,
+        "verified_startup_world": true,
+        "explained_count": 0,
+        "unexplained_count": 0,
+        "explained": [],
+        "reader_observation": {
+          "observed_requests": 8,
+          "observed_bytes": 1842924,
+          "startup_requests": 4,
+          "startup_bytes": 1838492,
+          "later_requests": 4,
+          "scope": "Copies and SHA computations observe only bytes returned by actual application readers; later loads are included in lifecycle and frame timing. Additional observer CPU overhead is not isolated."
+        }
+      },
+      "image": {
+        "path": "test-results/performance-campaign/final-02/webgpu-ordinary-3.png",
+        "sha256": "16a36dd15bc83b592d365b8d52fba274e667a722100e391d4258f302a453280f"
+      }
+    },
+    {
+      "name": "webgl-ordinary-1",
+      "backend": "webgl",
+      "mode": "ordinary",
+      "workload_valid": true,
+      "overall_passed": true,
+      "browser": "154.0.8037.98",
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "css_width": 1920,
+        "css_height": 1080
+      },
+      "active_seconds": 120.0017,
+      "complete_campaigns": 4,
+      "partial_tape_ticks": 106,
+      "observed_ticks_including_warmup": 7358,
+      "ui_save_load_full_snapshot_equal": true,
+      "raf_interval_ms": {
+        "active": {
+          "count": 14392,
+          "min": 6.3,
+          "median": 8.3,
+          "p95": 10.1,
+          "p99": 10.3,
+          "max": 18.2
+        },
+        "inclusive": {
+          "count": 14584,
+          "min": 6.3,
+          "median": 8.3,
+          "p95": 10.2,
+          "p99": 10.4,
+          "max": 76.7
+        }
+      },
+      "fraction_active_over_33_4_ms": 0,
+      "gates": {
+        "p95": true,
+        "active_stalls": true,
+        "inclusive_stalls": true,
+        "pacing": true,
+        "discarded": true,
+        "progress": true,
+        "independent_segments": true,
+        "clock_matches_actual_steps": true,
+        "clock_conservation": true
+      },
+      "observed_memory": {
+        "samples": 154,
+        "incomplete_samples": 0,
+        "wasm_peak_bytes": 48496640,
+        "tracked_render_peak_bytes": 14374189,
+        "limit_bytes": 134217728,
+        "passed": true
+      },
+      "clock": {
+        "delta": {
+          "wall_accepted_seconds": 120.6409,
+          "simulated_ticks": 7238,
+          "consumed_seconds": 120.63333,
+          "clamp_discarded_seconds": 0,
+          "overload_discarded_seconds": 0,
+          "reset_discarded_seconds": 0,
+          "excluded_wall_seconds": 2.9298,
+          "reset_count": 50
+        },
+        "observed_ticks": 7238,
+        "progress_error_ticks": -0.45399998,
+        "independent_expected_ticks": 7200.102,
+        "global_boundary_proxy_error_ticks": 37.898,
+        "global_boundary_proxy_scope": "Diagnostic only: whole-frame exclusions do not allocate initiating transition ticks.",
+        "conservation": {
+          "start": {
+            "residual_seconds": 9.2981178e-16,
+            "reported_residual_seconds": 9.2981178e-16,
+            "passed": true
+          },
+          "end": {
+            "residual_seconds": -7.004744e-13,
+            "reported_residual_seconds": -7.004744e-13,
+            "passed": true
+          }
+        },
+        "total_discarded_seconds": 0,
+        "independent_segment_count": 10,
+        "maximum_absolute_segment_error_ticks": 1.036
+      },
+      "startup_ms": {
+        "first_draw_submitted": 367.2,
+        "first_logical_input": 368.3,
+        "reader_preflight_settled": 529.3
+      },
+      "lifecycle": null,
+      "whole_enabled_host_profile": null,
+      "retention": {
+        "wasm_bytes_by_completed_restart": {
+          "0": {
+            "min": 39714816,
+            "max": 39714816
+          },
+          "1": {
+            "min": 44367872,
+            "max": 44433408
+          },
+          "2": {
+            "min": 44433408,
+            "max": 44433408
+          },
+          "3": {
+            "min": 48496640,
+            "max": 48496640
+          },
+          "4": {
+            "min": 48496640,
+            "max": 48496640
+          }
+        },
+        "scope": "1Hz resource observations; iteration counts completed UI restarts by timestamp, not assumed tape length."
+      },
+      "delivery": {
+        "transport_events_clean": true,
+        "verified_startup_world": true,
+        "explained_count": 0,
+        "unexplained_count": 0,
+        "explained": [],
+        "reader_observation": {
+          "observed_requests": 8,
+          "observed_bytes": 1842924,
+          "startup_requests": 4,
+          "startup_bytes": 1838492,
+          "later_requests": 4,
+          "scope": "Copies and SHA computations observe only bytes returned by actual application readers; later loads are included in lifecycle and frame timing. Additional observer CPU overhead is not isolated."
+        }
+      },
+      "image": {
+        "path": "test-results/performance-campaign/final-02/webgl-ordinary-1.png",
+        "sha256": "8402561d1dbfe6b21c01b3c161cf4b1a67c338cc1a86e554effa534813df9995"
+      }
+    },
+    {
+      "name": "webgl-instrumented-1",
+      "backend": "webgl",
+      "mode": "instrumented",
+      "workload_valid": true,
+      "overall_passed": true,
+      "browser": "154.0.8037.98",
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "css_width": 1920,
+        "css_height": 1080
+      },
+      "active_seconds": 120.0002,
+      "complete_campaigns": 4,
+      "partial_tape_ticks": 106,
+      "observed_ticks_including_warmup": 7358,
+      "ui_save_load_full_snapshot_equal": true,
+      "raf_interval_ms": {
+        "active": {
+          "count": 14399,
+          "min": 6.3,
+          "median": 8.3,
+          "p95": 10.1,
+          "p99": 10.3,
+          "max": 15.1
+        },
+        "inclusive": {
+          "count": 14609,
+          "min": 6.3,
+          "median": 8.3,
+          "p95": 10.1,
+          "p99": 10.4,
+          "max": 76.7
+        }
+      },
+      "fraction_active_over_33_4_ms": 0,
+      "gates": {
+        "p95": true,
+        "active_stalls": true,
+        "inclusive_stalls": true,
+        "pacing": true,
+        "discarded": true,
+        "progress": true,
+        "independent_segments": true,
+        "clock_matches_actual_steps": true,
+        "clock_conservation": true
+      },
+      "observed_memory": {
+        "samples": 154,
+        "incomplete_samples": 0,
+        "wasm_peak_bytes": 48496640,
+        "tracked_render_peak_bytes": 14374189,
+        "limit_bytes": 134217728,
+        "passed": true
+      },
+      "clock": {
+        "delta": {
+          "wall_accepted_seconds": 120.6438,
+          "simulated_ticks": 7239,
+          "consumed_seconds": 120.65,
+          "clamp_discarded_seconds": 0,
+          "overload_discarded_seconds": 0,
+          "reset_discarded_seconds": 0,
+          "excluded_wall_seconds": 3.078,
+          "reset_count": 50
+        },
+        "observed_ticks": 7239,
+        "progress_error_ticks": 0.372,
+        "independent_expected_ticks": 7200.012,
+        "global_boundary_proxy_error_ticks": 38.988,
+        "global_boundary_proxy_scope": "Diagnostic only: whole-frame exclusions do not allocate initiating transition ticks.",
+        "conservation": {
+          "start": {
+            "residual_seconds": 5.169476e-16,
+            "reported_residual_seconds": 5.169476e-16,
+            "passed": true
+          },
+          "end": {
+            "residual_seconds": -1.7580729e-13,
+            "reported_residual_seconds": -1.7580729e-13,
+            "passed": true
+          }
+        },
+        "total_discarded_seconds": 0,
+        "independent_segment_count": 10,
+        "maximum_absolute_segment_error_ticks": 1.054
+      },
+      "startup_ms": {
+        "first_draw_submitted": 338.4,
+        "first_logical_input": 340.5,
+        "reader_preflight_settled": 501.4
+      },
+      "lifecycle": {
+        "load.candidate_construct": {
+          "observed": 5,
+          "failures": 0,
+          "retained": 5,
+          "cumulative_total_ms": 347.4,
+          "cumulative_mean_ms": 69.48,
+          "cumulative_max_ms": 92.9,
+          "p50_ms": 63.7,
+          "p95_ms": 92.9
+        },
+        "load.assets": {
+          "observed": 6,
+          "failures": 0,
+          "retained": 6,
+          "cumulative_total_ms": 85.5,
+          "cumulative_mean_ms": 14.25,
+          "cumulative_max_ms": 85.1,
+          "p50_ms": 0.099999905,
+          "p95_ms": 85.1
+        },
+        "save.serialize": {
+          "observed": 1,
+          "failures": 0,
+          "retained": 1,
+          "cumulative_total_ms": 26.4,
+          "cumulative_mean_ms": 26.4,
+          "cumulative_max_ms": 26.4,
+          "p50_ms": 26.4,
+          "p95_ms": 26.4
+        },
+        "save.storage": {
+          "observed": 1,
+          "failures": 0,
+          "retained": 1,
+          "cumulative_total_ms": 11,
+          "cumulative_mean_ms": 11,
+          "cumulative_max_ms": 11,
+          "p50_ms": 11,
+          "p95_ms": 11
+        },
+        "load.storage": {
+          "observed": 1,
+          "failures": 0,
+          "retained": 1,
+          "cumulative_total_ms": 5.6999998,
+          "cumulative_mean_ms": 5.6999998,
+          "cumulative_max_ms": 5.6999998,
+          "p50_ms": 5.6999998,
+          "p95_ms": 5.6999998
+        },
+        "load.saved_candidate": {
+          "observed": 1,
+          "failures": 0,
+          "retained": 1,
+          "cumulative_total_ms": 28.8,
+          "cumulative_mean_ms": 28.8,
+          "cumulative_max_ms": 28.8,
+          "p50_ms": 28.8,
+          "p95_ms": 28.8
+        },
+        "load.first_draw_submission": {
+          "observed": 5,
+          "failures": 0,
+          "retained": 5,
+          "cumulative_total_ms": 2.2,
+          "cumulative_mean_ms": 0.44000001,
+          "cumulative_max_ms": 0.5,
+          "p50_ms": 0.4000001,
+          "p95_ms": 0.5
+        }
+      },
+      "whole_enabled_host_profile": {
+        "observed_frames": 14834,
+        "quantile_scope": "Last retained window only; cumulative fields cover whole enabled host interval, including warmup and lifecycle.",
+        "series": {
+          "interval_ms": {
+            "observed": 14834,
+            "retained": 240,
+            "cumulative_mean_ms": 8.388405,
+            "cumulative_max_ms": 75.4,
+            "p95_ms": 10.1
+          },
+          "simulation_ms": {
+            "observed": 14834,
+            "retained": 240,
+            "cumulative_mean_ms": 3.672981,
+            "cumulative_max_ms": 65.1,
+            "p95_ms": 9.8
+          },
+          "host_query_ms": {
+            "observed": 14834,
+            "retained": 240,
+            "cumulative_mean_ms": 0.68057166,
+            "cumulative_max_ms": 1.6000001,
+            "p95_ms": 0.79999995
+          },
+          "host_update_ms": {
+            "observed": 14834,
+            "retained": 240,
+            "cumulative_mean_ms": 0.36124444,
+            "cumulative_max_ms": 2.1000001,
+            "p95_ms": 0.5
+          },
+          "camera_ms": {
+            "observed": 14834,
+            "retained": 240,
+            "cumulative_mean_ms": 0.0055548066,
+            "cumulative_max_ms": 0.20000005,
+            "p95_ms": 0.099999905
+          },
+          "render_submit_ms": {
+            "observed": 14834,
+            "retained": 240,
+            "cumulative_mean_ms": 0.48591749,
+            "cumulative_max_ms": 10,
+            "p95_ms": 0.60000014
+          },
+          "total_cpu_ms": {
+            "observed": 14834,
+            "retained": 240,
+            "cumulative_mean_ms": 5.252528,
+            "cumulative_max_ms": 68,
+            "p95_ms": 11.6
+          }
+        }
+      },
+      "retention": {
+        "wasm_bytes_by_completed_restart": {
+          "0": {
+            "min": 39714816,
+            "max": 39714816
+          },
+          "1": {
+            "min": 44433408,
+            "max": 44433408
+          },
+          "2": {
+            "min": 44433408,
+            "max": 44433408
+          },
+          "3": {
+            "min": 44433408,
+            "max": 44433408
+          },
+          "4": {
+            "min": 48496640,
+            "max": 48496640
+          }
+        },
+        "scope": "1Hz resource observations; iteration counts completed UI restarts by timestamp, not assumed tape length."
+      },
+      "delivery": {
+        "transport_events_clean": true,
+        "verified_startup_world": true,
+        "explained_count": 0,
+        "unexplained_count": 0,
+        "explained": [],
+        "reader_observation": {
+          "observed_requests": 8,
+          "observed_bytes": 1842924,
+          "startup_requests": 4,
+          "startup_bytes": 1838492,
+          "later_requests": 4,
+          "scope": "Copies and SHA computations observe only bytes returned by actual application readers; later loads are included in lifecycle and frame timing. Additional observer CPU overhead is not isolated."
+        }
+      },
+      "image": {
+        "path": "test-results/performance-campaign/final-02/webgl-instrumented-1.png",
+        "sha256": "8402561d1dbfe6b21c01b3c161cf4b1a67c338cc1a86e554effa534813df9995"
+      }
+    },
+    {
+      "name": "webgl-ordinary-2",
+      "backend": "webgl",
+      "mode": "ordinary",
+      "workload_valid": true,
+      "overall_passed": true,
+      "browser": "154.0.8037.98",
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "css_width": 1920,
+        "css_height": 1080
+      },
+      "active_seconds": 120.0026,
+      "complete_campaigns": 4,
+      "partial_tape_ticks": 106,
+      "observed_ticks_including_warmup": 7358,
+      "ui_save_load_full_snapshot_equal": true,
+      "raf_interval_ms": {
+        "active": {
+          "count": 14401,
+          "min": 6.2,
+          "median": 8.3,
+          "p95": 10.1,
+          "p99": 10.3,
+          "max": 10.4
+        },
+        "inclusive": {
+          "count": 14602,
+          "min": 6.2,
+          "median": 8.3,
+          "p95": 10.2,
+          "p99": 10.4,
+          "max": 76.4
+        }
+      },
+      "fraction_active_over_33_4_ms": 0,
+      "gates": {
+        "p95": true,
+        "active_stalls": true,
+        "inclusive_stalls": true,
+        "pacing": true,
+        "discarded": true,
+        "progress": true,
+        "independent_segments": true,
+        "clock_matches_actual_steps": true,
+        "clock_conservation": true
+      },
+      "observed_memory": {
+        "samples": 155,
+        "incomplete_samples": 0,
+        "wasm_peak_bytes": 48496640,
+        "tracked_render_peak_bytes": 14374189,
+        "limit_bytes": 134217728,
+        "passed": true
+      },
+      "clock": {
+        "delta": {
+          "wall_accepted_seconds": 120.6215,
+          "simulated_ticks": 7238,
+          "consumed_seconds": 120.63333,
+          "clamp_discarded_seconds": 0,
+          "overload_discarded_seconds": 0,
+          "reset_discarded_seconds": 0,
+          "excluded_wall_seconds": 3.0126,
+          "reset_count": 50
+        },
+        "observed_ticks": 7238,
+        "progress_error_ticks": 0.71000001,
+        "independent_expected_ticks": 7200.156,
+        "global_boundary_proxy_error_ticks": 37.844,
+        "global_boundary_proxy_scope": "Diagnostic only: whole-frame exclusions do not allocate initiating transition ticks.",
+        "conservation": {
+          "start": {
+            "residual_seconds": 1.2871648e-15,
+            "reported_residual_seconds": 1.2871648e-15,
+            "passed": true
+          },
+          "end": {
+            "residual_seconds": -2.9544076e-13,
+            "reported_residual_seconds": -2.9544076e-13,
+            "passed": true
+          }
+        },
+        "total_discarded_seconds": 0,
+        "independent_segment_count": 10,
+        "maximum_absolute_segment_error_ticks": 0.964
+      },
+      "startup_ms": {
+        "first_draw_submitted": 418.4,
+        "first_logical_input": 419.8,
+        "reader_preflight_settled": 593
+      },
+      "lifecycle": null,
+      "whole_enabled_host_profile": null,
+      "retention": {
+        "wasm_bytes_by_completed_restart": {
+          "0": {
+            "min": 39714816,
+            "max": 39714816
+          },
+          "1": {
+            "min": 44367872,
+            "max": 44367872
+          },
+          "2": {
+            "min": 44433408,
+            "max": 44433408
+          },
+          "3": {
+            "min": 44433408,
+            "max": 44433408
+          },
+          "4": {
+            "min": 48496640,
+            "max": 48496640
+          }
+        },
+        "scope": "1Hz resource observations; iteration counts completed UI restarts by timestamp, not assumed tape length."
+      },
+      "delivery": {
+        "transport_events_clean": false,
+        "verified_startup_world": true,
+        "explained_count": 1,
+        "unexplained_count": 0,
+        "explained": [
+          {
+            "request_id": "23200.13",
+            "path": "world.json",
+            "classification": "reader_completed_verified_payload_with_CDP_abort",
+            "bytes": 1341834,
+            "sha256": "e181fb990bb890384ce74474de259c6fd60f253d5215e17892956f7b0174efc9"
+          }
+        ],
+        "reader_observation": {
+          "observed_requests": 8,
+          "observed_bytes": 1842924,
+          "startup_requests": 4,
+          "startup_bytes": 1838492,
+          "later_requests": 4,
+          "scope": "Copies and SHA computations observe only bytes returned by actual application readers; later loads are included in lifecycle and frame timing. Additional observer CPU overhead is not isolated."
+        }
+      },
+      "image": {
+        "path": "test-results/performance-campaign/final-02/webgl-ordinary-2.png",
+        "sha256": "8402561d1dbfe6b21c01b3c161cf4b1a67c338cc1a86e554effa534813df9995"
+      }
+    },
+    {
+      "name": "webgl-ordinary-3",
+      "backend": "webgl",
+      "mode": "ordinary",
+      "workload_valid": true,
+      "overall_passed": true,
+      "browser": "154.0.8037.98",
+      "canvas": {
+        "width": 1920,
+        "height": 1080,
+        "css_width": 1920,
+        "css_height": 1080
+      },
+      "active_seconds": 120.0002,
+      "complete_campaigns": 4,
+      "partial_tape_ticks": 104,
+      "observed_ticks_including_warmup": 7356,
+      "ui_save_load_full_snapshot_equal": true,
+      "raf_interval_ms": {
+        "active": {
+          "count": 14399,
+          "min": 6.3,
+          "median": 8.3,
+          "p95": 10.1,
+          "p99": 10.3,
+          "max": 17.5
+        },
+        "inclusive": {
+          "count": 14612,
+          "min": 6.3,
+          "median": 8.3,
+          "p95": 10.2,
+          "p99": 10.4,
+          "max": 76.2
+        }
+      },
+      "fraction_active_over_33_4_ms": 0,
+      "gates": {
+        "p95": true,
+        "active_stalls": true,
+        "inclusive_stalls": true,
+        "pacing": true,
+        "discarded": true,
+        "progress": true,
+        "independent_segments": true,
+        "clock_matches_actual_steps": true,
+        "clock_conservation": true
+      },
+      "observed_memory": {
+        "samples": 154,
+        "incomplete_samples": 0,
+        "wasm_peak_bytes": 48496640,
+        "tracked_render_peak_bytes": 14374189,
+        "limit_bytes": 134217728,
+        "passed": true
+      },
+      "clock": {
+        "delta": {
+          "wall_accepted_seconds": 120.6083,
+          "simulated_ticks": 7237,
+          "consumed_seconds": 120.61667,
+          "clamp_discarded_seconds": 0,
+          "overload_discarded_seconds": 0,
+          "reset_discarded_seconds": 0,
+          "excluded_wall_seconds": 3.0626,
+          "reset_count": 50
+        },
+        "observed_ticks": 7237,
+        "progress_error_ticks": 0.502,
+        "independent_expected_ticks": 7200.012,
+        "global_boundary_proxy_error_ticks": 36.988,
+        "global_boundary_proxy_scope": "Diagnostic only: whole-frame exclusions do not allocate initiating transition ticks.",
+        "conservation": {
+          "start": {
+            "residual_seconds": 6.1756156e-16,
+            "reported_residual_seconds": 6.1756156e-16,
+            "passed": true
+          },
+          "end": {
+            "residual_seconds": -4.1467177e-13,
+            "reported_residual_seconds": -4.1467177e-13,
+            "passed": true
+          }
+        },
+        "total_discarded_seconds": 0,
+        "independent_segment_count": 10,
+        "maximum_absolute_segment_error_ticks": 0.988
+      },
+      "startup_ms": {
+        "first_draw_submitted": 371.5,
+        "first_logical_input": 372.9,
+        "reader_preflight_settled": 548.7
+      },
+      "lifecycle": null,
+      "whole_enabled_host_profile": null,
+      "retention": {
+        "wasm_bytes_by_completed_restart": {
+          "0": {
+            "min": 39714816,
+            "max": 39714816
+          },
+          "1": {
+            "min": 44367872,
+            "max": 44433408
+          },
+          "2": {
+            "min": 44433408,
+            "max": 44433408
+          },
+          "3": {
+            "min": 44433408,
+            "max": 44433408
+          },
+          "4": {
+            "min": 48496640,
+            "max": 48496640
+          }
+        },
+        "scope": "1Hz resource observations; iteration counts completed UI restarts by timestamp, not assumed tape length."
+      },
+      "delivery": {
+        "transport_events_clean": false,
+        "verified_startup_world": true,
+        "explained_count": 2,
+        "unexplained_count": 0,
+        "explained": [
+          {
+            "request_id": "24084.13",
+            "path": "world.json",
+            "classification": "reader_completed_verified_payload_with_CDP_abort",
+            "bytes": 1341834,
+            "sha256": "e181fb990bb890384ce74474de259c6fd60f253d5215e17892956f7b0174efc9"
+          },
+          {
+            "request_id": "24084.14",
+            "path": "assets/b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9",
+            "classification": "reader_completed_verified_payload_with_CDP_abort",
+            "bytes": 438044,
+            "sha256": "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9"
+          }
+        ],
+        "reader_observation": {
+          "observed_requests": 8,
+          "observed_bytes": 1842924,
+          "startup_requests": 4,
+          "startup_bytes": 1838492,
+          "later_requests": 4,
+          "scope": "Copies and SHA computations observe only bytes returned by actual application readers; later loads are included in lifecycle and frame timing. Additional observer CPU overhead is not isolated."
+        }
+      },
+      "image": {
+        "path": "test-results/performance-campaign/final-02/webgl-ordinary-3.png",
+        "sha256": "f5c71983d75e2983448bc9b722a198bb8305025e7d9a7bb1039d9c01eb43f871"
+      }
+    }
+  ]
+}

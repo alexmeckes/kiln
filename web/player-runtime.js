@@ -185,6 +185,7 @@ export function resizeRenderer(canvas, renderer, pixelRatio = Math.min(devicePix
 }
 
 export function configureGameCamera(renderer, simulation) {
+  simulation.set_render_interpolation?.(true);
   renderer.set_grid(false);
   renderer.set_gizmos(false);
   renderer.select('');
@@ -218,4 +219,329 @@ export async function readBounded(response, maximum) {
     offset += chunk.byteLength;
   }
   return result.buffer;
+}
+
+// A visual clock is separate from simulation time. Pause/loading/visibility and
+// owner changes snap once; resuming cannot briefly rewind into an old bracket.
+export class PresentationClock {
+  constructor() {
+    this.owner = null;
+    this.active = false;
+    this.lastAlpha = 1;
+    this.boundarySnaps = 0;
+  }
+  sample(owner, accumulatorSeconds, active) {
+    active = Boolean(active);
+    if (owner !== this.owner || active !== this.active) {
+      owner?.snap_render_interpolation?.();
+      this.owner = owner;
+      this.active = active;
+      this.boundarySnaps++;
+    }
+    this.lastAlpha =
+      active && Number.isFinite(accumulatorSeconds)
+        ? Math.max(0, Math.min(accumulatorSeconds * 60, 1))
+        : 1;
+    return this.lastAlpha;
+  }
+  status() {
+    return { enabled: this.active, alpha: this.lastAlpha, boundary_snaps: this.boundarySnaps };
+  }
+}
+
+// Bounded CPU observations. Quantiles summarize the retained window, not a
+// whole-session latency distribution. This never reports GPU/physical-present time.
+export class BrowserProfiler {
+  constructor(capacity = 240) {
+    if (!Number.isInteger(capacity) || capacity < 1 || capacity > 7200)
+      throw new Error('Profiler capacity requires1..7200frames');
+    this.capacity = capacity;
+    this.enabled = false;
+    this.reset();
+  }
+  setEnabled(enabled) {
+    if (this.enabled !== Boolean(enabled)) this.generation++;
+    this.enabled = Boolean(enabled);
+  }
+  reset() {
+    this.generation = (this.generation ?? 0) + 1;
+    this.crossBoundarySpans = 0;
+    this.frames = [];
+    this.cursor = 0;
+    this.observed = 0;
+    this.invalid = 0;
+    this.steps = 0;
+    this.submissions = 0;
+    this.droppedSeconds = 0;
+    this.cumulative = {};
+    this.lifecycle = new Map();
+    this.droppedSpans = 0;
+  }
+  record(frame) {
+    if (!this.enabled) return;
+    const keys = [
+      'interval_ms',
+      'simulation_ms',
+      'host_query_ms',
+      'host_update_ms',
+      'camera_ms',
+      'render_submit_ms',
+      'total_cpu_ms',
+    ];
+    const sample = {};
+    for (const key of keys) {
+      const value = frame[key] ?? 0;
+      if (!Number.isFinite(value) || value < 0) {
+        this.invalid++;
+        return;
+      }
+      sample[key] = value;
+    }
+    for (const key of ['steps', 'submissions', 'dropped_seconds']) {
+      const value = frame[key] ?? 0;
+      if (!Number.isFinite(value) || value < 0) {
+        this.invalid++;
+        return;
+      }
+      sample[key] = value;
+    }
+    this.observed++;
+    for (const key of keys) {
+      const summary = (this.cumulative[key] ??= { total_ms: 0, max_ms: 0 });
+      summary.total_ms += sample[key];
+      summary.max_ms = Math.max(summary.max_ms, sample[key]);
+    }
+    this.steps += sample.steps;
+    this.submissions += sample.submissions;
+    this.droppedSeconds += sample.dropped_seconds;
+    if (this.frames.length < this.capacity) this.frames.push(sample);
+    else {
+      this.frames[this.cursor] = sample;
+      this.cursor = (this.cursor + 1) % this.capacity;
+    }
+  }
+  recordSpan(name, milliseconds, failed) {
+    if (!Number.isFinite(milliseconds) || milliseconds < 0) {
+      this.invalid++;
+      return;
+    }
+    if (
+      typeof name !== 'string' ||
+      name.length > 192 ||
+      (!this.lifecycle.has(name) && this.lifecycle.size >= 64)
+    ) {
+      this.droppedSpans++;
+      return;
+    }
+    if (!this.lifecycle.has(name))
+      this.lifecycle.set(name, {
+        observed: 0,
+        failures: 0,
+        total_ms: 0,
+        max_ms: 0,
+        values: [],
+        cursor: 0,
+      });
+    const series = this.lifecycle.get(name);
+    series.observed++;
+    series.failures += Number(failed);
+    series.total_ms += milliseconds;
+    series.max_ms = Math.max(series.max_ms, milliseconds);
+    if (series.values.length < this.capacity) series.values.push(milliseconds);
+    else {
+      series.values[series.cursor] = milliseconds;
+      series.cursor = (series.cursor + 1) % this.capacity;
+    }
+  }
+  span(name, operation) {
+    if (!this.enabled) return operation();
+    const started = performance.now();
+    const generation = this.generation;
+    let failed = true;
+    try {
+      const result = operation();
+      failed = false;
+      return result;
+    } finally {
+      if (this.enabled && generation === this.generation)
+        this.recordSpan(name, performance.now() - started, failed);
+      else this.crossBoundarySpans++;
+    }
+  }
+  async spanAsync(name, operation) {
+    if (!this.enabled) return operation();
+    const started = performance.now();
+    const generation = this.generation;
+    let failed = true;
+    try {
+      const result = await operation();
+      failed = false;
+      return result;
+    } finally {
+      if (this.enabled && generation === this.generation)
+        this.recordSpan(name, performance.now() - started, failed);
+      else this.crossBoundarySpans++;
+    }
+  }
+  report({ samples = false } = {}) {
+    const ordered =
+      this.frames.length === this.capacity
+        ? [...this.frames.slice(this.cursor), ...this.frames.slice(0, this.cursor)]
+        : this.frames;
+    const lifecycle = Object.fromEntries(
+      [...this.lifecycle].map(([name, entry]) => {
+        const sorted = [...entry.values].sort((a, b) => a - b);
+        return [
+          name,
+          {
+            observed: entry.observed,
+            failures: entry.failures,
+            retained: sorted.length,
+            cumulative_total_ms: entry.total_ms,
+            cumulative_mean_ms: entry.total_ms / entry.observed,
+            cumulative_max_ms: entry.max_ms,
+            p50_ms: sorted[Math.ceil(sorted.length * 0.5) - 1],
+            p95_ms: sorted[Math.ceil(sorted.length * 0.95) - 1],
+          },
+        ];
+      }),
+    );
+    const series = {};
+    for (const key of [
+      'interval_ms',
+      'simulation_ms',
+      'host_query_ms',
+      'host_update_ms',
+      'camera_ms',
+      'render_submit_ms',
+      'total_cpu_ms',
+    ]) {
+      const values = ordered.map((sample) => sample[key]).sort((a, b) => a - b);
+      const at = (fraction) => values[Math.max(0, Math.ceil(values.length * fraction) - 1)] ?? null;
+      series[key] = {
+        observed: this.observed,
+        retained: values.length,
+        cumulative_total_ms: this.cumulative[key]?.total_ms ?? 0,
+        cumulative_mean_ms: this.observed ? this.cumulative[key].total_ms / this.observed : null,
+        cumulative_max_ms: this.cumulative[key]?.max_ms ?? null,
+        mean_ms: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null,
+        p50_ms: at(0.5),
+        p95_ms: at(0.95),
+        max_ms: values.at(-1) ?? null,
+      };
+    }
+    return {
+      enabled: this.enabled,
+      observation_generation: this.generation,
+      discarded_cross_boundary_spans: this.crossBoundarySpans,
+      aggregate_scope:
+        'Host frames and lifecycle spans across runtime installs since reset; spans crossing reset or enable boundaries are excluded',
+      sample_capacity: this.capacity,
+      observed_frames: this.observed,
+      invalid_samples: this.invalid,
+      lifecycle,
+      lifecycle_series_capacity: 64,
+      lifecycle_scope:
+        'Synchronous spans are elapsed around CPU work including preemption; async asset/storage spans are wall elapsed and may overlap RAF work',
+      dropped_lifecycle_spans: this.droppedSpans,
+      steps: this.steps,
+      submissions: this.submissions,
+      dropped_seconds: this.droppedSeconds,
+      quantiles: 'nearest-rank over retained frames',
+      cumulative_scope:
+        'All valid enabled frames since reset; quantiles and unprefixed mean/max describe retained window',
+      scope:
+        'Monotonic elapsed around CPU work/submission, including preemption; not process CPU accounting, GPU duration or physical presentation',
+      series,
+      ...(samples ? { samples: ordered.map((sample) => ({ ...sample })) } : {}),
+    };
+  }
+}
+
+// Host clock ledger. It observes the same accumulator operations as the fixed
+// step loop; no simulation state or wall time enters an authoritative snapshot.
+export class FixedStepAccounting {
+  constructor() {
+    this.accepted = 0;
+    this.ticks = 0;
+    this.clamped = 0;
+    this.overloaded = 0;
+    this.resetDiscarded = 0;
+    this.excluded = 0;
+    this.resets = 0;
+    this.reasons = {};
+  }
+  admit(elapsedSeconds, acceptedSeconds) {
+    this.accepted += Math.max(0, acceptedSeconds);
+    this.clamped += Math.max(0, elapsedSeconds - acceptedSeconds);
+  }
+  consume() {
+    this.ticks++;
+  }
+  exclude(seconds) {
+    this.excluded += Math.max(0, seconds);
+  }
+  discard(seconds, reason, boundary = true) {
+    seconds = Math.max(0, seconds);
+    const allowed = [
+      'pause',
+      'visibility',
+      'transition',
+      'load',
+      'runtime',
+      'stop',
+      'fault',
+      'inactive',
+      'assets',
+      'overload',
+    ];
+    if (!allowed.includes(reason)) reason = 'runtime';
+    if (reason === 'overload') this.overloaded += seconds;
+    else this.resetDiscarded += seconds;
+    if (boundary || seconds > 0) {
+      this.resets++;
+      const record = (this.reasons[reason] ??= { count: 0, discarded_seconds: 0 });
+      record.count++;
+      record.discarded_seconds += seconds;
+    }
+  }
+  report(accumulatorSeconds) {
+    const consumed = this.ticks / 60;
+    const remainder = Math.max(0, accumulatorSeconds);
+    return {
+      scope: 'RAF fixed-step loop only; direct tool/manual steps are excluded',
+      wall_accepted_seconds: this.accepted,
+      simulated_ticks: this.ticks,
+      consumed_seconds: consumed,
+      accumulator_seconds: remainder,
+      clamp_discarded_seconds: this.clamped,
+      overload_discarded_seconds: this.overloaded,
+      reset_discarded_seconds: this.resetDiscarded,
+      excluded_wall_seconds: this.excluded,
+      reset_count: this.resets,
+      reset_reasons: Object.fromEntries(
+        Object.entries(this.reasons).map(([key, value]) => [key, { ...value }]),
+      ),
+      reconciliation_error_seconds:
+        this.accepted - consumed - remainder - this.overloaded - this.resetDiscarded,
+    };
+  }
+}
+
+// Session preparation can fail after the authoritative fixed tick succeeded.
+// Account that tick even when action_step throws; validation-only failures consume none.
+export function observeFixedTick(simulation, step, consumed) {
+  const before = simulation.current_tick?.();
+  let succeeded = false;
+  try {
+    const result = step();
+    succeeded = true;
+    return result;
+  } finally {
+    const after = simulation.current_tick?.();
+    if (
+      Number.isSafeInteger(before) && Number.isSafeInteger(after) ? after === before + 1 : succeeded
+    )
+      consumed();
+  }
 }

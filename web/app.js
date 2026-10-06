@@ -15,6 +15,10 @@ import {
   loadRenderAssets,
   loadAssetBytes,
   configureGameCamera,
+  PresentationClock,
+  BrowserProfiler,
+  FixedStepAccounting,
+  observeFixedTick,
 } from './player-runtime.js';
 
 const $ = (id) => document.getElementById(id);
@@ -22,6 +26,10 @@ const query = new URLSearchParams(location.search);
 const playMode = query.get('play') === '1';
 if (playMode) document.body.classList.add('play-mode');
 const runtimeGeneration = new RuntimeGeneration();
+const presentationClock = new PresentationClock();
+const profiler = new BrowserProfiler();
+const clockAccounting = new FixedStepAccounting();
+let droppedSeconds = 0;
 const TRANSFORM = 'engine.transform3d@1';
 const SHAPE = 'engine.shape@1';
 const canvas = $('canvas');
@@ -266,7 +274,7 @@ async function activateScene(scene, revision = '', preserveHistory = false) {
   try {
     await loadAssets(scene, token);
     if (!token.isCurrent()) throw new DOMException('Superseded scene load', 'AbortError');
-    drawSubmitted(candidate);
+    profiler.span('load.first_draw_submission', () => drawSubmitted(candidate));
   } catch (error) {
     candidate.free();
     pruneStudioAssets();
@@ -1293,8 +1301,7 @@ function installGame(candidate, running) {
   previous?.free();
   try {
     pruneStudioAssets();
-    accumulator = 0;
-    lastTime = performance.now();
+    resetClock('runtime', true);
     state.eventKeys.clear();
     keys.clear();
     dash = false;
@@ -1329,12 +1336,18 @@ async function startGame() {
       source = (await api('/api/world', { path: state.path, op: 'bundle' })).bundle;
     }
     if (!token.isCurrent()) throw new DOMException('Superseded game start', 'AbortError');
-    candidate = new WasmSimulation(JSON.stringify(source), 17);
+    candidate = profiler.span(
+      'start.candidate_construct',
+      () => new WasmSimulation(JSON.stringify(source), 17),
+    );
+    candidate.set_profiling?.(profiler.enabled);
     retainRenderAssets(state.renderer, [state.editor, state.game, candidate]);
-    await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
-      ...token,
-      onImport: importedAsset,
-    });
+    await profiler.spanAsync('start.assets', () =>
+      loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
+        ...token,
+        onImport: importedAsset,
+      }),
+    );
     if (!token.isCurrent()) throw new DOMException('Superseded game start', 'AbortError');
     const accepted = candidate;
     candidate = null;
@@ -1437,8 +1450,7 @@ async function runStudioTransition() {
   } finally {
     if (token.isCurrent() && state.game === owner) {
       state.transitionLoading = false;
-      accumulator = 0;
-      lastTime = performance.now();
+      resetClock('transition', true);
       updateTransport();
     }
   }
@@ -1460,7 +1472,7 @@ function stopGame(refresh = true, retained = []) {
   state.renderer?.select(state.selected);
   keys.clear();
   dash = false;
-  accumulator = 0;
+  resetClock('stop');
   if (refresh && state.editor) {
     syncState();
     updateTransport();
@@ -1469,18 +1481,22 @@ function stopGame(refresh = true, retained = []) {
     record('stop', 'Returned to authored state');
   }
 }
-function syncState() {
+function syncState(frame = null) {
   if (!live()) return;
   $('projection').value = JSON.parse(state.renderer.camera_json()).projection;
   $('projection').disabled = state.playing;
   $('grid-button').disabled = state.playing;
+  const queryStarted = performance.now();
   state.snapshot = JSON.parse(live().snapshot_json());
   state.hostSnapshot = JSON.parse(live().game_host_state_json());
+  if (frame) frame.host_query_ms += performance.now() - queryStarted;
+  const hostStarted = performance.now();
   gameHost.update(state.hostSnapshot, {
     running: state.running && !state.transitionLoading && !state.runtimeLoading,
     playing: state.playing,
     camera: JSON.parse(state.renderer.camera_json()),
   });
+  if (frame) frame.host_update_ms += performance.now() - hostStarted;
   const s = state.snapshot;
   $('tick-label').textContent = `TICK ${s.tick}`;
   $('game-status').textContent =
@@ -1687,18 +1703,31 @@ window.addEventListener('keydown', (event) => {
 window.addEventListener('keyup', (event) => {
   if (movement[event.code]) keys.delete(movement[event.code]);
 });
+function resetClock(reason, resetWall = false) {
+  // Admitted debt survives normal lifecycle changes. Waiting wall time is
+  // excluded below; presentation snaps independently of the fixed-step clock.
+  const discard = reason === 'fault' || reason === 'overload';
+  clockAccounting.discard(discard ? accumulator / 1000 : 0, reason);
+  if (discard) accumulator = 0;
+  if (resetWall) {
+    const now = performance.now();
+    if (lastTime) clockAccounting.exclude((now - lastTime) / 1000);
+    lastTime = now;
+  }
+}
 function suspend() {
   gameHost.stopVoices();
   keys.clear();
   dash = false;
   state.running = false;
-  accumulator = 0;
+  resetClock('pause', true);
   updateTransport();
 }
 window.addEventListener('blur', suspend);
 document.addEventListener('visibilitychange', () => {
+  presentationClock.sample(live(), 0, false);
   if (document.hidden) suspend();
-  lastTime = performance.now();
+  resetClock('visibility', true);
 });
 for (const button of document.querySelectorAll('[data-move]')) {
   button.addEventListener('pointerdown', (event) => {
@@ -1739,8 +1768,7 @@ $('stop-button').addEventListener('click', () => stopGame());
 $('pause-button').addEventListener('click', () => {
   gameHost.unlockAudio().catch(fail);
   state.running = !state.running;
-  accumulator = 0;
-  lastTime = performance.now();
+  resetClock('pause', true);
   updateTransport();
 });
 $('step-button').addEventListener('click', () => {
@@ -2043,8 +2071,9 @@ async function runScenario(compare = false) {
 $('test-button').addEventListener('click', () => runScenario().catch(fail));
 $('compare-button').addEventListener('click', () => runScenario(true).catch(fail));
 // Observation ends after the renderer returns from submission, not GPU completion or display.
-function drawSubmitted(simulation) {
-  state.renderer.draw(simulation);
+function drawSubmitted(simulation, alpha = 1) {
+  if (state.renderer.draw_interpolated) state.renderer.draw_interpolated(simulation, alpha);
+  else state.renderer.draw(simulation);
   const at = performance.now();
   state.submittedFrames++;
   state.firstSubmittedAt ??= at;
@@ -2068,6 +2097,10 @@ function studioProgress() {
     devices: gameHost.deviceState(),
     runtime_generation: runtimeGeneration.generation,
     transition_loading: state.transitionLoading,
+    interpolation: presentationClock.status(),
+    tick: live()?.current_tick?.() ?? null,
+    dropped_seconds: droppedSeconds,
+    clock: clockAccounting.report(accumulator / 1000),
     first_submitted_at_ms: state.firstSubmittedAt,
     last_submitted_at_ms: state.lastSubmittedAt,
     browser_time_origin_ms: performance.timeOrigin,
@@ -2082,12 +2115,26 @@ function studioProgress() {
   };
 }
 function animate(now) {
+  const started = performance.now();
+  const interval = Math.max(0, now - lastTime);
+  const frame = {
+    interval_ms: interval,
+    simulation_ms: 0,
+    host_query_ms: 0,
+    host_update_ms: 0,
+    camera_ms: 0,
+    render_submit_ms: 0,
+    total_cpu_ms: 0,
+    steps: 0,
+    submissions: 0,
+    dropped_seconds: 0,
+  };
+  lastTime = now;
+  let admitted = false;
   try {
     if (state.renderer && live()) {
       resize();
-      if (state.playing) state.renderer.set_scene_camera(live());
-      const elapsed = Math.min(now - lastTime, 100);
-      lastTime = now;
+      const elapsed = Math.min(interval, 100);
       if (
         !state.assetError &&
         !state.assetLoading &&
@@ -2114,7 +2161,7 @@ function animate(now) {
             .finally(() => {
               if (!token.isCurrent() || live() !== owner) return;
               state.assetLoading = null;
-              accumulator = 0;
+              resetClock('assets');
             });
         }
       }
@@ -2125,29 +2172,45 @@ function animate(now) {
         !state.runtimeLoading
       ) {
         if (state.running && state.playing) {
+          const simulationStarted = performance.now();
+          state.game.set_profiling?.(profiler.enabled);
+          frame.dropped_seconds += Math.max(0, interval - elapsed) / 1000;
+          clockAccounting.admit(interval / 1000, elapsed / 1000);
+          admitted = true;
           accumulator += Math.max(0, elapsed);
           let steps = 0;
           while (accumulator >= 1000 / 60 && steps < 5) {
             try {
-              state.game.action_step(1, JSON.stringify(actionFrame()));
+              observeFixedTick(
+                state.game,
+                () => state.game.action_step(1, JSON.stringify(actionFrame())),
+                () => {
+                  frame.steps++;
+                  clockAccounting.consume();
+                  accumulator -= 1000 / 60;
+                },
+              );
             } catch (error) {
               const failed = sessionStatus(state.game);
               if (!recoverableTransition(failed)) throw error;
               state.game.cancel_transition(failed.epoch);
               state.running = false;
-              accumulator = 0;
+              resetClock('transition');
               fail(error);
               updateTransport();
               break;
             }
-            accumulator -= 1000 / 60;
             steps++;
             if (sessionStatus(state.game).phase !== 'active') {
-              accumulator = 0;
+              resetClock('transition');
               break;
             }
           }
-          if (steps === 5) accumulator = 0;
+          if (steps === 5 && accumulator >= 1000 / 60) {
+            frame.dropped_seconds += accumulator / 1000;
+            resetClock('overload');
+          }
+          frame.simulation_ms = performance.now() - simulationStarted;
           if (sessionStatus(state.game).phase !== 'active')
             prepareStudioTransition().catch((error) => {
               state.running = false;
@@ -2159,12 +2222,31 @@ function animate(now) {
         if (
           !JSON.parse(state.renderer.missing_assets(live())).length &&
           !JSON.parse(state.renderer.missing_textures(live())).length
-        )
-          drawSubmitted(live());
+        ) {
+          const alpha = presentationClock.sample(
+            live(),
+            accumulator / 1000,
+            state.playing &&
+              state.running &&
+              !document.hidden &&
+              sessionStatus(live()).phase === 'active',
+          );
+          const cameraStarted = performance.now();
+          if (state.playing) {
+            if (state.renderer.set_scene_camera_interpolated)
+              state.renderer.set_scene_camera_interpolated(live(), alpha);
+            else state.renderer.set_scene_camera(live());
+          }
+          frame.camera_ms = performance.now() - cameraStarted;
+          const renderStarted = performance.now();
+          drawSubmitted(live(), alpha);
+          frame.render_submit_ms = performance.now() - renderStarted;
+          frame.submissions++;
+        }
       }
       state.frames++;
       if (now - state.lastUi > 120) {
-        syncState();
+        syncState(frame);
         $('frame-stat').textContent =
           `${state.snapshot?.entities.length || 0} ENTITIES · ${state.frames} FRAMES`;
         state.lastUi = now;
@@ -2175,6 +2257,13 @@ function animate(now) {
     state.assetError = true;
     fail(error);
     updateTransport();
+  } finally {
+    frame.total_cpu_ms = performance.now() - started;
+    if (!admitted) {
+      clockAccounting.exclude(interval / 1000);
+    }
+    droppedSeconds += frame.dropped_seconds;
+    profiler.record(frame);
   }
   requestAnimationFrame(animate);
 }
@@ -2182,6 +2271,30 @@ if (!playMode)
   window.engineStudio = {
     ready,
     progress: studioProgress,
+    profile: (options) => ({
+      ...profiler.report(options),
+      clock: clockAccounting.report(accumulator / 1000),
+      identity: {
+        build_id: state.build?.build_id ?? null,
+        source_hash: state.build?.source_hash ?? null,
+        runtime_generation: runtimeGeneration.generation,
+        scene_path: state.path,
+        session: live() ? sessionStatus(live()) : null,
+      },
+      runtime: live()?.runtime_profile_json ? JSON.parse(live().runtime_profile_json()) : null,
+      renderer: state.renderer ? JSON.parse(state.renderer.capabilities_json()) : null,
+      devices: gameHost.deviceState(),
+    }),
+    setProfiling: (enabled) => {
+      profiler.setEnabled(enabled);
+      live()?.set_profiling?.(profiler.enabled);
+      return profiler.enabled;
+    },
+    resetProfile: () => {
+      profiler.reset();
+      live()?.reset_profile?.();
+    },
+    renderPresentation: (alpha) => JSON.parse(live().render_presentation_json(alpha)),
     capabilities: () => ({
       project: state.project?.capabilities,
       renderer: state.renderer ? JSON.parse(state.renderer.capabilities_json()) : null,
@@ -2253,7 +2366,7 @@ if (!playMode)
     save: saveGame,
     load: loadGame,
     listSaves: () => state.saves.list(),
-    saveJson: (label) => live().save_game(label || 'agent'),
+    saveJson: (label) => profiler.span('save.serialize', () => live().save_game(label || 'agent')),
     loadSaveJson: loadGameJson,
     hostState: () => JSON.parse(live().host_state_json()),
     mapInput: (sample) => JSON.parse(live().map_input(JSON.stringify(sample))),
@@ -2290,14 +2403,15 @@ $('component-json-form').addEventListener('submit', async (event) => {
 // Save slots and prefab operations reuse the validated runtime/project contracts.
 async function saveGame(slot = 'quick') {
   if (!state.playing) throw new Error('Start the game before saving.');
-  const result = await state.saves.write(slot, state.game.save_game(slot));
+  const json = profiler.span('save.serialize', () => state.game.save_game(slot));
+  const result = await profiler.spanAsync('save.storage', () => state.saves.write(slot, json));
   record('save', `${slot} · tick ${result.tick}`);
   notify(`Saved ${slot} at tick ${result.tick}`);
   return result;
 }
 async function loadGame(slot = 'quick') {
   if (!state.playing) throw new Error('Start the game before loading a save.');
-  return loadGameJson(await state.saves.read(slot));
+  return loadGameJson(await profiler.spanAsync('load.storage', () => state.saves.read(slot)));
 }
 async function loadGameJson(json, checkpoint = false) {
   if (!state.playing) throw new Error('Start the game before loading a save.');
@@ -2310,14 +2424,23 @@ async function loadGameJson(json, checkpoint = false) {
   state.running = false;
   gameHost.enabled = false;
   try {
-    candidate = new WasmSimulation(owner.scene_json(), 17);
-    if (checkpoint) candidate.restore_checkpoint(json);
-    else candidate.load_game(json);
+    if (checkpoint) {
+      candidate = profiler.span(
+        'load.candidate_construct',
+        () => new WasmSimulation(owner.scene_json(), 17),
+      );
+      profiler.span('load.restore', () => candidate.restore_checkpoint(json));
+    } else {
+      candidate = profiler.span('load.saved_candidate', () => owner.saved_candidate(json));
+    }
+    candidate.set_profiling?.(profiler.enabled);
     retainRenderAssets(state.renderer, [state.editor, owner, candidate]);
-    await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
-      ...token,
-      onImport: importedAsset,
-    });
+    await profiler.spanAsync('load.assets', () =>
+      loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
+        ...token,
+        onImport: importedAsset,
+      }),
+    );
     if (!token.isCurrent() || state.game !== owner)
       throw new DOMException('Superseded save load', 'AbortError');
     const accepted = candidate;

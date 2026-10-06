@@ -4,7 +4,7 @@
 use crate::{AnimationMarker, AnimationProperty, Keyframe};
 use bevy_ecs::prelude::Component;
 use engine_core::{EngineBuilder, EngineWorld, TickContext, Transform};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{Diagnostic, ValidationContext};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -221,22 +221,24 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             }}
         }
     }), validate_rig_state)?;
-    builder
-        .model_registry_mut()
-        .register_scene_validator("engine.rig.scene@1", validate_scene)?;
+    let registry = builder.model_registry_mut();
+    registry.cache_component_decode::<Rig>(RIG)?;
+    registry.cache_component_decode::<Joint>(JOINT)?;
+    registry.register_context_scene_validator("engine.rig.scene@1", validate_scene)?;
     Ok(())
 }
 
-fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    let scene = context.scene();
     let mut errors = Vec::new();
     let rigs: BTreeMap<_, _> = scene
         .entities
-        .iter()
-        .filter_map(|(id, entity)| {
-            entity
-                .components
-                .get(RIG)
-                .and_then(|v| Rig::deserialize(v).ok())
+        .keys()
+        .filter_map(|id| {
+            context
+                .decode::<Rig>(id, RIG)
+                .ok()
+                .flatten()
                 .map(|r| (id, r))
         })
         .collect();
@@ -249,11 +251,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
     }
     let mut joint_names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for (id, entity) in &scene.entities {
-        let Some(joint) = entity
-            .components
-            .get(JOINT)
-            .and_then(|v| Joint::deserialize(v).ok())
-        else {
+        let Some(joint) = context.decode::<Joint>(id, JOINT).ok().flatten() else {
             continue;
         };
         let path = format!("/entities/{id}/components/{JOINT}");

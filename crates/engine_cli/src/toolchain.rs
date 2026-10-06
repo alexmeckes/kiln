@@ -878,7 +878,40 @@ pub fn current_build(root: &Path) -> Result<Value, CliError> {
     ensure_current_build(root)
 }
 
+/// Verify a selected publication without compiling or persisting refreshed status.
+pub(crate) fn observe_current_build(root: &Path) -> Result<Value, CliError> {
+    let build = status(root)?;
+    if build["status"] != "ready" || build["stale"] == true {
+        return Err(CliError::new(
+            "build_not_fresh",
+            "This read-only operation requires a fresh selected build; run engine build explicitly first",
+            json!({"status":build["status"],"stale":build["stale"]}),
+        ));
+    }
+    verified_build(root, &build)?;
+    Ok(build)
+}
+
 pub fn dispatch(root: &Path, operation: &str, args: Value) -> Option<Result<Value, CliError>> {
+    dispatch_operation(root, operation, args, false)
+}
+
+/// Profiling must observe a previously selected, verified build. It may not
+/// compile, select a profile, or refresh persistent build metadata as a side effect.
+pub fn dispatch_read_only(
+    root: &Path,
+    operation: &str,
+    args: Value,
+) -> Option<Result<Value, CliError>> {
+    dispatch_operation(root, operation, args, true)
+}
+
+fn dispatch_operation(
+    root: &Path,
+    operation: &str,
+    args: Value,
+    read_only: bool,
+) -> Option<Result<Value, CliError>> {
     if !has_manifest(root) {
         return None;
     }
@@ -886,7 +919,8 @@ pub fn dispatch(root: &Path, operation: &str, args: Value) -> Option<Result<Valu
         .ok()
         .and_then(|p| fs::canonicalize(p).ok());
     let saved = saved_status(root);
-    if operation != "export"
+    if !read_only
+        && operation != "export"
         && engine_runtime::has_application()
         && saved["native"]
             .as_str()
@@ -896,7 +930,9 @@ pub fn dispatch(root: &Path, operation: &str, args: Value) -> Option<Result<Valu
         return None;
     }
     let result = (|| {
-        let build = if operation == "export" {
+        let build = if read_only {
+            observe_current_build(root)?
+        } else if operation == "export" {
             production_build(root)?
         } else {
             ensure_current_build(root)?
@@ -1010,6 +1046,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         ),
         "scenario" => {
             project.scenario(serde_json::from_value(args).map_err(crate::serialization_error)?)
+        }
+        "profile" => {
+            project.profile(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
         "export" => project.export(
             text("path")?,

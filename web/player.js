@@ -11,6 +11,10 @@ import {
   loadRenderAssets,
   readBounded,
   resizeRenderer,
+  PresentationClock,
+  BrowserProfiler,
+  FixedStepAccounting,
+  observeFixedTick,
 } from './player-runtime.js';
 
 const query = new URLSearchParams(location.search);
@@ -35,6 +39,9 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
 host.audioEnabled = false;
 let simulation, renderer, wasm, scene, manifest, WasmSimulation;
 const runtimeGeneration = new RuntimeGeneration();
+const presentationClock = new PresentationClock();
+const profiler = new BrowserProfiler();
+const clockAccounting = new FixedStepAccounting();
 let transitionLoading = false;
 let faulted = false;
 let operationBusy = false,
@@ -57,7 +64,21 @@ const ready = new Promise((resolve, reject) => {
 // Avoid an unhandled rejection when no measurement client consumes readiness.
 ready.catch(() => {});
 
+function resetClock(reason, resetWall = false) {
+  // Admitted debt survives normal lifecycle changes. Waiting wall time is
+  // excluded below; presentation snaps independently of the fixed-step clock.
+  const discard = reason === 'fault' || reason === 'overload';
+  clockAccounting.discard(discard ? accumulator : 0, reason);
+  if (discard) accumulator = 0;
+  if (resetWall) {
+    const now = performance.now();
+    if (previous) clockAccounting.exclude((now - previous) / 1000);
+    previous = now;
+  }
+}
+
 function fail(error) {
+  resetClock('fault');
   faulted = true;
   running = false;
   host.enabled = false;
@@ -106,6 +127,7 @@ async function playerOperation(operation) {
     loadingAssets = false;
   }
   const wasRunning = running;
+  resetClock('load', true);
   operationBusy = true;
   running = false;
   host.enabled = false;
@@ -120,8 +142,7 @@ async function playerOperation(operation) {
     throw error;
   } finally {
     operationBusy = false;
-    accumulator = 0;
-    previous = performance.now();
+    resetClock('load', true);
     updateControls();
     if (simulation && !faulted) updateHost();
   }
@@ -136,12 +157,20 @@ async function prepareSimulation(json = null) {
         new TextEncoder().encode(json).length > 8 * 1024 * 1024)
     )
       throw new Error('Saved game must be a JSON string of at most 8 MiB');
-    candidate = new WasmSimulation(JSON.stringify(scene), 17);
+    candidate =
+      json === null
+        ? profiler.span(
+            'load.candidate_construct',
+            () => new WasmSimulation(JSON.stringify(scene), 17),
+          )
+        : profiler.span('load.saved_candidate', () => simulation.saved_candidate(json));
+    candidate.set_profiling?.(profiler.enabled);
     verifyWorldIdentity(candidate, manifest);
-    if (json !== null) candidate.load_game(json);
     const token = runtimeGeneration.begin(candidate);
     retainRenderAssets(renderer, [simulation, candidate]);
-    await loadRenderAssets(renderer, candidate, undefined, token);
+    await profiler.spanAsync('load.assets', () =>
+      loadRenderAssets(renderer, candidate, undefined, token),
+    );
     if (!token.isCurrent()) throw new DOMException('Superseded load', 'AbortError');
     const restored = JSON.parse(candidate.game_host_state_json());
     return { candidate, restored };
@@ -159,7 +188,8 @@ function installSimulation({ candidate, restored }) {
     // Configure and draw the candidate before releasing the prior runtime. Admission
     // errors can therefore reject a save without replacing valid gameplay state.
     configureGameCamera(renderer, candidate);
-    if (previousSimulation) renderer.draw(candidate);
+    if (previousSimulation)
+      profiler.span('load.first_draw_submission', () => renderer.draw(candidate));
     host.reset();
     host.configure(restored.scene);
     host.update(restored, {
@@ -241,8 +271,7 @@ function preparePendingTransition() {
       if (!token.isCurrent() || simulation !== owner) return;
       transitionLoading = false;
       loadingAssets = false;
-      accumulator = 0;
-      previous = performance.now();
+      resetClock('transition', true);
       updateControls();
       if (!faulted) updateHost();
     });
@@ -264,14 +293,15 @@ async function saveSlot() {
   return playerOperation(async () => {
     if (faulted) throw new Error('Restart or load a valid save before saving');
     const slot = selectedSlot();
-    const result = await saves.write(slot, simulation.save_game(slot));
+    const json = profiler.span('save.serialize', () => simulation.save_game(slot));
+    const result = await profiler.spanAsync('save.storage', () => saves.write(slot, json));
     saveMessage(`Saved “${slot}” at tick ${result.tick}. Stored in this browser.`);
   });
 }
 async function loadSlot() {
   return playerOperation(async () => {
     const slot = selectedSlot();
-    const json = await saves.read(slot);
+    const json = await profiler.spanAsync('load.storage', () => saves.read(slot));
     installSimulation(await prepareSimulation(json));
     saveMessage(`Loaded “${slot}” at tick ${tick}. Paused; Resume to continue.`);
     return false;
@@ -293,38 +323,63 @@ function draw(now) {
     simulation_ms: 0,
     host_query_ms: 0,
     host_update_ms: 0,
+    camera_ms: 0,
     render_submit_ms: 0,
+    steps: 0,
+    submissions: 0,
+    dropped_seconds: 0,
   };
   try {
     if (running && !document.hidden && !loadingAssets) {
-      droppedSeconds += Math.max(0, elapsed - 0.1);
+      frame.dropped_seconds = Math.max(0, elapsed - 0.1);
+      droppedSeconds += frame.dropped_seconds;
+      clockAccounting.admit(elapsed, Math.min(elapsed, 0.1));
       accumulator += Math.min(elapsed, 0.1);
       const before = performance.now();
       while (accumulator >= 1 / 60) {
         try {
-          simulation.action_step(1, JSON.stringify(host.input(simulation)));
+          simulation.set_profiling?.(profiler.enabled);
+          observeFixedTick(
+            simulation,
+            () => simulation.action_step(1, JSON.stringify(host.input(simulation))),
+            () => {
+              frame.steps++;
+              clockAccounting.consume();
+              accumulator -= 1 / 60;
+            },
+          );
         } catch (error) {
           const failed = sessionStatus(simulation);
           if (!recoverableTransition(failed)) throw error;
           preparePendingTransition();
-          accumulator = 0;
+          resetClock('transition');
           break;
         }
-        accumulator -= 1 / 60;
         if (sessionStatus(simulation).phase !== 'active') {
-          accumulator = 0;
+          resetClock('transition');
           break;
         }
       }
       frame.simulation_ms = performance.now() - before;
-    } else accumulator = 0;
+    } else {
+      clockAccounting.exclude(elapsed);
+    }
     preparePendingTransition();
     const queryStart = performance.now();
     snapshot = JSON.parse(simulation.game_host_state_json());
     frame.host_query_ms = performance.now() - queryStart;
     tick = snapshot.tick;
     frame.tick = tick;
-    renderer.set_scene_camera?.(simulation);
+    const alpha = presentationClock.sample(
+      simulation,
+      accumulator,
+      running && !document.hidden && !loadingAssets && sessionStatus(simulation).phase === 'active',
+    );
+    const cameraStart = performance.now();
+    if (renderer.set_scene_camera_interpolated)
+      renderer.set_scene_camera_interpolated(simulation, alpha);
+    else renderer.set_scene_camera?.(simulation);
+    frame.camera_ms = performance.now() - cameraStart;
     const hostStart = performance.now();
     host.update(snapshot, {
       running: running && !loadingAssets,
@@ -344,7 +399,7 @@ function draw(now) {
         .then(() => {
           if (!token.isCurrent() || simulation !== owner) return;
           loadingAssets = false;
-          previous = performance.now();
+          resetClock('assets', true);
           updateControls();
         })
         .catch((error) => {
@@ -353,7 +408,9 @@ function draw(now) {
     }
     if (!missing) {
       const renderStart = performance.now();
-      renderer.draw(simulation);
+      if (renderer.draw_interpolated) renderer.draw_interpolated(simulation, alpha);
+      else renderer.draw(simulation);
+      frame.submissions++;
       frame.render_submit_ms = performance.now() - renderStart;
       if (!marks.first_frame_submitted) {
         marks.first_frame_submitted = performance.now();
@@ -367,9 +424,12 @@ function draw(now) {
     }
     frames++;
     frame.total_cpu_ms = performance.now() - started;
-    if (measuring && samples.length < 7200) samples.push(frame);
   } catch (error) {
     fail(error);
+  } finally {
+    frame.total_cpu_ms = performance.now() - started;
+    profiler.record(frame);
+    if (measuring && samples.length < 7200) samples.push(frame);
   }
   requestAnimationFrame(draw);
 }
@@ -380,8 +440,7 @@ pauseButton.addEventListener('click', () => {
     running = !running;
     host.clearInput();
     host.stopVoices();
-    accumulator = 0;
-    previous = performance.now();
+    resetClock('pause', true);
     updateControls();
     // A key can arrive before the next animation frame after Resume.
     // Admit physical input synchronously at the transport boundary.
@@ -427,8 +486,8 @@ document
     document.getElementById('game').requestFullscreen?.().catch(fail),
   );
 document.addEventListener('visibilitychange', () => {
-  accumulator = 0;
-  previous = performance.now();
+  presentationClock.sample(simulation, 0, false);
+  resetClock('visibility', true);
 });
 new ResizeObserver(() => {
   if (renderer) {
@@ -437,33 +496,73 @@ new ResizeObserver(() => {
   }
 }).observe(canvas);
 
-if (measuring) {
-  // Read-only evidence. No source editor, service routes, arbitrary eval, or live state mutation.
+{
+  // Observation/profiling controls never mutate authoritative gameplay. Detailed
+  // legacy evidence remains available only with ?measure=1.
   window.enginePlayer = Object.freeze({
     ready,
     progress: () => ({
       frames,
-      tick,
+      tick: simulation?.current_tick?.() ?? tick,
+      dropped_seconds: droppedSeconds,
+      clock: clockAccounting.report(accumulator),
       runtime_generation: runtimeGeneration.generation,
       session: simulation ? sessionStatus(simulation) : null,
       transition_loading: transitionLoading,
-    }),
-    snapshot: () => JSON.parse(simulation.state_json()),
-    report: () => ({
-      marks: { ...marks },
-      frames,
-      tick,
-      session: simulation ? sessionStatus(simulation) : null,
+      interpolation: presentationClock.status(),
       devices: host.deviceState(),
-      world_id: scene?.format === 'engine-world' ? scene.root_scene : null,
-      dropped_seconds: droppedSeconds,
-      samples: samples.map((sample) => ({ ...sample })),
-      backend: renderer ? JSON.parse(renderer.capabilities_json()) : null,
-      wasm_linear_memory_bytes: wasm?.memory?.buffer?.byteLength ?? null,
-      scene_revision: manifest?.scene_revision,
-      build_id: manifest?.application_build?.build_id || null,
-      resources: performance.getEntriesByType('resource').map((entry) => entry.toJSON()),
     }),
+    profile: (options) => ({
+      ...profiler.report(options),
+      clock: clockAccounting.report(accumulator),
+      identity: {
+        build_id: manifest?.application_build?.build_id ?? null,
+        source_hash: manifest?.application_build?.source_hash ?? null,
+        runtime_generation: runtimeGeneration.generation,
+        world_id: manifest?.world_id ?? null,
+        world_revision: manifest?.world_revision ?? null,
+        scene_revision: manifest?.scene_revision ?? null,
+        tick: simulation?.current_tick?.() ?? tick,
+        session: simulation ? sessionStatus(simulation) : null,
+      },
+      runtime: simulation?.runtime_profile_json
+        ? JSON.parse(simulation.runtime_profile_json())
+        : null,
+      renderer: renderer ? JSON.parse(renderer.capabilities_json()) : null,
+      devices: host.deviceState(),
+    }),
+    setProfiling: (enabled) => {
+      profiler.setEnabled(enabled);
+      simulation?.set_profiling?.(profiler.enabled);
+      return profiler.enabled;
+    },
+    resetProfile: () => {
+      profiler.reset();
+      simulation?.reset_profile?.();
+    },
+    ...(measuring
+      ? {
+          snapshot: () => JSON.parse(simulation.state_json()),
+          report: () => ({
+            marks: { ...marks },
+            frames,
+            tick,
+            session: simulation ? sessionStatus(simulation) : null,
+            devices: host.deviceState(),
+            world_id: scene?.format === 'engine-world' ? scene.root_scene : null,
+            dropped_seconds: droppedSeconds,
+            sample_capacity: 7200,
+            sample_scope:
+              'First retained frames only; use profile() cumulative metrics for the full enabled interval',
+            samples: samples.map((sample) => ({ ...sample })),
+            backend: renderer ? JSON.parse(renderer.capabilities_json()) : null,
+            wasm_linear_memory_bytes: wasm?.memory?.buffer?.byteLength ?? null,
+            scene_revision: manifest?.scene_revision,
+            build_id: manifest?.application_build?.build_id || null,
+            resources: performance.getEntriesByType('resource').map((entry) => entry.toJSON()),
+          }),
+        }
+      : {}),
   });
 }
 

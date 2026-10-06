@@ -6,6 +6,8 @@ use engine_runtime::{Checkpoint, InputFrame, Simulation};
 use wasm_bindgen::prelude::*;
 
 mod game_host;
+mod presentation;
+mod profile;
 
 #[cfg(target_arch = "wasm32")]
 mod renderer;
@@ -44,6 +46,8 @@ pub struct WasmSimulation {
     scene_json: String,
     seed: u64,
     editor_mode: bool,
+    presentation: presentation::PresentationHistory,
+    profiler: profile::RuntimeProfiler,
 }
 
 enum BrowserRuntime {
@@ -52,15 +56,24 @@ enum BrowserRuntime {
     Prepared(Box<PreparedScene>),
 }
 
-impl WasmSimulation {
-    /// All renderer paths observe the owned active/candidate simulation directly.
-    /// A prepared destination cannot run until its owning session admits it.
-    pub(crate) fn simulation(&self) -> &Simulation {
-        match &self.runtime {
+impl BrowserRuntime {
+    fn simulation(&self) -> &Simulation {
+        match self {
             BrowserRuntime::Scene(simulation) => simulation,
             BrowserRuntime::World(session) => session.active(),
             BrowserRuntime::Prepared(prepared) => prepared.simulation(),
         }
+    }
+}
+
+impl WasmSimulation {
+    /// A prepared destination cannot run until its owning session admits it.
+    pub(crate) fn simulation(&self) -> &Simulation {
+        self.runtime.simulation()
+    }
+
+    fn snap_presentation(&mut self) {
+        self.presentation.snap(self.runtime.simulation().engine());
     }
 
     fn construct(json: &str, seed: u64, editor: bool) -> Result<BrowserRuntime, JsValue> {
@@ -100,6 +113,8 @@ impl WasmSimulation {
             scene_json: scene_json.to_owned(),
             seed: u64::from(seed),
             editor_mode: false,
+            presentation: Default::default(),
+            profiler: Default::default(),
         })
     }
 
@@ -112,7 +127,69 @@ impl WasmSimulation {
             scene_json: scene_json.into(),
             seed: u64::from(seed),
             editor_mode: true,
+            presentation: Default::default(),
+            profiler: Default::default(),
         })
+    }
+
+    /// Opt-in presentation-only history. Native/Wasm simulation observations remain exact.
+    pub fn set_render_interpolation(&mut self, enabled: bool) {
+        self.presentation.set_enabled(
+            enabled && !self.editor_mode,
+            self.runtime.simulation().engine(),
+        );
+    }
+
+    /// Hosts can explicitly snap a discontinuity without changing gameplay state.
+    pub fn snap_render_interpolation(&mut self) {
+        self.snap_presentation();
+    }
+
+    pub fn interpolation_status_json(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.presentation.status()).map_err(error)
+    }
+
+    /// Explicit read-only render observation for diagnostics; never a save or assertion state.
+    pub fn render_presentation_json(&self, alpha: f32) -> Result<String, JsValue> {
+        let alpha = presentation::checked_alpha(alpha).map_err(error)?;
+        let engine = self.simulation().engine();
+        serde_json::to_string(&serde_json::json!({
+            "alpha":alpha, "entities":self.presentation.entities(engine, alpha).map_err(error)?,
+            "camera":self.presentation.camera(engine, alpha)
+        }))
+        .map_err(error)
+    }
+
+    /// CPU observations are opt-in, bounded and excluded from saves/replay identities.
+    pub fn set_profiling(&mut self, enabled: bool) {
+        self.profiler.enabled = enabled;
+    }
+    pub fn reset_profile(&mut self) {
+        self.profiler.reset();
+    }
+    pub fn runtime_profile_json(&self) -> Result<String, JsValue> {
+        let mut profile: serde_json::Value =
+            serde_json::from_str(&self.profiler.json().map_err(error)?).map_err(error)?;
+        let engine = self.simulation().engine();
+        let session = match &self.runtime {
+            BrowserRuntime::World(world) => serde_json::json!({
+                "world_id":world.world_id(), "world_revision":world.world_revision(),
+                "active_scene":world.active_scene(), "session_tick":world.session_tick(),
+                "transition_sequence":world.transition_sequence()
+            }),
+            _ => serde_json::Value::Null,
+        };
+        profile["identity"] = serde_json::json!({
+            "application_identity":engine.application_identity(),
+            "catalog_hash":engine.catalog_hash(), "scene_revision":engine.scene_revision(),
+            "scene_id":engine.world().scene_id(), "tick":engine.tick(), "session":session
+        });
+        serde_json::to_string(&profile).map_err(error)
+    }
+
+    /// Exact safe-integer fixed tick; no serialization, state hash or presentation allocation.
+    pub fn current_tick(&self) -> f64 {
+        self.simulation().engine().tick() as f64
     }
 
     pub fn catalog_json(&self) -> Result<String, JsValue> {
@@ -193,6 +270,8 @@ impl WasmSimulation {
             scene_json: String::new(),
             seed: self.seed,
             editor_mode: false,
+            presentation: Default::default(),
+            profiler: Default::default(),
         })
     }
 
@@ -203,7 +282,9 @@ impl WasmSimulation {
         let BrowserRuntime::Prepared(prepared) = candidate.runtime else {
             return Err(error("Activation requires a prepared destination"));
         };
-        session.activate(*prepared).map_err(error)
+        session.activate(*prepared).map_err(error)?;
+        self.snap_presentation();
+        Ok(())
     }
 
     pub fn cancel_transition(&mut self, epoch: u32) -> Result<(), JsValue> {
@@ -226,6 +307,45 @@ impl WasmSimulation {
             }
         }
     }
+    /// Independently validate a saved candidate against this owner's immutable
+    /// application/source without rebuilding the initial scene or running startup.
+    /// The caller still must admit assets/rendering before replacing the live owner.
+    pub fn saved_candidate(&self, json: &str) -> Result<WasmSimulation, JsValue> {
+        if json.len() > 8 * 1024 * 1024 {
+            return Err(error("Save import is limited to 8 MiB"));
+        }
+        if self.editor_mode {
+            return Err(error("An editor preview cannot load a saved candidate"));
+        }
+        let runtime = match &self.runtime {
+            BrowserRuntime::Scene(simulation) => BrowserRuntime::Scene(Box::new(
+                simulation
+                    .saved_candidate(serde_json::from_str(json).map_err(error)?)
+                    .map_err(error)?,
+            )),
+            BrowserRuntime::World(session) => BrowserRuntime::World(Box::new(
+                session
+                    .saved_candidate(serde_json::from_str(json).map_err(error)?)
+                    .map_err(error)?,
+            )),
+            BrowserRuntime::Prepared(_) => return Err(error("A prepared scene is read-only")),
+        };
+        let mut candidate = Self {
+            runtime,
+            scene_json: self.scene_json.clone(),
+            seed: self.seed,
+            editor_mode: false,
+            presentation: Default::default(),
+            profiler: Default::default(),
+        };
+        candidate.profiler.enabled = self.profiler.enabled;
+        candidate.presentation.set_enabled(
+            self.presentation.enabled(),
+            candidate.runtime.simulation().engine(),
+        );
+        Ok(candidate)
+    }
+
     pub fn load_game(&mut self, json: &str) -> Result<(), JsValue> {
         if json.len() > 8 * 1024 * 1024 {
             return Err(error("Save import is limited to 8 MiB"));
@@ -238,7 +358,9 @@ impl WasmSimulation {
                 .load_game(serde_json::from_str(json).map_err(error)?)
                 .map_err(error),
             BrowserRuntime::Prepared(_) => Err(error("A prepared scene is read-only")),
-        }
+        }?;
+        self.snap_presentation();
+        Ok(())
     }
 
     /// Stop at a transition boundary; the browser must admit the candidate before
@@ -251,16 +373,53 @@ impl WasmSimulation {
             return Err(error("Actions exceed 64 KiB"));
         }
         let input: engine_core::InputState = serde_json::from_str(input_json).map_err(error)?;
+        input.validate().map_err(error)?;
         match &mut self.runtime {
             BrowserRuntime::Scene(simulation) => {
-                simulation.engine_mut().advance(ticks, input).map_err(error)
+                if simulation
+                    .engine()
+                    .tick()
+                    .checked_add(ticks as u64)
+                    .is_none_or(|tick| tick > engine_core::MAX_TICK)
+                {
+                    return Err(error("Advance exceeds tick limits"));
+                }
+                for _ in 0..ticks {
+                    let result = if self.profiler.enabled {
+                        let (result, report) = simulation
+                            .engine_mut()
+                            .step_profiled(input.clone(), &mut profile::now_ms);
+                        self.profiler.tick(report);
+                        result
+                    } else {
+                        simulation.engine_mut().step(input.clone())
+                    };
+                    if let Err(message) = result {
+                        self.presentation.clear();
+                        return Err(error(message));
+                    }
+                    self.presentation.observe(simulation.engine());
+                }
+                Ok(())
             }
             BrowserRuntime::World(session) => {
                 for _ in 0..ticks {
                     if session.status().phase != SessionPhase::Active {
                         break;
                     }
-                    session.step(input.clone()).map_err(error)?;
+                    let result = if self.profiler.enabled {
+                        let (result, report) =
+                            session.step_profiled(input.clone(), &mut profile::now_ms);
+                        self.profiler.session(report);
+                        result
+                    } else {
+                        session.step(input.clone())
+                    };
+                    if let Err(message) = result {
+                        self.presentation.clear();
+                        return Err(error(message));
+                    }
+                    self.presentation.observe(session.active().engine());
                 }
                 Ok(())
             }
@@ -292,7 +451,36 @@ impl WasmSimulation {
         }
         let input: InputFrame = serde_json::from_str(input_json).map_err(error)?;
         match &mut self.runtime {
-            BrowserRuntime::Scene(simulation) => simulation.advance(ticks, input).map_err(error),
+            BrowserRuntime::Scene(simulation) => {
+                if !self.presentation.enabled() && !self.profiler.enabled {
+                    return simulation.advance(ticks, input).map_err(error);
+                }
+                if simulation
+                    .engine()
+                    .tick()
+                    .checked_add(ticks as u64)
+                    .is_none_or(|tick| tick > engine_core::MAX_TICK)
+                {
+                    return Err(error("Advance exceeds tick limits"));
+                }
+                simulation.advance(0, input).map_err(error)?;
+                for _ in 0..ticks {
+                    let result = if self.profiler.enabled {
+                        let (result, report) =
+                            simulation.step_profiled(input, &mut profile::now_ms);
+                        self.profiler.tick(report);
+                        result
+                    } else {
+                        simulation.step(input)
+                    };
+                    if let Err(message) = result {
+                        self.presentation.clear();
+                        return Err(error(message));
+                    }
+                    self.presentation.observe(simulation.engine());
+                }
+                Ok(())
+            }
             _ => Err(error("World sessions require named action_step inputs")),
         }
     }
@@ -324,7 +512,9 @@ impl WasmSimulation {
         match &mut self.runtime {
             BrowserRuntime::Scene(simulation) => simulation.restore(checkpoint).map_err(error),
             _ => Err(error("A prepared scene is read-only")),
-        }
+        }?;
+        self.snap_presentation();
+        Ok(())
     }
 
     pub fn load_scene(&mut self, json: &str) -> Result<(), JsValue> {
@@ -334,6 +524,7 @@ impl WasmSimulation {
         let candidate = Self::construct(json, self.seed, self.editor_mode)?;
         self.runtime = candidate;
         self.scene_json = json.to_owned();
+        self.snap_presentation();
         Ok(())
     }
 
@@ -342,6 +533,7 @@ impl WasmSimulation {
             return Err(error("A prepared scene is read-only"));
         }
         self.runtime = Self::construct(&self.scene_json, self.seed, self.editor_mode)?;
+        self.snap_presentation();
         Ok(())
     }
 

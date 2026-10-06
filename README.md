@@ -33,6 +33,8 @@ The [world guide](docs/worlds.md) covers scene graphs, persistent session resour
 
 The [debugger guide](docs/debugger.md) covers isolated single-scene sessions, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
 
+Agents can measure named simulation systems and validation phases with `engine profile --project ROOT --request REQUEST.json`, MCP `engine_profile`, or HTTP `/api/profile`. The [profiling contract](docs/performance-api.md) covers bounded reports, workload/build identities and exact replay checks. Browser `engineStudio.profile()` and `enginePlayer.profile()` expose bounded runtime, frame and lifecycle observations. Play mode interpolates presentation between fixed ticks; checkpoints and authoritative snapshots remain unchanged.
+
 ## Run the bundled Studio
 
 Install [Rust with rustup](https://rustup.rs/). The repository pins Rust and the Wasm target; the build script installs its matching `wasm-bindgen` into `.tools/` on first use.

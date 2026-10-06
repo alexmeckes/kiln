@@ -1333,6 +1333,9 @@ fn update_arena(world: &mut EngineWorld, context: &TickContext) -> Result<(), St
     });
     frame.state.tick = context.tick + 1;
     for event in frame.state.events.iter().filter(|e| e.tick == context.tick) {
+        if event.kind == "respawn" {
+            world.mark_presentation_discontinuity();
+        }
         world.emit(
             &event.kind,
             &event.entity_id,

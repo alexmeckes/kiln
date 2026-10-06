@@ -412,6 +412,34 @@ fn session_scenario_follows_input_transitions_carries_only_session_resources_and
         .unwrap();
     assert_eq!(report["passed"], true, "{report}");
     assert_eq!(report["scenes"].as_array().unwrap().len(), 2);
+    let profiled = fixture
+        .project
+        .profile(
+            serde_json::from_value(json!({
+                "scenario":request,"runs":2,"warmup_runs":1,"max_samples":6
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(profiled["passed"], true, "{profiled}");
+    assert_eq!(profiled["reference"]["state_hash"], report["state_hash"]);
+    assert_eq!(profiled["validation"]["exact_snapshot_replay"], true);
+    assert_eq!(
+        profiled["identity"]["source"]["scenes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(profiled["timings"]["session.step_total"]["count"], 6);
+    assert_eq!(profiled["timings"]["system.fixture.play"]["count"], 6);
+    assert!(
+        profiled["slow_ticks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tick| tick["scene_id"] == fixture.mission)
+    );
     assert_eq!(
         report["snapshot"],
         fixture

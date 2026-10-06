@@ -176,3 +176,68 @@ fn direct_clip_mutation_is_rejected_instead_of_silently_desynchronizing_the_mach
             .contains("disagrees")
     );
 }
+
+#[test]
+fn decoded_semantic_failures_still_produce_all_ordered_cross_component_diagnostics() {
+    let (builder, mut scene) = fixture();
+    let root = scene.entities.get_mut(demo::ROOT).unwrap();
+    let rig = root.components.get_mut(RIG).unwrap();
+    rig["autoplay"] = json!("no_autoplay");
+    rig["clips"]["idle"]["tracks"][0]["joint"] = json!("missing_joint");
+    root.components.get_mut(ANIMATION_MACHINE).unwrap()["states"]["moving"]["clip"] =
+        json!("no_clip");
+    assert_eq!(
+        scene.validate_with_registry(builder.model_registry()),
+        vec![
+            engine_model::Diagnostic::new(
+                "invalid_component",
+                format!("/entities/{}/components/{RIG}", demo::ROOT),
+                "Autoplay must name an existing rig clip"
+            ),
+            engine_model::Diagnostic::new(
+                "animation_machine_mapping",
+                format!("/entities/{}/components/{ANIMATION_MACHINE}", demo::ROOT),
+                "Animation state moving maps to unknown rig clip no_clip"
+            ),
+            engine_model::Diagnostic::new(
+                "rig_track_target",
+                format!("/entities/{}/components/{RIG}", demo::ROOT),
+                "Missing joint missing_joint"
+            ),
+        ]
+    );
+}
+
+#[test]
+fn later_system_mutation_cannot_reuse_the_previous_ticks_validated_rig() {
+    let (mut builder, scene) = fixture();
+    builder
+        .add_system(
+            SystemDescriptor::new("fixture.late_rig_edit").after("features.rig"),
+            |world, context| {
+                if context.tick == 1 {
+                    world
+                        .get_mut::<Rig>(demo::ROOT)
+                        .unwrap()
+                        .clips
+                        .get_mut("run")
+                        .unwrap()
+                        .tracks[0]
+                        .joint = "missing_joint".into();
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut engine = builder.build(scene, 17).unwrap();
+    engine.step(input(0., 0.)).unwrap();
+    let failure = engine.step(input(0., 0.)).unwrap_err();
+    assert!(failure.contains("rig_track_target"), "{failure}");
+    assert!(failure.contains("Missing joint missing_joint"), "{failure}");
+    assert_eq!(
+        engine.tick(),
+        1,
+        "World validation still precedes the tick commit"
+    );
+    assert!(engine.step(input(0., 0.)).unwrap_err().contains("faulted"));
+}

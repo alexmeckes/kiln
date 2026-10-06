@@ -1,0 +1,651 @@
+{
+  "format": "engine-native-campaign-comparison-v1",
+  "date": "2026-10-06",
+  "machine": "Apple M5 Pro, 18 logical CPUs, 48 GiB RAM, macOS 26.6.2",
+  "method": "Same 1813-tick Signal Run campaign, 1 unprofiled reference, 1 unprofiled warmup and 3 measured repetitions per build. Quantiles pool all 5439 measured tick observations. Before and after are sequential cohorts, not randomized paired samples.",
+  "conditions": "No team-owned competing builds, browser measurements or tests during either cohort. Unrelated QEMU, iOS simulators, Godot and OS activity remained; warm OS/compiler caches, power and thermal state uncontrolled.",
+  "limits": [
+    "Native monotonic elapsed around CPU work includes preemption and instrumentation.",
+    "No device-general, mobile, GPU or browser frame-rate claim.",
+    "Unchanged physics timings also moved, demonstrating external variation; the observed total difference is not an isolated causal estimate.",
+    "Raw reports, request and conditions remain in ignored local test-results/performance-campaign."
+  ],
+  "before": {
+    "raw_sha256": "0f20afbb1e23f5a76c6deae7b9dd9df3ff6eacc85e24aa75384c615083279638",
+    "passed": true,
+    "identity": {
+      "application_identity": "c58ae54a1f0e1e640fd09ec6bd48c7b160f74879eafcd48d1be4355cde6afeb9",
+      "build": {
+        "build_id": "c5080862b99031c623a9e76a4313d49feecb7b3beefecbccf9f425646a3bb18b",
+        "kind": "project_build",
+        "native": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/.engine/builds/c5080862b99031c623a9e76a4313d49feecb7b3beefecbccf9f425646a3bb18b/engine_project",
+        "profile": "release",
+        "source_hash": "c58ae54a1f0e1e640fd09ec6bd48c7b160f74879eafcd48d1be4355cde6afeb9",
+        "web": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/.engine/builds/c5080862b99031c623a9e76a4313d49feecb7b3beefecbccf9f425646a3bb18b/web"
+      },
+      "catalog_digest": "b60dc5b797a617ea616d7ff434ad19f43db44223607e73211a7294344e64ce4f",
+      "input_digest": "34c092f1388f08409aecbaad6df9b620f648b4e45cf7ccd761f1d1ba18fbe246",
+      "native_sha256": "943fbc7c980997e90ed7b63ff4d4b73899cf1ee148673002f43487975df4a585",
+      "request_digest": "849ccd095af0d20a22295dd99ccc6590cf4e8fec719e6833ec8250bf53e8818e",
+      "source": {
+        "document_revision": "7ac12bd0a9c61b6fe39822360b9d707ace1a7f2a0d2049de8759cfebb76ea7d7",
+        "mode": "session",
+        "scenes": [
+          {
+            "bytes": 1873137,
+            "document_revision": "90edffc5aa8a048568714d38c13efaf6d739bc8244cf26b52bd0e9d0f6fbac30",
+            "path": "scenes/main.scene.json",
+            "scene_id": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+            "scene_revision": "fc70cf14ba0bb41286926f49ce73a97a333d087b2cb98306014b5664a954eb40"
+          },
+          {
+            "bytes": 1844914,
+            "document_revision": "cb80e11c9f521050e312a2ac7e9d3dceb298f248cebdc812f385657313113f6b",
+            "path": "scenes/relay-yard.scene.json",
+            "scene_id": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a",
+            "scene_revision": "45a229dedd1d08fd5b23477e20cfbc922988523463b249e8dafb18099b802a7a"
+          },
+          {
+            "bytes": 1838518,
+            "document_revision": "7ac12bd0a9c61b6fe39822360b9d707ace1a7f2a0d2049de8759cfebb76ea7d7",
+            "path": "scenes/hub.scene.json",
+            "scene_id": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+            "scene_revision": "01f4bb04531ae5efda98446c8052a6af87bca6682d98528b2a2f8981a3d04e1a"
+          }
+        ],
+        "world_id": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+        "world_revision": "d092b4febed3160e862b31b32bb795128b95d55ba7bafe8624f6fbb0fba0f486"
+      }
+    },
+    "validation": {
+      "clock_valid": true,
+      "exact_snapshot_replay": true,
+      "provenance_unchanged": true,
+      "scenario_assertions": true
+    },
+    "workload": {
+      "mode": "session",
+      "path": "scenes/hub.scene.json",
+      "reference_runs": 1,
+      "runs": 3,
+      "seed": 17,
+      "ticks": 1813,
+      "warmup_runs": 1
+    },
+    "timings": {
+      "outside_tick.initialization": {
+        "count": 3,
+        "max_ms": 56.287292,
+        "median_ms": 55.84354200000001,
+        "min_ms": 52.616667,
+        "p95_ms": 56.287292,
+        "total_ms": 164.747501
+      },
+      "outside_tick.observation_and_assertions": {
+        "count": 3,
+        "max_ms": 15.818624999999999,
+        "median_ms": 15.778542,
+        "min_ms": 15.023625000000001,
+        "p95_ms": 15.818624999999999,
+        "total_ms": 46.620792
+      },
+      "outside_tick.replay_and_evidence": {
+        "count": 3,
+        "max_ms": 7.4320829999999996,
+        "median_ms": 6.643375,
+        "min_ms": 6.590416,
+        "p95_ms": 7.4320829999999996,
+        "total_ms": 20.665874
+      },
+      "phase.input_admission": {
+        "count": 5439,
+        "max_ms": 0.032959000000118976,
+        "median_ms": 0.0007499999992433004,
+        "min_ms": 8.300000081362668e-05,
+        "p95_ms": 0.0011249999988649506,
+        "total_ms": 4.209825000046167
+      },
+      "phase.presentation": {
+        "count": 5439,
+        "max_ms": 0.4774589999997261,
+        "median_ms": 0.1410000000000764,
+        "min_ms": 0.09145799999896553,
+        "p95_ms": 0.20754200000010314,
+        "total_ms": 795.7728030000227
+      },
+      "phase.restore_validation": {
+        "count": 5439,
+        "max_ms": 6.617624999999862,
+        "median_ms": 3.6729999999997744,
+        "min_ms": 0.030915999999999944,
+        "p95_ms": 4.669416999999157,
+        "total_ms": 19959.658526999876
+      },
+      "phase.world_validation": {
+        "count": 5439,
+        "max_ms": 6.517874999999549,
+        "median_ms": 3.6271669999987353,
+        "min_ms": 2.376541999999972,
+        "p95_ms": 4.504292000000078,
+        "total_ms": 19616.73421399993
+      },
+      "session.activation": {
+        "count": 5439,
+        "max_ms": 27.46775,
+        "median_ms": 0.000584,
+        "min_ms": 0.000167,
+        "p95_ms": 0.000917,
+        "total_ms": 260.0163360000001
+      },
+      "session.admission": {
+        "count": 5439,
+        "max_ms": 0.01304100000015751,
+        "median_ms": 0.00020799999992959783,
+        "min_ms": 4.199999966658652e-05,
+        "p95_ms": 0.00033400000006622577,
+        "total_ms": 1.1606159999960515
+      },
+      "session.context": {
+        "count": 5439,
+        "max_ms": 0.03995799999938754,
+        "median_ms": 0.002332999998543528,
+        "min_ms": 0.0010830000010173535,
+        "p95_ms": 0.0035410000000410946,
+        "total_ms": 13.526965999987173
+      },
+      "session.step_total": {
+        "count": 5439,
+        "max_ms": 53.543834000000004,
+        "median_ms": 7.660416999999143,
+        "min_ms": 3.1199169999981677,
+        "p95_ms": 9.231457999999293,
+        "total_ms": 42460.03936799993
+      },
+      "session.transition_prepare": {
+        "count": 5439,
+        "max_ms": 49.429500000000004,
+        "median_ms": 0.0,
+        "min_ms": 0.0,
+        "p95_ms": 0.0,
+        "total_ms": 488.93895799999876
+      },
+      "system.features.animation": {
+        "count": 5439,
+        "max_ms": 0.02591700000084529,
+        "median_ms": 0.0012500000011641532,
+        "min_ms": 0.0005419999997684499,
+        "p95_ms": 0.001749999999958618,
+        "total_ms": 7.287485000041464
+      },
+      "system.features.animation_machine": {
+        "count": 5439,
+        "max_ms": 0.14570900000001075,
+        "median_ms": 0.002207999999882304,
+        "min_ms": 0.0010000000002037268,
+        "p95_ms": 0.025916999997207313,
+        "total_ms": 25.181470000042193
+      },
+      "system.features.audio": {
+        "count": 5439,
+        "max_ms": 0.07283299999835435,
+        "median_ms": 0.001959000001079403,
+        "min_ms": 0.0009159999990515644,
+        "p95_ms": 0.004750000000058208,
+        "total_ms": 12.847954999960717
+      },
+      "system.features.follow_camera": {
+        "count": 5439,
+        "max_ms": 0.03712499999892316,
+        "median_ms": 0.002124999999978172,
+        "min_ms": 0.0010839999995368998,
+        "p95_ms": 0.00445900000158872,
+        "total_ms": 13.641166999972636
+      },
+      "system.features.rig": {
+        "count": 5439,
+        "max_ms": 0.125,
+        "median_ms": 0.037333000000217,
+        "min_ms": 0.008959000000686501,
+        "p95_ms": 0.05925000000024738,
+        "total_ms": 185.9090420000266
+      },
+      "system.features.ui": {
+        "count": 5439,
+        "max_ms": 0.12862500000119326,
+        "median_ms": 0.022124999999505235,
+        "min_ms": 0.012582999997903244,
+        "p95_ms": 0.03862499999922875,
+        "total_ms": 130.315749999962
+      },
+      "system.physics.camera_obstruction": {
+        "count": 5439,
+        "max_ms": 0.06020800000078452,
+        "median_ms": 0.00724999999965803,
+        "min_ms": 0.003208000000086031,
+        "p95_ms": 0.014709000000948436,
+        "total_ms": 44.70970600009089
+      },
+      "system.physics.step": {
+        "count": 5439,
+        "max_ms": 0.4298749999998108,
+        "median_ms": 0.1632499999996071,
+        "min_ms": 0.06587500000023283,
+        "p95_ms": 0.24558400000000802,
+        "total_ms": 891.9782309999866
+      },
+      "system.signal.campaign": {
+        "count": 5439,
+        "max_ms": 0.04787499999838474,
+        "median_ms": 0.003333000000566244,
+        "min_ms": 0.0017920000009326031,
+        "p95_ms": 0.0049579999999878055,
+        "total_ms": 19.87719399994627
+      },
+      "system.signal.controls": {
+        "count": 5439,
+        "max_ms": 0.10304200000018682,
+        "median_ms": 0.01799999999911961,
+        "min_ms": 0.006917000000612461,
+        "p95_ms": 0.04087500000059663,
+        "total_ms": 115.08077000001454
+      },
+      "system.signal.mission": {
+        "count": 5439,
+        "max_ms": 0.11458400000083202,
+        "median_ms": 0.00804100000004837,
+        "min_ms": 0.0003329999981360743,
+        "p95_ms": 0.014541999998982647,
+        "total_ms": 48.793515999980485
+      },
+      "system.signal.view": {
+        "count": 5439,
+        "max_ms": 0.0406250000005457,
+        "median_ms": 0.004374999998617568,
+        "min_ms": 0.002291000000695931,
+        "p95_ms": 0.007582999999613094,
+        "total_ms": 26.566811000066885
+      },
+      "tick.total": {
+        "count": 5439,
+        "max_ms": 12.523124999999936,
+        "median_ms": 7.654459000000315,
+        "min_ms": 3.11325,
+        "p95_ms": 9.208750000000691,
+        "total_ms": 41952.526517999955
+      }
+    },
+    "outside_measurements": {
+      "final_identity_verification_ms": 531.947167,
+      "operation_ms_until_report_serialization": 71650.742583,
+      "reference_evidence_ms": 6.604834,
+      "report_generation_ms": 4.503834,
+      "source_and_identity_setup_ms": 514.615791,
+      "unprofiled_reference_ms": 13738.776124999999,
+      "warmups_ms": 13851.33025
+    }
+  },
+  "after": {
+    "raw_sha256": "f7115816f58020110b4c58d7baa5a890d23fe79cc0e81925543fb91141c65219",
+    "passed": true,
+    "identity": {
+      "application_identity": "b8e846cb97f27b4cfc1995cf8ccefc2ac1d405879e9abdf23b150d7c24a8e954",
+      "build": {
+        "build_id": "2665f56372547b146fce6fe5870eb4ae94f740e5a03f72aad072bd708e43557d",
+        "kind": "project_build",
+        "native": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/.engine/builds/2665f56372547b146fce6fe5870eb4ae94f740e5a03f72aad072bd708e43557d/engine_project",
+        "profile": "release",
+        "source_hash": "b8e846cb97f27b4cfc1995cf8ccefc2ac1d405879e9abdf23b150d7c24a8e954",
+        "web": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/.engine/builds/2665f56372547b146fce6fe5870eb4ae94f740e5a03f72aad072bd708e43557d/web"
+      },
+      "catalog_digest": "b37d846cfa888916d0dbd1802081a70dd2406cbf014da85a5580a03e4f651049",
+      "input_digest": "34c092f1388f08409aecbaad6df9b620f648b4e45cf7ccd761f1d1ba18fbe246",
+      "native_sha256": "dae237f8c6f841c1e8a430057f6bbb5b995a585910732ba3384ba70d2844f613",
+      "request_digest": "849ccd095af0d20a22295dd99ccc6590cf4e8fec719e6833ec8250bf53e8818e",
+      "source": {
+        "document_revision": "7ac12bd0a9c61b6fe39822360b9d707ace1a7f2a0d2049de8759cfebb76ea7d7",
+        "mode": "session",
+        "scenes": [
+          {
+            "bytes": 1873137,
+            "document_revision": "90edffc5aa8a048568714d38c13efaf6d739bc8244cf26b52bd0e9d0f6fbac30",
+            "path": "scenes/main.scene.json",
+            "scene_id": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+            "scene_revision": "fc70cf14ba0bb41286926f49ce73a97a333d087b2cb98306014b5664a954eb40"
+          },
+          {
+            "bytes": 1844914,
+            "document_revision": "cb80e11c9f521050e312a2ac7e9d3dceb298f248cebdc812f385657313113f6b",
+            "path": "scenes/relay-yard.scene.json",
+            "scene_id": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a",
+            "scene_revision": "45a229dedd1d08fd5b23477e20cfbc922988523463b249e8dafb18099b802a7a"
+          },
+          {
+            "bytes": 1838518,
+            "document_revision": "7ac12bd0a9c61b6fe39822360b9d707ace1a7f2a0d2049de8759cfebb76ea7d7",
+            "path": "scenes/hub.scene.json",
+            "scene_id": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+            "scene_revision": "01f4bb04531ae5efda98446c8052a6af87bca6682d98528b2a2f8981a3d04e1a"
+          }
+        ],
+        "world_id": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+        "world_revision": "d092b4febed3160e862b31b32bb795128b95d55ba7bafe8624f6fbb0fba0f486"
+      }
+    },
+    "validation": {
+      "clock_valid": true,
+      "exact_snapshot_replay": true,
+      "provenance_unchanged": true,
+      "scenario_assertions": true
+    },
+    "workload": {
+      "mode": "session",
+      "path": "scenes/hub.scene.json",
+      "reference_runs": 1,
+      "runs": 3,
+      "seed": 17,
+      "ticks": 1813,
+      "warmup_runs": 1
+    },
+    "timings": {
+      "outside_tick.initialization": {
+        "count": 3,
+        "max_ms": 46.426958,
+        "median_ms": 44.736917,
+        "min_ms": 43.226208,
+        "p95_ms": 46.426958,
+        "total_ms": 134.390083
+      },
+      "outside_tick.observation_and_assertions": {
+        "count": 3,
+        "max_ms": 13.950166999999999,
+        "median_ms": 13.696958,
+        "min_ms": 13.472042,
+        "p95_ms": 13.950166999999999,
+        "total_ms": 41.119167
+      },
+      "outside_tick.replay_and_evidence": {
+        "count": 3,
+        "max_ms": 6.344625,
+        "median_ms": 6.305,
+        "min_ms": 6.208833,
+        "p95_ms": 6.344625,
+        "total_ms": 18.858458
+      },
+      "phase.input_admission": {
+        "count": 5439,
+        "max_ms": 0.0152909999997064,
+        "median_ms": 0.0005419999988589552,
+        "min_ms": 0.0001249999986612238,
+        "p95_ms": 0.0008340000001680892,
+        "total_ms": 3.1064019999559314
+      },
+      "phase.presentation": {
+        "count": 5439,
+        "max_ms": 0.47791700000001924,
+        "median_ms": 0.12924999999995634,
+        "min_ms": 0.08150000000023283,
+        "p95_ms": 0.1969169999999849,
+        "total_ms": 736.4782389999764
+      },
+      "phase.restore_validation": {
+        "count": 5439,
+        "max_ms": 4.267416999999796,
+        "median_ms": 2.0563750000001164,
+        "min_ms": 0.02358300000014424,
+        "p95_ms": 2.864792000000307,
+        "total_ms": 11660.817941000048
+      },
+      "phase.world_validation": {
+        "count": 5439,
+        "max_ms": 3.683332999999948,
+        "median_ms": 2.0349999999998545,
+        "min_ms": 1.4526660000001357,
+        "p95_ms": 2.7802499999997963,
+        "total_ms": 11486.12027499998
+      },
+      "session.activation": {
+        "count": 5439,
+        "max_ms": 19.323375,
+        "median_ms": 0.000458,
+        "min_ms": 8.3e-05,
+        "p95_ms": 0.000792,
+        "total_ms": 212.594293
+      },
+      "session.admission": {
+        "count": 5439,
+        "max_ms": 0.00400000000036016,
+        "median_ms": 0.00016700000014679972,
+        "min_ms": 4.1000000237545464e-05,
+        "p95_ms": 0.00033300000040981104,
+        "total_ms": 1.0228050000067417
+      },
+      "session.context": {
+        "count": 5439,
+        "max_ms": 0.03712500000074215,
+        "median_ms": 0.001708000000235188,
+        "min_ms": 0.0007500000001527951,
+        "p95_ms": 0.0027079999999841675,
+        "total_ms": 10.176811000017171
+      },
+      "session.step_total": {
+        "count": 5439,
+        "max_ms": 41.099709000000004,
+        "median_ms": 4.6032909999994445,
+        "min_ms": 1.9985000000015134,
+        "p95_ms": 5.6533330000002024,
+        "total_ms": 25553.515703999976
+      },
+      "session.transition_prepare": {
+        "count": 5439,
+        "max_ms": 38.55499999999999,
+        "median_ms": 0.0,
+        "min_ms": 0.0,
+        "p95_ms": 0.0,
+        "total_ms": 394.4114999999995
+      },
+      "system.features.animation": {
+        "count": 5439,
+        "max_ms": 0.028082999999696767,
+        "median_ms": 0.0010000000002037268,
+        "min_ms": 0.0004579999995257822,
+        "p95_ms": 0.0014999999993960955,
+        "total_ms": 5.796200999995482
+      },
+      "system.features.animation_machine": {
+        "count": 5439,
+        "max_ms": 0.12116699999978664,
+        "median_ms": 0.0016249999998763087,
+        "min_ms": 0.0007500000001527951,
+        "p95_ms": 0.022958999999900698,
+        "total_ms": 20.206230999990392
+      },
+      "system.features.audio": {
+        "count": 5439,
+        "max_ms": 0.03733399999964604,
+        "median_ms": 0.0013750000016443664,
+        "min_ms": 0.0006249999987630872,
+        "p95_ms": 0.003416999999899417,
+        "total_ms": 9.06003399998039
+      },
+      "system.features.follow_camera": {
+        "count": 5439,
+        "max_ms": 0.04762499999969805,
+        "median_ms": 0.0015840000000935106,
+        "min_ms": 0.0008340000003954628,
+        "p95_ms": 0.002499999999940883,
+        "total_ms": 9.727179000029633
+      },
+      "system.features.rig": {
+        "count": 5439,
+        "max_ms": 0.19974999999999454,
+        "median_ms": 0.026542000000517874,
+        "min_ms": 0.007499999997889972,
+        "p95_ms": 0.04525000000012369,
+        "total_ms": 142.32332300001352
+      },
+      "system.features.ui": {
+        "count": 5439,
+        "max_ms": 0.1350830000001224,
+        "median_ms": 0.01724999999987631,
+        "min_ms": 0.009750000001076842,
+        "p95_ms": 0.024957999999969616,
+        "total_ms": 101.86623400002597
+      },
+      "system.physics.camera_obstruction": {
+        "count": 5439,
+        "max_ms": 0.07299999999997908,
+        "median_ms": 0.0052080000004934845,
+        "min_ms": 0.0021670000005542533,
+        "p95_ms": 0.008958999999777006,
+        "total_ms": 31.480757000057103
+      },
+      "system.physics.step": {
+        "count": 5439,
+        "max_ms": 0.4472920000000613,
+        "median_ms": 0.13624999999956344,
+        "min_ms": 0.05212500000197906,
+        "p95_ms": 0.21054100000003473,
+        "total_ms": 743.2259380000224
+      },
+      "system.signal.campaign": {
+        "count": 5439,
+        "max_ms": 0.04195799999979499,
+        "median_ms": 0.00258399999984249,
+        "min_ms": 0.001374999999825377,
+        "p95_ms": 0.0039160000005722395,
+        "total_ms": 15.327108000022314
+      },
+      "system.signal.controls": {
+        "count": 5439,
+        "max_ms": 0.11604200000010678,
+        "median_ms": 0.012083999999958905,
+        "min_ms": 0.0042090000006282935,
+        "p95_ms": 0.027208000000001675,
+        "total_ms": 77.25016800003601
+      },
+      "system.signal.mission": {
+        "count": 5439,
+        "max_ms": 0.08100000000013097,
+        "median_ms": 0.006667000000106782,
+        "min_ms": 0.000249999999141437,
+        "p95_ms": 0.010666999999557447,
+        "total_ms": 39.22794200000003
+      },
+      "system.signal.view": {
+        "count": 5439,
+        "max_ms": 0.05137500000000017,
+        "median_ms": 0.0036250000002837623,
+        "min_ms": 0.0019579999998313724,
+        "p95_ms": 0.005125000000134605,
+        "total_ms": 21.027757999964493
+      },
+      "tick.total": {
+        "count": 5439,
+        "max_ms": 7.632458999999926,
+        "median_ms": 4.597167000000809,
+        "min_ms": 1.821500000000924,
+        "p95_ms": 5.634666000000038,
+        "total_ms": 25144.155874
+      }
+    },
+    "outside_measurements": {
+      "final_identity_verification_ms": 474.983708,
+      "operation_ms_until_report_serialization": 43952.627917,
+      "reference_evidence_ms": 6.2270829999999995,
+      "report_generation_ms": 4.2739579999999995,
+      "source_and_identity_setup_ms": 478.657667,
+      "unprofiled_reference_ms": 8453.541333000001,
+      "warmups_ms": 8533.959125
+    }
+  },
+  "exact_replay": {
+    "raw_sha256": "82e5385c64c8acde7071e1707661718b97d449c7c618e9538867eefc3dfbc50e",
+    "passed": true,
+    "method": "Every complete session snapshot compared after every input and scene activation; no fields removed or numeric tolerances",
+    "current_wasm_sha256": "448d40a23a10ea12812320bb36d3d67ef759be7f1d78f703f50b8c3ba2cc91b9",
+    "baseline_wasm_sha256": "c8516db19880488fc72397b246e92a4d2de10da0680697898a19f36657ca2068",
+    "world_file_sha256": "e181fb990bb890384ce74474de259c6fd60f253d5215e17892956f7b0174efc9",
+    "scenario_file_sha256": "f2c9f368c5393361128e2409d414b36e71102ab2306e8bbdb3241a7485dd9330",
+    "ticks": 1813,
+    "boundaries": [
+      {
+        "tick": 1,
+        "sequence": 1,
+        "state_hash": "f3fe9c01580979842c6008ecbdc1712af69c431995caaef453db67dd0b3dbb56"
+      },
+      {
+        "tick": 1058,
+        "sequence": 2,
+        "state_hash": "798e795bcb62daca717287d2955ba5008a320eec0c081b3883e955c3b798c0c3"
+      },
+      {
+        "tick": 1060,
+        "sequence": 3,
+        "state_hash": "385f09e78aa74394e1407599e2dedb9ca72d7d53b94939ecfb386e1c33d28612"
+      },
+      {
+        "tick": 1812,
+        "sequence": 4,
+        "state_hash": "df2b1d84d1ceb9bb83496455cb932aea24a626a97d1d2380ebc983b3db89c7f4"
+      }
+    ],
+    "final_state_hash": "2d90ba8769db506080d7214e7747de4b760ee3c667bb3abf3d8329c69a55b0d4",
+    "scope_note": "Full campaign comparison uses the intermediate optimized build preceding descriptive-only report/comment revisions. Final build has its own complete native profiled/reference equality and the browser cohort."
+  },
+  "intermediate_optimized_observation": {
+    "identity": {
+      "application_identity": "990228844ce600e0740cb50e91e3e03ed74f7759bf47b0d58688d01b3fdc7c1d",
+      "build": {
+        "build_id": "6a74b8f984fdf6c6d9300ad4736de868a0af43dee0e932e9e3b3ce6c5c0b5487",
+        "kind": "project_build",
+        "native": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/.engine/builds/6a74b8f984fdf6c6d9300ad4736de868a0af43dee0e932e9e3b3ce6c5c0b5487/engine_project",
+        "profile": "release",
+        "source_hash": "990228844ce600e0740cb50e91e3e03ed74f7759bf47b0d58688d01b3fdc7c1d",
+        "web": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/.engine/builds/6a74b8f984fdf6c6d9300ad4736de868a0af43dee0e932e9e3b3ce6c5c0b5487/web"
+      },
+      "catalog_digest": "5ac4e3add66e801f95b390c8808f11e86ee2ce1512583cd80d333e84057bf6b6",
+      "input_digest": "34c092f1388f08409aecbaad6df9b620f648b4e45cf7ccd761f1d1ba18fbe246",
+      "native_sha256": "fbcffd915d29483086c2dccac11f3f68996c9e8a363d7e120697ec7da883022e",
+      "request_digest": "849ccd095af0d20a22295dd99ccc6590cf4e8fec719e6833ec8250bf53e8818e",
+      "source": {
+        "document_revision": "7ac12bd0a9c61b6fe39822360b9d707ace1a7f2a0d2049de8759cfebb76ea7d7",
+        "mode": "session",
+        "scenes": [
+          {
+            "bytes": 1873137,
+            "document_revision": "90edffc5aa8a048568714d38c13efaf6d739bc8244cf26b52bd0e9d0f6fbac30",
+            "path": "scenes/main.scene.json",
+            "scene_id": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+            "scene_revision": "fc70cf14ba0bb41286926f49ce73a97a333d087b2cb98306014b5664a954eb40"
+          },
+          {
+            "bytes": 1844914,
+            "document_revision": "cb80e11c9f521050e312a2ac7e9d3dceb298f248cebdc812f385657313113f6b",
+            "path": "scenes/relay-yard.scene.json",
+            "scene_id": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a",
+            "scene_revision": "45a229dedd1d08fd5b23477e20cfbc922988523463b249e8dafb18099b802a7a"
+          },
+          {
+            "bytes": 1838518,
+            "document_revision": "7ac12bd0a9c61b6fe39822360b9d707ace1a7f2a0d2049de8759cfebb76ea7d7",
+            "path": "scenes/hub.scene.json",
+            "scene_id": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+            "scene_revision": "01f4bb04531ae5efda98446c8052a6af87bca6682d98528b2a2f8981a3d04e1a"
+          }
+        ],
+        "world_id": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+        "world_revision": "d092b4febed3160e862b31b32bb795128b95d55ba7bafe8624f6fbb0fba0f486"
+      }
+    },
+    "raw_sha256": "f2968030732d7bf9be294794d5faa10347187845f20b7500fe0276d26c6cf310",
+    "tick_total": {
+      "count": 5439,
+      "max_ms": 8.83074999999917,
+      "median_ms": 4.514333000000079,
+      "min_ms": 1.873208,
+      "p95_ms": 5.569625000000087,
+      "total_ms": 24653.424434000022
+    },
+    "note": "Initial optimization build. Subsequent changes clarified public timing descriptions and comments only; execution behavior was unchanged."
+  }
+}

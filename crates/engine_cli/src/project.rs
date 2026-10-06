@@ -204,6 +204,18 @@ impl Project {
         crate::scenario::run(self, request)
     }
 
+    pub fn profile(&self, request: crate::profile::ProfileRequest) -> Result<Value, CliError> {
+        request.validate()?;
+        if let Some(result) = crate::toolchain::dispatch_read_only(
+            &self.root,
+            "profile",
+            serde_json::to_value(&request).map_err(crate::serialization_error)?,
+        ) {
+            return result;
+        }
+        crate::profile::run(self, request)
+    }
+
     pub fn simulate(
         &self,
         relative: &str,

@@ -10,7 +10,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 mod presentation2d;
+mod validation;
 pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap};
+pub use validation::ValidationContext;
 
 pub const TRANSFORM: &str = "engine.transform3d@1";
 pub const SHAPE: &str = "engine.shape@1";
@@ -138,6 +140,7 @@ impl Scene {
             ));
             return diagnostics;
         }
+        let context = ValidationContext::new(self);
         for (id, entity) in &self.entities {
             let path = format!("/entities/{}", pointer_segment(id));
             validate_id(id, &path, &mut diagnostics);
@@ -171,7 +174,20 @@ impl Scene {
                 let component_path = format!("{path}/components/{}", pointer_segment(kind));
                 match registry.components.get(kind) {
                     Some(spec) => {
-                        diagnostics.extend((spec.validate)(value, &component_path));
+                        if spec.cache_decode {
+                            let typed = spec
+                                .typed
+                                .as_ref()
+                                .expect("Only typed components can opt in");
+                            diagnostics.extend((typed.validate)(
+                                &context,
+                                id,
+                                kind,
+                                &component_path,
+                            ));
+                        } else {
+                            diagnostics.extend((spec.validate)(value, &component_path));
+                        }
                         if let Some(requires) =
                             spec.descriptor.get("requires").and_then(Value::as_array)
                         {
@@ -190,7 +206,10 @@ impl Scene {
         }
         self.validate_hierarchy(&mut diagnostics);
         for validator in registry.scene_validators.values() {
-            diagnostics.extend(validator(self));
+            diagnostics.extend(match validator {
+                RegisteredSceneValidator::Raw(validate) => validate(self),
+                RegisteredSceneValidator::Context(validate) => validate(&context),
+            });
         }
         diagnostics
     }
@@ -495,18 +514,37 @@ fn legacy_catalog() -> Value {
 
 type ComponentValidator = std::sync::Arc<dyn Fn(&Value, &str) -> Vec<Diagnostic> + Send + Sync>;
 type SceneValidator = std::sync::Arc<dyn Fn(&Scene) -> Vec<Diagnostic> + Send + Sync>;
+type ContextSceneValidator =
+    std::sync::Arc<dyn Fn(&ValidationContext<'_>) -> Vec<Diagnostic> + Send + Sync>;
+type ContextComponentValidator = std::sync::Arc<
+    dyn Fn(&ValidationContext<'_>, &str, &str, &str) -> Vec<Diagnostic> + Send + Sync,
+>;
+
+#[derive(Clone)]
+struct TypedComponentValidation {
+    type_id: std::any::TypeId,
+    validate: ContextComponentValidator,
+}
+
+#[derive(Clone)]
+enum RegisteredSceneValidator {
+    Raw(SceneValidator),
+    Context(ContextSceneValidator),
+}
 
 #[derive(Clone)]
 struct ComponentSpec {
     descriptor: Value,
     validate: ComponentValidator,
+    typed: Option<TypedComponentValidation>,
+    cache_decode: bool,
 }
 
 /// Explicit registration is the authority for both parsing and discovery.
 #[derive(Clone, Default)]
 pub struct ComponentRegistry {
     components: BTreeMap<String, ComponentSpec>,
-    scene_validators: BTreeMap<String, SceneValidator>,
+    scene_validators: BTreeMap<String, RegisteredSceneValidator>,
 }
 impl ComponentRegistry {
     pub fn new() -> Self {
@@ -535,6 +573,8 @@ impl ComponentRegistry {
             ComponentSpec {
                 descriptor,
                 validate: std::sync::Arc::new(validate),
+                typed: None,
+                cache_decode: false,
             },
         );
         Ok(())
@@ -557,7 +597,42 @@ impl ComponentRegistry {
                     error.to_string(),
                 )],
             }
-        })
+        })?;
+        self.components.get_mut(name).unwrap().typed = Some(TypedComponentValidation {
+            type_id: std::any::TypeId::of::<T>(),
+            validate: std::sync::Arc::new(move |context, entity, name, path| {
+                match context.decode::<T>(entity, name) {
+                    Ok(Some(component)) => validate(&component)
+                        .err()
+                        .map(|error| vec![Diagnostic::new("invalid_component", path, error)])
+                        .unwrap_or_default(),
+                    Ok(None) => unreachable!("Component validation visits existing values"),
+                    Err(error) => vec![Diagnostic::new("invalid_component", path, error)],
+                }
+            }),
+        });
+        Ok(())
+    }
+
+    /// Reuse this typed decode during one scene validation. Semantic validation
+    /// still runs at its original position and standalone component validation is
+    /// unchanged. Raw or differently typed registrations cannot opt in.
+    pub fn cache_component_decode<T: 'static>(&mut self, name: &str) -> Result<(), String> {
+        let spec = self
+            .components
+            .get_mut(name)
+            .ok_or_else(|| format!("Component {name} is not registered."))?;
+        if !spec
+            .typed
+            .as_ref()
+            .is_some_and(|typed| typed.type_id == std::any::TypeId::of::<T>())
+        {
+            return Err(format!(
+                "Component {name} is not registered with the requested Rust type."
+            ));
+        }
+        spec.cache_decode = true;
+        Ok(())
     }
     pub fn register_scene_validator(
         &mut self,
@@ -567,8 +642,27 @@ impl ComponentRegistry {
         if self.scene_validators.contains_key(name) {
             return Err(format!("Scene validator {name} already exists."));
         }
-        self.scene_validators
-            .insert(name.into(), std::sync::Arc::new(validate));
+        self.scene_validators.insert(
+            name.into(),
+            RegisteredSceneValidator::Raw(std::sync::Arc::new(validate)),
+        );
+        Ok(())
+    }
+
+    /// Opt-in scene validation with typed decode reuse. Ordering remains the
+    /// same lexical registration-name order as ordinary scene validators.
+    pub fn register_context_scene_validator(
+        &mut self,
+        name: &str,
+        validate: impl Fn(&ValidationContext<'_>) -> Vec<Diagnostic> + Send + Sync + 'static,
+    ) -> Result<(), String> {
+        if self.scene_validators.contains_key(name) {
+            return Err(format!("Scene validator {name} already exists."));
+        }
+        self.scene_validators.insert(
+            name.into(),
+            RegisteredSceneValidator::Context(std::sync::Arc::new(validate)),
+        );
         Ok(())
     }
     pub fn validate_component(&self, name: &str, value: &Value) -> Vec<Diagnostic> {

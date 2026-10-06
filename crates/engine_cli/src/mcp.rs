@@ -229,6 +229,12 @@ impl McpAdapter {
                         CliError::new("invalid_arguments", error.to_string(), json!({}))
                     })?,
             ),
+            "engine_profile" => self.project.profile(
+                serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
+                    .map_err(|error| {
+                        CliError::new("invalid_arguments", error.to_string(), json!({}))
+                    })?,
+            ),
             "engine_simulate" => {
                 let ticks = args
                     .get("ticks")
@@ -374,6 +380,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_scenario",
             "Run named actions in scene or session mode and evaluate complete state assertions; failed assertions return passed:false",
             json!({"request":crate::scenario::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_profile",
+            "Measure native monotonic elapsed time around systems and phases (including preemption and callback blocking) for a pinned scene/session scenario on the fresh selected build; no rebuild or selection, exact unprofiled replay comparison, bounded report, check passed",
+            json!({"request":crate::profile::request_schema()}),
             vec!["request"],
             true,
         ),

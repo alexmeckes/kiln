@@ -1,4 +1,10 @@
-import { sessionStatus } from '../web/player-runtime.js';
+import {
+  sessionStatus,
+  PresentationClock,
+  BrowserProfiler,
+  FixedStepAccounting,
+  observeFixedTick,
+} from '../web/player-runtime.js';
 // Exercise actual Studio draw admission and read-only benchmark telemetry.
 // This is a host contract test, not evidence of GPU completion or display presentation.
 import assert from 'node:assert/strict';
@@ -20,6 +26,7 @@ function fixture() {
         if (failDraw) throw new Error('Injected draw failure');
         draws++;
       },
+      set_scene_camera() {},
       missing_assets: () => '[]',
       missing_textures: () => '[]',
     },
@@ -43,11 +50,18 @@ function fixture() {
   };
   const context = vm.createContext({
     sessionStatus,
+    droppedSeconds: 0,
+    clockAccounting: new FixedStepAccounting(),
+    observeFixedTick,
+    presentationClock: new PresentationClock(),
+    profiler: new BrowserProfiler(),
+    document: { hidden: false },
     gameHost: { deviceState: () => ({}) },
     runtimeGeneration: { generation: 0 },
     state,
     performance: { now: () => clock, timeOrigin: 12345 },
     live: () => ({}),
+    actionFrame: () => ({ actions: {} }),
     resize() {},
     requestAnimationFrame() {},
     fail() {},
@@ -118,6 +132,20 @@ let checks = 0;
     'Telemetry must not expose mutable build state',
   );
   assert(!('mutable' in result.build));
+  checks++;
+}
+{
+  const f = fixture();
+  f.call('state.running=true;state.playing=true;state.game={action_step(){}};animate(85)');
+  const clock = f.call('studioProgress().clock');
+  assert.equal(clock.simulated_ticks, 5);
+  assert(Math.abs(clock.accumulator_seconds - (0.085 - 5 / 60)) < 1e-12);
+  assert.equal(
+    clock.overload_discarded_seconds,
+    0,
+    'Five steps with only a fractional remainder are not overload',
+  );
+  assert(Math.abs(clock.reconciliation_error_seconds) < 1e-12);
   checks++;
 }
 assert(source.includes('progress: studioProgress'));

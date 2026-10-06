@@ -2,6 +2,14 @@
 
 Date: October 6, 2026. Stage: isolated agent debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, a shared skinned-character pipeline, and multi-scene campaign sessions. Imported-character game integration and standalone save/reload pass on both desktop GPU backends. Twelve fresh-agent submissions passed independent simulation checks and 47/48 browser runs; conflicting fixture instructions invalidate strict clean admission. Twenty complete edit-to-play samples measured 7.87s median and 10.14s p95, narrowly missing the 10s target. The full public-preview design gates remain open.
 
+The profiling/interpolation milestone is verified: eight 120-active-second Signal
+Run trials passed the declared local desktop campaign gates on WebGPU and WebGL2,
+including zero discarded simulation time and observed memory bounds. Native median
+tick time fell from 7.65 to 4.60 ms in the recorded sequential comparison, while
+full replay, validation and save contracts stayed exact. See [performance evidence
+and limits](performance.md); these measurements do not establish mobile or cold
+network startup readiness.
+
 ## Implemented architecture
 
 Multi-scene worlds now use a directed graph on an ordinary authored scene, resolved through shared project operations. A `WorldSession` owns one active engine and one optional prepared candidate. Explicitly session-scoped typed resources transfer before destination startup; scene-local state starts fresh on re-entry. Scene IDs, entry edges, source hashes and nonrestorable control epochs guard candidate activation. Failed candidate admission retains the current game. Campaign saves bind the entire world revision and restore complete active checkpoints without rerunning startup. Export packages all declared reachable scenes and their asset union. The [world guide](worlds.md) defines authoring, inspection, session scenarios and the current bounds; [recorded world acceptance](world-acceptance.json) covers 28 functional/content-integrity checks across Studio and the player on WebGPU/WebGL2, with raw player transport anomalies retained separately.
@@ -31,6 +39,10 @@ Studio connects these systems: persistent scene/component edits, raw custom-comp
 Exports contain a dedicated standalone player and an explicit runtime allowlist, excluding Studio source, authoring controls and project API probes. Runtime image/mesh/audio loads verify content hashes before import/decode. Player lifecycle pauses on suspension and reports overload rather than silently dropping active simulation time. Named standalone Save/Load controls use browser-local IndexedDB with the same validated save envelope. Candidate restoration, assets and draw admission complete before replacing the current runtime; successful loads pause. An explicit UTF-8 project `CREDITS.md`, bounded to 64 KiB, is included and hashed on export. GitHub Actions runs SDK checks plus independent game build/test/conformance/export/player smoke jobs. See [performance methods and measurements](performance.md) for measured evidence and its limits.
 
 ## Agent-first contracts
+
+Native `engine profile`, MCP `engine_profile` and HTTP `/api/profile` measure the normal scene/session scenario path with named system and validation timings, bounded statistics, source/build/workload provenance, assertions and exact comparison against an uninstrumented reference. They require an already fresh selected build and never compile or select one. See [the profiling API](performance-api.md). Studio and player expose bounded browser/runtime profiling with explicit clock accounting and lifecycle scopes; measurements are excluded from game state.
+
+Play presentation interpolates local transforms, joint palettes and follow cameras between fixed ticks, preserving composed hierarchy shear. Restore, scene activation, topology changes and explicit teleport hints snap history. Simulation, collision, saves and replay use the original fixed-tick state. Typed animation validation reuses decoding only within each validation call; all validators still execute. Saved candidates reuse pinned authored data and skip fresh-game startup, while retaining checkpoint validation and separate live ownership.
 
 CLI, loopback HTTP, MCP and Studio share project operations. Agents can discover custom schemas/catalogs/actions, edit stable entity/component addresses, import assets, author/version prefabs, compile game code, inspect diagnostics, run assertions, undo and export. Browser `engineStudio` adds development-only controlled stepping, physical-input mapping, host-state observation and validated save/load; standalone play does not expose this bridge.
 

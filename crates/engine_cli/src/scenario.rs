@@ -53,7 +53,33 @@ pub enum Operator {
     Exists,
 }
 
-pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliError> {
+/// Pin authored inputs once so repeated measurements cannot silently observe a
+/// different document or world between runs. Runtime construction remains fresh.
+pub(crate) struct PreparedScenario {
+    pub request: ScenarioRequest,
+    source: ScenarioSource,
+    metadata: Value,
+}
+
+enum ScenarioSource {
+    Scene(engine_model::Scene),
+    Session(engine_runtime::session::WorldBundle),
+}
+
+pub(crate) enum ScenarioRuntime {
+    Scene(Box<Simulation>),
+    Session(Box<engine_runtime::session::WorldSession>),
+}
+
+/// One execution is shared by ordinary assertions and opt-in profiling. Timing
+/// consumers may observe the runtime, but completion/fault semantics live here.
+pub(crate) struct ScenarioRun {
+    pub runtime: ScenarioRuntime,
+    metadata: Value,
+    pub fault: Option<Value>,
+}
+
+pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError> {
     if request.ticks > 100_000 || request.actions.len() > request.ticks as usize {
         return Err(CliError::new(
             "tick_limit",
@@ -67,109 +93,201 @@ pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliErro
             .validate()
             .map_err(|error| CliError::new("invalid_actions", error, json!({})))?;
     }
-    if request.mode == ScenarioMode::Session {
-        return run_session(project, request);
-    }
-    let store = SceneStore::open(&project.scene_path(&request.path)?)?;
-    let loaded = store.read_scene()?;
-    let scene_revision = loaded.model.revision();
-    drop(store);
-    let mut simulation =
-        Simulation::new(loaded.model, request.seed).map_err(crate::runtime_error)?;
-    let mut actions = request.actions.into_iter();
-    let mut fault = None;
-    for _ in 0..request.ticks {
-        if let Err(error) = simulation
-            .engine_mut()
-            .step(actions.next().unwrap_or_default())
-        {
-            fault = Some(error);
-            break;
-        }
-    }
-    let snapshot = match simulation.engine().snapshot() {
-        Ok(snapshot) => wire_value(&snapshot)?,
-        Err(error) => {
-            fault = Some(error);
-            Value::Null
-        }
-    };
-    if fault.is_none() {
-        fault = snapshot["fault"].as_str().map(str::to_owned);
-    }
-    let assertions = evaluate_assertions(&snapshot, &request.assertions, fault.is_some());
-    Ok(json!({
-        "passed": fault.is_none() && assertions.iter().all(|a| a["passed"] == true),
-        "assertions": assertions,
-        "tick": simulation.engine().tick(),
-        "requested_ticks": request.ticks,
-        "seed": request.seed,
-        "document_revision": loaded.document_revision,
-        "state_hash": snapshot["state_hash"],
-        "scene_revision": scene_revision,
-        "catalog": simulation.catalog(),
-        "fault": fault,
-        "snapshot": snapshot
-    }))
+    Ok(())
 }
 
-/// Native sessions admit a prepared destination immediately: there is no GPU or
-/// audio-device admission stage. The same explicit prepare/activate boundary is
-/// used by browser hosts, which may keep the previous scene visible while loading.
-fn run_session(project: &Project, request: ScenarioRequest) -> Result<Value, CliError> {
-    use engine_runtime::session::WorldSession;
+impl PreparedScenario {
+    pub fn identity(&self) -> &Value {
+        &self.metadata
+    }
 
-    let world = project.resolve_world(&request.path)?;
-    let graph = world.report(&request.path)?;
-    let mut session = WorldSession::new(world.bundle, request.seed)
-        .map_err(|error| CliError::new(&error.code, error.message, error.details))?;
-    let mut fault = None;
-    let mut actions = request.actions.into_iter();
-    for _ in 0..request.ticks {
-        let result = session
-            .step(actions.next().unwrap_or_default())
-            .and_then(|()| {
-                if session.status().pending.is_some() {
-                    session.activate_pending()
+    pub fn load(project: &Project, request: ScenarioRequest) -> Result<Self, CliError> {
+        Self::load_with(project, request, false)
+    }
+
+    pub fn observe(project: &Project, request: ScenarioRequest) -> Result<Self, CliError> {
+        Self::load_with(project, request, true)
+    }
+
+    fn load_with(
+        project: &Project,
+        request: ScenarioRequest,
+        observation_only: bool,
+    ) -> Result<Self, CliError> {
+        validate_request(&request)?;
+        let (source, metadata) = match request.mode {
+            ScenarioMode::Scene => {
+                let path = project.scene_path(&request.path)?;
+                let store = if observation_only {
+                    SceneStore::open_for_observation(&path)?
                 } else {
-                    Ok(())
+                    SceneStore::open(&path)?
+                };
+                let loaded = store.read_scene()?;
+                let metadata = json!({
+                    "document_revision": loaded.document_revision,
+                    "scene_revision": loaded.model.revision(),
+                });
+                (ScenarioSource::Scene(loaded.model), metadata)
+            }
+            ScenarioMode::Session => {
+                let world = if observation_only {
+                    project.observe_world(&request.path)?
+                } else {
+                    project.resolve_world(&request.path)?
+                };
+                let graph = world.report(&request.path)?;
+                let metadata = json!({
+                    "mode": "session",
+                    "document_revision": graph["document_revision"],
+                    "world_id": graph["world_id"],
+                    "world_revision": graph["world_revision"],
+                    "scenes": graph["scenes"],
+                });
+                (ScenarioSource::Session(world.bundle), metadata)
+            }
+        };
+        Ok(Self {
+            request,
+            source,
+            metadata,
+        })
+    }
+
+    pub fn start(&self) -> Result<ScenarioRun, CliError> {
+        let runtime = match &self.source {
+            ScenarioSource::Scene(scene) => ScenarioRuntime::Scene(Box::new(
+                Simulation::new(scene.clone(), self.request.seed).map_err(crate::runtime_error)?,
+            )),
+            ScenarioSource::Session(bundle) => ScenarioRuntime::Session(Box::new(
+                engine_runtime::session::WorldSession::new(bundle.clone(), self.request.seed)
+                    .map_err(|error| CliError::new(&error.code, error.message, error.details))?,
+            )),
+        };
+        Ok(ScenarioRun {
+            runtime,
+            metadata: self.metadata.clone(),
+            fault: None,
+        })
+    }
+
+    pub fn execute(&self) -> Result<Value, CliError> {
+        let mut run = self.start()?;
+        for tick in 0..self.request.ticks {
+            let input = self
+                .request
+                .actions
+                .get(tick as usize)
+                .cloned()
+                .unwrap_or_default();
+            if !run.step(input) {
+                break;
+            }
+        }
+        run.finish(&self.request)
+    }
+}
+
+impl ScenarioRun {
+    pub fn step(&mut self, input: InputState) -> bool {
+        let result = match &mut self.runtime {
+            ScenarioRuntime::Scene(simulation) => {
+                simulation.engine_mut().step(input).map_err(Value::String)
+            }
+            ScenarioRuntime::Session(session) => session
+                .step(input)
+                .map_err(session_fault)
+                .and_then(|()| activate_session(session)),
+        };
+        self.accept_step(result)
+    }
+
+    pub fn accept_step(&mut self, result: Result<(), Value>) -> bool {
+        match result {
+            Ok(()) => true,
+            Err(error) => {
+                self.fault = Some(error);
+                false
+            }
+        }
+    }
+
+    pub fn finish(mut self, request: &ScenarioRequest) -> Result<Value, CliError> {
+        let (snapshot, tick, catalog) = match &self.runtime {
+            ScenarioRuntime::Scene(simulation) => {
+                let snapshot = match simulation.engine().snapshot() {
+                    Ok(snapshot) => wire_value(&snapshot)?,
+                    Err(error) => {
+                        self.fault = Some(Value::String(error));
+                        Value::Null
+                    }
+                };
+                if self.fault.is_none() {
+                    self.fault = snapshot["fault"].as_str().map(|s| Value::String(s.into()));
                 }
-            });
-        if let Err(error) = result {
-            fault = Some(wire_value(&error)?);
-            break;
+                (
+                    snapshot,
+                    json!(simulation.engine().tick()),
+                    simulation.catalog(),
+                )
+            }
+            ScenarioRuntime::Session(session) => {
+                let snapshot = match session.snapshot() {
+                    Ok(snapshot) => wire_value(&snapshot)?,
+                    Err(error) => {
+                        self.fault =
+                            Some(json!({"code":"session_snapshot_failed","message":error}));
+                        Value::Null
+                    }
+                };
+                if self.fault.is_none()
+                    && let Some(message) = snapshot["active"]["fault"].as_str()
+                {
+                    self.fault = Some(json!({"code":"runtime_fault","message":message}));
+                }
+                self.metadata["session_status"] = wire_value(&session.status())?;
+                let tick = snapshot["session_tick"].clone();
+                (snapshot, tick, session.active().catalog())
+            }
+        };
+        let assertions = evaluate_assertions(&snapshot, &request.assertions, self.fault.is_some());
+        let fields = json!({
+            "passed": self.fault.is_none() && assertions.iter().all(|a| a["passed"] == true),
+            "assertions": assertions,
+            "tick": tick,
+            "requested_ticks": request.ticks,
+            "seed": request.seed,
+            "state_hash": snapshot["state_hash"],
+            "catalog": catalog,
+            "fault": self.fault,
+            "snapshot": snapshot,
+        });
+        if let Value::Object(fields) = fields {
+            self.metadata.as_object_mut().unwrap().extend(fields);
         }
+        Ok(self.metadata)
     }
-    let snapshot = match session.snapshot() {
-        Ok(snapshot) => wire_value(&snapshot)?,
-        Err(error) => {
-            fault = Some(json!({"code": "session_snapshot_failed", "message": error}));
-            Value::Null
-        }
-    };
-    if fault.is_none()
-        && let Some(message) = snapshot["active"]["fault"].as_str()
-    {
-        fault = Some(json!({"code": "runtime_fault", "message": message}));
+}
+
+pub(crate) fn session_fault(error: engine_runtime::session::SessionError) -> Value {
+    // SessionError contains only serializable protocol data.
+    serde_json::to_value(error).expect("session fault serializes")
+}
+
+/// Native execution has no GPU/audio admission stage. Both scenario and profile
+/// use this same activation rule after a successful logical tick.
+pub(crate) fn activate_session(
+    session: &mut engine_runtime::session::WorldSession,
+) -> Result<(), Value> {
+    if session.status().pending.is_some() {
+        session.activate_pending().map_err(session_fault)
+    } else {
+        Ok(())
     }
-    let assertions = evaluate_assertions(&snapshot, &request.assertions, fault.is_some());
-    Ok(json!({
-        "mode": "session",
-        "passed": fault.is_none() && assertions.iter().all(|a| a["passed"] == true),
-        "assertions": assertions,
-        "tick": snapshot["session_tick"],
-        "requested_ticks": request.ticks,
-        "seed": request.seed,
-        "document_revision": graph["document_revision"],
-        "world_id": graph["world_id"],
-        "world_revision": graph["world_revision"],
-        "scenes": graph["scenes"],
-        "state_hash": snapshot["state_hash"],
-        "catalog": session.active().catalog(),
-        "session_status": wire_value(&session.status())?,
-        "fault": fault,
-        "snapshot": snapshot
-    }))
+}
+
+pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliError> {
+    PreparedScenario::load(project, request)?.execute()
 }
 
 pub(crate) fn validate_assertions(assertions: &[Assertion]) -> Result<(), CliError> {

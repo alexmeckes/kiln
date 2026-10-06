@@ -143,6 +143,41 @@ impl Simulation {
     pub fn step(&mut self, input: InputFrame) -> Result<(), String> {
         self.engine.step(self.compatibility_input(input)?)
     }
+    /// Legacy input mapping followed by the same profiled logical-action step.
+    pub fn step_profiled(
+        &mut self,
+        input: InputFrame,
+        now_ms: &mut dyn FnMut() -> f64,
+    ) -> (Result<(), String>, engine_core::TickProfile) {
+        let mut clock = engine_core::profiling::ProfileClock::new(now_ms);
+        let start = clock.now_ms();
+        let mapped = self.compatibility_input(input);
+        let mapping_ms = clock.elapsed_ms(start);
+        let (result, mut report) = match mapped {
+            Ok(input) => self.engine.step_profiled(input, &mut || clock.now_ms()),
+            Err(error) => (
+                Err(error.clone()),
+                engine_core::TickProfile {
+                    tick_before: self.engine.tick(),
+                    tick_after: self.engine.tick(),
+                    fault: Some(error),
+                    failed_phase: Some("compatibility_input".into()),
+                    clock_valid: true,
+                    ..Default::default()
+                },
+            ),
+        };
+        report.phases.insert(
+            0,
+            engine_core::ProfileSample {
+                name: "compatibility_input".into(),
+                duration_ms: mapping_ms,
+            },
+        );
+        report.total_ms = clock.elapsed_ms(start);
+        report.clock_valid &= clock.is_valid();
+        (result, report)
+    }
     pub fn advance(&mut self, ticks: u32, input: InputFrame) -> Result<(), String> {
         self.engine.advance(ticks, self.compatibility_input(input)?)
     }
@@ -183,6 +218,12 @@ impl Simulation {
         Ok(save)
     }
     pub fn load_game(&mut self, save: SaveGame) -> Result<(), String> {
+        *self = self.saved_candidate(save)?;
+        Ok(())
+    }
+    /// Restore a separate candidate without rebuilding the authored start scene.
+    /// The original simulation remains available while the host admits its assets.
+    pub fn saved_candidate(&self, save: SaveGame) -> Result<Self, String> {
         if save.format != "engine-save"
             || save.version != 1
             || save.label.len() > 128
@@ -191,7 +232,9 @@ impl Simulation {
         {
             return Err("Savegame format, bounds or checksum mismatch".into());
         }
-        self.restore(save.checkpoint)
+        Ok(Self {
+            engine: self.engine.restored_candidate(save.checkpoint)?,
+        })
     }
     pub fn restore(&mut self, checkpoint: Checkpoint) -> Result<(), String> {
         self.engine.restore(checkpoint)

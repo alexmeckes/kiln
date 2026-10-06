@@ -8,7 +8,8 @@
 //! external side effects; arbitrary external work cannot be rolled back here.
 
 use crate::Simulation;
-use engine_core::{EngineBuilder, InputState, Plugin, ResourceScope, canonical_hash};
+use engine_core::profiling::ProfileClock;
+use engine_core::{EngineBuilder, InputState, Plugin, ResourceScope, TickProfile, canonical_hash};
 use engine_features::{
     FeaturesPlugin, SESSION_CONTEXT, SESSION_TRANSITION, SessionContext, SessionTransition, WORLD,
     WorldDefinition,
@@ -21,6 +22,27 @@ use std::sync::Arc;
 
 pub const MAX_WORLD_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_SESSION_SAVE_BYTES: usize = 8 * 1024 * 1024;
+
+/// CPU observations of the ordinary world-session step. Preparation includes
+/// candidate construction; host asset loading and activation happen separately.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SessionStepProfile {
+    pub session_before: u64,
+    pub session_after: u64,
+    pub scene_id: String,
+    pub tick: Option<TickProfile>,
+    pub total_ms: f64,
+    pub admission_ms: f64,
+    pub context_ms: f64,
+    pub transition_prepare_ms: f64,
+    pub fault: Option<String>,
+    pub clock_valid: bool,
+}
+
+struct SessionProfiler<'a> {
+    clock: ProfileClock<'a>,
+    report: SessionStepProfile,
+}
 
 /// Immutable authored inputs resolved by the project service or static export.
 /// Paths remain descriptive graph data; this runtime never reads a filesystem.
@@ -266,7 +288,7 @@ impl PreparedScene {
 
 pub struct WorldSession {
     owner: Arc<()>,
-    bundle: WorldBundle,
+    bundle: Arc<WorldBundle>,
     definition: WorldDefinition,
     revision: String,
     builder: EngineBuilder,
@@ -371,7 +393,7 @@ impl WorldSession {
         Self::check_idle_request(&engine)?;
         let session = Self {
             owner: Arc::new(()),
-            bundle,
+            bundle: Arc::new(bundle),
             definition,
             revision,
             builder,
@@ -540,6 +562,99 @@ impl WorldSession {
     }
 
     pub fn step(&mut self, input: InputState) -> Result<(), SessionError> {
+        self.step_inner(input, None)
+    }
+
+    pub fn step_profiled(
+        &mut self,
+        input: InputState,
+        now_ms: &mut dyn FnMut() -> f64,
+    ) -> (Result<(), SessionError>, SessionStepProfile) {
+        let mut profiler = SessionProfiler {
+            clock: ProfileClock::new(now_ms),
+            report: SessionStepProfile {
+                session_before: self.session_tick,
+                scene_id: self.active_scene.clone(),
+                ..Default::default()
+            },
+        };
+        let start = profiler.clock.now_ms();
+        let result = self.step_inner(input, Some(&mut profiler));
+        profiler.report.total_ms = profiler.clock.elapsed_ms(start);
+        profiler.report.session_after = self.session_tick;
+        profiler.report.clock_valid = profiler.clock.is_valid()
+            && profiler
+                .report
+                .tick
+                .as_ref()
+                .is_none_or(|tick| tick.clock_valid);
+        profiler.report.fault = result.as_ref().err().map(|error| error.message.clone());
+        (result, profiler.report)
+    }
+
+    fn step_inner(
+        &mut self,
+        input: InputState,
+        mut profiler: Option<&mut SessionProfiler<'_>>,
+    ) -> Result<(), SessionError> {
+        let admission_start = profiler.as_mut().map(|p| p.clock.now_ms());
+        let admitted = self.admit_step();
+        if let (Some(p), Some(start)) = (&mut profiler, admission_start) {
+            p.report.admission_ms = p.clock.elapsed_ms(start);
+        }
+        admitted?;
+        let stepped = if let Some(p) = &mut profiler {
+            let (result, tick) = self
+                .active
+                .engine_mut()
+                .step_profiled(input, &mut || p.clock.now_ms());
+            p.report.tick = Some(tick);
+            result
+        } else {
+            self.active.engine_mut().step(input)
+        };
+        if let Err(error) = stepped {
+            let error = SessionError::new(
+                "session_step",
+                error,
+                json!({"scene":self.active_scene,"session_tick":self.session_tick}),
+            );
+            self.failure = Some(error.clone());
+            return Err(error);
+        }
+        self.session_tick += 1;
+        let context_start = profiler.as_mut().map(|p| p.clock.now_ms());
+        let context = self.check_context(
+            self.active.engine(),
+            &self.active_scene,
+            self.transition_sequence,
+            self.active_entry.as_deref(),
+        );
+        if let (Some(p), Some(start)) = (&mut profiler, context_start) {
+            p.report.context_ms = p.clock.elapsed_ms(start);
+        }
+        if let Err(error) = context {
+            self.failure = Some(error.clone());
+            return Err(error);
+        }
+        let request = self
+            .active
+            .engine()
+            .world()
+            .resource::<SessionTransition>()
+            .and_then(|request| request.transition.clone());
+        if let Some(edge) = request {
+            let start = profiler.as_mut().map(|p| p.clock.now_ms());
+            let prepared = self.prepare_transition(&edge, self.epoch);
+            if let (Some(p), Some(start)) = (&mut profiler, start) {
+                p.report.transition_prepare_ms = p.clock.elapsed_ms(start);
+            }
+            prepared?;
+        }
+        Ok(())
+    }
+
+    fn admit_step(&self) -> Result<(), SessionError> {
         if self.status().phase != SessionPhase::Active {
             return Err(SessionError::new(
                 "session_paused",
@@ -553,34 +668,6 @@ impl WorldSession {
                 "Session tick limit reached",
                 json!({}),
             ));
-        }
-        if let Err(error) = self.active.engine_mut().step(input) {
-            let error = SessionError::new(
-                "session_step",
-                error,
-                json!({"scene":self.active_scene,"session_tick":self.session_tick}),
-            );
-            self.failure = Some(error.clone());
-            return Err(error);
-        }
-        self.session_tick += 1;
-        if let Err(error) = self.check_context(
-            self.active.engine(),
-            &self.active_scene,
-            self.transition_sequence,
-            self.active_entry.as_deref(),
-        ) {
-            self.failure = Some(error.clone());
-            return Err(error);
-        }
-        let request = self
-            .active
-            .engine()
-            .world()
-            .resource::<SessionTransition>()
-            .and_then(|request| request.transition.clone());
-        if let Some(edge) = request {
-            self.prepare_transition(&edge, self.epoch)?;
         }
         Ok(())
     }
@@ -854,6 +941,20 @@ impl WorldSession {
     /// Restore into a separately validated runtime, then replace atomically.
     /// The control epoch advances even when saved deterministic counters rewind.
     pub fn load_game(&mut self, save: SessionSave) -> Result<(), SessionError> {
+        let next_epoch = self.next_epoch()?;
+        let mut candidate = self.saved_candidate(save)?;
+        // In-place restoration keeps this session's owner and advances the
+        // nonrestorable epoch. Independent host candidates have a fresh owner.
+        candidate.owner = self.owner.clone();
+        candidate.epoch = next_epoch;
+        *self = candidate;
+        Ok(())
+    }
+
+    /// Admit a separately owned saved session against the already pinned world.
+    /// Immutable authored data is shared; all live state comes from a fully
+    /// validated checkpoint. No initial scene startup or world reparse is needed.
+    pub fn saved_candidate(&self, save: SessionSave) -> Result<Self, SessionError> {
         Self::check_save_size(&save)?;
         if save.format != "engine-session-save"
             || save.version != 1
@@ -876,17 +977,17 @@ impl WorldSession {
                 json!({}),
             ));
         }
-        let next_epoch = self.next_epoch()?;
-        let engine = self
-            .builder
-            .clone()
-            .restore_checkpoint(
+        let restored = if save.active_scene == self.active_scene {
+            self.active.engine().restored_candidate(save.checkpoint)
+        } else {
+            self.builder.clone().restore_checkpoint(
                 self.bundle.scenes[&save.active_scene].clone(),
                 save.checkpoint,
             )
-            .map_err(|error| {
-                SessionError::new("session_restore", error, json!({"scene":save.active_scene}))
-            })?;
+        };
+        let engine = restored.map_err(|error| {
+            SessionError::new("session_restore", error, json!({"scene":save.active_scene}))
+        })?;
         let active_entry = engine
             .world()
             .resource::<SessionContext>()
@@ -898,15 +999,21 @@ impl WorldSession {
             active_entry.as_deref(),
         )?;
         Self::check_idle_request(&engine)?;
-        self.active = Simulation { engine };
-        self.active_scene = save.active_scene;
-        self.active_entry = active_entry;
-        self.session_tick = save.session_tick;
-        self.transition_sequence = save.transition_sequence;
-        self.epoch = next_epoch;
-        self.pending = None;
-        self.prepared = None;
-        self.failure = None;
-        Ok(())
+        Ok(Self {
+            owner: Arc::new(()),
+            bundle: self.bundle.clone(),
+            definition: self.definition.clone(),
+            revision: self.revision.clone(),
+            builder: self.builder.clone(),
+            active: Simulation { engine },
+            active_scene: save.active_scene,
+            active_entry,
+            session_tick: save.session_tick,
+            transition_sequence: save.transition_sequence,
+            epoch: 0,
+            pending: None,
+            prepared: None,
+            failure: None,
+        })
     }
 }

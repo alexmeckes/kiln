@@ -1,0 +1,528 @@
+//! Read-only monotonic elapsed observations around the normal scenario path.
+//!
+//! The unprofiled reference, warmups and measured runs start from the same pinned
+//! source. Only final authoritative snapshots are compared; clocks and report
+//! allocations remain outside the engine. This is not a GPU or wall-time budget
+//! supervisor: trusted game callbacks can still block the calling process.
+use crate::scenario::{
+    PreparedScenario, ScenarioRequest, ScenarioRuntime, activate_session, session_fault,
+};
+use crate::{CliError, project::Project};
+use engine_core::{InputState, TickProfile};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::io::Read;
+use std::time::Instant;
+
+pub const MAX_TICKS: u32 = 10_000;
+pub const MAX_TOTAL_TICKS: u32 = 30_000;
+pub const MAX_SAMPLES: usize = 128;
+pub const MAX_SERIES: usize = 256;
+pub const MAX_TIMING_VALUES: usize = 1_000_000;
+pub const MAX_REPORT_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileRequest {
+    pub scenario: ScenarioRequest,
+    #[serde(default = "default_runs")]
+    pub runs: u32,
+    #[serde(default = "default_warmup")]
+    pub warmup_runs: u32,
+    #[serde(default = "default_samples")]
+    pub max_samples: usize,
+}
+fn default_runs() -> u32 {
+    3
+}
+fn default_warmup() -> u32 {
+    1
+}
+fn default_samples() -> usize {
+    16
+}
+
+impl ProfileRequest {
+    pub fn validate(&self) -> Result<(), CliError> {
+        crate::scenario::validate_request(&self.scenario)?;
+        let executions = self
+            .runs
+            .checked_add(self.warmup_runs)
+            .and_then(|n| n.checked_add(1));
+        let total_ticks = executions.and_then(|n| n.checked_mul(self.scenario.ticks));
+        if !(1..=10).contains(&self.runs)
+            || self.warmup_runs > 3
+            || !(1..=MAX_TICKS).contains(&self.scenario.ticks)
+            || self.max_samples > MAX_SAMPLES
+            || total_ticks.is_none_or(|ticks| ticks > MAX_TOTAL_TICKS)
+        {
+            return Err(CliError::new(
+                "profile_limit",
+                "Profile request exceeds the bounded execution or sample limits",
+                json!({"limits":limits(),"total_ticks":total_ticks}),
+            ));
+        }
+        let bytes = serde_json::to_vec(self)
+            .map_err(crate::serialization_error)?
+            .len();
+        if bytes as u64 > crate::MAX_DOCUMENT_BYTES {
+            return Err(CliError::new(
+                "profile_limit",
+                "Profile request exceeds the document byte limit",
+                json!({"bytes":bytes,"maximum":crate::MAX_DOCUMENT_BYTES}),
+            ));
+        }
+        Ok(())
+    }
+}
+
+pub fn limits() -> Value {
+    json!({
+        "max_ticks_per_run": MAX_TICKS,
+        "max_total_ticks_including_reference_and_warmups": MAX_TOTAL_TICKS,
+        "max_runs": 10,
+        "max_warmup_runs": 3,
+        "max_samples": MAX_SAMPLES,
+        "max_series": MAX_SERIES,
+        "max_timing_values": MAX_TIMING_VALUES,
+        "max_report_bytes": MAX_REPORT_BYTES,
+    })
+}
+
+pub fn request_schema() -> Value {
+    let mut scenario = crate::scenario::request_schema();
+    scenario["properties"]["ticks"]["minimum"] = json!(1);
+    scenario["properties"]["ticks"]["maximum"] = json!(MAX_TICKS);
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["scenario"],
+        "properties": {
+            "scenario": scenario,
+            "runs": {"type":"integer","minimum":1,"maximum":10,"default":default_runs()},
+            "warmup_runs": {"type":"integer","minimum":0,"maximum":3,"default":default_warmup()},
+            "max_samples": {"type":"integer","minimum":0,"maximum":MAX_SAMPLES,"default":default_samples()},
+        },
+        "description": "Read-only native elapsed-time profile (including preemption and callback blocking). All runs plus one unprofiled reference must total at most 30000 ticks. Requires a fresh selected application build; never rebuilds or selects.",
+    })
+}
+
+#[derive(Default)]
+struct Measurements {
+    series: BTreeMap<String, Vec<f64>>,
+    values: usize,
+    slow_ticks: Vec<SlowTick>,
+    clock_valid: bool,
+}
+#[derive(Serialize)]
+struct SlowTick {
+    run: u32,
+    input_index: u32,
+    scene_id: Option<String>,
+    tick_before: u64,
+    tick_after: u64,
+    session_tick: Option<u64>,
+    duration_ms: f64,
+    failed_phase: Option<String>,
+}
+#[derive(Serialize)]
+struct Statistics {
+    count: usize,
+    total_ms: f64,
+    min_ms: f64,
+    median_ms: f64,
+    p95_ms: f64,
+    max_ms: f64,
+}
+impl Measurements {
+    fn new() -> Self {
+        Self {
+            clock_valid: true,
+            ..Self::default()
+        }
+    }
+    fn add(&mut self, name: String, duration: f64) -> Result<(), CliError> {
+        if !duration.is_finite() || duration < 0. {
+            self.clock_valid = false;
+            return Ok(());
+        }
+        if self.values >= MAX_TIMING_VALUES
+            || (!self.series.contains_key(&name) && self.series.len() >= MAX_SERIES)
+        {
+            return Err(CliError::new(
+                "profile_limit",
+                "Measured timing data exceeds the bounded report workspace",
+                limits(),
+            ));
+        }
+        self.values += 1;
+        self.series.entry(name).or_default().push(duration);
+        Ok(())
+    }
+    fn tick(
+        &mut self,
+        tick: &TickProfile,
+        run: u32,
+        input_index: u32,
+        scene_id: Option<String>,
+        session_tick: Option<u64>,
+        max_samples: usize,
+    ) -> Result<(), CliError> {
+        self.clock_valid &= tick.clock_valid;
+        self.add("tick.total".into(), tick.total_ms)?;
+        for phase in &tick.phases {
+            self.add(format!("phase.{}", phase.name), phase.duration_ms)?;
+        }
+        for system in &tick.systems {
+            self.add(format!("system.{}", system.name), system.duration_ms)?;
+        }
+        if max_samples > 0 {
+            self.slow_ticks.push(SlowTick {
+                run,
+                input_index,
+                scene_id,
+                tick_before: tick.tick_before,
+                tick_after: tick.tick_after,
+                session_tick,
+                duration_ms: tick.total_ms,
+                failed_phase: tick.failed_phase.clone(),
+            });
+            self.slow_ticks
+                .sort_by(|a, b| b.duration_ms.total_cmp(&a.duration_ms));
+            self.slow_ticks.truncate(max_samples);
+        }
+        Ok(())
+    }
+    fn statistics(&mut self) -> BTreeMap<String, Statistics> {
+        self.series
+            .iter_mut()
+            .map(|(name, values)| {
+                values.sort_by(f64::total_cmp);
+                let count = values.len();
+                let median = if count % 2 == 0 {
+                    (values[count / 2 - 1] + values[count / 2]) / 2.
+                } else {
+                    values[count / 2]
+                };
+                (
+                    name.clone(),
+                    Statistics {
+                        count,
+                        total_ms: values.iter().sum(),
+                        min_ms: values[0],
+                        median_ms: median,
+                        p95_ms: values[(count * 95).div_ceil(100) - 1],
+                        max_ms: values[count - 1],
+                    },
+                )
+            })
+            .collect()
+    }
+}
+
+fn elapsed(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1000.
+}
+fn hash<T: Serialize>(value: &T) -> Result<String, CliError> {
+    engine_core::canonical_hash(value).map_err(crate::runtime_error)
+}
+
+/// Report only bounded assertion evidence. Full snapshots are compared in memory
+/// and hashed, never copied into the compact timing response.
+fn evidence(result: &Value) -> Result<Value, CliError> {
+    let assertions = result["assertions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|assertion| {
+            Ok(json!({
+                "path": assertion["path"],
+                "op": assertion["op"],
+                "passed": assertion["passed"],
+                "actual_exists": assertion["actual_exists"],
+                "actual": bounded_value(&assertion["actual"])?,
+                "expected": bounded_value(&assertion["expected"])?,
+            }))
+        })
+        .collect::<Result<Vec<Value>, CliError>>()?;
+    let fault_text = serde_json::to_string(&result["fault"]).map_err(crate::serialization_error)?;
+    let fault = if fault_text.len() > 4096 {
+        json!({"truncated":true,"bytes":fault_text.len(),"digest":hash(&result["fault"])?,"prefix":fault_text.chars().take(1024).collect::<String>()})
+    } else {
+        result["fault"].clone()
+    };
+    Ok(
+        json!({"passed":result["passed"],"tick":result["tick"],"state_hash":result["state_hash"],"snapshot_digest":hash(&result["snapshot"])?,"fault":fault,"assertions":assertions}),
+    )
+}
+
+/// Small assertion values remain directly actionable; larger values retain exact
+/// digests and byte counts without multiplying snapshot size by assertion count.
+fn bounded_value(value: &Value) -> Result<Value, CliError> {
+    let bytes = serde_json::to_vec(value)
+        .map_err(crate::serialization_error)?
+        .len();
+    if bytes <= 256 {
+        Ok(json!({"value":value,"digest":hash(value)?,"bytes":bytes,"omitted":false}))
+    } else {
+        Ok(json!({"digest":hash(value)?,"bytes":bytes,"omitted":true}))
+    }
+}
+
+fn selected_identity(project: &Project) -> Result<Value, CliError> {
+    if !crate::toolchain::has_manifest(project.root()) {
+        return Ok(json!({"kind":"direct_application"}));
+    }
+    let status = crate::toolchain::observe_current_build(project.root())?;
+    Ok(
+        json!({"kind":"project_build","build_id":status["build_id"],"source_hash":status["source_hash"],"profile":status["profile"],"native":status["native"],"web":status["web"]}),
+    )
+}
+fn executable_digest() -> Result<String, CliError> {
+    let path = std::env::current_exe()
+        .map_err(|error| CliError::new("profile_identity", error.to_string(), json!({})))?;
+    let mut file = std::fs::File::open(&path).map_err(|error| CliError::io(&path, error))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0_u8; 65536];
+    loop {
+        let count = file
+            .read(&mut buffer)
+            .map_err(|error| CliError::io(&path, error))?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, CliError> {
+    request.validate()?;
+    let setup = Instant::now();
+    let build_before = selected_identity(project)?;
+    let native_sha256 = executable_digest()?;
+    let prepared = PreparedScenario::observe(project, request.scenario.clone())?;
+    let source = prepared.identity().clone();
+    let inputs = (0..request.scenario.ticks)
+        .map(|index| {
+            request
+                .scenario
+                .actions
+                .get(index as usize)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect::<Vec<InputState>>();
+    let input_digest =
+        hash(&json!({"seed":request.scenario.seed,"mode":request.scenario.mode,"actions":inputs}))?;
+    let setup_ms = elapsed(setup);
+    let reference_start = Instant::now();
+    let reference = prepared.execute()?;
+    let reference_ms = elapsed(reference_start);
+    let reference_observation = Instant::now();
+    let reference_evidence = evidence(&reference)?;
+    let reference_evidence_ms = elapsed(reference_observation);
+    let mut equivalent = true;
+    let mut scenario_passed = reference["passed"] == true;
+    let mut warmups = Vec::new();
+    let warmup_start = Instant::now();
+    for _ in 0..request.warmup_runs {
+        let result = prepared.execute()?;
+        let matches =
+            result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"];
+        equivalent &= matches;
+        scenario_passed &= result["passed"] == true;
+        warmups.push(json!({"matches_reference":matches,"state_hash":result["state_hash"]}));
+    }
+    let warmup_ms = elapsed(warmup_start);
+    let mut measurements = Measurements::new();
+    let mut runs = Vec::new();
+    for run_index in 0..request.runs {
+        let initialization = Instant::now();
+        let mut run = prepared.start()?;
+        measurements.add(
+            "outside_tick.initialization".into(),
+            elapsed(initialization),
+        )?;
+        let clock_start = Instant::now();
+        let mut clock = || elapsed(clock_start);
+        for (input_index, input) in inputs.iter().enumerate() {
+            let result = match &mut run.runtime {
+                ScenarioRuntime::Scene(simulation) => {
+                    let (result, profile) = simulation
+                        .engine_mut()
+                        .step_profiled(input.clone(), &mut clock);
+                    measurements.tick(
+                        &profile,
+                        run_index,
+                        input_index as u32,
+                        None,
+                        None,
+                        request.max_samples,
+                    )?;
+                    result.map_err(Value::String)
+                }
+                ScenarioRuntime::Session(session) => {
+                    let (result, profile) = session.step_profiled(input.clone(), &mut clock);
+                    measurements.clock_valid &= profile.clock_valid;
+                    measurements.add("session.step_total".into(), profile.total_ms)?;
+                    measurements.add("session.admission".into(), profile.admission_ms)?;
+                    measurements.add("session.context".into(), profile.context_ms)?;
+                    measurements.add(
+                        "session.transition_prepare".into(),
+                        profile.transition_prepare_ms,
+                    )?;
+                    if let Some(tick) = &profile.tick {
+                        measurements.tick(
+                            tick,
+                            run_index,
+                            input_index as u32,
+                            Some(profile.scene_id),
+                            Some(profile.session_before),
+                            request.max_samples,
+                        )?;
+                    }
+                    match result.map_err(session_fault) {
+                        Err(error) => Err(error),
+                        Ok(()) => {
+                            let start = Instant::now();
+                            let activated = activate_session(session);
+                            // Activation is outside Engine::step, and is deliberately
+                            // not attributed to the system that requested travel.
+                            measurements.add("session.activation".into(), elapsed(start))?;
+                            activated
+                        }
+                    }
+                }
+            };
+            if !run.accept_step(result) {
+                break;
+            }
+        }
+        let observation = Instant::now();
+        let result = run.finish(&request.scenario)?;
+        measurements.add(
+            "outside_tick.observation_and_assertions".into(),
+            elapsed(observation),
+        )?;
+        let replay_start = Instant::now();
+        let matches =
+            result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"];
+        equivalent &= matches;
+        scenario_passed &= result["passed"] == true;
+        runs.push(json!({"run":run_index,"matches_reference":matches,"result":evidence(&result)?}));
+        measurements.add(
+            "outside_tick.replay_and_evidence".into(),
+            elapsed(replay_start),
+        )?;
+    }
+    let verification = Instant::now();
+    let build_after = selected_identity(project)?;
+    let source_after = PreparedScenario::observe(project, request.scenario.clone())?;
+    let provenance_unchanged = build_before == build_after
+        && &source == source_after.identity()
+        && native_sha256 == executable_digest()?;
+    let verification_ms = elapsed(verification);
+    let report_start = Instant::now();
+    let series = measurements.statistics();
+    let mut report = json!({
+        "version": 1,
+        "kind": "native_cpu_profile",
+        "passed": scenario_passed && equivalent && measurements.clock_valid && provenance_unchanged,
+        "identity": {
+            "build": build_before,
+            "native_sha256": native_sha256,
+            "source": source,
+            "catalog_digest": hash(&reference["catalog"])?,
+            "application_identity": reference["catalog"]["application_identity"],
+            "request_digest": hash(&request)?,
+            "input_digest": input_digest,
+        },
+        "workload": {
+            "path": request.scenario.path,
+            "mode": request.scenario.mode,
+            "ticks": request.scenario.ticks,
+            "seed": request.scenario.seed,
+            "runs": request.runs,
+            "warmup_runs": request.warmup_runs,
+            "reference_runs": 1,
+        },
+        "validation": {
+            "exact_snapshot_replay": equivalent,
+            "scenario_assertions": scenario_passed,
+            "clock_valid": measurements.clock_valid,
+            "provenance_unchanged": provenance_unchanged,
+        },
+        "schedule": reference["catalog"]["systems"],
+        "reference": reference_evidence,
+        "warmups": warmups,
+        "runs": runs,
+        "timings": series,
+        "slow_ticks": measurements.slow_ticks,
+        "outside_measurements": {
+            "source_and_identity_setup_ms": setup_ms,
+            "unprofiled_reference_ms": reference_ms,
+            "reference_evidence_ms": reference_evidence_ms,
+            "warmups_ms": warmup_ms,
+            "final_identity_verification_ms": verification_ms,
+        },
+        "limits": limits(),
+        "measurement_contract": {
+            "clock": "native_monotonic_instant",
+            "unit": "milliseconds",
+            "percentile": "nearest_rank",
+            "scope": "Monotonic elapsed around native work, including preemption and callback blocking; not process CPU accounting, GPU duration or browser timing",
+            "instrumentation": "Opt-in clock calls and small profile vectors add overhead; ordinary stepping is the same execution path",
+            "series_overlap": "tick.total includes phases and systems; session.step_total includes tick and session phases; do not sum parent and child series",
+            "transition_sampling": "Session transition_prepare and activation sample every successful step, including zero preparation and no-op activation checks; their quantiles are not event-only transition latencies",
+            "reporting": "Final snapshot serialization/assertions, identity verification and aggregation are outside tick timers",
+            "containment": "Trusted callbacks run synchronously; count/byte limits are not a callback timeout",
+        },
+    });
+    report["outside_measurements"]["report_generation_ms"] = json!(elapsed(report_start));
+    report["outside_measurements"]["operation_ms_until_report_serialization"] =
+        json!(elapsed(setup));
+    let bytes = serde_json::to_vec(&report)
+        .map_err(crate::serialization_error)?
+        .len();
+    if bytes > MAX_REPORT_BYTES {
+        return Err(CliError::new(
+            "profile_limit",
+            "Profile response exceeds the byte bound",
+            json!({"bytes":bytes,"maximum":MAX_REPORT_BYTES}),
+        ));
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_statistics_and_storage_limits_do_not_silently_drop_samples() {
+        let mut measured = Measurements::new();
+        for value in [4., 1., 3., 2.] {
+            measured.add("system.example".into(), value).unwrap();
+        }
+        let statistics = measured.statistics();
+        let result = &statistics["system.example"];
+        assert_eq!(result.count, 4);
+        assert_eq!(result.median_ms, 2.5);
+        assert_eq!(result.p95_ms, 4.);
+        assert_eq!(result.total_ms, 10.);
+        for index in 1..MAX_SERIES {
+            measured.add(format!("system.{index}"), 0.).unwrap();
+        }
+        assert_eq!(
+            measured.add("system.too_many".into(), 0.).unwrap_err().code,
+            "profile_limit"
+        );
+        assert_eq!(measured.series.len(), MAX_SERIES);
+        measured.add("system.example".into(), f64::NAN).unwrap();
+        assert!(!measured.clock_valid);
+        assert_eq!(measured.series["system.example"].len(), 4);
+    }
+}

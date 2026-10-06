@@ -20,8 +20,10 @@ pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub const CORE_VERSION: &str = "generic-kernel-v2";
 mod presentation2d;
+pub mod profiling;
 mod skin;
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
+pub use profiling::{ProfileSample, TickProfile};
 pub use skin::{RenderSkin, Skin};
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -719,6 +721,8 @@ pub struct EngineWorld {
     // Debug observations are ephemeral and never participate in checkpoints or gameplay.
     trace_events: Option<Vec<GameEvent>>,
     trace_events_dropped: usize,
+    // Presentation-only discontinuities invalidate host interpolation history.
+    presentation_epoch: u64,
 }
 impl EngineWorld {
     fn from_scene(scene: Scene, seed: u64, registry: Arc<Registry>) -> Result<Self, String> {
@@ -742,6 +746,7 @@ impl EngineWorld {
             events: vec![],
             trace_events: None,
             trace_events_dropped: 0,
+            presentation_epoch: 0,
         };
         for (id, entity) in scene.entities {
             world.insert_entity(&id, entity)?;
@@ -787,6 +792,17 @@ impl EngineWorld {
     }
     pub fn contains(&self, id: &str) -> bool {
         self.entities.contains_key(id)
+    }
+    pub fn presentation_epoch(&self) -> u64 {
+        self.presentation_epoch
+    }
+    pub fn scene_id(&self) -> &str {
+        &self.scene_id
+    }
+    /// Call after a teleport or other discontinuous pose change. Hosts snap to
+    /// the new pose; this presentation hint never affects saves or state hashes.
+    pub fn mark_presentation_discontinuity(&mut self) {
+        self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
     }
     pub fn label(&self, id: &str) -> Option<&str> {
         self.entities.get(id).map(|m| m.label.as_str())
@@ -1187,8 +1203,17 @@ impl Engine {
     pub fn catalog(&self) -> Value {
         self.catalog.clone()
     }
+    pub fn catalog_hash(&self) -> &str {
+        &self.fingerprint
+    }
+    pub fn application_identity(&self) -> Option<&str> {
+        self.registry.application_identity.as_deref()
+    }
     pub fn presentation(&self) -> Vec<RenderEntity> {
         self.presentation.clone()
+    }
+    pub fn presentation_ref(&self) -> &[RenderEntity] {
+        &self.presentation
     }
 
     /// Atomically replace named registered resources without exposing mutable
@@ -1246,39 +1271,55 @@ impl Engine {
         }
     }
     pub fn step(&mut self, input: InputState) -> Result<(), String> {
-        self.step_inner(input, None)
+        self.step_inner(input, None, None)
     }
     /// Run the same simulation schedule while collecting bounded event provenance.
     /// Observation does not change state hashes. On failure the trace includes the failing system.
     pub fn step_traced(&mut self, input: InputState) -> (Result<(), String>, Vec<SystemTrace>) {
         let mut trace = Vec::new();
-        let result = self.step_inner(input, Some(&mut trace));
+        let result = self.step_inner(input, Some(&mut trace), None);
         (result, trace)
+    }
+    /// Measure the identical schedule with a host-supplied monotonic clock.
+    /// The report includes attempted work on failure and is never checkpointed.
+    pub fn step_profiled(
+        &mut self,
+        input: InputState,
+        now_ms: &mut dyn FnMut() -> f64,
+    ) -> (Result<(), String>, TickProfile) {
+        let mut profiler = profiling::TickProfiler::new(self.tick(), now_ms);
+        let result = self.step_inner(input, None, Some(&mut profiler));
+        let report = profiler.finish(self.tick(), &result);
+        (result, report)
     }
     fn step_inner(
         &mut self,
         input: InputState,
         mut trace: Option<&mut Vec<SystemTrace>>,
+        mut profiler: Option<&mut profiling::TickProfiler<'_>>,
     ) -> Result<(), String> {
-        input.validate()?;
-        for (name, value) in &input.actions {
-            let action = self
-                .registry
-                .actions
-                .get(name)
-                .ok_or_else(|| format!("Unknown input action: {name}"))?;
-            if *value < action.minimum || *value > action.maximum {
-                return Err(format!(
-                    "Input action {name} is outside its registered range"
-                ));
+        profiling::observe(&mut profiler, false, "input_admission", || {
+            input.validate()?;
+            for (name, value) in &input.actions {
+                let action = self
+                    .registry
+                    .actions
+                    .get(name)
+                    .ok_or_else(|| format!("Unknown input action: {name}"))?;
+                if *value < action.minimum || *value > action.maximum {
+                    return Err(format!(
+                        "Input action {name} is outside its registered range"
+                    ));
+                }
             }
-        }
-        if let Some(fault) = &self.fault {
-            return Err(format!("Session is faulted: {fault}"));
-        }
-        if self.world.tick >= MAX_TICK {
-            return Err("Tick limit reached".into());
-        }
+            if let Some(fault) = &self.fault {
+                return Err(format!("Session is faulted: {fault}"));
+            }
+            if self.world.tick >= MAX_TICK {
+                return Err("Tick limit reached".into());
+            }
+            Ok(())
+        })?;
         let context = TickContext {
             tick: self.world.tick,
             dt: 1. / TICK_HZ as f32,
@@ -1289,7 +1330,9 @@ impl Engine {
                 self.world.trace_events = Some(Vec::new());
                 self.world.trace_events_dropped = 0;
             }
-            let result = (system.run)(&mut self.world, &context);
+            let result = profiling::observe(&mut profiler, true, &system.descriptor.name, || {
+                (system.run)(&mut self.world, &context)
+            });
             if let Some(trace) = &mut trace {
                 trace.push(SystemTrace {
                     system: system.descriptor.name.clone(),
@@ -1306,21 +1349,27 @@ impl Engine {
                 return Err(self.fault.clone().unwrap());
             }
         }
-        if let Err(error) = self.world.validate() {
+        if let Err(error) = profiling::observe(&mut profiler, false, "world_validation", || {
+            self.world.validate()
+        }) {
             self.fault = Some(error.clone());
             return Err(error);
         }
         self.world.tick += 1;
-        for validate in &self.restore_validators {
-            if let Err(error) = validate(&self.world) {
-                self.fault = Some(error.clone());
-                return Err(error);
+        let restored = profiling::observe(&mut profiler, false, "restore_validation", || {
+            for validate in &self.restore_validators {
+                validate(&self.world)?;
             }
+            Ok(())
+        });
+        if let Err(error) = restored {
+            self.fault = Some(error.clone());
+            return Err(error);
         }
-        self.presentation = self
-            .world
-            .presentation()
-            .inspect_err(|e| self.fault = Some(e.clone()))?;
+        self.presentation = profiling::observe(&mut profiler, false, "presentation", || {
+            self.world.presentation()
+        })
+        .inspect_err(|e| self.fault = Some(e.clone()))?;
         Ok(())
     }
     pub fn advance(&mut self, ticks: u32, input: InputState) -> Result<(), String> {
@@ -1362,6 +1411,14 @@ impl Engine {
         Ok(cp)
     }
     pub fn restore(&mut self, cp: Checkpoint) -> Result<(), String> {
+        *self = self.restored_candidate(cp)?;
+        Ok(())
+    }
+
+    /// Admit an independent checkpoint candidate against this immutable source
+    /// and catalog. Startup never executes and the current world is untouched on
+    /// both success and failure, so hosts may admit device assets before swapping.
+    pub fn restored_candidate(&self, cp: Checkpoint) -> Result<Self, String> {
         if cp.format != 1
             || cp.engine != CORE_VERSION
             || cp.catalog_hash != self.fingerprint
@@ -1395,10 +1452,20 @@ impl Engine {
             validate(&candidate)?;
         }
         let presentation = candidate.presentation()?;
-        self.world = candidate;
-        self.presentation = presentation;
-        self.fault = None;
-        Ok(())
+        candidate.presentation_epoch = self.world.presentation_epoch.wrapping_add(1);
+        Ok(Self {
+            world: candidate,
+            registry: self.registry.clone(),
+            systems: self.systems.clone(),
+            restore_validators: self.restore_validators.clone(),
+            catalog: self.catalog.clone(),
+            fingerprint: self.fingerprint.clone(),
+            source_revision: self.source_revision.clone(),
+            source_id: self.source_id.clone(),
+            source_label: self.source_label.clone(),
+            presentation,
+            fault: None,
+        })
     }
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         let scene = self.world.scene()?;
