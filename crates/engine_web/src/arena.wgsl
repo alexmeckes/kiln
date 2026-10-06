@@ -13,37 +13,63 @@ struct Camera {
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
 @group(2) @binding(0) var base_color_texture: texture_2d<f32>;
 @group(2) @binding(1) var base_color_sampler: sampler;
+struct SkinPalette { matrices: array<mat4x4<f32>, 64> };
+@group(3) @binding(0) var<uniform> skin_palette: SkinPalette;
 struct VertexInput {
     @location(0) position: vec3<f32>, @location(1) normal: vec3<f32>,
     @location(2) model0: vec4<f32>, @location(3) model1: vec4<f32>,
     @location(4) model2: vec4<f32>, @location(5) model3: vec4<f32>,
     @location(6) normal0: vec4<f32>, @location(7) normal1: vec4<f32>, @location(8) normal2: vec4<f32>,
     @location(11) uv: vec2<f32>,
+    @location(12) joints: vec4<u32>, @location(13) weights: vec4<f32>,
     @location(9) color: vec4<f32>, @location(10) material: vec4<f32>,
 };
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>, @location(1) color: vec3<f32>,
-    @location(2) world: vec3<f32>, @location(3) material: vec2<f32>,
+    @location(2) world: vec3<f32>, @location(3) material: vec4<f32>,
     @location(4) shadow_position: vec4<f32>,
     @location(5) uv: vec2<f32>,
 };
+// Skin palettes are mesh-local; the mesh instance matrix is applied once after blending.
+fn skin_matrix(input: VertexInput) -> mat4x4<f32> {
+    if input.material.z < 0.5 {
+        return mat4x4<f32>(vec4<f32>(1.0,0.0,0.0,0.0),vec4<f32>(0.0,1.0,0.0,0.0),
+            vec4<f32>(0.0,0.0,1.0,0.0),vec4<f32>(0.0,0.0,0.0,1.0));
+    }
+    return skin_palette.matrices[input.joints.x] * input.weights.x
+        + skin_palette.matrices[input.joints.y] * input.weights.y
+        + skin_palette.matrices[input.joints.z] * input.weights.z
+        + skin_palette.matrices[input.joints.w] * input.weights.w;
+}
+fn skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
+    // Cofactor / determinant is inverse-transpose. CPU admission rejects singular blends.
+    let a = matrix[0].xyz;
+    let b = matrix[1].xyz;
+    let c = matrix[2].xyz;
+    let transformed = mat3x3<f32>(cross(b,c),cross(c,a),cross(a,b)) * normal;
+    return transformed / dot(a,cross(b,c));
+}
 @vertex fn vertex_main(input: VertexInput) -> VertexOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
-    let world = model * vec4<f32>(input.position, 1.0);
+    let skin = skin_matrix(input);
+    let local = skin * vec4<f32>(input.position, 1.0);
+    // Match CPU affine point transforms even when normalized f32 weights sum to 1 +/- ULP.
+    let world = model * vec4<f32>(local.xyz, 1.0);
     var output: VertexOutput;
     output.clip = camera.view_projection * world;
-    output.normal = mat3x3<f32>(input.normal0.xyz, input.normal1.xyz, input.normal2.xyz) * input.normal;
+    output.normal = normalize(mat3x3<f32>(input.normal0.xyz, input.normal1.xyz, input.normal2.xyz) * skin_normal(skin, input.normal));
     output.color = input.color.rgb;
     output.uv = input.uv;
     output.world = world.xyz;
-    output.material = input.material.xy;
+    output.material = input.material;
     output.shadow_position = camera.light_projection * world;
     return output;
 }
 @vertex fn vertex_shadow(input: VertexInput) -> @builtin(position) vec4<f32> {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
-    return camera.light_projection * model * vec4<f32>(input.position, 1.0);
+    let local = skin_matrix(input) * vec4<f32>(input.position, 1.0);
+    return camera.light_projection * model * vec4<f32>(local.xyz, 1.0);
 }
 fn shadow_visibility(position: vec4<f32>, ndotl: f32) -> f32 {
     let p = position.xyz / position.w;
@@ -61,8 +87,12 @@ fn shadow_visibility(position: vec4<f32>, ndotl: f32) -> f32 {
 fn aces(color: vec3<f32>) -> vec3<f32> {
     return clamp((color * (2.51 * color + vec3<f32>(0.03))) / (color * (2.43 * color + vec3<f32>(0.59)) + vec3<f32>(0.14)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
-@fragment fn fragment_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    let n = normalize(input.normal);
+@fragment fn fragment_main(input: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    let mirrored = input.material.w >= 2.0;
+    let double_sided = fract(input.material.w * 0.5) > 0.25;
+    let facing = select(front, !front, mirrored);
+    if !double_sided && !facing { discard; }
+    let n = normalize(select(-input.normal, input.normal, facing));
     let l = normalize(camera.light_direction.xyz);
     let v = normalize(camera.eye.xyz - input.world);
     let h = normalize(l + v);

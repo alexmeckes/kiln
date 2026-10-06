@@ -67,6 +67,7 @@ canvas {
 }
 nav {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 8px 16px;
   align-items: center;
@@ -108,5 +109,34 @@ canvas:focus-visible {
   }
   #game-title {
     display: none;
+  }
+}
+
+.save-slot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+#save-slot {
+  width: 7rem;
+  color: inherit;
+  background: #090f18;
+  border: 1px solid #3b5270;
+  border-radius: 4px;
+  padding: 8px;
+}
+#save-status {
+  flex-basis: 100%;
+  font-size: 12px;
+  color: #a9e8c5;
+  overflow-wrap: anywhere;
+}
+#save-status[data-error='true'] {
+  color: #ffc4b4;
+}
+@media (max-width: 520px) {
+  #save-slot {
+    width: 5rem;
   }
 }

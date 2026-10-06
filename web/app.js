@@ -40,6 +40,11 @@ const state = {
   events: [],
   eventKeys: new Set(),
   frames: 0,
+  submittedFrames: 0,
+  firstSubmittedAt: null,
+  lastSubmittedAt: null,
+  applicationIdentity: null,
+  ready: false,
   lastUi: 0,
   grid: true,
   dirty: false,
@@ -249,7 +254,9 @@ async function activateScene(scene, revision = '', preserveHistory = false) {
   state.editor = candidate;
   state.scene = clone(scene);
   state.revision = revision;
-  state.actions = JSON.parse(candidate.catalog_json()).actions || {};
+  const catalog = JSON.parse(candidate.catalog_json());
+  state.actions = catalog.actions || {};
+  state.applicationIdentity = catalog.application_identity ?? null;
   state.saves = new SaveSlots(state.project?.project_id || location.pathname, scene.id);
   gameHost.configure(scene);
   state.assetError = false;
@@ -402,6 +409,8 @@ async function reconcilePending() {
         'asset_not_found',
         'asset_hash_mismatch',
         'asset_kind_mismatch',
+        'character_invalid',
+        'character_import_failed',
         'invalid_asset_id',
         'path_outside_project',
         'prefab_conflict',
@@ -983,6 +992,31 @@ async function createEntity(kind) {
   select(id);
 }
 async function spawnMesh(assetId) {
+  ensureEditable();
+  const observed = {
+    path: state.path,
+    revision: state.revision,
+    scene: state.scene,
+    projectId: state.project?.project_id,
+    catalog: state.catalog,
+  };
+  if (!state.loadedAssets.has(assetId)) {
+    await loadAssets({
+      entities: { asset: { components: { 'engine.mesh@1': { asset: assetId } } } },
+    });
+  }
+  if (
+    state.path !== observed.path ||
+    state.revision !== observed.revision ||
+    state.scene !== observed.scene ||
+    state.project?.project_id !== observed.projectId ||
+    state.catalog !== observed.catalog
+  ) {
+    throw new Error(
+      'The project or scene changed while loading the asset. Inspect it before trying again.',
+    );
+  }
+  if (state.assets.get(assetId)?.metadata?.skins > 0) return spawnCharacter(assetId);
   const id = crypto.randomUUID();
   await commit(
     [
@@ -999,6 +1033,53 @@ async function spawnMesh(assetId) {
     'Instantiate mesh',
   );
   select(id);
+  frameSelection();
+}
+async function spawnCharacter(assetId) {
+  ensureEditable();
+  if (!state.connected) throw new Error('Character preparation requires a connected project.');
+  const observed = {
+    path: state.path,
+    revision: state.revision,
+    scene: state.scene,
+    projectId: state.project?.project_id,
+    catalog: state.catalog,
+  };
+  const rootId = crypto.randomUUID();
+  let prepared;
+  busy(true, 'Preparing character…');
+  try {
+    const inspection = await api('/api/character', { operation: 'inspect', asset_id: assetId });
+    prepared = await api('/api/character', {
+      operation: 'prepare',
+      asset_id: assetId,
+      root_id: rootId,
+      autoplay: inspection.summary.clips[0]?.name ?? 'rest',
+    });
+    record('character', JSON.stringify(inspection.summary));
+  } finally {
+    busy(false);
+  }
+  if (
+    state.path !== observed.path ||
+    state.revision !== observed.revision ||
+    state.scene !== observed.scene ||
+    state.project?.project_id !== observed.projectId ||
+    state.catalog !== observed.catalog
+  ) {
+    throw new Error(
+      'The scene changed while preparing the character. Inspect it before trying again.',
+    );
+  }
+  await commit(
+    Object.entries(prepared.entities).map(([entity_id, entity]) => ({
+      op: 'entity.create',
+      entity_id,
+      entity,
+    })),
+    'Instantiate character',
+  );
+  select(rootId);
   frameSelection();
 }
 async function importAsset(file) {
@@ -1172,7 +1253,7 @@ function syncState() {
   $('projection').disabled = state.playing;
   $('grid-button').disabled = state.playing;
   state.snapshot = JSON.parse(live().snapshot_json());
-  state.hostSnapshot = JSON.parse(live().host_state_json());
+  state.hostSnapshot = JSON.parse(live().game_host_state_json());
   gameHost.update(state.hostSnapshot, {
     running: state.running,
     playing: state.playing,
@@ -1704,6 +1785,41 @@ async function runScenario(compare = false) {
 }
 $('test-button').addEventListener('click', () => runScenario().catch(fail));
 $('compare-button').addEventListener('click', () => runScenario(true).catch(fail));
+// Observation ends after the renderer returns from submission, not GPU completion or display.
+function drawSubmitted(simulation) {
+  state.renderer.draw(simulation);
+  const at = performance.now();
+  state.submittedFrames++;
+  state.firstSubmittedAt ??= at;
+  state.lastSubmittedAt = at;
+}
+function studioProgress() {
+  return {
+    ready: state.ready,
+    connected: state.connected,
+    application_identity: state.applicationIdentity,
+    scene_path: state.path,
+    scene_revision: state.revision,
+    playing: state.playing,
+    running: state.running,
+    busy: state.busy,
+    pending: Boolean(state.pending),
+    asset_loading: Boolean(state.assetLoading),
+    asset_error: state.assetError,
+    submitted_frames: state.submittedFrames,
+    first_submitted_at_ms: state.firstSubmittedAt,
+    last_submitted_at_ms: state.lastSubmittedAt,
+    browser_time_origin_ms: performance.timeOrigin,
+    observed_at_ms: performance.now(),
+    build: state.build
+      ? {
+          build_id: state.build.build_id,
+          source_hash: state.build.source_hash,
+          status: state.build.status,
+        }
+      : null,
+  };
+}
 function animate(now) {
   try {
     if (state.renderer && live()) {
@@ -1746,7 +1862,7 @@ function animate(now) {
           !JSON.parse(state.renderer.missing_assets(live())).length &&
           !JSON.parse(state.renderer.missing_textures(live())).length
         )
-          state.renderer.draw(live());
+          drawSubmitted(live());
       }
       state.frames++;
       if (now - state.lastUi > 120) {
@@ -1767,6 +1883,7 @@ function animate(now) {
 if (!playMode)
   window.engineStudio = {
     ready,
+    progress: studioProgress,
     capabilities: () => ({
       project: state.project?.capabilities,
       renderer: state.renderer ? JSON.parse(state.renderer.capabilities_json()) : null,
@@ -2232,12 +2349,13 @@ async function boot() {
     frameAll();
     updateTransport();
     state.renderer.set_gizmos(false);
-    state.renderer.draw(state.editor);
+    drawSubmitted(state.editor);
     $('schema-status').textContent = state.catalog ? `CAT ${state.catalog.slice(0, 8)}` : 'STATIC';
     $('loading').hidden = true;
     lastTime = performance.now();
     requestAnimationFrame(animate);
     if (playMode) startGame();
+    state.ready = true;
     readyResolve({ capabilities: caps, scene_id: state.scene.id, connected: state.connected });
     if (state.connected) {
       refreshPrefabs().catch((error) => record('prefabs', error.message));

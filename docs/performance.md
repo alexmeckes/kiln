@@ -110,4 +110,31 @@ Capture uses the retained matching Wasm build, verifies its provenance and hash,
 
 ## Continuous verification
 
-`.github/workflows/ci.yml` verifies formatting, Clippy, native tests, host/player recovery, debugger fault isolation, MCP authoring, default and custom native/Wasm parity, generated-project rebuild/recovery, and both independent games. Game jobs export the standalone player, run software-WebGL browser measurements and capture tampering checks, and upload evidence. Deterministic package, correctness and integrity checks fail CI; shared-runner timing numbers remain informational. Cargo caches preserve the separation between SDK and each application target. Action revisions and wasm-bindgen are pinned.
+`.github/workflows/ci.yml` verifies formatting, Clippy, native tests, host/player recovery, debugger fault isolation, MCP authoring, default and custom native/Wasm parity, generated-project rebuild/recovery, and all three independent games. Game jobs export the standalone player, run software-WebGL browser measurements and capture tampering checks, and upload evidence. Deterministic package, correctness and integrity checks fail CI; shared-runner timing numbers remain informational. Cargo caches preserve the separation between SDK and each application target. Action revisions and wasm-bindgen are pinned.
+
+## Imported-character allocation diagnostic
+
+On October 6, 2026, a paired Node 24 release-Wasm diagnostic alternated 20 calls
+per build after three warmups on the same imported Signal Run scene. Other builds
+and browser checks overlapped, and CPU profiling was enabled. This diagnoses
+allocation overhead; it does not establish a frame-rate or platform budget.
+
+| Operation | Before median | After median |
+| --- | ---: | ---: |
+| One simulation tick | 23.35 ms | 14.26 ms |
+| Browser host observation | 7.26 ms | 0.59 ms |
+| Host JSON parsing | 1.62 ms | 0.15 ms |
+
+Full validation still executes. Borrowed deserialization avoids redundant JSON
+tree copies. The additive device projection reduces its payload from 716,264 to
+59,518 bytes; complete agent snapshots remain 748,547 bytes. Exact full snapshots,
+including state hashes, match after 23 identical ticks across the compared builds.
+Optimized tick p95 was 20.34 ms in this busy run, so it does not prove 60 fps.
+
+Raw samples, both retained build identities, reproduction scripts, and the exact
+equality supplement are in ignored local `test-results/characters/costs/`. The
+original diagnostic report remains retained; its mistaken description of state
+hashes as build-dependent was corrected by a separate full-field equality check.
+The standalone player and both GPU backends have separate functional acceptance
+in [character acceptance](character-acceptance.json). The 20-edit watcher-to-input
+benchmark is a distinct pending measurement.

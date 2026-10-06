@@ -9,6 +9,14 @@ on:
 permissions:
   contents: read
 
+# Hosted runners have limited disk. Cache downloads, never accumulated native/
+# Wasm targets; debug-worker fixtures retain several executable copies per run.
+# Symbols and incremental caches are unnecessary for these disposable CI builds.
+env:
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+
 concurrency:
   group: engine-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -30,18 +38,10 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
             .tools
-          key: sdk-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: sdk-${{ runner.os }}-
-      - name: Discard cached evidence from previous runs
-        run: |
-          python3 - <<'PYCODE'
-          from pathlib import Path
-          for pattern in ('*conformance.json', '*acceptance.json'):
-              for report in Path('target').glob(pattern):
-                  report.unlink()
-          PYCODE
+          key: sdk-downloads-v2-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+      - name: Record fresh runner disk budget
+        run: df -h . "$RUNNER_TEMP"
       - run: npm ci
       - run: npm run format:check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
@@ -50,9 +50,22 @@ jobs:
       - run: npm run test:host
       - run: node scripts/check-player.mjs
       - run: cargo build -p engine_cli --example debug_faults --locked
+      - name: Verify debugger fixture storage headroom
+        run: |
+          python3 - <<'PY'
+          import pathlib, shutil
+          root = pathlib.Path.cwd()
+          free = shutil.disk_usage(root).free
+          worker = root / 'target/debug/examples/debug_faults'
+          required = max(2 * 1024**3, 40 * worker.stat().st_size)
+          print(f'Free disk: {free:,} bytes; worker: {worker.stat().st_size:,}; required headroom: {required:,}')
+          assert free >= required, 'Insufficient disk for isolated debugger fixtures; no tests were skipped'
+          PY
       - run: python3 scripts/check-debug-workflow.py
       - run: cargo build -p engine_cli --locked
       - run: ./scripts/build-web.sh
+      - run: node scripts/check-character-assets.mjs
+      - run: node scripts/check-game-host-view.mjs
       - run: python3 scripts/check-agent-workflow.py
       - run: node scripts/check-conformance.mjs
       - run: node scripts/check-physics-conformance.mjs
@@ -70,6 +83,9 @@ jobs:
             target/*acceptance.json
             test-results/
           if-no-files-found: ignore
+      - name: Record final disk usage
+        if: always()
+        run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results 2>/dev/null || true
 
   games:
     runs-on: ubuntu-24.04
@@ -87,16 +103,15 @@ jobs:
       - run: rustup show
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
-          # Mixed cdylib/rlib output names require distinct SDK and project targets.
-          # Cache compilation only; absolute build receipts are regenerated.
+          # SDK and application targets remain separate and fresh per job.
+          # Restoring accumulated targets previously exhausted runner storage.
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
             .tools
-            examples/${{ matrix.game }}/.engine/target
-          key: game-${{ matrix.game }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
-          restore-keys: game-${{ matrix.game }}-${{ runner.os }}-
+          key: game-downloads-v2-${{ matrix.game }}-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml', '**/Cargo.lock') }}
+      - name: Record fresh runner disk budget
+        run: df -h . "$RUNNER_TEMP"
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Install matching Wasm binding generator
@@ -148,3 +163,6 @@ jobs:
           name: game-${{ matrix.game }}-evidence
           path: test-results/
           if-no-files-found: ignore
+      - name: Record final disk usage
+        if: always()
+        run: df -h . "$RUNNER_TEMP" && du -sh target .tools test-results examples/${{ matrix.game }}/.engine 2>/dev/null || true

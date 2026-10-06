@@ -294,7 +294,7 @@ fn parse_component<T: serde::de::DeserializeOwned>(
     path: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) -> Option<T> {
-    match serde_json::from_value(value.clone()) {
+    match T::deserialize(value) {
         Ok(component) => Some(component),
         Err(error) => {
             diagnostics.push(Diagnostic::new(
@@ -534,10 +534,8 @@ impl ComponentRegistry {
         descriptor: Value,
         validate: fn(&T) -> Result<(), String>,
     ) -> Result<(), String> {
-        self.register_raw(
-            name,
-            descriptor,
-            move |value, path| match serde_json::from_value::<T>(value.clone()) {
+        self.register_raw(name, descriptor, move |value, path| {
+            match T::deserialize(value) {
                 Ok(component) => validate(&component)
                     .err()
                     .map(|error| vec![Diagnostic::new("invalid_component", path, error)])
@@ -547,8 +545,8 @@ impl ComponentRegistry {
                     path,
                     error.to_string(),
                 )],
-            },
-        )
+            }
+        })
     }
     pub fn register_scene_validator(
         &mut self,
@@ -746,16 +744,19 @@ pub fn builtin_registry() -> ComponentRegistry {
     registry
         .register_raw(
             "engine.mesh@1",
-            json!({"requires":[TRANSFORM],"fields":{"asset":{"type":"string","format":"sha256"}}}),
+            json!({"requires":[TRANSFORM],"fields":{"asset":{"type":"string","format":"sha256"},"node_index":{"type":"integer_or_null","minimum":0,"maximum":2047,"optional":true}}}),
             |value, path| {
                 #[derive(Deserialize)]
                 #[serde(deny_unknown_fields)]
                 struct Mesh {
                     asset: String,
+                    #[serde(default)]
+                    node_index: Option<u32>,
                 }
                 match serde_json::from_value::<Mesh>(value.clone()) {
                     Ok(mesh)
-                        if mesh.asset.len() == 64
+                        if mesh.node_index.is_none_or(|index| index < 2048)
+                            && mesh.asset.len() == 64
                             && mesh
                                 .asset
                                 .bytes()
@@ -1276,5 +1277,57 @@ mod tests {
             browser.revision(),
             "Adjacent f64 values must not be rounded together"
         );
+    }
+
+    #[test]
+    fn borrowed_component_decoding_preserves_complete_nested_validation() {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Nested {
+            label: String,
+            keys: Vec<Vec<f32>>,
+        }
+        fn validate(value: &Nested) -> Result<(), String> {
+            if value.label.is_empty()
+                || value
+                    .keys
+                    .iter()
+                    .flatten()
+                    .any(|n| !n.is_finite() || n.abs() > 10.)
+            {
+                Err("Invalid nested component".into())
+            } else {
+                Ok(())
+            }
+        }
+        let mut registry = ComponentRegistry::new();
+        registry
+            .register::<Nested>("test.nested@1", json!({}), validate)
+            .unwrap();
+        for value in [
+            json!({"label":"Valid", "keys":[[0.1, 1], [2.5]]}),
+            json!({"label":"", "keys":[[1]]}),
+            json!({"label":"Invalid deep value", "keys":[[1], [11]]}),
+            json!({"label":"Wrong type", "keys":[["text"]]}),
+            json!({"label":"Unknown field", "keys":[[1]], "unexpected":true}),
+            json!({"label":"Missing keys"}),
+        ] {
+            let owned = serde_json::from_value::<Nested>(value.clone())
+                .map_err(|error| error.to_string())
+                .and_then(|component| validate(&component));
+            let before = value.clone();
+            let observed = registry.validate_component("test.nested@1", &value);
+            match owned {
+                Ok(()) => assert!(observed.is_empty()),
+                Err(message) => assert_eq!(
+                    observed,
+                    vec![Diagnostic::new("invalid_component", "", message)]
+                ),
+            }
+            assert_eq!(
+                value, before,
+                "Borrowed decoding must not consume or rewrite input"
+            );
+        }
     }
 }

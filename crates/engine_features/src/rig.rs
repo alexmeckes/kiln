@@ -1,6 +1,7 @@
 //! Deterministic hierarchy rigs. Joints drive ordinary local transforms; this is
-//! rigid-part skeletal animation, not weighted vertex skinning or GLB animation import.
-use crate::{AnimationClip, AnimationMarker, AnimationProperty, AnimationTrack, Keyframe};
+//! shared timeline playback for rigid parts and skin joints; import and vertex
+//! deformation remain separate authoring and rendering responsibilities.
+use crate::{AnimationMarker, AnimationProperty, Keyframe};
 use bevy_ecs::prelude::Component;
 use engine_core::{EngineBuilder, EngineWorld, TickContext, Transform};
 use engine_model::{Diagnostic, Scene};
@@ -13,6 +14,7 @@ pub const RIG: &str = "engine.rig@1";
 pub const JOINT: &str = "engine.joint@1";
 pub const RIG_STATE: &str = "engine.rig_state@1";
 const MAX_JOINTS: usize = 128;
+pub const MAX_RIG_KEYS: usize = 128 * 1024;
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -93,6 +95,7 @@ pub fn validate_rig(rig: &Rig) -> Result<(), String> {
         if !valid_name(name) || clip.tracks.len() > MAX_JOINTS * 3 {
             return Err("Invalid rig clip name or track count".into());
         }
+        crate::animation::validate_markers(&clip.markers, clip.duration_ticks)?;
         let mut targets = BTreeSet::new();
         // The existing animation validator owns keyframe/marker bounds and interpolation types.
         // Validate each track separately because different joints may share a property.
@@ -115,20 +118,15 @@ pub fn validate_rig(rig: &Rig) -> Result<(), String> {
                 );
             }
             total_keys += track.keys.len();
-            crate::validate_animation(&AnimationClip {
-                duration_ticks: clip.duration_ticks,
-                looped: clip.looped,
-                autoplay: false,
-                tracks: vec![AnimationTrack {
-                    property: track.property,
-                    keys: track.keys.clone(),
-                }],
-                markers: clip.markers.clone(),
-            })?;
+            if total_keys > MAX_RIG_KEYS {
+                return Err("Rig exceeds 131072 authored keyframes; the scene's 8 MiB input limit also applies".into());
+            }
+            crate::animation::validate_track_keys(
+                track.property,
+                &track.keys,
+                clip.duration_ticks,
+            )?;
         }
-    }
-    if total_keys > 16384 {
-        return Err("Rig exceeds 16384 authored keyframes".into());
     }
     if rig
         .autoplay
@@ -179,7 +177,7 @@ pub fn validate_rig_state(state: &RigState) -> Result<(), String> {
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<Rig>(RIG, json!({
         "requires": ["engine.transform3d@1"],
-        "description": "Engine-native rigid-part skeleton: named descendant joints animate local transforms. No weighted skinning, root-motion extraction, IK or GLB clip import. Untracked channels use joint rest poses. At most 32 rigs per scene, 128 joints per rig.",
+        "description": "Engine-native skeletal timeline: named descendant joints animate local transforms and may drive rigid parts or engine.skin palettes. GLB import prepares these same tracks through project character operations. No root-motion extraction or IK. Untracked channels use joint rest poses. At most 32 rigs per scene, 128 joints per rig.",
         "fields": {
             "autoplay": {"type":"string_or_null","default":null},
             "clips": {
@@ -190,7 +188,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                     "tracks":{"type":"array","max_length":384,"items":{
                         "joint":"registered joint name",
                         "property":{"enum":["translation","rotation","scale"]},
-                        "keys":"Strictly ascending ticks from zero through duration; transform values follow engine.animation@1 bounds. At most 16384 keys per rig."
+                        "keys":"Strictly ascending ticks from zero through duration; transform values follow engine.animation@1 bounds. At most 131072 keys per rig; the scene 8 MiB input limit also applies."
                     }},
                     "markers":{"type":"array","max_length":128,"items":{"tick":"0..duration_ticks","name":"1..96 characters"}}
                 }
@@ -238,7 +236,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             entity
                 .components
                 .get(RIG)
-                .and_then(|v| serde_json::from_value::<Rig>(v.clone()).ok())
+                .and_then(|v| Rig::deserialize(v).ok())
                 .map(|r| (id, r))
         })
         .collect();
@@ -254,7 +252,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         let Some(joint) = entity
             .components
             .get(JOINT)
-            .and_then(|v| serde_json::from_value::<Joint>(v.clone()).ok())
+            .and_then(|v| Joint::deserialize(v).ok())
         else {
             continue;
         };
@@ -527,8 +525,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         let clip = rig
             .clips
             .get(state.clip.as_ref().ok_or("Playing rig has no clip")?)
-            .ok_or("Unknown rig clip")?
-            .clone();
+            .ok_or("Unknown rig clip")?;
         let previous = state.position_ticks;
         let next = previous.saturating_add(1);
         let looped = clip.looped && next >= clip.duration_ticks;
@@ -553,14 +550,19 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         if !clip.looped && state.position_ticks == clip.duration_ticks && state.blend.is_none() {
             state.playing = false;
         }
+        let markers: Vec<_> = clip
+            .markers
+            .iter()
+            .filter(|marker| {
+                (marker.tick > previous && marker.tick <= next.min(clip.duration_ticks))
+                    || (looped && marker.tick == 0)
+            })
+            .map(|marker| marker.name.clone())
+            .collect();
         *world.get_mut::<RigState>(&id).unwrap() = state.clone();
         sample_rig(world, &id)?;
-        for marker in &clip.markers {
-            if (marker.tick > previous && marker.tick <= next.min(clip.duration_ticks))
-                || (looped && marker.tick == 0)
-            {
-                world.emit("rig.marker", &id, None, &marker.name);
-            }
+        for marker in markers {
+            world.emit("rig.marker", &id, None, &marker);
         }
         if looped {
             world.emit("rig.looped", &id, None, state.clip.as_deref().unwrap());

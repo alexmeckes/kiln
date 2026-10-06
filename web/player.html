@@ -18,8 +18,22 @@
       <span id="game-title">Game</span>
       <button id="pause" type="button" disabled>Pause</button>
       <button id="restart" type="button" disabled>Restart</button>
+      <label class="save-slot"
+        >Slot
+        <input
+          id="save-slot"
+          value="quick"
+          maxlength="64"
+          pattern="[A-Za-z0-9_-]{1,64}"
+          aria-label="Save slot name"
+          autocomplete="off"
+          spellcheck="false"
+      /></label>
+      <button id="save" type="button" disabled>Save</button>
+      <button id="load" type="button" disabled>Load</button>
       <button id="sound" type="button" aria-pressed="false">Enable sound</button>
       <button id="fullscreen" type="button">Fullscreen</button>
+      <span id="save-status" role="status" aria-live="polite" hidden></span>
     </nav>
     <script type="module" src="./player.js"></script>
   </body>

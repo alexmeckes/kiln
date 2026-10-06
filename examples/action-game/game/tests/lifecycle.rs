@@ -65,8 +65,10 @@ fn partial_authoring_scenes_step_without_game_references_or_panics() {
 fn playable_scene_rejects_missing_player_rig_clips_and_relay_audio() {
     for (missing, expected) in [
         ("player", "player character controller"),
-        ("rig", "named player rig"),
-        ("jump clip", "requires idle, run, jump and pulse"),
+        // The imported character's machine validates these dependencies before
+        // game startup. Both failures must still identify the missing contract.
+        ("rig", "engine.rig@1"),
+        ("jump clip", "maps to unknown rig clip jump"),
         ("audio", "relay audio source"),
     ] {
         let builder = game::build().unwrap();

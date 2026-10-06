@@ -457,11 +457,12 @@ fn refresh_status(root: &Path, manifest: &Manifest, mut value: Value) -> Result<
 pub fn status(path: &Path) -> Result<Value, CliError> {
     let (root, manifest) = manifest(path)?;
     let mut value = refresh_status(&root, &manifest, saved_status(&root))?;
-    // These are retained artifacts, not claims that an inactive profile matches
-    // current source. Only the selected status above has just been validated.
+    // Export preserves the selected preview. Check each retained profile against
+    // its own build environment so callers can verify a release without selecting
+    // it or accidentally treating an older publication as current source.
     value["retained_profiles"] = json!({
-        "dev": saved_profile_status(&root, BuildProfile::Dev),
-        "release": saved_profile_status(&root, BuildProfile::Release)
+        "dev": refresh_status(&root, &manifest, saved_profile_status(&root, BuildProfile::Dev))?,
+        "release": refresh_status(&root, &manifest, saved_profile_status(&root, BuildProfile::Release))?
     });
     Ok(value)
 }
@@ -1041,6 +1042,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             .ok_or_else(|| CliError::new("invalid_request", format!("Missing {name}"), json!({})))
     };
     match operation {
+        "character" => {
+            project.character(serde_json::from_value(args).map_err(crate::serialization_error)?)
+        }
         "prefab" => project.prefab_operation(text("operation")?, args["arguments"].clone()),
         "schema" => execute(Cli {
             command: Command::Schema,
@@ -1471,6 +1475,42 @@ mod tests {
         assert_eq!(
             BuildProfile::Dev.environment()["CARGO_PROFILE_DEV_INCREMENTAL"],
             "true"
+        );
+    }
+
+    #[test]
+    fn inactive_release_freshness_is_observed_without_selecting_it() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("project");
+        let sdk = temporary.path().join("sdk");
+        fs::create_dir_all(root.join(".engine")).unwrap();
+        fs::create_dir_all(root.join("game")).unwrap();
+        fs::create_dir_all(sdk.join("crates")).unwrap();
+        fs::create_dir_all(sdk.join("web")).unwrap();
+        fs::write(root.join("engine.toml"), format!(
+            "format_version = 1\nname = \"test\"\nentry_scene = \"scene.json\"\ngame_crate = \"game\"\nengine_path = {:?}\n",
+            sdk.to_str().unwrap()
+        )).unwrap();
+        fs::write(root.join("game.rs"), "fn main() {}").unwrap();
+        fs::write(root.join("scene.json"), "{}").unwrap();
+        let (_, manifest) = manifest(&root).unwrap();
+        for profile in [BuildProfile::Dev, BuildProfile::Release] {
+            let value = json!({"status":"ready","profile":profile,"build_id":profile.name(),
+                "source_hash":fingerprint(&root, &manifest, profile).unwrap()});
+            save_profile_status(&root, profile, &value, profile == BuildProfile::Dev).unwrap();
+        }
+        let selected = fs::read(metadata_path(&root)).unwrap();
+        let fresh = status(&root).unwrap();
+        assert_eq!(fresh["profile"], "dev");
+        assert_eq!(fresh["retained_profiles"]["release"]["stale"], false);
+        fs::write(root.join("game.rs"), "fn main() { println!(\"edited\"); }").unwrap();
+        let changed = status(&root).unwrap();
+        assert_eq!(changed["retained_profiles"]["release"]["status"], "stale");
+        assert_eq!(changed["retained_profiles"]["release"]["stale"], true);
+        assert_eq!(
+            fs::read(metadata_path(&root)).unwrap(),
+            selected,
+            "read-only status must not select or rewrite a retained publication"
         );
     }
 

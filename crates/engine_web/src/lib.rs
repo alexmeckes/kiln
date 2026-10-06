@@ -4,6 +4,8 @@ use engine_model::sample_scene;
 use engine_runtime::{Checkpoint, InputFrame, Simulation};
 use wasm_bindgen::prelude::*;
 
+mod game_host;
+
 #[cfg(target_arch = "wasm32")]
 mod renderer;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -84,6 +86,16 @@ impl WasmSimulation {
     pub fn host_state_json(&self) -> Result<String, JsValue> {
         let engine = self.simulation.engine();
         serde_json::to_string(&serde_json::json!({"tick":engine.tick(),"scene":engine.world().scene().map_err(error)?,"entities":engine.presentation(),"events":engine.world().events()})).map_err(error)
+    }
+
+    /// Device presentation only: live input maps, UI and audio transport, plus
+    /// complete positional presentation/events. Full scene/state APIs are unchanged.
+    pub fn game_host_state_json(&self) -> Result<String, JsValue> {
+        let view = game_host::observe(self.simulation.engine()).map_err(error)?;
+        // Match host_state_json's Value-based numeric transport without copying
+        // unrelated authored components such as imported animation keyframes.
+        let value = serde_json::to_value(view).map_err(error)?;
+        serde_json::to_string(&value).map_err(error)
     }
 
     /// Physical device input is mapped by the same Rust contract tested natively.

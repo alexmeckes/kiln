@@ -1,5 +1,6 @@
 mod entry;
 pub use entry::main_entry;
+pub mod character;
 pub mod content;
 pub mod debug;
 pub mod mcp;
@@ -31,6 +32,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect a GLB character or prepare an authored fragment without writing a scene.
+    Character {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Run a guarded isolated debugger operation described by engine schema.
     Debug {
         #[arg(long, default_value = ".")]
@@ -220,6 +228,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "request_schema": store::apply_request_schema(),
             "scenario_schema": scenario::request_schema(),
             "debug_schema": debug::schema::request_schema(),
+            "character_schema": character::request_schema(),
             "runtime_catalog": engine_runtime::application_catalog().map_err(runtime_error)?,
         })),
         Command::Capabilities => Ok(json!({
@@ -258,6 +267,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "scene.create",
                 "assets.import",
                 "assets.list",
+                "character.inspect",
+                "character.prepare",
                 "export",
                 "scenario",
                 "build",
@@ -292,6 +303,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project::Project::open(&project)?.scenario(request)
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
+        Command::Character { project, request } => project::Project::open(&project)?.character(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
         Command::Mcp { project, web } => {
             mcp::run_stdio(&project, &web)?;
             Ok(Value::Null)

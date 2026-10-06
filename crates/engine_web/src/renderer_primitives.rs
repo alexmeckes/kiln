@@ -72,6 +72,8 @@ pub(super) fn cube_geometry() -> (Vec<Vertex>, Vec<u16>) {
             position,
             normal,
             uv,
+            joints: [0; 4],
+            weights: [1., 0., 0., 0.],
         }));
         indices.extend([0, 1, 2, 0, 2, 3].map(|index| offset + index));
     }
@@ -94,6 +96,8 @@ pub(super) fn sphere_geometry() -> (Vec<Vertex>, Vec<u16>) {
             vertices.push(Vertex {
                 position: (normal * 0.5).to_array(),
                 uv: [segment as f32 / segments as f32, ring as f32 / rings as f32],
+                joints: [0; 4],
+                weights: [1., 0., 0., 0.],
                 normal: normal.to_array(),
             });
         }
@@ -102,7 +106,7 @@ pub(super) fn sphere_geometry() -> (Vec<Vertex>, Vec<u16>) {
         for segment in 0..segments {
             let a = (ring * (segments + 1) + segment) as u16;
             let b = a + segments as u16 + 1;
-            indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+            indices.extend([a, a + 1, b, a + 1, b + 1, b]);
         }
     }
     (vertices, indices)

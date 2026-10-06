@@ -173,6 +173,10 @@ impl McpAdapter {
                 })
         };
         match name {
+            "engine_character" => self.project.character(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             name if name.starts_with("engine_prefab_") => self
                 .project
                 .prefab_operation(name.trim_start_matches("engine_prefab_"), args),
@@ -326,6 +330,13 @@ pub fn tool_definitions() -> Vec<Value> {
             json!({"path":path,"template":{"enum":["empty","arena"]}}),
             vec!["path", "template"],
             false,
+        ),
+        (
+            "engine_character",
+            "Inspect character skeletons, source clips, materials and diagnostics; prepare a deterministic authored entity fragment for guarded engine_apply. Read-only: preparation never overwrites a scene.",
+            json!({"request":crate::character::request_schema()}),
+            vec!["request"],
+            true,
         ),
         (
             "engine_assets",

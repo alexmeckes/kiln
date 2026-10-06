@@ -1,6 +1,7 @@
 //! Reusable deterministic animation, UI, audio transport, input mapping and prefabs.
 //! Browser device APIs remain in the host; checkpointed intent lives in the kernel.
 pub mod animation;
+pub mod animation_machine;
 pub mod audio;
 pub mod camera;
 pub mod grid;
@@ -9,6 +10,7 @@ pub mod prefab;
 pub mod rig;
 pub mod ui;
 pub use animation::*;
+pub use animation_machine::*;
 pub use audio::*;
 pub use camera::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
@@ -296,6 +298,7 @@ pub struct FeaturesTypesPlugin;
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         rig::register(builder)?;
+        animation_machine::register(builder)?;
         camera::register(builder)?;
         builder.register_component::<AnimationClip>(
             ANIMATION,
@@ -478,6 +481,15 @@ impl Plugin for FeaturesPlugin {
         }
         builder.add_system(animation, animation::update)?;
         builder.add_system(
+            SystemDescriptor::new("features.animation_machine")
+                .before("features.rig")
+                .reads(ANIMATION_MACHINE)
+                .reads(ANIMATION_PARAMETERS)
+                .writes(ANIMATION_MACHINE_STATE)
+                .writes(RIG_STATE),
+            animation_machine::update,
+        )?;
+        builder.add_system(
             SystemDescriptor::new("features.rig")
                 .after("features.animation")
                 .reads(RIG)
@@ -515,6 +527,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
     ui::validate_actions(world)?;
     animation::initialize(world, context)?;
     rig::initialize(world, context)?;
+    animation_machine::initialize(world)?;
     camera::initialize(world, context)?;
     audio::initialize(world, context)?;
     ui::update(world, context)
@@ -522,6 +535,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
     animation::validate_world(world)?;
     rig::validate_world(world)?;
+    animation_machine::validate_world(world)?;
     camera::validate_world(world)?;
     audio::validate_world(world)?;
     ui::validate_actions(world)

@@ -1,6 +1,6 @@
 # Rust Web Game Engine
 
-A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics, batched 2D sprites/tilemaps, grid navigation, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, timeline animation, game UI, mapped input, audio, saves, structured tests, and isolated runtime debugging. Its CLI, MCP server, and browser editor share the same guarded project operations.
+A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics, batched 2D sprites/tilemaps, grid navigation, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, imported skinned characters, authored animation state machines, game UI, mapped input, audio, saves, structured tests, and isolated runtime debugging. Its CLI, MCP server, and browser editor share the same guarded project operations.
 
 **Engine Studio** opens the Physics Workshop: 53 entities, 37 rigid bodies, imported GLB columns, materials, shadows, a collapsing stack, rolling spheres, and dominoes. The arena is a separate gameplay plugin. An independent motion plugin demonstrates adding new Rust components, resources, systems, and actions without changing the kernel.
 
@@ -20,7 +20,7 @@ target/debug/engine test --project /tmp/my-game
 
 ## Play and debug the reference games
 
-`examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. `examples/action-game` is Signal Run, a third-person action game with capsule movement, ramps/stairs, jumping, combat, articulated animation and relay checkpoints. All three compile as independent game projects using the same SDK.
+`examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. `examples/action-game` is Signal Run, a third-person action game with capsule movement, ramps/stairs, jumping, combat, relay checkpoints and a character integration pipeline built on reusable rig, skinning and camera systems. All three compile as independent game projects using the same SDK.
 
 ```sh
 cargo engine build --project examples/tactics-game
@@ -29,7 +29,7 @@ cargo engine test --project examples/tactics-game
 node examples/tactics-game/tools/check_conformance.mjs
 ```
 
-The [debugger guide](docs/debugger.md) covers isolated sessions, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile.
+The [debugger guide](docs/debugger.md) covers isolated sessions, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
 
 ## Run the bundled Studio
 
@@ -44,7 +44,7 @@ Open <http://127.0.0.1:4180>. Select entities, edit components, create objects, 
 
 - `?backend=webgl` exercises WebGL2; `?backend=webgpu` explicitly requests WebGPU.
 - `?play=1&scene=examples/physics.scene.json` runs the selected project scene with the editor hidden.
-- An exported build opens its standalone player directly. Serve the package over HTTPS or localhost; it needs no engine service.
+- An exported build opens its standalone player directly. Serve the package over HTTPS or localhost; it needs no engine service. Its named Save/Load controls use browser-local IndexedDB. Loading validates a separate candidate and pauses after success; a rejected save leaves the current runtime intact. Slots belong to the same origin, player path and scene, and require a compatible build.
 - `./scripts/build-web.sh --dev` trades download size for faster builds.
 
 ## Build games through the agent interface
@@ -60,6 +60,12 @@ cargo engine mcp --project . --web web
 The MCP server speaks newline-delimited JSON-RPC on stdio. Tools discover schemas and runtime actions, create and inspect scenes, apply structural transactions, undo edits, import assets, simulate, evaluate assertions, and export. Configure your agent client to launch the built `target/debug/engine` with `mcp --project /absolute/project --web /absolute/engine/web`. No model credentials are needed by the engine or exported game.
 
 [Agent quickstart](docs/agent-quickstart.md) describes the operation contracts. [The executable agent workflow](scripts/check-agent-workflow.py) creates a scene through a real MCP connection, authors physics bodies, verifies behavior, exercises conflicts and undo, imports a mesh, and checks an exported build.
+
+## Import and animate characters
+
+The [character guide](docs/characters.md) covers public `engine character` inspect/prepare operations, stable node identities and guarded scene application. One shared Rust parser validates GLB nodes, skin palettes, inverse binds, materials and LINEAR/STEP/CUBICSPLINE clips. Clips are sampled at 60 Hz; WebGPU and WebGL2 render four weighted influences per vertex, with at most 64 joints per skin. Studio prepares a complete character fragment and commits it in one revision-checked transaction.
+
+Authored animation machines expose state-to-clip mappings, parameter conditions and transition reasons through ordinary runtime queries. An optional physics camera plugin resolves follow-camera distance with a sphere sweep. These are reusable engine systems; clip selection, character scale and gameplay remain in the game project. Source units are preserved, unsupported features produce diagnostics, and there is no retargeting, root-motion extraction or IK. Parser conformance and targeted GPU fixtures have passed; the full imported-character game acceptance, prespecified agent trials and edit-to-play measurements are pending. Earlier Signal Run acceptance covers its articulated placeholder.
 
 ## Extend the engine in Rust
 
@@ -82,17 +88,21 @@ cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --lo
 cargo build -p engine_cli --locked
 node scripts/check-conformance.mjs
 node scripts/check-physics-conformance.mjs
+node scripts/check-character-assets.mjs
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs
 node crates/engine_features/examples/verify_rig_camera.mjs
 python3 scripts/check-agent-workflow.py
 node scripts/check-editor-recovery.mjs
 node scripts/check-game-host.mjs
+node scripts/check-game-host-view.mjs
+node scripts/check-character-authoring.mjs
+node scripts/check-player.mjs
 python3 scripts/check-project-workflow.py
 cargo engine export --project . --scene examples/physics.scene.json --web web --output dist
 ```
 
-Export requires a fresh output directory. It includes the selected scene, referenced content-addressed assets, standalone browser runtime, and a manifest of payload hashes. Serve the result on any static host with Wasm MIME support; use HTTPS on public hosts. Studio authoring code is excluded.
+Export requires a fresh output directory. It includes the selected scene, referenced content-addressed assets, standalone browser runtime, and a manifest of payload hashes. An optional UTF-8 project `CREDITS.md` (at most 64 KiB) is copied and hashed in that manifest. Serve the result on any static host with Wasm MIME support; use HTTPS on public hosts. Studio authoring code is excluded.
 
 ## Contributor navigation
 
@@ -102,13 +112,14 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 
 | Crate | Responsibility |
 | --- | --- |
+| `engine_assets` | Shared bounded GLB node/skin/material parsing and deterministic clip sampling |
 | `engine_model` | Versioned scenes, UUID identity, component registry and validation |
 | `engine_core` | Generic ECS interface, plugins, ordered systems, actions, hierarchy, snapshots and checkpoints |
-| `engine_features` | Prefabs, timeline/joint animation, follow cameras, audio transport, UI, input maps and grid navigation |
-| `engine_physics` | Rapier bodies, capsule controllers, static mesh collision, contacts, sensors, queries and complete checkpoints |
+| `engine_features` | Prefabs, timeline/joint animation, authored animation machines, follow cameras, audio transport, UI, input maps and grid navigation |
+| `engine_physics` | Rapier bodies, capsule controllers, static mesh collision, camera obstruction, contacts, sensors, queries and complete checkpoints |
 | `game_arena` | The example game's movement, combat, pickups and progression |
 | `engine_runtime` | Application factory discovery, save envelopes and bundled compatibility façade |
 | `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
 | `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
 
-This is an engine under active development. Its 3D profile includes capsule controllers, static triangle collision, rigid-part skeletal clips/crossfades, follow cameras, base-color textures and anchored prefabs. Weighted vertex skinning, imported GLB animation, physics joints, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.
+This is an engine under active development. Its 3D profile includes capsule controllers, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Animation blend trees, retargeting, physics joints, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.

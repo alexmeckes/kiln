@@ -241,7 +241,7 @@ fn rig_and_camera_catalog_are_discoverable_and_prefab_references_remap() {
     );
     assert_eq!(
         catalog["components"][FOLLOW_CAMERA]["entity_references"],
-        json!(["/target"])
+        json!(["/target", "/obstruction/exclude"])
     );
     let template = PrefabTemplate {
         schema_version: 1,
@@ -301,4 +301,35 @@ fn valid_late_spawn_initializes_next_tick_and_is_checkpointable_in_between() {
     run.restore(checkpoint).unwrap();
     run.step(InputState::default()).unwrap();
     assert_eq!(run.snapshot().unwrap(), expected);
+}
+
+#[test]
+fn imported_rig_key_budget_accepts_dense_clips_and_rejects_over_budget_without_caching() {
+    let clip = |tracks: usize, keys: usize| RigClip {
+        duration_ticks: 4096,
+        looped: true,
+        tracks: (0..tracks)
+            .map(|index| JointTrack {
+                joint: format!("node_{index}"),
+                property: AnimationProperty::Translation,
+                keys: (0..keys)
+                    .map(|tick| Keyframe {
+                        tick: tick as u32,
+                        value: vec![0., tick as f32 * 0.001, 0.],
+                    })
+                    .collect(),
+            })
+            .collect(),
+        markers: vec![],
+    };
+    let dense = Rig {
+        autoplay: None,
+        clips: [("run".into(), clip(17, 1025))].into(),
+    };
+    validate_rig(&dense).unwrap();
+    let excessive = Rig {
+        autoplay: None,
+        clips: [("run".into(), clip(33, 4096))].into(),
+    };
+    assert!(validate_rig(&excessive).unwrap_err().contains("131072"));
 }

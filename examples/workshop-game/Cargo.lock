@@ -628,10 +628,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_assets"
+version = "0.1.0"
+dependencies = [
+ "glam 0.30.10",
+ "gltf",
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "engine_cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "engine_assets",
  "engine_core",
  "engine_features",
  "engine_model",
@@ -657,6 +669,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "uuid",
 ]
 
 [[package]]
@@ -690,6 +703,7 @@ dependencies = [
  "base64",
  "bevy_ecs",
  "engine_core",
+ "engine_features",
  "engine_model",
  "glam 0.30.10",
  "postcard",
@@ -736,6 +750,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "console_error_panic_hook",
+ "engine_assets",
  "engine_core",
  "engine_features",
  "engine_model",
@@ -744,6 +759,7 @@ dependencies = [
  "gltf",
  "image",
  "js-sys",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

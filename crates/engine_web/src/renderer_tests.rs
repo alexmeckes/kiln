@@ -4,6 +4,8 @@ struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
     uv: [f32; 2],
+    joints: [u16; 4],
+    weights: [f32; 4],
 }
 #[path = "renderer_camera.rs"]
 mod camera;
@@ -11,10 +13,14 @@ mod camera;
 mod glb;
 #[path = "renderer_primitives.rs"]
 mod primitives;
+#[path = "renderer_skin.rs"]
+mod skin;
 #[path = "renderer_sprites.rs"]
 mod sprites;
 #[path = "renderer_texture.rs"]
 mod texture;
+#[path = "renderer_transform.rs"]
+mod transform;
 use glam::Vec3;
 fn fixture() -> Vec<u8> {
     let mut buffer = Vec::new();
@@ -139,7 +145,7 @@ fn glb_rejects_out_of_range_triangle_indices() {
         glb::parse(&bytes)
             .err()
             .unwrap()
-            .contains("indices are invalid")
+            .contains("triangle_indices")
     );
 }
 
@@ -160,16 +166,8 @@ fn glb_rejects_oversized_accessors_before_allocating_geometry() {
     out.extend(&bytes[20 + old_length..]);
     let length = out.len() as u32;
     out[8..12].copy_from_slice(&length.to_le_bytes());
-    assert!(
-        glb::parse(&out)
-            .err()
-            .unwrap()
-            .contains("vertex import budget")
-    );
+    assert!(glb::parse(&out).err().unwrap().contains("accessor_bounds"));
 }
-
-#[path = "renderer_transform.rs"]
-mod transform;
 
 fn png(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
     use image::ImageEncoder;
@@ -321,7 +319,7 @@ fn glb_texture_failures_are_explicit_instead_of_silent_fallbacks() {
         glb::parse(&pack(json, blob.clone()))
             .err()
             .unwrap()
-            .contains("missing TEXCOORD_0")
+            .contains("missing_uv")
     );
     let mut json = base.clone();
     json["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["texCoord"] = 1.into();
@@ -329,7 +327,7 @@ fn glb_texture_failures_are_explicit_instead_of_silent_fallbacks() {
         glb::parse(&pack(json, blob.clone()))
             .err()
             .unwrap()
-            .contains("other UV sets")
+            .contains("unsupported_uv_set")
     );
     let mut json = base.clone();
     json["images"][0] = serde_json::json!({"uri":"outside.png"});
@@ -337,7 +335,7 @@ fn glb_texture_failures_are_explicit_instead_of_silent_fallbacks() {
         glb::parse(&pack(json, blob.clone()))
             .err()
             .unwrap()
-            .contains("must embed")
+            .contains("external_image")
     );
     let mut json = base.clone();
     json["images"][0]["mimeType"] = "image/jpeg".into();
@@ -353,7 +351,7 @@ fn glb_texture_failures_are_explicit_instead_of_silent_fallbacks() {
         glb::parse(&pack(json, blob))
             .err()
             .unwrap()
-            .contains("Transparent")
+            .contains("unsupported_alpha_mode")
     );
 }
 
@@ -553,4 +551,259 @@ fn authored_camera_reserves_css_ui_space_in_desktop_portrait_and_landscape() {
     let extreme = camera::Camera::authored_2d(center, 4000., 4000., [4096.; 4], [800., 800.], 1.);
     assert!(extreme.matrix(1.).is_finite());
     assert!(camera::Camera::parse(&extreme.json()).is_ok());
+}
+
+fn character_entity(
+    asset: &glb::ImportedAsset,
+    node: usize,
+    root: glam::Mat4,
+) -> engine_runtime::RenderEntity {
+    let source = &asset.nodes[node];
+    let skin = source.skin.map(|i| serde_json::json!({
+        "skin_index":i,"joint_world_matrices":asset.skins[i].joints.iter()
+            .map(|j| (root*glam::Mat4::from_cols_array_2d(&asset.nodes[*j].world_matrix)).to_cols_array_2d()).collect::<Vec<_>>()
+    }));
+    serde_json::from_value(serde_json::json!({
+        "id":"actor","label":"Actor","kind":"mesh","translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],
+        "color":[1,1,1],"role":"object","active":true,"mesh_id":"asset","mesh_node":node,"skin":skin,
+        "world_matrix":(root*glam::Mat4::from_cols_array_2d(&source.world_matrix)).to_cols_array_2d()
+    })).unwrap()
+}
+
+#[test]
+fn two_real_characters_keep_palette_order_and_tight_deformed_bounds() {
+    for bytes in [
+        include_bytes!("../../../test-assets/characters/Fox/Fox.glb").as_slice(),
+        include_bytes!("../../../test-assets/characters/CesiumMan/CesiumMan.glb").as_slice(),
+    ] {
+        let asset = glb::parse(bytes).unwrap();
+        assert!(!asset.skins.is_empty() && asset.animated);
+        let root = glam::Mat4::from_scale_rotation_translation(
+            Vec3::new(2., 3., 4.),
+            glam::Quat::from_rotation_y(0.4),
+            Vec3::new(7., -2., 5.),
+        );
+        let mut rest = Vec::new();
+        let mut transformed = Vec::new();
+        for part in &asset.primitives {
+            let entity = character_entity(&asset, part.node, glam::Mat4::IDENTITY);
+            let palette = skin::palette(&entity, &asset.nodes, &asset.skins).unwrap();
+            let points = skin::positions(
+                &part.vertices,
+                palette.as_ref(),
+                transform::entity_matrix(&entity),
+            )
+            .unwrap();
+            let second = character_entity(&asset, part.node, root);
+            let second_palette = skin::palette(&second, &asset.nodes, &asset.skins).unwrap();
+            let second_points = skin::positions(
+                &part.vertices,
+                second_palette.as_ref(),
+                transform::entity_matrix(&second),
+            )
+            .unwrap();
+            for (a, b) in points.iter().zip(&second_points) {
+                assert!(
+                    (root.transform_point3(*a) - *b).length() < 0.003,
+                    "authored root transform applied exactly once"
+                );
+            }
+            rest.extend(points);
+            transformed.extend(second_points);
+        }
+        let bounds = skin::bounds(rest).unwrap();
+        assert!((bounds.0 - asset.min).length() < 0.003);
+        assert!((bounds.1 - asset.max).length() < 0.003);
+        let transformed = skin::bounds(transformed).unwrap();
+        assert!(transformed.0.is_finite() && transformed.1.is_finite());
+    }
+}
+
+#[test]
+fn skin_binding_rejects_wrong_node_skin_count_and_singular_joint() {
+    let asset = glb::parse(include_bytes!(
+        "../../../test-assets/characters/CesiumMan/CesiumMan.glb"
+    ))
+    .unwrap();
+    let node = asset
+        .primitives
+        .iter()
+        .find(|p| asset.nodes[p.node].skin.is_some())
+        .unwrap()
+        .node;
+    let good = character_entity(&asset, node, glam::Mat4::IDENTITY);
+    assert!(skin::palette(&good, &asset.nodes, &asset.skins).is_ok());
+    let mut bad = good.clone();
+    bad.mesh_node = None;
+    assert!(skin::palette(&bad, &asset.nodes, &asset.skins).is_err());
+    let mut bad = good.clone();
+    bad.mesh_node = Some(u32::MAX);
+    assert!(skin::palette(&bad, &asset.nodes, &asset.skins).is_err());
+    let mut bad = good.clone();
+    bad.skin = None;
+    assert!(skin::palette(&bad, &asset.nodes, &asset.skins).is_err());
+    let mut bad = good.clone();
+    bad.skin.as_mut().unwrap().skin_index = 31;
+    assert!(skin::palette(&bad, &asset.nodes, &asset.skins).is_err());
+    let mut bad = good.clone();
+    bad.skin.as_mut().unwrap().joint_world_matrices.pop();
+    assert!(skin::palette(&bad, &asset.nodes, &asset.skins).is_err());
+    let mut bad = good;
+    bad.skin.as_mut().unwrap().joint_world_matrices[0] = glam::Mat4::ZERO.to_cols_array_2d();
+    assert!(skin::palette(&bad, &asset.nodes, &asset.skins).is_err());
+}
+
+#[test]
+fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
+    let vertices = vec![
+        Vertex {
+            position: [0., 0., 0.],
+            normal: [0., 0., 1.],
+            uv: [0., 0.],
+            joints: [0, 1, 2, 3],
+            weights: [0.1, 0.2, 0.3, 0.4],
+        },
+        Vertex {
+            position: [1., 0., 0.],
+            normal: [0., 0., 1.],
+            uv: [0., 0.],
+            joints: [0, 1, 2, 3],
+            weights: [0.1, 0.2, 0.3, 0.4],
+        },
+        Vertex {
+            position: [0., 1., 0.],
+            normal: [0., 0., 1.],
+            uv: [0., 0.],
+            joints: [0, 1, 2, 3],
+            weights: [0.1, 0.2, 0.3, 0.4],
+        },
+    ];
+    let mut palette = [glam::Mat4::IDENTITY; 64];
+    for (index, matrix) in palette[..4].iter_mut().enumerate() {
+        *matrix = glam::Mat4::from_translation(Vec3::X * index as f32);
+    }
+    let points = skin::positions(&vertices, Some(&palette), glam::Mat4::IDENTITY).unwrap();
+    assert_eq!(
+        skin::bounds(points.iter().copied()),
+        Some((Vec3::new(2., 0., 0.), Vec3::new(3., 1., 0.)))
+    );
+    assert!(
+        skin::ray_triangle(
+            Vec3::new(2.2, 0.2, 1.),
+            -Vec3::Z,
+            points[0],
+            points[1],
+            points[2]
+        )
+        .is_some()
+    );
+    assert!(
+        skin::ray_triangle(
+            Vec3::new(0.2, 0.2, 1.),
+            -Vec3::Z,
+            points[0],
+            points[1],
+            points[2]
+        )
+        .is_none()
+    );
+    let reflected = glam::Mat4::from_scale(Vec3::new(-1., 1., 1.));
+    palette[0] = reflected;
+    palette[1] = reflected;
+    palette[2] = glam::Mat4::IDENTITY;
+    palette[3] = glam::Mat4::IDENTITY;
+    let mut singular = vertices;
+    singular[0].weights = [0.5, 0., 0.5, 0.];
+    assert!(
+        skin::positions(&singular, Some(&palette), glam::Mat4::IDENTITY)
+            .unwrap_err()
+            .contains("singular")
+    );
+}
+
+#[test]
+fn selected_static_nodes_stay_local_and_legacy_reflections_stay_baked() {
+    let original = fixture();
+    let asset = glb::parse(&original).unwrap();
+    assert_eq!(asset.primitives[0].vertices[0].position, [0., 0., 0.]);
+    let selected = character_entity(&asset, 1, glam::Mat4::IDENTITY);
+    assert!(
+        skin::palette(&selected, &asset.nodes, &asset.skins)
+            .unwrap()
+            .is_none()
+    );
+    let points = skin::positions(
+        &asset.primitives[0].vertices,
+        None,
+        transform::entity_matrix(&selected),
+    )
+    .unwrap();
+    assert_eq!(points[0], Vec3::new(3., 2., 0.));
+    let (mut json, blob) = unpack(&original);
+    json["nodes"][1]["scale"] = serde_json::json!([-2, 3, 1]);
+    let legacy = glb::parse(&pack(json, blob)).unwrap();
+    assert!(legacy.nodes.is_empty());
+    assert_eq!(legacy.min, Vec3::new(1., 2., 0.));
+    assert_eq!(legacy.max, Vec3::new(3., 5., 0.));
+    assert_eq!(legacy.primitives[0].vertices[0].position, [3., 2., 0.]);
+    assert!(skin::palette(&selected, &legacy.nodes, &legacy.skins).is_err());
+}
+
+#[test]
+fn malformed_static_attributes_never_enter_unchecked_legacy_readers() {
+    for reflected in [false, true] {
+        for invalid_type in ["VEC2", "VEC4"] {
+            let (mut json, blob) = unpack(&fixture());
+            json["accessors"][0]["type"] = invalid_type.into();
+            if reflected {
+                json["nodes"][1]["scale"] = serde_json::json!([-2, 3, 1]);
+            }
+            let bytes = pack(json, blob);
+            let result = std::panic::catch_unwind(|| glb::parse(&bytes));
+            assert!(
+                result.is_ok(),
+                "malformed accessor must return an error rather than panic"
+            );
+            assert!(result.unwrap().is_err());
+        }
+    }
+}
+
+#[test]
+fn nonexact_weight_sum_does_not_scale_large_mesh_translation() {
+    let vertex = Vertex {
+        position: [1., 0., 0.],
+        normal: [0., 1., 0.],
+        uv: [0., 0.],
+        joints: [0, 1, 2, 3],
+        weights: [0.33333334, 0.33333334, 0.33333325, 0.],
+    };
+    let palette = [glam::Mat4::IDENTITY; 64];
+    let model = glam::Mat4::from_translation(Vec3::new(100_000., 0., 0.));
+    let blend = skin::blend(&vertex, &palette);
+    assert_ne!(blend.w_axis.w, 1.);
+    let position =
+        skin::positions(std::slice::from_ref(&vertex), Some(&palette), model).unwrap()[0];
+    let local = blend * Vec3::from_array(vertex.position).extend(1.);
+    assert_eq!(position, (model * local.truncate().extend(1.)).truncate());
+    assert!((position - (model * local).truncate()).length() > 0.001);
+}
+
+#[test]
+fn generated_solid_winding_agrees_with_surface_normals() {
+    for (vertices, indices) in [primitives::cube_geometry(), primitives::sphere_geometry()] {
+        for triangle in indices.as_chunks::<3>().0 {
+            let [a, b, c] = [
+                &vertices[triangle[0] as usize],
+                &vertices[triangle[1] as usize],
+                &vertices[triangle[2] as usize],
+            ];
+            let edge1 = Vec3::from_array(b.position) - Vec3::from_array(a.position);
+            let edge2 = Vec3::from_array(c.position) - Vec3::from_array(a.position);
+            let winding = edge1.cross(edge2);
+            if winding.length_squared() > 1e-12 {
+                assert!(winding.dot(Vec3::from_array(a.normal)) > 0.);
+            }
+        }
+    }
 }

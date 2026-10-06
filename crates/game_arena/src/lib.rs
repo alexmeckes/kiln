@@ -292,6 +292,8 @@ impl ArenaSimulation {
                         .get("engine.mesh@1")
                         .and_then(|v| v["asset"].as_str())
                         .map(str::to_owned),
+                    mesh_node: None,
+                    skin: None,
                     roughness: 0.65,
                     metallic: 0.0,
                     material_override: false,

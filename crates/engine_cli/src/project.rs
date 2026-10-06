@@ -319,6 +319,7 @@ impl Project {
     }
 
     pub fn validate_assets(&self, scene: &Scene) -> Result<(), CliError> {
+        crate::character::validate_bindings(self, scene)?;
         let mut kinds = BTreeMap::new();
         for id in referenced_assets(scene)? {
             let bytes = self.asset_bytes(&id)?;
@@ -378,7 +379,18 @@ impl Project {
         let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
         // Export a positive allowlist. Studio source and service adapters never
         // enter the production package, even if the supplied web root grows.
-        let files = player_payloads(&web)?;
+        let mut files = player_payloads(&web)?;
+        // A single explicit attribution file is part of the runtime allowlist.
+        // Do not recursively copy authoring folders or arbitrary project documents.
+        if self
+            .root
+            .join("CREDITS.md")
+            .try_exists()
+            .map_err(|e| CliError::io(&self.root, e))?
+        {
+            let credits = confined_path(&self.root, "CREDITS.md", false)?;
+            files.push(("CREDITS.md".into(), credits));
+        }
         if fs::symlink_metadata(output).is_ok() {
             return Err(CliError::new(
                 "output_exists",
@@ -405,7 +417,19 @@ impl Project {
         let build = (|| {
             let mut payloads = Vec::new();
             for (name, file) in &files {
-                let bytes = read_bounded(file, 128 * 1024 * 1024)?;
+                let bytes = read_bounded(
+                    file,
+                    if name == "CREDITS.md" {
+                        64 * 1024
+                    } else {
+                        128 * 1024 * 1024
+                    },
+                )?;
+                if name == "CREDITS.md" {
+                    std::str::from_utf8(&bytes).map_err(|e| {
+                        CliError::new("invalid_credits", e.to_string(), json!({"path":name}))
+                    })?;
+                }
                 account_export_bytes(&mut export_bytes, bytes.len())?;
                 let target = staging.join(name);
                 if let Some(parent) = target.parent() {

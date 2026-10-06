@@ -13,9 +13,10 @@ pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.add_system(
         SystemDescriptor::new("signal.view")
             .after("signal.mission")
+            .before("features.animation_machine")
             .before("features.rig")
             .writes("engine.transform3d@1")
-            .writes("engine.rig_state@1"),
+            .writes("engine.animation_parameters@1"),
         update,
     )?;
     Ok(())
@@ -121,7 +122,14 @@ fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     } else {
         "idle"
     };
-    if world.get::<engine_features::Rig>(RIG).is_some() {
+    if let Some(parameters) = world.get_mut::<engine_features::AnimationParameters>(RIG) {
+        parameters.values.insert(
+            "motion".into(),
+            engine_features::AnimationParameter::Text(clip.into()),
+        );
+    } else if world.get::<engine_features::Rig>(RIG).is_some() {
+        // Older authored scenes remain playable while adopting a machine. Imported
+        // characters use an explicit, inspectable mapping rather than code aliases.
         engine_features::play_rig(world, RIG, clip, 6)?;
     }
     for id in world.query::<Relay>() {

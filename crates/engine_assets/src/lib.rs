@@ -1,0 +1,254 @@
+//! Shared, bounded glTF 2.0 character import for native tools and the browser.
+//!
+//! Mesh vertices stay in mesh-local space. Node indices are source glTF indices;
+//! names are display labels, never identity. Matrices use column-major storage.
+//! Skinning uses `inverse(mesh_world) * joint_world * inverse_bind` in that order.
+//! No root normalization or coordinate-system conversion is performed.
+mod animation;
+mod geometry;
+mod parse;
+mod textures;
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const MAX_GLB_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_NODES: usize = 2048;
+pub const MAX_DEPTH: usize = 64;
+pub const MAX_SKINS: usize = 32;
+pub const MAX_JOINTS: usize = 64;
+pub const MAX_PRIMITIVES: usize = 2048;
+pub const MAX_VERTICES: usize = 500_000;
+pub const MAX_INDICES: usize = 1_500_000;
+pub const MAX_CLIPS: usize = 32;
+pub const MAX_CLIP_TICKS: u32 = 36_000;
+pub const MAX_ANIMATION_KEYS: usize = 250_000;
+pub const MAX_BAKED_SAMPLES: usize = 1_000_000;
+pub const SAMPLE_RATE: u32 = 60;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Diagnostic {
+    pub code: String,
+    pub path: String,
+    pub message: String,
+}
+impl Diagnostic {
+    pub(crate) fn new(code: &str, path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+}
+pub(crate) type ParseResult<T> = Result<T, Diagnostic>;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NodeTransform {
+    pub translation: [f32; 3],
+    /// Unit quaternion in XYZW order.
+    pub rotation: [f32; 4],
+    pub scale: [f32; 3],
+}
+impl NodeTransform {
+    pub fn matrix(&self) -> [[f32; 4]; 4] {
+        glam::Mat4::from_scale_rotation_translation(
+            self.scale.into(),
+            glam::Quat::from_array(self.rotation),
+            self.translation.into(),
+        )
+        .to_cols_array_2d()
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AssetNode {
+    pub index: usize,
+    pub name: String,
+    pub parent: Option<usize>,
+    pub children: Vec<usize>,
+    pub local: NodeTransform,
+    /// Exact composition, including shear induced by parent scale and child rotation.
+    pub world_matrix: [[f32; 4]; 4],
+    pub mesh: Option<usize>,
+    pub skin: Option<usize>,
+    pub active: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AssetSkin {
+    pub index: usize,
+    pub name: String,
+    pub joints: Vec<usize>,
+    /// Matrices correspond one-for-one to `joints`; omitted glTF data becomes identity.
+    pub inverse_bind_matrices: Vec<[[f32; 4]; 4]>,
+    pub skeleton: Option<usize>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    /// Indices into the associated skin's joint list, not glTF node indices.
+    pub joints: [u16; 4],
+    /// Nonnegative, normalized influences. Unskinned vertices use [1,0,0,0].
+    pub weights: [f32; 4],
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Material {
+    pub color: [f32; 3],
+    pub roughness: f32,
+    pub metallic: f32,
+    pub color_texture: Option<usize>,
+    pub double_sided: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Primitive {
+    pub node: usize,
+    pub mesh: usize,
+    pub primitive: usize,
+    pub skin: Option<usize>,
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    pub material: Material,
+    pub has_uv: bool,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum TransformProperty {
+    Translation,
+    Rotation,
+    Scale,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TransformTrack {
+    pub node: usize,
+    pub property: TransformProperty,
+    /// One sample at every integer tick including tick zero and the endpoint.
+    /// XYZ channels reserve W=0; quaternion channels use XYZW. Playback must
+    /// use these samples at fixed ticks, not re-evaluate the source interpolation.
+    pub samples: Vec<[f32; 4]>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationClip {
+    pub index: usize,
+    pub name: String,
+    /// ceil(source duration * 60); the final sample holds the exact source endpoint.
+    pub duration_ticks: u32,
+    pub tracks: Vec<TransformTrack>,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Wrap {
+    Repeat,
+    Mirror,
+    Clamp,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Sampler {
+    pub u: Wrap,
+    pub v: Wrap,
+    pub mag_linear: bool,
+    pub min_linear: bool,
+    pub mip_linear: bool,
+    pub mipmaps: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Texture {
+    pub image: usize,
+    pub sampler: Sampler,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Image {
+    pub mime_type: String,
+    pub width: u32,
+    pub height: u32,
+    /// Fully decoded 8-bit sRGB RGBA base level. Hosts may derive mip levels.
+    pub rgba: Vec<u8>,
+}
+/// Bounds of the default deformed pose in glTF scene coordinates. Skin vertices
+/// use joint_world * inverse_bind; unskinned vertices use mesh node_world.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Bounds {
+    pub min: [f32; 3],
+    pub max: [f32; 3],
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CharacterAsset {
+    pub rest_bounds: Bounds,
+    pub nodes: Vec<AssetNode>,
+    pub scene_roots: Vec<usize>,
+    pub skins: Vec<AssetSkin>,
+    pub primitives: Vec<Primitive>,
+    pub clips: Vec<AnimationClip>,
+    pub textures: BTreeMap<usize, Texture>,
+    pub images: BTreeMap<usize, Image>,
+    pub warnings: Vec<Diagnostic>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Inspection {
+    pub nodes: usize,
+    pub active_nodes: usize,
+    pub rest_bounds: Bounds,
+    pub skins: usize,
+    pub primitives: usize,
+    pub vertices: usize,
+    pub triangles: usize,
+    pub clips: Vec<ClipSummary>,
+    pub textures: usize,
+    pub decoded_image_bytes: usize,
+    pub warnings: Vec<Diagnostic>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ClipSummary {
+    pub index: usize,
+    pub name: String,
+    pub duration_ticks: u32,
+    pub tracks: usize,
+    pub samples: usize,
+}
+impl CharacterAsset {
+    pub fn parse(bytes: &[u8]) -> Result<Self, Vec<Diagnostic>> {
+        parse::parse(bytes).map_err(|diagnostic| vec![diagnostic])
+    }
+    pub fn inspect(&self) -> Inspection {
+        Inspection {
+            rest_bounds: self.rest_bounds.clone(),
+            nodes: self.nodes.len(),
+            active_nodes: self.nodes.iter().filter(|n| n.active).count(),
+            skins: self.skins.len(),
+            primitives: self.primitives.len(),
+            vertices: self.primitives.iter().map(|p| p.vertices.len()).sum(),
+            triangles: self.primitives.iter().map(|p| p.indices.len() / 3).sum(),
+            clips: self
+                .clips
+                .iter()
+                .map(|c| ClipSummary {
+                    index: c.index,
+                    name: c.name.clone(),
+                    duration_ticks: c.duration_ticks,
+                    tracks: c.tracks.len(),
+                    samples: c.tracks.iter().map(|t| t.samples.len()).sum(),
+                })
+                .collect(),
+            textures: self.textures.len(),
+            decoded_image_bytes: self.images.values().map(|i| i.rgba.len()).sum(),
+            warnings: self.warnings.clone(),
+        }
+    }
+}

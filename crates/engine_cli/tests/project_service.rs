@@ -15,6 +15,93 @@ const PARENT: &str = "de000000-0000-4000-8000-000000000001";
 const CHILD: &str = "de000000-0000-4000-8000-000000000002";
 
 #[test]
+fn character_http_and_cli_share_the_project_inspection_result() {
+    let fixture = Fixture::new();
+    let asset = fixture
+        .project
+        .import_asset(include_bytes!(
+            "../../../test-assets/characters/CesiumMan/CesiumMan.glb"
+        ))
+        .unwrap();
+    let request = json!({"operation":"inspect","asset_id":asset["asset_id"]});
+    let expected = fixture
+        .project
+        .character(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    let server = HttpServer::new(&fixture);
+    let (status, bytes) = server.request(
+        "POST",
+        "/api/character",
+        "application/json",
+        &serde_json::to_vec(&request).unwrap(),
+        "",
+    );
+    assert_eq!(status, 200);
+    let http: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(http["ok"], true);
+    assert_eq!(http["result"], expected);
+    let path = fixture.root.join("inspect-character.json");
+    fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["character", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(cli["result"], expected);
+}
+
+#[test]
+fn export_retains_explicit_bounded_attribution_without_copying_project_documents() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.root.join("CREDITS.md"),
+        "Model attribution and license URL\n",
+    )
+    .unwrap();
+    fs::write(
+        fixture.root.join("README.md"),
+        "Authoring-only documentation",
+    )
+    .unwrap();
+    let output = fixture.root.join("export-credits");
+    fixture
+        .project
+        .export("scenes/test.scene.json", &fixture.web, &output)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(output.join("CREDITS.md")).unwrap(),
+        "Model attribution and license URL\n"
+    );
+    assert!(!output.join("README.md").exists());
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap()).unwrap();
+    assert!(
+        manifest["payloads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["path"] == "CREDITS.md" && p["sha256"].as_str().unwrap().len() == 64)
+    );
+    fs::write(fixture.root.join("CREDITS.md"), vec![b'a'; 64 * 1024 + 1]).unwrap();
+    let rejected = fixture.root.join("export-too-large");
+    assert!(
+        fixture
+            .project
+            .export("scenes/test.scene.json", &fixture.web, &rejected)
+            .is_err()
+    );
+    assert!(!rejected.exists());
+}
+
+#[test]
 fn discovery_does_not_treat_exported_scene_copies_as_authored_documents() {
     let fixture = Fixture::new();
     fixture

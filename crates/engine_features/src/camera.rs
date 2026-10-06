@@ -1,5 +1,5 @@
 //! Authored follow/orbit intent and checkpointed fixed-tick camera state.
-//! Camera obstruction, spring physics and device sampling are separate concerns.
+//! Obstruction resolution is an opt-in physics integration; input remains logical.
 use bevy_ecs::prelude::Component;
 use engine_core::{EngineBuilder, EngineWorld, TickContext};
 use engine_model::{Diagnostic, Scene};
@@ -9,6 +9,35 @@ use serde_json::json;
 
 pub const FOLLOW_CAMERA: &str = "engine.follow_camera@1";
 pub const FOLLOW_CAMERA_STATE: &str = "engine.follow_camera_state@1";
+pub const CAMERA_OBSTRUCTION_STATE: &str = "engine.camera_obstruction_state@1";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CameraObstruction {
+    pub radius: f32,
+    pub margin: f32,
+    pub min_distance: f32,
+    /// Explicit collider IDs to ignore, normally including the player body.
+    pub exclude: Vec<String>,
+}
+impl Default for CameraObstruction {
+    fn default() -> Self {
+        Self {
+            radius: 0.2,
+            margin: 0.03,
+            min_distance: 0.05,
+            exclude: Vec::new(),
+        }
+    }
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CameraObstructionState {
+    pub distance: f32,
+    pub hit: Option<String>,
+    /// No collision-free position exists at the configured minimum distance.
+    pub minimum_limited: bool,
+}
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -31,6 +60,7 @@ pub struct FollowCamera {
     pub near: f32,
     pub far: f32,
     pub enabled: bool,
+    pub obstruction: Option<CameraObstruction>,
 }
 impl Default for FollowCamera {
     fn default() -> Self {
@@ -50,6 +80,7 @@ impl Default for FollowCamera {
             near: 0.05,
             far: 4000.,
             enabled: true,
+            obstruction: None,
         }
     }
 }
@@ -73,6 +104,21 @@ pub struct FollowCameraView {
 }
 
 pub fn validate_follow_camera(camera: &FollowCamera) -> Result<(), String> {
+    if let Some(obstruction) = &camera.obstruction
+        && (!obstruction.radius.is_finite()
+            || !(0.001..=10.).contains(&obstruction.radius)
+            || !obstruction.margin.is_finite()
+            || !(0.0..=10.).contains(&obstruction.margin)
+            || !obstruction.min_distance.is_finite()
+            || !(0.001..=camera.distance).contains(&obstruction.min_distance)
+            || obstruction.exclude.len() > 64
+            || obstruction
+                .exclude
+                .iter()
+                .any(|id| uuid::Uuid::parse_str(id).is_err()))
+    {
+        return Err("Camera obstruction requires a radius 0.001..10, margin 0..10, minimum distance 0.001..desired distance and at most 64 explicit collider UUID exclusions".into());
+    }
     if uuid::Uuid::parse_str(&camera.target).is_err()
         || camera
             .offset
@@ -129,8 +175,8 @@ pub fn validate_follow_camera_state(state: &FollowCameraState) -> Result<(), Str
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<FollowCamera>(FOLLOW_CAMERA, json!({
-        "entity_references":["/target"],
-        "description":"One enabled authored camera across 2D/follow cameras. World-space target offset; fixed-tick target smoothing and action-driven orbit. Radians use yaw zero at +Z, positive yaw toward +X, positive pitch upward. No obstacle avoidance. Missing target after initialization holds the last view.",
+        "entity_references":["/target","/obstruction/exclude"],
+        "description":"One enabled authored camera across 2D/follow cameras. World-space offset, fixed-tick smoothing and action-driven orbit. Yaw zero at +Z, positive toward +X; positive pitch upward. Optional obstruction requires PhysicsCameraPlugin. Missing target after initialization holds its last view.",
         "fields": {
             "target":{"type":"string","format":"uuid"},
             "offset":{"type":"number_array","length":3,"minimum":-10000,"maximum":10000,"default":[0,1,0]},
@@ -146,7 +192,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "fov_y":{"type":"number","minimum":0.1,"maximum":3,"default":std::f32::consts::FRAC_PI_4},
             "near":{"type":"number","minimum":0.001,"maximum":100,"default":0.05},
             "far":{"type":"number","maximum":100000,"default":4000,"constraint":"greater than near"},
-            "enabled":{"type":"boolean","default":true}
+            "enabled":{"type":"boolean","default":true},
+            "obstruction":{"type":"object_or_null","default":null,"fields":{"radius":"sphere radius 0.001..10","margin":"clearance0..10","min_distance":"0.001..distance","exclude":"up to64 collider UUIDs"}}
         }
     }), validate_follow_camera)?;
     builder.register_component::<FollowCameraState>(FOLLOW_CAMERA_STATE, json!({
@@ -158,6 +205,15 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "pitch":{"type":"number","minimum":-1.5,"maximum":1.5}
         }
     }), validate_follow_camera_state)?;
+    builder.register_component::<CameraObstructionState>(CAMERA_OBSTRUCTION_STATE, json!({
+        "scope":"runtime","requires":[FOLLOW_CAMERA],
+        "description":"Physics-resolved distance after a sphere sweep. minimum_limited reports a blocked target/minimum placement; this is not camera depenetration.",
+        "fields":{"distance":{"type":"number","minimum":0.001,"maximum":500},"hit":{"type":"string_or_null"},"minimum_limited":{"type":"boolean"}}
+    }), |state| {
+        if !state.distance.is_finite() || !(0.001..=500.).contains(&state.distance) || state.hit.as_ref().is_some_and(|id| uuid::Uuid::parse_str(id).is_err()) {
+            Err("Invalid resolved camera obstruction state".into())
+        } else { Ok(()) }
+    })?;
     builder
         .model_registry_mut()
         .register_scene_validator("engine.follow_camera.scene@1", validate_scene)?;
@@ -281,7 +337,15 @@ pub fn follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView
             target: state.target_position,
             yaw: state.yaw,
             pitch: state.pitch,
-            distance: camera.distance,
+            distance: if camera.obstruction.is_some() {
+                world
+                    .get::<CameraObstructionState>(&id)
+                    // Authoring previews execute no startup/physics systems.
+                    // Playing worlds validate that the bridge is installed.
+                    .map_or(camera.distance, |state| state.distance)
+            } else {
+                camera.distance
+            },
             fov_y: camera.fov_y,
             near: camera.near,
             far: camera.far,
@@ -292,6 +356,13 @@ pub fn follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     for id in world.query::<FollowCamera>() {
         let camera = world.get::<FollowCamera>(&id).unwrap();
+        if camera.obstruction.is_some()
+            && world
+                .resource_json("engine.physics.camera_backend@1")
+                .is_err()
+        {
+            return Err("Camera obstruction requires PhysicsCameraPlugin".into());
+        }
         if camera.enabled {
             desired_target(world, camera)?;
         }

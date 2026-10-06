@@ -1,0 +1,135 @@
+{
+  "format": "engine-character-acceptance-v1",
+  "date_utc": "2026-10-06T06:19:02.605Z",
+  "scope": "Implemented character pipeline and coordinator verification; not participant completion-rate evidence",
+  "project": "examples/action-game",
+  "builds": {
+    "studio_build": "13eac2ec7d5ed665ea13a1d9996783e49dcf9d03aa0b6f4171fde54953dad15f",
+    "studio_source": "df4a3e407bce49c3912b75be345df74899f855fb9b66b67f5ff8df3ff1d5680a",
+    "release_build": "afa63fe8cefeb964ab0ce0249062b45c3beccbd016ce2870d15440e9333be454",
+    "release_source": "bb6cb7a04306a89bc832096f509f0afa54da0bd9cbbf4d8e643603f627b70cd7",
+    "scene_revision": "4e2d27eaf3b367337619ec02dcfee43c5628070d74319d46eb88da89b211b1b5",
+    "assets": [
+      {
+        "id": "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9",
+        "weighted_vertices": 3273,
+        "mixed_vertices": 2815,
+        "mesh_entities": [
+          "88e42cb5-3cc0-8f97-8fd8-ae0b894c33ba"
+        ]
+      }
+    ],
+    "mission_ticks": 1055
+  },
+  "verification": {
+    "workspace_tests": 211,
+    "signal_run_tests": 14,
+    "strict_native_and_wasm_clippy": true,
+    "full_native_wasm_scenarios": {
+      "ok": true,
+      "project": "Signal Run",
+      "checks": [
+        "input-only mission completion with ramp and gap",
+        "combat, loss and restart",
+        "complete native/Wasm snapshots",
+        "mid-jump and crossfade save continuation",
+        "keyboard mappings"
+      ],
+      "hashes": [
+        {
+          "name": "traversal",
+          "tick": 71,
+          "state_hash": "477c06278d11cd60c0b30ababcf85c02cd9f6957dbcc01803f661489fb64a641"
+        },
+        {
+          "name": "combat",
+          "tick": 290,
+          "state_hash": "6762a61770eec1d3d8a6bc1874f49167ed4e2c78240c05ef7a5a2c83c38fbee4"
+        },
+        {
+          "name": "mission",
+          "tick": 1055,
+          "state_hash": "298f85a75e83f4bb34ae15fc8d5b15a9e0bb47a379fe6eba83d76ac21b9e05ee"
+        },
+        {
+          "name": "defeat",
+          "tick": 684,
+          "state_hash": "176992d56daeb606834ab92b9327a534f4f189ae0bcd9d898e146ac759c5ab07"
+        },
+        {
+          "name": "restart",
+          "tick": 686,
+          "state_hash": "ad4327335d0e66ed1bda4af48464b3d592668964a7a8f6fca0446e49110ed033"
+        }
+      ]
+    },
+    "actual_browser_passed": true,
+    "browser_runs": [
+      {
+        "name": "studio-webgpu",
+        "passed": true,
+        "checks": [
+          "matching application, authored scene and requested real backend",
+          "physical movement, camera orbit, grounded jump and pulse energy",
+          "four paused machine states and imported skin GPU submission",
+          "original full mission through development named actions",
+          "no browser errors or standalone development requests"
+        ]
+      },
+      {
+        "name": "studio-webgl",
+        "passed": true,
+        "checks": [
+          "matching application, authored scene and requested real backend",
+          "physical movement, camera orbit, grounded jump and pulse energy",
+          "four paused machine states and imported skin GPU submission",
+          "original full mission through development named actions",
+          "no browser errors or standalone development requests"
+        ]
+      },
+      {
+        "name": "player-webgpu",
+        "passed": true,
+        "checks": [
+          "matching application, authored scene and requested real backend",
+          "physical movement, camera orbit, grounded jump and pulse energy",
+          "UI save, restart, reload and exact paused load",
+          "no browser errors or standalone development requests"
+        ]
+      },
+      {
+        "name": "player-webgl",
+        "passed": true,
+        "checks": [
+          "matching application, authored scene and requested real backend",
+          "physical movement, camera orbit, grounded jump and pulse energy",
+          "UI save, restart, reload and exact paused load",
+          "no browser errors or standalone development requests"
+        ]
+      }
+    ],
+    "public_authoring": "Imported GLB and applied one scene replacement with observed revision/catalog guards",
+    "asset_parity": "Fox, CesiumMan and CUBICSPLINE fixture have exact native/Wasm parser output",
+    "renderer": "Independent palettes, deformed color/shadows, bounds and triangle picking verified on WebGPU and WebGL2"
+  },
+  "evidence": {
+    "browser_report": {
+      "path": "test-results/character-signal-browser-optimized/report.json",
+      "sha256": "ad480902c5bf190117f707a9842e27542be83dce906b789116c47491cd527aae"
+    },
+    "renderer_report": "test-results/characters/gpu/report.json",
+    "cost_comparison": "test-results/characters/costs/paired-release-corrected.json",
+    "cost_equality": "test-results/characters/costs/full-equality-supplement.json"
+  },
+  "remaining_gates": [
+    "Frozen fresh-agent cohort and transcript audit",
+    "20 controlled edit-to-play samples",
+    "Physical mobile/platform/frame-rate budgets"
+  ],
+  "limits": [
+    "64 joints and 4 influences per skin; 128 nodes per authored rig",
+    "No retargeting, IK, root motion, morph animation or save migration",
+    "CesiumMan imports one locomotion clip; idle is rest and jump/pulse are authored poses",
+    "Cost comparison overlaps other work and does not establish 60 fps; native/Wasm comparisons retain every field"
+  ]
+}

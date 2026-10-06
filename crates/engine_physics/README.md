@@ -105,3 +105,23 @@ simultaneous controller sweeps, teleport/new-obstacle admission, welded mesh geo
 and exact checkpoint continuation. Native/Wasm game conformance additionally validates
 the shared implementation across those targets; Wasm compilation alone is not parity
 evidence.
+
+## Sphere queries and camera integration
+
+`sphere_cast(world, origin, direction, max_distance, radius, excluded_ids)` returns
+an optional stable entity ID, sphere-center travel distance, world contact point
+and normal. It normalizes direction, ignores sensors, supports at most 64 explicit
+collider exclusions, and reports initial overlap at distance zero. It derives a
+query BVH without changing solver/contact state, including at tick zero.
+
+Install `PhysicsCameraPlugin` after `PhysicsPlugin` and `FeaturesPlugin` to resolve
+opt-in follow-camera obstruction after both updates. See the feature crate's
+[configuration and minimum-distance contract](../engine_features/README.md).
+Camera resolution is observable checkpoint state and is validated against current
+physics on restore; it does not silently weaken the checkpoint comparison.
+
+A camera or obstruction setting inserted after `physics.camera_obstruction` has a
+checkpointable pending state: no obstruction result yet, so the view uses authored
+distance until the next bridge update. Existing results must match current geometry
+exactly at checkpoint validation. Schedule configuration changes before the bridge,
+or explicitly remove the old derived result when replacing the configuration late.

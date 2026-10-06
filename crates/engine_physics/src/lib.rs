@@ -10,10 +10,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod camera;
 mod character;
 mod geometry;
+mod queries;
+pub use camera::PhysicsCameraPlugin;
 pub use character::{CHARACTER_CONTROLLER, CHARACTER_MOTOR, CharacterController, CharacterMotor};
 pub use geometry::{TRIMESH_COLLIDER, TriMeshCollider};
+pub use queries::{SphereHit, sphere_cast};
 
 pub const RIGID_BODY: &str = "engine.rigid_body@1";
 pub const COLLIDER: &str = "engine.collider@1";

@@ -71,43 +71,68 @@ pub fn validate_animation(clip: &AnimationClip) -> Result<(), String> {
         if !properties.insert(track.property) || track.keys.is_empty() || track.keys[0].tick != 0 {
             return Err("Tracks must be unique and begin with a key at tick0".into());
         }
-        let mut previous = None;
-        for key in &track.keys {
-            if key.tick > clip.duration_ticks || previous.is_some_and(|p| key.tick <= p) {
-                return Err("Key ticks must be strictly increasing within clip duration".into());
-            }
-            previous = Some(key.tick);
-            let length = match track.property {
-                AnimationProperty::Rotation => 4,
-                AnimationProperty::Roughness | AnimationProperty::Metallic => 1,
-                _ => 3,
-            };
-            if key.value.len() != length || key.value.iter().any(|v| !v.is_finite()) {
-                return Err("Keyframe dimensions must match its property and be finite".into());
-            }
-            let range = match track.property {
-                AnimationProperty::Translation => (-100000., 100000.),
-                AnimationProperty::Scale => (0.001, 1000.),
-                AnimationProperty::Rotation => (-1., 1.),
-                _ => (0., 1.),
-            };
-            if key.value.iter().any(|v| *v < range.0 || *v > range.1) {
-                return Err("Animation value exceeds property bounds".into());
-            }
-            if track.property == AnimationProperty::Rotation
-                && (key.value.iter().map(|v| v * v).sum::<f32>() - 1.).abs() > 0.0001
-            {
-                return Err("Rotation keys must be normalized XYZW quaternions".into());
-            }
+        validate_track_keys(track.property, &track.keys, clip.duration_ticks)?;
+    }
+    validate_markers(&clip.markers, clip.duration_ticks)
+}
+/// Borrowed validation also serves hierarchy rigs without cloning source keys.
+pub(crate) fn validate_track_keys(
+    property: AnimationProperty,
+    keys: &[Keyframe],
+    duration: u32,
+) -> Result<(), String> {
+    if duration == 0
+        || duration > 216000
+        || keys.is_empty()
+        || keys.len() > 4096
+        || keys[0].tick != 0
+    {
+        return Err(
+            "Animation tracks require duration1..216000 and1..4096 keys beginning at tick0".into(),
+        );
+    }
+    let mut previous = None;
+    for key in keys {
+        if key.tick > duration || previous.is_some_and(|p| key.tick <= p) {
+            return Err("Key ticks must be strictly increasing within clip duration".into());
+        }
+        previous = Some(key.tick);
+        let length = match property {
+            AnimationProperty::Rotation => 4,
+            AnimationProperty::Roughness | AnimationProperty::Metallic => 1,
+            _ => 3,
+        };
+        if key.value.len() != length || key.value.iter().any(|v| !v.is_finite()) {
+            return Err("Keyframe dimensions must match its property and be finite".into());
+        }
+        let range = match property {
+            AnimationProperty::Translation => (-100000., 100000.),
+            AnimationProperty::Scale => (0.001, 1000.),
+            AnimationProperty::Rotation => (-1., 1.),
+            _ => (0., 1.),
+        };
+        if key.value.iter().any(|v| *v < range.0 || *v > range.1) {
+            return Err("Animation value exceeds property bounds".into());
+        }
+        if property == AnimationProperty::Rotation
+            && (key.value.iter().map(|v| v * v).sum::<f32>() - 1.).abs() > 0.0001
+        {
+            return Err("Rotation keys must be normalized XYZW quaternions".into());
         }
     }
-    let mut markers = std::collections::BTreeSet::new();
-    for marker in &clip.markers {
-        if marker.tick > clip.duration_ticks
+    Ok(())
+}
+pub(crate) fn validate_markers(markers: &[AnimationMarker], duration: u32) -> Result<(), String> {
+    if markers.len() > 128 {
+        return Err("Animation exceeds 128 markers".into());
+    }
+    let mut unique = std::collections::BTreeSet::new();
+    for marker in markers {
+        if marker.tick > duration
             || marker.name.is_empty()
             || marker.name.len() > 96
             || marker.name.chars().any(char::is_control)
-            || !markers.insert((marker.tick, &marker.name))
+            || !unique.insert((marker.tick, &marker.name))
         {
             return Err("Markers require unique bounded names/ticks within the clip".into());
         }

@@ -13,6 +13,7 @@ import struct
 import tempfile
 import uuid
 import wave
+from character_content import install_character
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT.parent.parent
@@ -220,6 +221,7 @@ def main():
             sound = client.tool("engine_asset_import", {"path":make_sound()})["asset_id"]
             ramp = client.tool("engine_asset_import", {"path":make_ramp()})["asset_id"]
             scene = make_scene(observed["document_id"], sound, ramp)
+            character_report = install_character(client, scene)
             request = dict(protocol_version="1.0",request_id=str(uuid.uuid4()),method="project.apply",params=dict(
                 documents={observed["document_id"]:observed["document_revision"]},validation_catalog=schema["validation_catalog"],
                 operations=[dict(op="scene.replace",document_id=observed["document_id"],value=scene)]))
@@ -228,7 +230,7 @@ def main():
             pending = ROOT / ".engine/signal-author-request.json"
             pending.write_text(json.dumps(request,indent=2)+"\n")
             receipt = client.tool("engine_apply", {"path":"scenes/main.scene.json","request":request})
-            print(json.dumps(dict(entities=len(scene["entities"]),receipt=receipt)))
+            print(json.dumps(dict(entities=len(scene["entities"]),character=character_report,receipt=receipt)))
         finally:
             client.close()
 

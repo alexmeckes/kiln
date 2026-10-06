@@ -224,7 +224,8 @@ fn apply_overrides(
     Ok(())
 }
 /// Component descriptors may declare entity_references:["/target",...]. Such
-/// UUID-valued fields are remapped explicitly; arbitrary UUID-looking strings
+/// UUID strings, null scalar references and flat arrays of UUID strings are
+/// supported. Declared fields are remapped explicitly; arbitrary UUID-looking strings
 /// (asset IDs, labels, user data) are never heuristically rewritten.
 fn remap_references(
     entity: &mut EntityDef,
@@ -243,21 +244,31 @@ fn remap_references(
             if value.is_null() {
                 continue;
             }
-            let local = value.as_str().ok_or_else(|| {
+            let remap = |value: &mut Value| -> Result<(), Vec<Diagnostic>> {
+                let local = value.as_str().ok_or_else(|| {
                 error(
                     "invalid_prefab_reference",
                     pointer,
-                    "Declared entity reference must be a UUID string or null",
+                    "Declared entity reference must be a UUID string, null scalar, or flat array of UUID strings",
                 )
             })?;
-            let mapped = map.get(local).ok_or_else(|| {
-                error(
-                    "invalid_prefab_reference",
-                    pointer,
-                    format!("Entity reference {local} is outside this template"),
-                )
-            })?;
-            *value = Value::String(mapped.clone());
+                let mapped = map.get(local).ok_or_else(|| {
+                    error(
+                        "invalid_prefab_reference",
+                        pointer,
+                        format!("Entity reference {local} is outside this template"),
+                    )
+                })?;
+                *value = Value::String(mapped.clone());
+                Ok(())
+            };
+            if let Value::Array(values) = value {
+                for entry in values {
+                    remap(entry)?;
+                }
+            } else {
+                remap(value)?;
+            }
         }
     }
     Ok(())

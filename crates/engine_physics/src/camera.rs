@@ -1,0 +1,122 @@
+//! Optional integration: feature camera intent resolved against physical geometry.
+//! The base physics and feature plugins remain independently installable.
+use crate::{PhysicsState, sphere_cast};
+use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
+use engine_features::{
+    CAMERA_OBSTRUCTION_STATE, CameraObstructionState, FOLLOW_CAMERA, FOLLOW_CAMERA_STATE,
+    FollowCamera, FollowCameraState,
+};
+use glam::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CameraBackend {
+    version: u32,
+}
+
+pub struct PhysicsCameraPlugin;
+impl Plugin for PhysicsCameraPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        let systems = builder.catalog()["systems"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for required in ["physics.step", "features.follow_camera"] {
+            if !systems.iter().any(|system| system["name"] == required) {
+                return Err(format!(
+                    "Install PhysicsPlugin and FeaturesPlugin before PhysicsCameraPlugin (missing {required})"
+                ));
+            }
+        }
+        builder.register_resource(
+            "engine.physics.camera_backend@1",
+            CameraBackend { version: 1 },
+            |value| {
+                if value.version == 1 {
+                    Ok(())
+                } else {
+                    Err("Unsupported physics camera backend".into())
+                }
+            },
+        )?;
+        builder.add_startup_system(
+            SystemDescriptor::new("physics.camera.initialize")
+                .after("physics.initialize")
+                .after("features.initialize")
+                .writes(CAMERA_OBSTRUCTION_STATE),
+            update,
+        )?;
+        builder.add_system(
+            SystemDescriptor::new("physics.camera_obstruction")
+                .after("physics.step")
+                .after("features.follow_camera")
+                .reads(FOLLOW_CAMERA)
+                .reads(FOLLOW_CAMERA_STATE)
+                .writes(CAMERA_OBSTRUCTION_STATE),
+            update,
+        )?;
+        builder.add_restore_validator(validate_world);
+        Ok(())
+    }
+}
+fn resolve(world: &EngineWorld, id: &str) -> Result<Option<CameraObstructionState>, String> {
+    let camera = world
+        .get::<FollowCamera>(id)
+        .ok_or("Camera definition is missing")?;
+    let Some(config) = &camera.obstruction else {
+        return Ok(None);
+    };
+    let state = world
+        .get::<FollowCameraState>(id)
+        .ok_or("Camera follow state is missing")?;
+    // Match the renderer's documented orbit convention using portable glam math.
+    let direction =
+        Quat::from_rotation_y(state.yaw) * Quat::from_rotation_x(-state.pitch) * Vec3::Z;
+    let hit = sphere_cast(
+        world,
+        state.target_position,
+        direction.to_array(),
+        camera.distance,
+        config.radius,
+        &config.exclude,
+    )?;
+    let safe = hit
+        .as_ref()
+        .map(|hit| (hit.distance - config.margin).max(0.))
+        .unwrap_or(camera.distance);
+    Ok(Some(CameraObstructionState {
+        distance: safe.max(config.min_distance).min(camera.distance),
+        hit: hit.map(|hit| hit.entity_id),
+        minimum_limited: safe < config.min_distance,
+    }))
+}
+fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    if world.resource::<PhysicsState>().is_none() {
+        return Err("PhysicsCameraPlugin requires PhysicsPlugin".into());
+    }
+    for id in world.query::<FollowCamera>() {
+        if let Some(resolved) = resolve(world, &id)? {
+            world.insert(&id, resolved)?;
+        }
+    }
+    Ok(())
+}
+fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    for id in world.query::<FollowCamera>() {
+        // Absence is a coherent pending state for a camera/configuration added
+        // after this tick's bridge system. The view uses authored distance until
+        // the next update. Existing derived state must still agree exactly.
+        let Some(saved) = world.get::<CameraObstructionState>(&id) else {
+            continue;
+        };
+        if let Some(expected) = resolve(world, &id)?
+            && saved != &expected
+        {
+            return Err(format!(
+                "Saved camera obstruction state disagrees with current camera/physics geometry: {id}"
+            ));
+        }
+    }
+    Ok(())
+}

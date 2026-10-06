@@ -251,3 +251,57 @@ fn removing_template_child_with_external_dependent_fails_without_mutation() {
     assert!(rebase_prefab(&old, &new, &scene, INSTANCE, builder.model_registry()).is_err());
     assert_eq!(scene, before);
 }
+
+#[derive(Component, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReferenceArray {
+    joints: serde_json::Value,
+    target: serde_json::Value,
+}
+#[test]
+fn declared_reference_arrays_remap_flat_uuids_and_reject_nested_or_nonstring_entries() {
+    let mut builder = builder();
+    builder
+        .register_component::<ReferenceArray>(
+            "demo.reference_array@1",
+            json!({
+                "fields":{"joints":{"type":"any"},"target":{"type":"any"}},
+                "entity_references":["/joints","/target"]
+            }),
+            |_| Ok(()),
+        )
+        .unwrap();
+    let mut source = template();
+    source.entities.get_mut(ROOT).unwrap().components.insert(
+        "demo.reference_array@1".into(),
+        json!({"joints":[ROOT,CHILD],"target":null}),
+    );
+    let expanded = expand_prefab(&source, &instance(), builder.model_registry()).unwrap();
+    let component =
+        &expanded.entities[&expanded.entity_map[ROOT]].components["demo.reference_array@1"];
+    assert_eq!(
+        component["joints"],
+        json!([expanded.entity_map[ROOT], expanded.entity_map[CHILD]])
+    );
+    assert!(component["target"].is_null());
+    for invalid in [
+        json!([[CHILD]]),
+        json!([null]),
+        json!([1]),
+        json!(["not-a-local-uuid"]),
+    ] {
+        source
+            .entities
+            .get_mut(ROOT)
+            .unwrap()
+            .components
+            .get_mut("demo.reference_array@1")
+            .unwrap()["joints"] = invalid;
+        assert!(
+            expand_prefab(&source, &instance(), builder.model_registry())
+                .unwrap_err()
+                .iter()
+                .any(|error| error.code == "invalid_prefab_reference")
+        );
+    }
+}

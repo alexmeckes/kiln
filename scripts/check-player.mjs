@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+import { SaveSlots } from '../web/game-host.js';
 import { readBounded, loadRenderAssets } from '../web/player-runtime.js';
 
 const elements = new Map();
@@ -12,6 +13,8 @@ function element(id) {
       hidden: true,
       disabled: false,
       textContent: '',
+      value: 'quick',
+      dataset: {},
       listeners: new Map(),
       addEventListener(type, callback) {
         this.listeners.set(type, callback);
@@ -22,16 +25,35 @@ function element(id) {
   return elements.get(id);
 }
 const callbacks = [];
-const counts = { draws: 0, camera: 0, updates: 0, steps: 0, freed: 0 };
+const counts = {
+  draws: 0,
+  camera: 0,
+  updates: 0,
+  steps: 0,
+  freed: 0,
+  cleared: 0,
+  stopped: 0,
+  resets: 0,
+};
 let hostOptions;
 class FakeHost {
   constructor(_canvas, _layer, options) {
     hostOptions = options;
   }
-  stopVoices() {}
-  clearInput() {}
+  stopVoices() {
+    counts.stopped++;
+  }
+  clearInput() {
+    counts.cleared++;
+  }
+  reset() {
+    counts.resets++;
+    this.clearInput();
+    this.stopVoices();
+  }
   configure() {}
-  update() {
+  update(_snapshot, { running, playing }) {
+    this.enabled = running && playing;
     counts.updates++;
   }
   input() {
@@ -42,17 +64,48 @@ class FakeSimulation {
   action_step() {
     counts.steps++;
   }
-  host_state_json() {
-    return '{"tick":1}';
+  game_host_state_json() {
+    return JSON.stringify({ tick: this.tick ?? 1, scene: { id: 'test', entities: {} } });
   }
   state_json() {
     return '{"tick":1,"state_hash":"proof"}';
   }
+  save_game(label) {
+    return JSON.stringify({
+      format: 'fixture',
+      build: 'fixture-a',
+      label,
+      checkpoint: { tick: this.tick ?? 1 },
+    });
+  }
+  load_game(json) {
+    const save = JSON.parse(json);
+    if (save.build !== 'fixture-a') throw new Error('Incompatible compiled application');
+    if (save.corrupt) throw new Error('Invalid save checksum');
+    this.tick = save.checkpoint.tick;
+  }
   free() {
+    this.freed = true;
     counts.freed++;
   }
 }
 let throwDraw = false;
+let assetFailure = null,
+  assetGate = null,
+  storageFailure = null;
+const stored = new Map();
+class MemorySlots extends SaveSlots {
+  async operation(_mode, operation) {
+    if (storageFailure) throw new Error(storageFailure);
+    return operation({
+      put: (item) => {
+        stored.set(item.id, item);
+        return item;
+      },
+      get: (id) => stored.get(id),
+    });
+  }
+}
 const renderer = {
   camera_json: () => '{"projection":"2d"}',
   screen_to_world_2d: (x, y) => JSON.stringify([x * 10, y * 10, 0]),
@@ -69,8 +122,10 @@ const renderer = {
 };
 const context = vm.createContext({
   GameHost: FakeHost,
+  SaveSlots: MemorySlots,
+  TextEncoder,
   URLSearchParams,
-  location: { search: '?measure=1' },
+  location: { search: '?measure=1', pathname: '/index.html' },
   document: { getElementById: element, addEventListener() {}, hidden: false },
   performance: { now: () => 100, getEntriesByType: () => [] },
   window: {},
@@ -80,7 +135,10 @@ const context = vm.createContext({
   },
   configureGameCamera() {},
   resizeRenderer() {},
-  loadRenderAssets: async () => {},
+  loadRenderAssets: async () => {
+    if (assetGate) await assetGate;
+    if (assetFailure) throw new Error(assetFailure);
+  },
   rendererFixture: renderer,
   SimulationFixture: FakeSimulation,
 });
@@ -109,7 +167,7 @@ await vm.runInContext('restart()', context);
 callbacks.shift()(180);
 assert.equal(element('error').hidden, true);
 assert.equal(element('pause').disabled, false);
-assert.equal(counts.draws, 2, 'Restart must resume presentation without a second RAF loop');
+assert.equal(counts.draws, 3, 'Restart preflights the replacement and resumes one RAF loop');
 assert.equal(callbacks.length, 1);
 assert.deepEqual(Object.keys(context.window.enginePlayer).sort(), [
   'progress',
@@ -117,6 +175,120 @@ assert.deepEqual(Object.keys(context.window.enginePlayer).sort(), [
   'report',
   'snapshot',
 ]);
+
+// Pause/Resume must change input admission before any later requestAnimationFrame.
+const queuedBeforePause = callbacks.length;
+element('pause').listeners.get('click')();
+assert.equal(vm.runInContext('host.enabled', context), false);
+element('pause').listeners.get('click')();
+assert.equal(
+  vm.runInContext('host.enabled', context),
+  true,
+  'Immediate post-Resume keydown must be eligible',
+);
+assert.equal(
+  callbacks.length,
+  queuedBeforePause,
+  'Transport boundary does not require another RAF',
+);
+
+// SaveSlots' actual key/size/JSON contracts run against an in-memory storage adapter.
+// Wasm validation and render downloads are fault-injected at their real player boundaries.
+vm.runInContext(
+  "saves=new SaveSlots('standalone:/index.html','test'); simulation.tick=40; updateControls();",
+  context,
+);
+assert.equal(element('save').disabled, false);
+const savedRuntime = vm.runInContext('simulation', context);
+await vm.runInContext('saveSlot()', context);
+assert.equal(stored.size, 1);
+assert.equal(vm.runInContext('running', context), true, 'Saving resumes the prior running state');
+assert.equal(vm.runInContext('simulation', context), savedRuntime);
+assert.match(element('save-status').textContent, /Saved.*quick.*40/);
+vm.runInContext('simulation.tick=90', context);
+let releaseAssets;
+assetGate = new Promise((resolve) => {
+  releaseAssets = resolve;
+});
+const loadingSave = vm.runInContext('loadSlot()', context);
+await new Promise((done) => setImmediate(done));
+assert.equal(element('load').disabled, true);
+assert.equal(element('save').disabled, true);
+assert.equal(vm.runInContext('running', context), false);
+assert.equal(
+  savedRuntime.freed,
+  undefined,
+  'Current runtime stays alive while restored assets load',
+);
+assert.equal(vm.runInContext('simulation', context), savedRuntime);
+await assert.rejects(vm.runInContext('restart()', context), /still in progress/);
+releaseAssets();
+await loadingSave;
+assetGate = null;
+assert.equal(savedRuntime.freed, true);
+assert.equal(vm.runInContext('simulation.tick', context), 40);
+assert.equal(vm.runInContext('running', context), false, 'Successful load remains paused');
+assert.equal(element('pause').textContent, 'Resume');
+assert.match(element('save-status').textContent, /Loaded.*40.*Paused/);
+assert(
+  counts.cleared > 0 && counts.stopped > 0 && counts.resets > 0,
+  'Transitions reset physical input and audio',
+);
+const preserved = vm.runInContext('simulation', context);
+const slotKey = [...stored.keys()][0];
+const goodItem = structuredClone(stored.get(slotKey));
+for (const json of [
+  '{broken',
+  JSON.stringify({ build: 'other-build' }),
+  JSON.stringify({ build: 'fixture-a', corrupt: true }),
+  'x'.repeat(8 * 1024 * 1024 + 1),
+]) {
+  stored.set(slotKey, { ...goodItem, json });
+  const freed = counts.freed;
+  await assert.rejects(vm.runInContext('loadSlot()', context));
+  assert.equal(vm.runInContext('simulation', context), preserved);
+  assert.equal(preserved.freed, undefined);
+  assert.equal(preserved.tick, 40);
+  assert.equal(vm.runInContext('running', context), false);
+  assert.equal(element('load').disabled, false, 'Failed admission releases the busy controls');
+  assert(counts.freed >= freed);
+}
+stored.set(slotKey, goodItem);
+assetFailure = 'Asset hash mismatch';
+await assert.rejects(vm.runInContext('loadSlot()', context), /Asset hash mismatch/);
+assert.equal(vm.runInContext('simulation', context), preserved);
+assert.equal(preserved.freed, undefined);
+assetFailure = null;
+throwDraw = true;
+await assert.rejects(vm.runInContext('loadSlot()', context), /game fault/);
+assert.equal(
+  vm.runInContext('simulation', context),
+  preserved,
+  'Draw admission cannot replace a valid active runtime',
+);
+throwDraw = false;
+storageFailure = 'Storage quota exhausted';
+await assert.rejects(vm.runInContext('saveSlot()', context), /quota/);
+assert.equal(vm.runInContext('simulation', context), preserved);
+storageFailure = null;
+element('save-slot').value = '../bad';
+await assert.rejects(vm.runInContext('saveSlot()', context), /Save slot/);
+element('save-slot').value = 'missing';
+element('load').listeners.get('click')();
+await new Promise((done) => setImmediate(done));
+assert.equal(element('error').hidden, true, 'Save/load failures are nonfatal player messages');
+assert.match(
+  element('save-status').textContent,
+  /Load failed:.*No save exists.*Current game retained/,
+);
+assert.equal(element('save-status').dataset.error, 'true');
+assert.equal(vm.runInContext('faulted', context), false);
+// A new storage object with the same origin/path/scene namespace finds the persisted slot.
+element('save-slot').value = 'quick';
+vm.runInContext("saves=new SaveSlots('standalone:/index.html','test'); running=true;", context);
+await vm.runInContext('loadSlot()', context);
+assert.equal(vm.runInContext('simulation.tick', context), 40);
+assert.equal(vm.runInContext('running', context), false);
 
 const cancelled = [];
 await assert.rejects(
@@ -174,6 +346,13 @@ console.log(
         'fault suspends state queries while preserving one RAF loop',
         'restart recovers a faulted runtime and re-enables play controls',
         'measurement API is read-only',
+        'Pause/Resume changes physical input admission synchronously before RAF',
+        'named saves survive replacement of the storage client under the same path/scene namespace',
+        'load retains the current runtime until candidate validation, assets and draw admission succeed',
+        'successful load pauses and clears input/audio; concurrent lifecycle changes are rejected',
+        'malformed, incompatible, corrupt and over-limit saves preserve active state',
+        'asset, renderer and storage errors preserve the runtime and release busy controls',
+        'invalid slot names and missing saves report bounded nonfatal errors',
         'asset stream limits cancel downloads and reject malformed IDs',
         'SHA256 asset verification rejects changed bytes before GPU import',
       ],

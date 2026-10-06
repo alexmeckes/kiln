@@ -412,6 +412,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
     builder.add_plugin(engine_features::FeaturesPlugin)?;
+    builder.add_plugin(engine_physics::PhysicsCameraPlugin)?;
     builder.add_plugin(SignalPlugin)?;
     Ok(builder)
 }

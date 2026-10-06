@@ -20,7 +20,9 @@ pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub const CORE_VERSION: &str = "generic-kernel-v2";
 mod presentation2d;
+mod skin;
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
+pub use skin::{RenderSkin, Skin};
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +56,9 @@ pub struct Body {
 #[serde(deny_unknown_fields)]
 pub struct Mesh {
     pub asset: String,
+    /// Source glTF node. Absent means a legacy static asset with baked hierarchy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_index: Option<u32>,
 }
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +100,10 @@ pub struct RenderEntity {
     pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_node: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skin: Option<RenderSkin>,
     #[serde(default = "default_roughness")]
     pub roughness: f32,
     #[serde(default)]
@@ -271,6 +280,7 @@ impl EngineBuilder {
         out.bind_component::<Shape>("engine.shape@1").unwrap();
         out.bind_component::<Body>("engine.body@1").unwrap();
         out.bind_component::<Mesh>("engine.mesh@1").unwrap();
+        skin::register(&mut out).expect("builtin skin registration");
         out.bind_component::<Material>("engine.material@1").unwrap();
         out.bind_component::<Sprite>("engine.sprite@1").unwrap();
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
@@ -971,6 +981,8 @@ impl EngineWorld {
                     role: presentation.role,
                     active: presentation.active,
                     mesh_id: self.get::<Mesh>(id).map(|m| m.asset.clone()),
+                    mesh_node: self.get::<Mesh>(id).and_then(|m| m.node_index),
+                    skin: skin::presentation(self, id)?,
                     roughness: material.map_or(0.65, |m| m.roughness),
                     metallic: material.map_or(0., |m| m.metallic),
                     material_override: material.is_some(),

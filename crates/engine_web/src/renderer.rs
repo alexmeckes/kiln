@@ -27,6 +27,8 @@ use camera::Camera;
 #[path = "renderer_transform.rs"]
 mod transform;
 use transform::entity_matrix;
+#[path = "renderer_skin.rs"]
+mod skin;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -34,6 +36,8 @@ struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
     uv: [f32; 2],
+    joints: [u16; 4],
+    weights: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -45,13 +49,20 @@ struct Instance {
 }
 impl Instance {
     fn new(entity: &RenderEntity, color: [f32; 3], roughness: f32, metallic: f32) -> Self {
-        let model = entity_matrix(entity);
+        Self::with_model(entity_matrix(entity), color, roughness, metallic)
+    }
+    fn with_model(model: Mat4, color: [f32; 3], roughness: f32, metallic: f32) -> Self {
         let n = model.inverse().transpose().to_cols_array_2d();
         Self {
             model: model.to_cols_array_2d(),
             normal: [n[0], n[1], n[2]],
             color: [color[0], color[1], color[2], 1.0],
-            material: [roughness, metallic, 0., 0.],
+            material: [
+                roughness,
+                metallic,
+                0.,
+                if model.determinant() < 0. { 2. } else { 0. },
+            ],
         }
     }
 }
@@ -77,7 +88,11 @@ struct Mesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     count: u32,
-    positions: Vec<Vec3>,
+    cpu_vertices: Vec<Vertex>,
+    node: Option<usize>,
+    source_world: Mat4,
+    local_bounds: (Vec3, Vec3),
+    double_sided: bool,
     triangles: Vec<u32>,
     color: [f32; 3],
     roughness: f32,
@@ -86,6 +101,8 @@ struct Mesh {
     has_uv: bool,
 }
 struct Asset {
+    nodes: Vec<engine_assets::AssetNode>,
+    skins: Vec<engine_assets::AssetSkin>,
     parts: Vec<Mesh>,
     min: Vec3,
     max: Vec3,
@@ -112,7 +129,12 @@ struct TextureAsset {
     sprite_linear: wgpu::BindGroup,
     bytes: usize,
 }
+struct SkinBinding {
+    _buffer: wgpu::Buffer,
+    group: wgpu::BindGroup,
+}
 struct Batch {
+    skin: Option<usize>,
     texture: TextureKey,
     geometry: Geometry,
     start: u32,
@@ -143,6 +165,10 @@ pub struct ArenaRenderer {
     camera_group: wgpu::BindGroup,
     shadow_group: wgpu::BindGroup,
     shadow_depth: wgpu::TextureView,
+    skin_layout: wgpu::BindGroupLayout,
+    identity_skin: SkinBinding,
+    skin_draws: usize,
+    skin_vertices: usize,
     texture_layout: wgpu::BindGroupLayout,
     white_texture: wgpu::BindGroup,
     textures: BTreeMap<String, TextureAsset>,
@@ -336,6 +362,20 @@ impl ArenaRenderer {
                 },
             ],
         });
+        let skin_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("Per-draw skin palette"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(4096),
+                },
+                count: None,
+            }],
+        });
+        let identity_skin = skin_binding(&device, &skin_layout, &[Mat4::IDENTITY; 64]);
         let texture_layout = texture_gpu::layout(&device);
         let white_image = texture::from_rgba(1, 1, vec![255; 4]);
         let white_view = texture_gpu::upload(&device, &queue, &white_image);
@@ -355,6 +395,7 @@ impl ArenaRenderer {
                 Some(&camera_layout),
                 Some(&shadow_layout),
                 Some(&texture_layout),
+                Some(&skin_layout),
             ],
             immediate_size: 0,
         });
@@ -363,10 +404,21 @@ impl ArenaRenderer {
             bind_group_layouts: &[Some(&camera_layout)],
             immediate_size: 0,
         });
+        let shadow_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Shadow skin pipeline"),
+                bind_group_layouts: &[Some(&camera_layout), None, None, Some(&skin_layout)],
+                immediate_size: 0,
+            });
         let scene_format = sprites_gpu::SCENE_FORMAT;
         let pipeline = geometry_pipeline(&device, &shader, &material_layout, scene_format, false);
-        let shadow_pipeline =
-            geometry_pipeline(&device, &shader, &simple_layout, config.format, true);
+        let shadow_pipeline = geometry_pipeline(
+            &device,
+            &shader,
+            &shadow_pipeline_layout,
+            config.format,
+            true,
+        );
         let line_pipeline = line_pipeline(&device, &shader, &simple_layout, scene_format, false);
         let overlay_pipeline =
             line_pipeline_fn(&device, &shader, &simple_layout, scene_format, true);
@@ -412,7 +464,26 @@ impl ArenaRenderer {
             false,
             "Scene depth",
         );
-        let capabilities = serde_json::json!({"backend":format!("{:?}",info.backend),"adapter":info.name,"requested_backend":backend,"renderer":"Rust / wgpu 30.0.1","profile":"scene renderer","max_texture_dimension":max_dimension,"instancing":true,"depth_buffer":true,"meshes":["box","sphere","GLB static triangle primitives"],"lighting":"GGX metallic/roughness + directional + ambient","shadows":true,"shadow_map_size":shadow_size,"shadow_filter":"four-tap comparison PCF","tone_mapping":"ACES approximation","fog":"exponential squared","camera":["perspective","orthographic","orbit","pan","zoom"],"selection":"ray/triangle mesh picking + world bounds and axis gizmo","mesh_limitations":["base-color PNG/JPEG UV0 textures only","no skins","no morph targets","opaque materials only","static animation pose"],"textures":{"formats":["PNG 8-bit","JPEG 8-bit"],"color_space":"sRGB decoded to linear before filtering and factors","mipmaps":"linear-light box filtering","external_sampler":"repeat / trilinear","max_dimension":texture::MAX_DIMENSION,"max_decoded_bytes":texture::MAX_DECODED_BYTES,"cache_budget_bytes":texture::MAX_TEXTURE_CACHE_BYTES},"persistence":"renderer GPU cache; project asset persistence belongs to host"});
+        let capabilities = serde_json::json!({
+            "backend":format!("{:?}",info.backend), "adapter":info.name, "requested_backend":backend,
+            "renderer":"Rust / wgpu 30.0.1", "profile":"scene renderer",
+            "max_texture_dimension":max_dimension, "instancing":true, "depth_buffer":true,
+            "meshes":["box","sphere","GLB static triangle primitives","GLB weighted skinned primitives"],
+            "lighting":"GGX metallic/roughness + directional + ambient",
+            "shadows":true, "shadow_map_size":shadow_size, "shadow_filter":"four-tap comparison PCF",
+            "tone_mapping":"ACES approximation", "fog":"exponential squared",
+            "camera":["perspective","orthographic","orbit","pan","zoom"],
+            "selection":"deformed ray/triangle mesh picking + world bounds and axis gizmo",
+            "mesh_limitations":["base-color PNG/JPEG UV0 textures only","no morph targets","opaque materials only","skinned singular blends rejected"],
+            "textures":{
+                "formats":["PNG 8-bit","JPEG 8-bit"],
+                "color_space":"sRGB decoded to linear before filtering and factors",
+                "mipmaps":"linear-light box filtering", "external_sampler":"repeat / trilinear",
+                "max_dimension":texture::MAX_DIMENSION, "max_decoded_bytes":texture::MAX_DECODED_BYTES,
+                "cache_budget_bytes":texture::MAX_TEXTURE_CACHE_BYTES
+            },
+            "persistence":"renderer GPU cache; project asset persistence belongs to host"
+        });
         let mut result = Self {
             canvas,
             surface,
@@ -436,6 +507,10 @@ impl ArenaRenderer {
             camera_group,
             shadow_group,
             shadow_depth,
+            skin_layout,
+            identity_skin,
+            skin_draws: 0,
+            skin_vertices: 0,
             texture_layout,
             white_texture,
             textures: BTreeMap::new(),
@@ -469,6 +544,12 @@ impl ArenaRenderer {
     }
     pub fn capabilities_json(&self) -> String {
         let mut value = self.capabilities.clone();
+        value["skinning"] = serde_json::json!({"gpu":true,"influences":4,"joints_per_skin":64,
+            "passes":["color","shadow"],"palette":"immutable per-draw uniform buffer",
+            "normal_transform":"inverse-transpose of blended skin linear transform, then mesh inverse-transpose",
+            "minimum_absolute_blend_determinant":1e-12,"max_palette_bindings":skin::MAX_SKIN_BINDINGS,
+            "max_deformed_vertices":skin::MAX_DEFORMED_VERTICES,"last_draws":self.skin_draws,
+            "last_vertices":self.skin_vertices,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"});
         value["cached_meshes"] = self.assets.len().into();
         value["mesh_resident_bytes"] = self
             .assets
@@ -637,8 +718,23 @@ impl ArenaRenderer {
         let Some(entity) = entities.iter().find(|e| e.id == id) else {
             return false;
         };
-        let (min, max) = if self.bounds(entity).is_some() {
-            self.scene_bounds(std::slice::from_ref(entity))
+        let world = simulation.simulation.engine().world();
+        let descendants: Vec<_> = entities
+            .iter()
+            .filter(|candidate| {
+                let mut current = Some(candidate.id.as_str());
+                while let Some(cursor) = current {
+                    if cursor == id {
+                        return true;
+                    }
+                    current = world.parent(cursor);
+                }
+                false
+            })
+            .cloned()
+            .collect();
+        let (min, max) = if descendants.iter().any(|e| self.bounds(e).is_some()) {
+            self.scene_bounds(&descendants)
         } else {
             let position = Vec3::from_array(entity.translation);
             (position - Vec3::ONE, position + Vec3::ONE)
@@ -646,6 +742,29 @@ impl ArenaRenderer {
         self.camera.frame(min, max, self.aspect());
         self.update_camera();
         true
+    }
+    /// Tight world-space mesh bounds for the current deformed pose. Read-only; no ticking.
+    pub fn entity_bounds_json(
+        &self,
+        simulation: &WasmSimulation,
+        id: &str,
+    ) -> Result<String, JsValue> {
+        let entities = simulation.simulation.presentation();
+        let entity = entities
+            .iter()
+            .find(|e| e.id == id)
+            .ok_or_else(|| error("Unknown entity"))?;
+        let points = if entity.mesh_id.is_some() {
+            self.mesh_points(entity).map_err(error)?
+        } else if let Some((min, max)) = self.bounds(entity) {
+            corners(min, max)
+                .into_iter()
+                .map(|p| entity_matrix(entity).transform_point3(p))
+                .collect()
+        } else {
+            return Ok("null".into());
+        };
+        Ok(skin::bounds(points).map(|(min,max)| serde_json::json!({"min":min.to_array(),"max":max.to_array(),"space":"world","deformed":entity.skin.is_some()})).unwrap_or(serde_json::Value::Null).to_string())
     }
     pub fn ground_point(&self, nx: f32, ny: f32, plane_y: f32) -> Result<String, JsValue> {
         finite_pair(nx, ny)?;
@@ -757,15 +876,42 @@ impl ArenaRenderer {
         }
         // Account for GPU vertex/index data plus retained CPU picking geometry. Source size alone
         // is insufficient: many scene nodes can instance a compact accessor into expanded geometry.
+        let metadata_bytes = parsed.nodes.capacity()
+            * std::mem::size_of::<engine_assets::AssetNode>()
+            + parsed.skins.capacity() * std::mem::size_of::<engine_assets::AssetSkin>()
+            + parsed
+                .nodes
+                .iter()
+                .map(|node| {
+                    node.name.capacity() + node.children.capacity() * std::mem::size_of::<usize>()
+                })
+                .sum::<usize>()
+            + parsed
+                .skins
+                .iter()
+                .map(|skin| {
+                    skin.name.capacity()
+                        + skin.joints.capacity() * std::mem::size_of::<usize>()
+                        + skin.inverse_bind_matrices.capacity()
+                            * std::mem::size_of::<[[f32; 4]; 4]>()
+                })
+                .sum::<usize>();
         let resident_bytes =
-            vertices * (std::mem::size_of::<Vertex>() + std::mem::size_of::<Vec3>()) + indices * 8;
+            vertices * std::mem::size_of::<Vertex>() * 2 + indices * 8 + metadata_bytes;
         let prior_resident: usize = self.assets.values().map(|a| a.resident_bytes).sum();
         if resident_bytes + prior_resident > 128 * 1024 * 1024 {
             return Err(error(
                 "Renderer mesh cache exceeds 128 MiB of resident CPU/GPU geometry; remove unused meshes first",
             ));
         }
-        let metadata=serde_json::json!({"asset_id":asset_id,"bounds_min":parsed.min.to_array(),"bounds_max":parsed.max.to_array(),"primitives":parsed.primitives.len(),"vertices":vertices,"triangles":indices/3,"textures":parsed.textures.len(),"images":parsed.images.len(),"texture_gpu_bytes":texture_bytes,"warnings":parsed.warnings}).to_string();
+        let metadata = serde_json::json!({
+            "asset_id":asset_id, "node_selection":!parsed.nodes.is_empty(),
+            "skins":parsed.skins.len(), "animated":parsed.animated, "character":!parsed.skins.is_empty(),
+            "bounds_min":parsed.min.to_array(), "bounds_max":parsed.max.to_array(),
+            "primitives":parsed.primitives.len(), "vertices":vertices, "triangles":indices/3,
+            "textures":parsed.textures.len(), "images":parsed.images.len(),
+            "texture_gpu_bytes":texture_bytes, "warnings":parsed.warnings
+        }).to_string();
         let views: BTreeMap<usize, wgpu::TextureView> = parsed
             .images
             .iter()
@@ -798,6 +944,9 @@ impl ArenaRenderer {
                     p.roughness,
                     p.metallic,
                 );
+                part.node = Some(p.node);
+                part.source_world = p.source_world;
+                part.double_sided = p.double_sided;
                 part.color_texture = p.color_texture;
                 part.has_uv = p.has_uv;
                 part
@@ -806,6 +955,8 @@ impl ArenaRenderer {
         self.assets.insert(
             asset_id.into(),
             Asset {
+                nodes: parsed.nodes,
+                skins: parsed.skins,
                 parts,
                 min: parsed.min,
                 max: parsed.max,
@@ -951,20 +1102,36 @@ impl ArenaRenderer {
             let d = inverse.transform_vector3(direction);
             let distance = if let Some(asset_id) = &entity.mesh_id {
                 self.assets.get(asset_id).and_then(|asset| {
-                    ray_bounds(o, d, asset.min, asset.max)?;
+                    let palette = skin::palette(&entity, &asset.nodes, &asset.skins).ok()?;
                     asset
                         .parts
                         .iter()
-                        .flat_map(|p| {
-                            p.triangles.as_chunks::<3>().0.iter().filter_map(|t| {
-                                ray_triangle(
-                                    o,
-                                    d,
-                                    p.positions[t[0] as usize],
-                                    p.positions[t[1] as usize],
-                                    p.positions[t[2] as usize],
-                                )
-                            })
+                        .filter(|part| {
+                            entity
+                                .mesh_node
+                                .is_none_or(|node| part.node == Some(node as usize))
+                        })
+                        .filter_map(|part| {
+                            let model = self.part_model(&entity, part);
+                            let points =
+                                skin::positions(&part.cpu_vertices, palette.as_ref(), model)
+                                    .ok()?;
+                            let (min, max) = skin::bounds(points.iter().copied())?;
+                            ray_bounds(origin, direction, min, max)?;
+                            part.triangles
+                                .as_chunks::<3>()
+                                .0
+                                .iter()
+                                .filter_map(|t| {
+                                    skin::ray_triangle(
+                                        origin,
+                                        direction,
+                                        points[t[0] as usize],
+                                        points[t[1] as usize],
+                                        points[t[2] as usize],
+                                    )
+                                })
+                                .min_by(f32::total_cmp)
                         })
                         .min_by(f32::total_cmp)
                 })
@@ -1123,7 +1290,26 @@ impl ArenaRenderer {
             return Some(bounds);
         }
         if let Some(id) = &entity.mesh_id {
-            self.assets.get(id).map(|a| (a.min, a.max))
+            let asset = self.assets.get(id)?;
+            if entity.skin.is_some() {
+                let inverse = entity_matrix(entity).inverse();
+                skin::bounds(
+                    self.mesh_points(entity)
+                        .ok()?
+                        .into_iter()
+                        .map(|p| inverse.transform_point3(p)),
+                )
+            } else if let Some(node) = entity.mesh_node {
+                skin::bounds(
+                    asset
+                        .parts
+                        .iter()
+                        .filter(|p| p.node == Some(node as usize))
+                        .flat_map(|p| corners(p.local_bounds.0, p.local_bounds.1)),
+                )
+            } else {
+                Some((asset.min, asset.max))
+            }
         } else if entity.kind == "box" || entity.kind == "sphere" {
             Some((Vec3::splat(-0.5), Vec3::splat(0.5)))
         } else {
@@ -1170,11 +1356,48 @@ impl ArenaRenderer {
         self.update_camera();
         true
     }
+    fn part_model(&self, entity: &RenderEntity, part: &Mesh) -> Mat4 {
+        if entity.mesh_node.is_some() {
+            entity_matrix(entity)
+        } else {
+            entity_matrix(entity) * part.source_world
+        }
+    }
+    fn mesh_points(&self, entity: &RenderEntity) -> Result<Vec<Vec3>, String> {
+        let asset = self
+            .assets
+            .get(entity.mesh_id.as_deref().ok_or("Entity is not a mesh")?)
+            .ok_or("Mesh is not loaded")?;
+        let palette = skin::palette(entity, &asset.nodes, &asset.skins)?;
+        let mut result = Vec::new();
+        for part in asset.parts.iter().filter(|p| {
+            entity
+                .mesh_node
+                .is_none_or(|node| p.node == Some(node as usize))
+        }) {
+            if result.len() + part.cpu_vertices.len() > skin::MAX_DEFORMED_VERTICES {
+                return Err("Deformed vertex budget exceeded".into());
+            }
+            result.extend(skin::positions(
+                &part.cpu_vertices,
+                palette.as_ref(),
+                self.part_model(entity, part),
+            )?);
+        }
+        Ok(result)
+    }
     fn scene_bounds(&self, entities: &[RenderEntity]) -> (Vec3, Vec3) {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
         for e in entities.iter().filter(|e| e.active) {
-            if let Some((lo, hi)) = self.bounds(e) {
+            if e.skin.is_some() {
+                if let Ok(points) = self.mesh_points(e) {
+                    for point in points {
+                        min = min.min(point);
+                        max = max.max(point);
+                    }
+                }
+            } else if let Some((lo, hi)) = self.bounds(e) {
                 for point in corners(lo, hi) {
                     let p = entity_matrix(e).transform_point3(point);
                     min = min.min(p);
@@ -1230,7 +1453,11 @@ impl ArenaRenderer {
             self.queue
                 .write_buffer(&self.sprite_buffer, 0, bytemuck::cast_slice(&instances));
         }
-        let mut groups: BTreeMap<(Geometry, TextureKey), Vec<Instance>> = BTreeMap::new();
+        let mut groups: BTreeMap<(Geometry, TextureKey, Option<usize>), Vec<Instance>> =
+            BTreeMap::new();
+        let mut skin_bindings = Vec::new();
+        self.skin_draws = 0;
+        self.skin_vertices = 0;
         for e in entities.iter().filter(|e| e.active) {
             if let Some(id) = &e.mesh_id {
                 let asset = self.assets.get(id).ok_or_else(|| {
@@ -1238,7 +1465,34 @@ impl ArenaRenderer {
                         "Mesh asset {id} is not loaded. Import its GLB bytes before drawing."
                     ))
                 })?;
-                for (index, part) in asset.parts.iter().enumerate() {
+                let palette = skin::palette(e, &asset.nodes, &asset.skins).map_err(error)?;
+                let palette_index = if let Some(palette) = &palette {
+                    if skin_bindings.len() >= skin::MAX_SKIN_BINDINGS {
+                        return Err(error("Skinned draw budget exceeds 512 mesh entities"));
+                    }
+                    let index = skin_bindings.len();
+                    skin_bindings.push(skin_binding(&self.device, &self.skin_layout, palette));
+                    Some(index)
+                } else {
+                    None
+                };
+                for (index, part) in
+                    asset.parts.iter().enumerate().filter(|(_, p)| {
+                        e.mesh_node.is_none_or(|node| p.node == Some(node as usize))
+                    })
+                {
+                    let model = self.part_model(e, part);
+                    if palette.is_some() {
+                        self.skin_vertices += part.cpu_vertices.len();
+                        if self.skin_vertices > skin::MAX_DEFORMED_VERTICES {
+                            return Err(error(
+                                "Skinned CPU bounds/picking exceeds 2,000,000 vertices per frame",
+                            ));
+                        }
+                        skin::positions(&part.cpu_vertices, palette.as_ref(), model)
+                            .map_err(error)?;
+                        self.skin_draws += 1;
+                    }
                     let (color, roughness, metallic) = if e.material_override {
                         (e.color, e.roughness, e.metallic)
                     } else {
@@ -1256,10 +1510,13 @@ impl ArenaRenderer {
                             "Mesh {id} primitive {index} has no UV0 coordinates for the assigned texture"
                         )));
                     }
+                    let mut instance = Instance::with_model(model, color, roughness, metallic);
+                    instance.material[2] = if palette.is_some() { 1. } else { 0. };
+                    instance.material[3] += if part.double_sided { 1. } else { 0. };
                     groups
-                        .entry((Geometry::Asset(id.clone(), index), texture))
+                        .entry((Geometry::Asset(id.clone(), index), texture, palette_index))
                         .or_default()
-                        .push(Instance::new(e, color, roughness, metallic));
+                        .push(instance);
                 }
             } else {
                 let key = match e.kind.as_str() {
@@ -1268,17 +1525,22 @@ impl ArenaRenderer {
                     _ => continue,
                 };
                 groups
-                    .entry((key, self.external_texture(e.color_texture.as_deref())?))
+                    .entry((
+                        key,
+                        self.external_texture(e.color_texture.as_deref())?,
+                        None,
+                    ))
                     .or_default()
                     .push(Instance::new(e, e.color, e.roughness, e.metallic));
             }
         }
         let mut instances = Vec::new();
         let mut batches = Vec::new();
-        for ((geometry, texture), group) in groups {
+        for ((geometry, texture, skin), group) in groups {
             let start = instances.len() as u32;
             instances.extend(group);
             batches.push(Batch {
+                skin,
                 texture,
                 geometry,
                 start,
@@ -1385,6 +1647,15 @@ impl ArenaRenderer {
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
                 for batch in &batches {
+                    pass.set_bind_group(
+                        3,
+                        &batch
+                            .skin
+                            .map(|i| &skin_bindings[i])
+                            .unwrap_or(&self.identity_skin)
+                            .group,
+                        &[],
+                    );
                     let mesh = self.geometry(&batch.geometry);
                     pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1433,6 +1704,15 @@ impl ArenaRenderer {
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             for batch in &batches {
                 pass.set_bind_group(2, self.texture_group(&batch.texture), &[]);
+                pass.set_bind_group(
+                    3,
+                    &batch
+                        .skin
+                        .map(|i| &skin_bindings[i])
+                        .unwrap_or(&self.identity_skin)
+                        .group,
+                    &[],
+                );
                 let mesh = self.geometry(&batch.geometry);
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1666,28 +1946,6 @@ fn ray_sphere(o: Vec3, d: Vec3) -> Option<f32> {
         None
     }
 }
-fn ray_triangle(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
-    let edge1 = b - a;
-    let edge2 = c - a;
-    let h = d.cross(edge2);
-    let det = edge1.dot(h);
-    if det.abs() < 1e-8 {
-        return None;
-    }
-    let inv = 1. / det;
-    let s = o - a;
-    let u = inv * s.dot(h);
-    if !(0.0..=1.0).contains(&u) {
-        return None;
-    }
-    let q = s.cross(edge1);
-    let v = inv * d.dot(q);
-    if v < 0. || u + v > 1. {
-        return None;
-    }
-    let t = inv * edge2.dot(q);
-    if t >= 0. { Some(t) } else { None }
-}
 fn instance_buffer(device: &wgpu::Device, count: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Scene instance transforms and materials"),
@@ -1746,16 +2004,43 @@ fn mesh(
             usage: wgpu::BufferUsages::INDEX,
         }),
         count: indices.len() as u32,
-        positions: vertices
-            .iter()
-            .map(|v| Vec3::from_array(v.position))
-            .collect(),
+        local_bounds: skin::bounds(vertices.iter().map(|v| Vec3::from_array(v.position))).unwrap(),
+        cpu_vertices: vertices,
+        node: None,
+        source_world: Mat4::IDENTITY,
+        double_sided: false,
         triangles: indices,
         color,
         roughness,
         metallic,
         color_texture: None,
         has_uv: true,
+    }
+}
+/// Each draw owns a distinct immutable palette until both command passes finish. Rewriting
+/// one shared buffer while encoding would make every draw see the final actor's palette.
+fn skin_binding(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    palette: &skin::Palette,
+) -> SkinBinding {
+    let matrices: Vec<_> = palette.iter().map(Mat4::to_cols_array_2d).collect();
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Immutable actor skin palette"),
+        contents: bytemuck::cast_slice(&matrices),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Actor skin binding"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    });
+    SkinBinding {
+        _buffer: buffer,
+        group,
     }
 }
 fn geometry_pipeline(
@@ -1770,7 +2055,7 @@ fn geometry_pipeline(
         blend: None,
         write_mask: wgpu::ColorWrites::ALL,
     })];
-    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x2];
+    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x2,12=>Uint16x4,13=>Float32x4];
     let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if shadow {

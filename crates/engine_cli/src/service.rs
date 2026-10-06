@@ -216,6 +216,9 @@ impl ProjectService {
             }
             ("GET", "/api/scene") => Ok(Reply::Json(self.project.inspect(&query_path(query)?)?)),
             ("GET", "/api/assets") => Ok(Reply::Json(json!(self.project.assets()?))),
+            ("POST", "/api/character") => {
+                Ok(Reply::Json(self.project.character(read_json(request)?)?))
+            }
             ("POST", "/api/apply") => {
                 let body: ApplyBody = read_json(request)?;
                 Ok(Reply::Json(self.project.apply(&body.path, body.request)?))

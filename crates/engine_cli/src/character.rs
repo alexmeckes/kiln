@@ -1,0 +1,430 @@
+//! Asset inspection and deterministic, reviewable character authoring fragments.
+//! Preparation never writes a scene. Callers combine the returned entities with
+//! their observed scene and submit the existing guarded `apply` transaction.
+use crate::{CliError, project::Project, wire_value};
+use engine_assets::{CharacterAsset, TransformProperty};
+use engine_core::{Mesh, Skin, Transform};
+use engine_features::{AnimationProperty, Joint, JointTrack, Keyframe, Rig, RigClip};
+use engine_model::{EntityDef, Scene};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CharacterRequest {
+    Inspect {
+        asset_id: String,
+    },
+    Prepare {
+        asset_id: String,
+        root_id: String,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        transform: Transform,
+        /// Empty imports all source clips; null sources create explicit rest poses.
+        #[serde(default)]
+        clips: BTreeMap<String, ClipSelection>,
+        #[serde(default)]
+        autoplay: Option<String>,
+    },
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipSelection {
+    pub source: Option<String>,
+    #[serde(default)]
+    pub looped: bool,
+}
+
+pub fn request_schema() -> Value {
+    let identity = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
+    json!({"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["operation","asset_id"],"properties":{
+            "operation":{"const":"inspect"},"asset_id":identity}},
+        {"type":"object","additionalProperties":false,"required":["operation","asset_id","root_id"],"properties":{
+            "operation":{"const":"prepare"},"asset_id":identity,"root_id":{"type":"string","format":"uuid"},
+            "parent":{"type":["string","null"],"format":"uuid"},"transform":{"type":"object","description":"engine.transform3d@1; defaults to identity"},
+            "clips":{"type":"object","maxProperties":32,"description":"Alias to source selection; empty imports all source clips.","additionalProperties":{
+                "type":"object","additionalProperties":false,"required":["source"],"properties":{
+                    "source":{"type":["string","null"],"description":"Exact inspected source clip name, or null for an explicit rest pose"},"looped":{"type":"boolean","default":false}}}},
+            "autoplay":{"type":["string","null"],"description":"Prepared clip alias to play at startup"}
+        }}
+    ]})
+}
+
+fn invalid(message: impl Into<String>, details: Value) -> CliError {
+    CliError::new("character_invalid", message, details)
+}
+
+fn parse(project: &Project, asset_id: &str) -> Result<CharacterAsset, CliError> {
+    CharacterAsset::parse(&project.asset_bytes(asset_id)?).map_err(|diagnostics| {
+        CliError::new(
+            "character_import_failed",
+            "Asset cannot be imported as a character",
+            json!({"asset_id":asset_id,"diagnostics":diagnostics}),
+        )
+    })
+}
+
+/// Stable source-node identity survives renaming and clip selection changes.
+pub fn node_id(root_id: &str, index: usize) -> Result<String, CliError> {
+    let root = uuid::Uuid::parse_str(root_id).map_err(|_| {
+        invalid(
+            "Character root must be a canonical UUID",
+            json!({"root_id":root_id}),
+        )
+    })?;
+    if root.hyphenated().to_string() != root_id {
+        return Err(invalid(
+            "Character root must be a canonical UUID",
+            json!({"root_id":root_id}),
+        ));
+    }
+    let mut hash = Sha256::new();
+    hash.update(b"engine-character-node-v1\0");
+    hash.update(root.as_bytes());
+    hash.update((index as u64).to_le_bytes());
+    let mut bytes: [u8; 16] = hash.finalize()[..16].try_into().unwrap();
+    bytes[6] = (bytes[6] & 0x0f) | 0x80;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    Ok(uuid::Uuid::from_bytes(bytes).hyphenated().to_string())
+}
+
+impl Project {
+    pub fn character(&self, request: CharacterRequest) -> Result<Value, CliError> {
+        // Preparation checks component support in the selected application. Its
+        // whole-scene gameplay rules run only when apply validates the merged scene.
+        if let Some(result) =
+            crate::toolchain::dispatch(self.root(), "character", wire_value(&request)?)
+        {
+            return result;
+        }
+        match request {
+            CharacterRequest::Inspect { asset_id } => {
+                let asset = parse(self, &asset_id)?;
+                Ok(json!({"asset_id":asset_id,"summary":asset.inspect(),
+                    "nodes":wire_value(&asset.nodes)?,"skins":wire_value(&asset.skins)?,
+                    "materials":asset.primitives.iter().map(|p| json!({"node":p.node,"primitive":p.primitive,"material":p.material})).collect::<Vec<_>>(),
+                    "authoring":{"node_identity":"source_index","joint_name":"node_INDEX","tick_hz":60,"max_nodes_per_rig":128,"prepare_writes_scene":false}
+                }))
+            }
+            CharacterRequest::Prepare {
+                asset_id,
+                root_id,
+                parent,
+                transform,
+                clips,
+                autoplay,
+            } => {
+                let asset = parse(self, &asset_id)?;
+                let entities = prepare(
+                    &asset, &asset_id, &root_id, parent, transform, clips, autoplay,
+                )?;
+                Ok(
+                    json!({"asset_id":asset_id,"root_id":root_id,"entities":wire_value(&entities)?,
+                    "node_entities":asset.nodes.iter().map(|node| Ok((node.index.to_string(),node_id(&root_id,node.index)?))).collect::<Result<BTreeMap<_,_>,CliError>>()?,
+                    "summary":asset.inspect(),"write_contract":"Merge this fragment into an observed scene and submit engine_apply with the observed document_revision and validation_catalog. Preparation is read-only; it does not overwrite existing entities."}),
+                )
+            }
+        }
+    }
+}
+
+fn prepare(
+    asset: &CharacterAsset,
+    asset_id: &str,
+    root_id: &str,
+    parent: Option<String>,
+    transform: Transform,
+    mut selection: BTreeMap<String, ClipSelection>,
+    autoplay: Option<String>,
+) -> Result<BTreeMap<String, EntityDef>, CliError> {
+    node_id(root_id, 0)?;
+    if let Some(parent) = &parent {
+        node_id(parent, 0)?;
+        if parent == root_id {
+            return Err(invalid(
+                "Character root cannot parent itself",
+                json!({"root_id":root_id}),
+            ));
+        }
+    }
+    if asset.nodes.is_empty() || asset.nodes.len() > 128 {
+        return Err(invalid(
+            "Character rig requires 1..128 authored nodes",
+            json!({"nodes":asset.nodes.len()}),
+        ));
+    }
+    if selection.is_empty() {
+        selection = asset
+            .clips
+            .iter()
+            .map(|clip| {
+                (
+                    clip.name.clone(),
+                    ClipSelection {
+                        source: Some(clip.name.clone()),
+                        looped: true,
+                    },
+                )
+            })
+            .collect();
+        if selection.is_empty() {
+            selection.insert(
+                "rest".into(),
+                ClipSelection {
+                    source: None,
+                    looped: true,
+                },
+            );
+        }
+    }
+    let mut clips = BTreeMap::new();
+    for (name, chosen) in selection {
+        let clip = match chosen.source {
+            Some(source) => {
+                let source_clip = asset.clips.iter().find(|clip| clip.name == source)
+                    .ok_or_else(|| invalid("Selected source clip does not exist", json!({"clip":source,"available":asset.clips.iter().map(|c| &c.name).collect::<Vec<_>>()})))?;
+                let tracks = source_clip
+                    .tracks
+                    .iter()
+                    .map(|track| {
+                        let (property, width) = match track.property {
+                            TransformProperty::Translation => (AnimationProperty::Translation, 3),
+                            TransformProperty::Rotation => (AnimationProperty::Rotation, 4),
+                            TransformProperty::Scale => (AnimationProperty::Scale, 3),
+                        };
+                        // Only exact constant channels are reduced. Nonconstant samples
+                        // retain every fixed tick, including STEP/CUBICSPLINE results.
+                        let constant = track.samples.iter().all(|v| *v == track.samples[0]);
+                        let keys = track
+                            .samples
+                            .iter()
+                            .enumerate()
+                            .filter(|(tick, _)| {
+                                !constant || *tick == 0 || *tick + 1 == track.samples.len()
+                            })
+                            .map(|(tick, value)| Keyframe {
+                                tick: tick as u32,
+                                value: value[..width].to_vec(),
+                            })
+                            .collect();
+                        JointTrack {
+                            joint: format!("node_{}", track.node),
+                            property,
+                            keys,
+                        }
+                    })
+                    .collect();
+                RigClip {
+                    duration_ticks: source_clip.duration_ticks,
+                    looped: chosen.looped,
+                    tracks,
+                    markers: vec![],
+                }
+            }
+            None => RigClip {
+                duration_ticks: 60,
+                looped: chosen.looped,
+                tracks: vec![JointTrack {
+                    joint: format!("node_{}", asset.nodes[0].index),
+                    property: AnimationProperty::Translation,
+                    keys: vec![Keyframe {
+                        tick: 0,
+                        value: asset.nodes[0].local.translation.to_vec(),
+                    }],
+                }],
+                markers: vec![],
+            },
+        };
+        for (index, track) in clip.tracks.iter().enumerate() {
+            if track.keys.len() > 4096 {
+                return Err(invalid(
+                    "Baked track exceeds the runtime key limit; trim the source clip before importing",
+                    json!({
+                        "path":format!("/clips/{}/tracks/{index}",name.replace('~',"~0").replace('/',"~1")),
+                        "joint":track.joint,"actual_keys":track.keys.len(),"maximum_keys":4096
+                    }),
+                ));
+            }
+        }
+        clips.insert(name, clip);
+    }
+    let rig = Rig { clips, autoplay };
+    engine_features::validate_rig(&rig)
+        .map_err(|message| invalid(message, json!({"root_id":root_id})))?;
+    let mut entities = BTreeMap::new();
+    entities.insert(
+        root_id.into(),
+        EntityDef {
+            label: "Imported character".into(),
+            parent: parent.clone(),
+            components: BTreeMap::from([
+                ("engine.transform3d@1".into(), wire_value(&transform)?),
+                ("engine.rig@1".into(), wire_value(&rig)?),
+            ]),
+        },
+    );
+    for node in &asset.nodes {
+        let id = node_id(root_id, node.index)?;
+        let rest = Transform {
+            translation: node.local.translation,
+            rotation: node.local.rotation,
+            scale: node.local.scale,
+        };
+        let mut components = BTreeMap::from([
+            ("engine.transform3d@1".into(), wire_value(&rest)?),
+            (
+                "engine.joint@1".into(),
+                wire_value(&Joint {
+                    rig: root_id.into(),
+                    name: format!("node_{}", node.index),
+                    rest,
+                })?,
+            ),
+        ]);
+        if node.mesh.is_some() && node.active {
+            components.insert(
+                "engine.mesh@1".into(),
+                wire_value(&Mesh {
+                    asset: asset_id.into(),
+                    node_index: Some(node.index as u32),
+                })?,
+            );
+            if let Some(index) = node.skin {
+                let skin = &asset.skins[index];
+                components.insert(
+                    "engine.skin@1".into(),
+                    wire_value(&Skin {
+                        skin_index: index as u32,
+                        joints: skin
+                            .joints
+                            .iter()
+                            .map(|n| node_id(root_id, *n))
+                            .collect::<Result<Vec<_>, _>>()?,
+                    })?,
+                );
+            }
+        }
+        entities.insert(
+            id,
+            EntityDef {
+                label: node.name.clone(),
+                parent: Some(
+                    node.parent
+                        .map(|index| node_id(root_id, index))
+                        .transpose()?
+                        .unwrap_or_else(|| root_id.into()),
+                ),
+                components,
+            },
+        );
+    }
+    // Validate a closed fragment; the external attachment parent is checked by
+    // the caller's eventual guarded scene transaction, not guessed here.
+    let mut isolated = entities.clone();
+    isolated.get_mut(root_id).unwrap().parent = None;
+    let scene = Scene {
+        schema_version: 1,
+        id: node_id(root_id, u32::MAX as usize)?,
+        label: "Character preparation".into(),
+        entities: isolated,
+    };
+    let registry = engine_runtime::application_registry().map_err(crate::runtime_error)?;
+    let mut generic = engine_core::EngineBuilder::new();
+    generic
+        .add_plugin(engine_features::FeaturesTypesPlugin)
+        .map_err(crate::runtime_error)?;
+    let mut diagnostics = scene.validate_with_registry(generic.model_registry());
+    for (id, entity) in &scene.entities {
+        for (name, value) in &entity.components {
+            for mut error in registry.validate_component(name, value) {
+                error.path = format!(
+                    "/entities/{id}/components/{}{}",
+                    name.replace('~', "~0").replace('/', "~1"),
+                    error.path
+                );
+                diagnostics.push(error);
+            }
+        }
+    }
+    if !diagnostics.is_empty() {
+        return Err(invalid(
+            "Prepared character violates generic hierarchy or selected component constraints; whole-scene application rules run on apply",
+            json!({"diagnostics":diagnostics}),
+        ));
+    }
+    Ok(entities)
+}
+
+struct AuthoredBinding<'a> {
+    entity_id: &'a str,
+    node_index: u32,
+    skin: Option<Skin>,
+}
+
+pub fn validate_bindings(project: &Project, scene: &Scene) -> Result<(), CliError> {
+    // Retain only lightweight authored bindings. Each decoded asset (including
+    // textures and sampled clips) is dropped before parsing the next one.
+    let mut groups: BTreeMap<String, Vec<AuthoredBinding<'_>>> = BTreeMap::new();
+    for (id, entity) in &scene.entities {
+        let Some(mesh) = entity
+            .components
+            .get("engine.mesh@1")
+            .and_then(|value| serde_json::from_value::<Mesh>(value.clone()).ok())
+        else {
+            continue;
+        };
+        let Some(index) = mesh.node_index else {
+            continue;
+        };
+        let skin = entity
+            .components
+            .get("engine.skin@1")
+            .map(|value| serde_json::from_value::<Skin>(value.clone()))
+            .transpose()
+            .map_err(crate::serialization_error)?;
+        groups.entry(mesh.asset).or_default().push(AuthoredBinding {
+            entity_id: id,
+            node_index: index,
+            skin,
+        });
+    }
+    for (asset_id, bindings) in groups {
+        let asset = parse(project, &asset_id)?;
+        for AuthoredBinding {
+            entity_id: id,
+            node_index: index,
+            skin,
+        } in bindings
+        {
+            let node = asset
+                .nodes
+                .get(index as usize)
+                .filter(|node| node.active && node.mesh.is_some())
+                .ok_or_else(|| {
+                    invalid(
+                        "Mesh selects an absent or inactive source mesh node",
+                        json!({"entity_id":id,"node_index":index}),
+                    )
+                })?;
+            match (node.skin, skin) {
+                (None, None) => {}
+                (Some(index), Some(skin))
+                    if skin.skin_index as usize == index
+                        && skin.joints.len() == asset.skins[index].joints.len() => {}
+                _ => {
+                    return Err(invalid(
+                        "Skin binding must match the selected source node and its complete ordered joint palette",
+                        json!({"entity_id":id,"node_index":index,"expected_skin":node.skin}),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}

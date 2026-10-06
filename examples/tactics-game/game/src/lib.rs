@@ -381,9 +381,30 @@ pub fn build() -> Result<EngineBuilder, String> {
 }
 pub fn application() -> Result<EngineBuilder, String> {
     let mut builder = build()?;
-    builder.set_application_identity(env!("ENGINE_PROJECT_BUILD_ID"))?;
+    builder.set_application_identity(application_identity(
+        option_env!("ENGINE_PROJECT_BUILD_ID"),
+        cfg!(test),
+    )?)?;
     Ok(builder)
 }
+
+fn application_identity(
+    compiled: Option<&'static str>,
+    test_build: bool,
+) -> Result<&'static str, String> {
+    // Generated native/Wasm project builds must retain their actual coherent ID.
+    // Cargo unit tests get an explicit fixture identity; ordinary library builds
+    // compile without the variable but cannot start a falsely identified app.
+    match compiled {
+        Some(identity) => Ok(identity),
+        None if test_build => Ok("lumen-tactics-direct-tests"),
+        None => Err(
+            "Build the Tactics application through engine build to supply ENGINE_PROJECT_BUILD_ID"
+                .into(),
+        ),
+    }
+}
+
 pub fn scene(builder: &EngineBuilder) -> Result<engine_model::Scene, String> {
     engine_model::Scene::from_json_with_registry(
         include_str!("../../scenes/main.scene.json"),
@@ -428,4 +449,22 @@ pub fn pointer_cell(x: f32, y: f32) -> Option<GridCell> {
     let row = (4. - y).floor();
     ((0. ..10.).contains(&column) && (0. ..8.).contains(&row))
         .then_some([column as u16, row as u16])
+}
+
+#[cfg(test)]
+mod application_identity_tests {
+    #[test]
+    fn generated_identity_wins_and_missing_production_identity_is_rejected() {
+        for test_build in [false, true] {
+            assert_eq!(
+                super::application_identity(Some("coherent-project-build"), test_build).unwrap(),
+                "coherent-project-build"
+            );
+        }
+        assert!(super::application_identity(None, false).is_err());
+        assert_eq!(
+            super::application_identity(None, true).unwrap(),
+            "lumen-tactics-direct-tests"
+        );
+    }
 }

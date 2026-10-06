@@ -32,6 +32,8 @@ still include the vendored code.
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
 | Change capsule locomotion or static mesh collision | `crates/engine_physics/src/{character,geometry}.rs` | `tests/character.rs`, Signal Run traversal, checkpoint and native/Wasm comparison |
 | Change joint rigs or follow cameras | `crates/engine_features/src/{rig,camera}.rs` | `tests/rig_camera.rs`, `examples/verify_rig_camera.mjs`, Signal Run browser play |
+| Import or author weighted characters | `crates/engine_assets/src`, `crates/engine_cli/src/character.rs`, `crates/engine_core/src/skin.rs` | Asset malformed/real-file tests, `engine_cli/tests/characters.rs`, native/Wasm asset comparison and both GPU backends; see `docs/characters.md` |
+| Change animation decisions or camera obstruction | `engine_features/src/animation_machine.rs`, `engine_physics/src/{camera,queries}.rs` | Machine transition/save tests, physics camera sweeps, Signal Run exact replay |
 | Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, matching-build browser capture |
 | Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_web/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends |
 | Change grid navigation or sight | `crates/engine_features/src/grid.rs` | `tests/grid.rs`, tactics movement/combat and full campaign |

@@ -9,6 +9,7 @@ name = "engine"
 path = "src/main.rs"
 
 [dependencies]
+engine_assets.workspace = true
 engine_core = { path = "../engine_core" }
 engine_features = { path = "../engine_features" }
 engine_model = { path = "../engine_model" }
