@@ -9,6 +9,7 @@ use crate::scenario::{
 };
 use crate::{CliError, project::Project};
 use engine_core::{InputState, TickProfile};
+use engine_runtime::session::WorldSession;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -115,6 +116,40 @@ struct Measurements {
     values: usize,
     slow_ticks: Vec<SlowTick>,
     clock_valid: bool,
+    transition_events: TransitionEvents,
+}
+
+/// Counts cover measured executions only. Event timings exclude idle steps;
+/// failures remain samples so latency reports cannot select only successes.
+#[derive(Default, Serialize)]
+struct TransitionEvents {
+    prepare: EventCounts,
+    activation: EventCounts,
+}
+
+#[derive(Default, Serialize)]
+struct EventCounts {
+    attempted: usize,
+    succeeded: usize,
+    failed: usize,
+}
+
+impl EventCounts {
+    fn record(&mut self, succeeded: bool) {
+        self.attempted += 1;
+        if succeeded {
+            self.succeeded += 1;
+        } else {
+            self.failed += 1;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct SampleLocation {
+    run: u32,
+    input_index: u32,
+    max_samples: usize,
 }
 #[derive(Serialize)]
 struct SlowTick {
@@ -298,6 +333,130 @@ fn executable_digest() -> Result<String, CliError> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+/// Observe the existing session step and shared scenario activation rule. The
+/// epoch advances on preparation success or failure, but not on unrelated tick
+/// faults. This identifies events even when a clock reports zero duration.
+fn measure_session_step(
+    session: &mut WorldSession,
+    input: InputState,
+    location: SampleLocation,
+    clock: &mut dyn FnMut() -> f64,
+    measurements: &mut Measurements,
+) -> Result<Result<(), Value>, CliError> {
+    let epoch_before = session.status().epoch;
+    let (result, profile) = session.step_profiled(input, clock);
+    let status_after = session.status();
+    measurements.clock_valid &= profile.clock_valid;
+    measurements.add("session.step_total".into(), profile.total_ms)?;
+    measurements.add("session.admission".into(), profile.admission_ms)?;
+    measurements.add("session.context".into(), profile.context_ms)?;
+    // Preserve the original per-step series, including zero/no-op samples.
+    measurements.add(
+        "session.transition_prepare".into(),
+        profile.transition_prepare_ms,
+    )?;
+    if status_after.epoch != epoch_before {
+        measurements
+            .transition_events
+            .prepare
+            .record(result.is_ok());
+        measurements.add(
+            "session.transition_prepare_event".into(),
+            profile.transition_prepare_ms,
+        )?;
+    }
+    if let Some(tick) = &profile.tick {
+        measurements.tick(
+            tick,
+            location.run,
+            location.input_index,
+            Some(profile.scene_id),
+            Some(profile.session_before),
+            location.max_samples,
+        )?;
+    }
+    match result.map_err(session_fault) {
+        Err(error) => Ok(Err(error)),
+        Ok(()) => {
+            let activation_requested = status_after.pending.is_some();
+            let start = Instant::now();
+            let activated = activate_session(session);
+            let duration_ms = elapsed(start);
+            // Activation is outside Engine::step, not part of the requesting
+            // system. Its event sample uses the same observation as the legacy
+            // per-step series, without a second call or a second timer.
+            measurements.add("session.activation".into(), duration_ms)?;
+            if activation_requested {
+                measurements
+                    .transition_events
+                    .activation
+                    .record(activated.is_ok());
+                measurements.add("session.activation_event".into(), duration_ms)?;
+            }
+            Ok(activated)
+        }
+    }
+}
+
+/// Run one fresh measured execution. ScenarioRun remains responsible for fault
+/// admission and final assertions, so profiling cannot change scenario semantics.
+fn measure_run(
+    prepared: &PreparedScenario,
+    inputs: &[InputState],
+    run_index: u32,
+    max_samples: usize,
+    measurements: &mut Measurements,
+) -> Result<Value, CliError> {
+    let initialization = Instant::now();
+    let mut run = prepared.start()?;
+    measurements.add(
+        "outside_tick.initialization".into(),
+        elapsed(initialization),
+    )?;
+    let clock_start = Instant::now();
+    let mut clock = || elapsed(clock_start);
+    for (input_index, input) in inputs.iter().enumerate() {
+        let location = SampleLocation {
+            run: run_index,
+            input_index: input_index as u32,
+            max_samples,
+        };
+        let result = match &mut run.runtime {
+            ScenarioRuntime::Scene(simulation) => {
+                let (result, profile) = simulation
+                    .engine_mut()
+                    .step_profiled(input.clone(), &mut clock);
+                measurements.tick(
+                    &profile,
+                    location.run,
+                    location.input_index,
+                    None,
+                    None,
+                    location.max_samples,
+                )?;
+                result.map_err(Value::String)
+            }
+            ScenarioRuntime::Session(session) => {
+                measure_session_step(session, input.clone(), location, &mut clock, measurements)?
+            }
+        };
+        if !run.accept_step(result) {
+            break;
+        }
+    }
+    let observation = Instant::now();
+    let result = run.finish(&prepared.request)?;
+    measurements.add(
+        "outside_tick.observation_and_assertions".into(),
+        elapsed(observation),
+    )?;
+    Ok(result)
+}
+
+fn matches_reference(result: &Value, reference: &Value) -> bool {
+    result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"]
+}
+
 pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, CliError> {
     request.validate()?;
     let setup = Instant::now();
@@ -330,8 +489,7 @@ pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, C
     let warmup_start = Instant::now();
     for _ in 0..request.warmup_runs {
         let result = prepared.execute()?;
-        let matches =
-            result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"];
+        let matches = matches_reference(&result, &reference);
         equivalent &= matches;
         scenario_passed &= result["passed"] == true;
         warmups.push(json!({"matches_reference":matches,"state_hash":result["state_hash"]}));
@@ -340,76 +498,15 @@ pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, C
     let mut measurements = Measurements::new();
     let mut runs = Vec::new();
     for run_index in 0..request.runs {
-        let initialization = Instant::now();
-        let mut run = prepared.start()?;
-        measurements.add(
-            "outside_tick.initialization".into(),
-            elapsed(initialization),
-        )?;
-        let clock_start = Instant::now();
-        let mut clock = || elapsed(clock_start);
-        for (input_index, input) in inputs.iter().enumerate() {
-            let result = match &mut run.runtime {
-                ScenarioRuntime::Scene(simulation) => {
-                    let (result, profile) = simulation
-                        .engine_mut()
-                        .step_profiled(input.clone(), &mut clock);
-                    measurements.tick(
-                        &profile,
-                        run_index,
-                        input_index as u32,
-                        None,
-                        None,
-                        request.max_samples,
-                    )?;
-                    result.map_err(Value::String)
-                }
-                ScenarioRuntime::Session(session) => {
-                    let (result, profile) = session.step_profiled(input.clone(), &mut clock);
-                    measurements.clock_valid &= profile.clock_valid;
-                    measurements.add("session.step_total".into(), profile.total_ms)?;
-                    measurements.add("session.admission".into(), profile.admission_ms)?;
-                    measurements.add("session.context".into(), profile.context_ms)?;
-                    measurements.add(
-                        "session.transition_prepare".into(),
-                        profile.transition_prepare_ms,
-                    )?;
-                    if let Some(tick) = &profile.tick {
-                        measurements.tick(
-                            tick,
-                            run_index,
-                            input_index as u32,
-                            Some(profile.scene_id),
-                            Some(profile.session_before),
-                            request.max_samples,
-                        )?;
-                    }
-                    match result.map_err(session_fault) {
-                        Err(error) => Err(error),
-                        Ok(()) => {
-                            let start = Instant::now();
-                            let activated = activate_session(session);
-                            // Activation is outside Engine::step, and is deliberately
-                            // not attributed to the system that requested travel.
-                            measurements.add("session.activation".into(), elapsed(start))?;
-                            activated
-                        }
-                    }
-                }
-            };
-            if !run.accept_step(result) {
-                break;
-            }
-        }
-        let observation = Instant::now();
-        let result = run.finish(&request.scenario)?;
-        measurements.add(
-            "outside_tick.observation_and_assertions".into(),
-            elapsed(observation),
+        let result = measure_run(
+            &prepared,
+            &inputs,
+            run_index,
+            request.max_samples,
+            &mut measurements,
         )?;
         let replay_start = Instant::now();
-        let matches =
-            result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"];
+        let matches = matches_reference(&result, &reference);
         equivalent &= matches;
         scenario_passed &= result["passed"] == true;
         runs.push(json!({"run":run_index,"matches_reference":matches,"result":evidence(&result)?}));
@@ -460,6 +557,7 @@ pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, C
         "warmups": warmups,
         "runs": runs,
         "timings": series,
+        "transition_events": measurements.transition_events,
         "slow_ticks": measurements.slow_ticks,
         "outside_measurements": {
             "source_and_identity_setup_ms": setup_ms,
@@ -476,7 +574,7 @@ pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, C
             "scope": "Monotonic elapsed around native work, including preemption and callback blocking; not process CPU accounting, GPU duration or browser timing",
             "instrumentation": "Opt-in clock calls and small profile vectors add overhead; ordinary stepping is the same execution path",
             "series_overlap": "tick.total includes phases and systems; session.step_total includes tick and session phases; do not sum parent and child series",
-            "transition_sampling": "Session transition_prepare and activation sample every successful step, including zero preparation and no-op activation checks; their quantiles are not event-only transition latencies",
+            "transition_sampling": "session.transition_prepare samples every attempted session step, including zero preparation; session.activation samples every successful session step, including no-op checks. The additive *_event series sample only actual attempts, including failures and zero-duration events; absent when no event occurs. transition_events counts measured attempts/outcomes only, excluding reference and warmups",
             "reporting": "Final snapshot serialization/assertions, identity verification and aggregation are outside tick timers",
             "containment": "Trusted callbacks run synchronously; count/byte limits are not a callback timeout",
         },
@@ -500,6 +598,76 @@ pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_duration_preparation_is_an_event_without_counting_idle_steps() {
+        use engine_core::{EngineBuilder, SystemDescriptor};
+        use engine_features::{FeaturesPlugin, WORLD, request_scene_transition};
+        use engine_runtime::session::WorldBundle;
+        const SCENE: &str = "b2000000-0000-4000-8000-000000000001";
+        const META: &str = "b2000000-0000-4000-8000-000000000002";
+        const EDGE: &str = "b2000000-0000-4000-8000-000000000003";
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.register_action("travel", "Travel", 0., 1.).unwrap();
+        builder
+            .add_system(SystemDescriptor::new("fixture.travel"), |world, tick| {
+                if tick.input.action("travel") > 0. {
+                    request_scene_transition(world, EDGE)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let bundle: WorldBundle = serde_json::from_value(json!({
+            "format":"engine-world","version":1,"root_scene":SCENE,
+            "scenes":{SCENE:{
+                "schema_version":1,"id":SCENE,"label":"Fixture",
+                "entities":{META:{"label":"World","parent":null,"components":{
+                    WORLD:{"entry_scene":SCENE,"scenes":{SCENE:{"path":"scene.scene.json"}},
+                    "transitions":{EDGE:{"label":"Reenter","from":SCENE,"to":SCENE}}}
+                }}}
+            }}
+        }))
+        .unwrap();
+        let mut session = WorldSession::from_builder(bundle, 17, builder).unwrap();
+        let mut measurements = Measurements::new();
+        for (input_index, input) in [
+            InputState::default(),
+            InputState {
+                actions: BTreeMap::from([("travel".into(), 1.)]),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            measure_session_step(
+                &mut session,
+                input,
+                SampleLocation {
+                    run: 0,
+                    input_index: input_index as u32,
+                    max_samples: 0,
+                },
+                &mut || 0.,
+                &mut measurements,
+            )
+            .unwrap()
+            .unwrap();
+        }
+        assert!(measurements.clock_valid);
+        assert_eq!(measurements.transition_events.prepare.attempted, 1);
+        assert_eq!(measurements.transition_events.prepare.succeeded, 1);
+        assert_eq!(measurements.transition_events.activation.attempted, 1);
+        assert_eq!(measurements.series["session.transition_prepare"], [0., 0.]);
+        assert_eq!(
+            measurements.series["session.transition_prepare_event"],
+            [0.]
+        );
+        assert_eq!(measurements.series["session.activation"].len(), 2);
+        assert_eq!(measurements.series["session.activation_event"].len(), 1);
+        assert_eq!(session.transition_sequence(), 1);
+        assert_eq!(session.session_tick(), 2);
+    }
 
     #[test]
     fn exact_statistics_and_storage_limits_do_not_silently_drop_samples() {

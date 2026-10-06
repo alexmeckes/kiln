@@ -185,6 +185,8 @@ function installSimulation({ candidate, restored }) {
   const previousSnapshot = snapshot;
   const wasFaulted = faulted;
   try {
+    // Profiling may have changed while this candidate awaited its assets.
+    candidate.set_profiling?.(profiler.enabled);
     // Configure and draw the candidate before releasing the prior runtime. Admission
     // errors can therefore reject a save without replacing valid gameplay state.
     configureGameCamera(renderer, candidate);

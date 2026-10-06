@@ -60,6 +60,14 @@ fn native_profile_matches_unprofiled_state_and_keeps_authored_bytes() {
         second["identity"]["input_digest"]
     );
     assert_eq!(second["slow_ticks"], json!([]));
+    assert_eq!(
+        report["transition_events"],
+        json!({
+            "prepare":{"attempted":0,"succeeded":0,"failed":0},
+            "activation":{"attempted":0,"succeeded":0,"failed":0}
+        })
+    );
+    assert!(report["timings"].get("session.activation_event").is_none());
     assert_ne!(
         report["identity"]["request_digest"],
         second["identity"]["request_digest"]
@@ -289,4 +297,142 @@ fn reference_mismatch_cannot_pass_even_when_all_scenario_assertions_pass() {
     })
     .join()
     .unwrap();
+}
+
+const PROFILE_WORLD: &str = "b1000000-0000-4000-8000-000000000001";
+const PROFILE_GO: &str = "b1000000-0000-4000-8000-000000000002";
+const PROFILE_BACK: &str = "b1000000-0000-4000-8000-000000000003";
+const PROFILE_REFUSE: &str = "b1000000-0000-4000-8000-000000000004";
+
+fn transition_application() -> Result<engine_core::EngineBuilder, String> {
+    let mut builder = engine_core::EngineBuilder::new();
+    builder.add_plugin(engine_features::FeaturesPlugin)?;
+    for action in ["go", "back", "refuse"] {
+        builder.register_action(action, "Profiling transition fixture", 0., 1.)?;
+    }
+    builder.add_system(
+        engine_core::SystemDescriptor::new("fixture.travel"),
+        |world, tick| {
+            for (action, edge) in [
+                ("go", PROFILE_GO),
+                ("back", PROFILE_BACK),
+                ("refuse", PROFILE_REFUSE),
+            ] {
+                if tick.input.action(action) > 0. {
+                    engine_features::request_scene_transition(world, edge)?;
+                }
+            }
+            Ok(())
+        },
+    )?;
+    builder.add_startup_system(
+        engine_core::SystemDescriptor::new("fixture.admit"),
+        |world, _| {
+            if world
+                .resource::<engine_features::SessionContext>()
+                .unwrap()
+                .entry_transition
+                .as_deref()
+                == Some(PROFILE_REFUSE)
+            {
+                Err("Fixture destination refuses startup".into())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
+    Ok(builder)
+}
+
+fn transition_fixture() -> (tempfile::TempDir, Project) {
+    let (directory, project) = fixture();
+    let destination = project
+        .create_scene("destination.scene.json", "empty")
+        .unwrap();
+    let observed = project.inspect("test.scene.json").unwrap();
+    let hub = observed["document_id"].as_str().unwrap();
+    let destination = destination["document_id"].as_str().unwrap();
+    let mut scene = observed["scene"].clone();
+    scene["entities"][PROFILE_WORLD] = json!({
+        "label":"Profile world","parent":null,"components":{
+            engine_features::WORLD:{
+                "entry_scene":hub,
+                "scenes":{hub:{"path":"test.scene.json"},destination:{"path":"destination.scene.json"}},
+                "transitions":{
+                    PROFILE_GO:{"label":"Go","from":hub,"to":destination},
+                    PROFILE_BACK:{"label":"Back","from":destination,"to":hub},
+                    PROFILE_REFUSE:{"label":"Refuse","from":hub,"to":destination}
+                }
+            }
+        }
+    });
+    project
+        .apply(
+            "test.scene.json",
+            serde_json::from_value(json!({
+                "protocol_version":"1.0","request_id":"profile-world","method":"project.apply",
+                "params":{
+                    "documents":{hub:observed["document_revision"]},
+                    "validation_catalog":observed["validation_catalog"],
+                    "operations":[{"op":"scene.replace","document_id":hub,"value":scene}]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    (directory, project)
+}
+
+#[test]
+fn transition_events_exclude_idle_steps_and_warmups_but_retain_failed_attempts() {
+    std::thread::spawn(|| {
+        engine_runtime::install_application(transition_application).unwrap();
+        let (directory, project) = transition_fixture();
+        let before = fs::read(directory.path().join("test.scene.json")).unwrap();
+        let mut body = request(5);
+        body["scenario"]["mode"] = json!("session");
+        body["scenario"]["actions"] = json!([
+            {"actions":{}}, {"actions":{"go":1}}, {"actions":{}}, {"actions":{"back":1}}, {"actions":{}}
+        ]);
+        body["scenario"]["assertions"] = json!([
+            {"path":"/session_tick","op":"eq","value":5},
+            {"path":"/transition_sequence","op":"eq","value":2}
+        ]);
+        let normal = project.scenario(serde_json::from_value(body["scenario"].clone()).unwrap()).unwrap();
+        let report = profile(&project, body.clone());
+        assert_eq!(report["passed"], true, "{report}");
+        assert_eq!(report["reference"]["state_hash"], normal["state_hash"]);
+        assert_eq!(report["validation"]["exact_snapshot_replay"], true);
+        assert_eq!(report["transition_events"], json!({
+            "prepare":{"attempted":4,"succeeded":4,"failed":0},
+            "activation":{"attempted":4,"succeeded":4,"failed":0}
+        }));
+        for series in ["session.transition_prepare", "session.activation"] {
+            assert_eq!(report["timings"][series]["count"], 10);
+            assert_eq!(report["timings"][format!("{series}_event")]["count"], 4);
+        }
+
+        body["scenario"]["actions"] = json!([{"actions":{}}, {"actions":{"refuse":1}}]);
+        let failed = profile(&project, body.clone());
+        assert_eq!(failed["passed"], false);
+        assert_eq!(failed["validation"]["exact_snapshot_replay"], true);
+        assert_eq!(failed["reference"]["fault"]["code"], "scene_startup");
+        assert_eq!(failed["transition_events"], json!({
+            "prepare":{"attempted":2,"succeeded":0,"failed":2},
+            "activation":{"attempted":0,"succeeded":0,"failed":0}
+        }));
+        assert_eq!(failed["timings"]["session.transition_prepare"]["count"], 4);
+        assert_eq!(failed["timings"]["session.transition_prepare_event"]["count"], 2);
+        assert_eq!(failed["timings"]["session.activation"]["count"], 2);
+        assert!(failed["timings"].get("session.activation_event").is_none());
+
+        body["scenario"]["actions"] = json!([{"actions":{"unknown":1}}]);
+        let rejected = profile(&project, body);
+        assert_eq!(rejected["passed"], false);
+        assert_eq!(rejected["validation"]["exact_snapshot_replay"], true);
+        assert_eq!(rejected["transition_events"]["prepare"]["attempted"], 0);
+        assert_eq!(rejected["transition_events"]["activation"]["attempted"], 0);
+        assert!(rejected["timings"].get("session.transition_prepare_event").is_none());
+        assert_eq!(fs::read(directory.path().join("test.scene.json")).unwrap(), before);
+    }).join().unwrap();
 }

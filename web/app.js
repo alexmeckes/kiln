@@ -274,7 +274,7 @@ async function activateScene(scene, revision = '', preserveHistory = false) {
   try {
     await loadAssets(scene, token);
     if (!token.isCurrent()) throw new DOMException('Superseded scene load', 'AbortError');
-    profiler.span('load.first_draw_submission', () => drawSubmitted(candidate));
+    profiler.span('editor.first_draw_submission', () => drawSubmitted(candidate));
   } catch (error) {
     candidate.free();
     pruneStudioAssets();
@@ -1262,8 +1262,10 @@ function installGame(candidate, running) {
   const previous = state.game;
   let actions, saves;
   try {
+    // Reconcile the observation flag after asynchronous asset admission.
+    candidate.set_profiling?.(profiler.enabled);
     configureGameCamera(state.renderer, candidate);
-    drawSubmitted(candidate);
+    profiler.span('load.first_draw_submission', () => drawSubmitted(candidate));
     const observed = JSON.parse(candidate.game_host_state_json());
     actions = JSON.parse(candidate.catalog_json()).actions || {};
     const source = JSON.parse(candidate.scene_json());
@@ -2114,6 +2116,35 @@ function studioProgress() {
       : null,
   };
 }
+function studioProfile(options) {
+  const runtime = live()?.runtime_profile_json ? JSON.parse(live().runtime_profile_json()) : null;
+  const applicationIdentity = runtime?.identity?.application_identity ?? state.applicationIdentity;
+  // The compiled application identity identifies source, not emitted bytes.
+  // Polling cannot prove which publication supplied this loaded Wasm module,
+  // even when its source hash matches the currently selected publication.
+  return {
+    ...profiler.report(options),
+    clock: clockAccounting.report(accumulator / 1000),
+    identity: {
+      build_id: null,
+      source_hash: applicationIdentity,
+      attribution: 'Compiled source identity; loaded publication bytes are not verified',
+      runtime_generation: runtimeGeneration.generation,
+      scene_path: state.path,
+      session: live() ? sessionStatus(live()) : null,
+    },
+    selected_publication: state.build
+      ? {
+          build_id: state.build.build_id,
+          source_hash: state.build.source_hash,
+          status: state.build.status,
+        }
+      : null,
+    runtime,
+    renderer: state.renderer ? JSON.parse(state.renderer.capabilities_json()) : null,
+    devices: gameHost.deviceState(),
+  };
+}
 function animate(now) {
   const started = performance.now();
   const interval = Math.max(0, now - lastTime);
@@ -2271,20 +2302,7 @@ if (!playMode)
   window.engineStudio = {
     ready,
     progress: studioProgress,
-    profile: (options) => ({
-      ...profiler.report(options),
-      clock: clockAccounting.report(accumulator / 1000),
-      identity: {
-        build_id: state.build?.build_id ?? null,
-        source_hash: state.build?.source_hash ?? null,
-        runtime_generation: runtimeGeneration.generation,
-        scene_path: state.path,
-        session: live() ? sessionStatus(live()) : null,
-      },
-      runtime: live()?.runtime_profile_json ? JSON.parse(live().runtime_profile_json()) : null,
-      renderer: state.renderer ? JSON.parse(state.renderer.capabilities_json()) : null,
-      devices: gameHost.deviceState(),
-    }),
+    profile: studioProfile,
     setProfiling: (enabled) => {
       profiler.setEnabled(enabled);
       live()?.set_profiling?.(profiler.enabled);

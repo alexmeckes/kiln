@@ -48,6 +48,7 @@ jobs:
       - run: cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: npm run test:host
+      - run: python3 scripts/check-performance-campaign-summary.py
       - run: node scripts/check-player.mjs
       - run: cargo build -p engine_cli --example debug_faults --locked
       - name: Verify debugger fixture storage headroom

@@ -32,11 +32,15 @@ fn verify_valid_and_invalid_batches(
     world: &mut EngineWorld,
     _: &TickContext,
 ) -> Result<(), String> {
+    assert_eq!(world.presentation_epoch(), 0);
+    world.spawn_batch(BTreeMap::new())?;
+    assert_eq!(world.presentation_epoch(), 0);
     // Child sorts before parent: group validation must not depend on insertion order.
     world.spawn_batch(BTreeMap::from([
         (CHILD.into(), definition(Some(PARENT))),
         (PARENT.into(), definition(None)),
     ]))?;
+    assert_eq!(world.presentation_epoch(), 1);
     assert_eq!(world.world_transform(CHILD)?.translation, [2., 0., 0.]);
     let before = world.scene()?;
     assert!(
@@ -51,7 +55,9 @@ fn verify_valid_and_invalid_batches(
             .is_err()
     );
     assert_eq!(world.scene()?, before);
+    assert_eq!(world.presentation_epoch(), 1);
     world.despawn(PARENT)?;
+    assert_eq!(world.presentation_epoch(), 2);
     assert!(
         world
             .spawn_batch(BTreeMap::from([
@@ -61,6 +67,9 @@ fn verify_valid_and_invalid_batches(
             .is_err()
     );
     assert!(world.ids().is_empty());
+    assert_eq!(world.presentation_epoch(), 2);
+    assert!(world.despawn(PARENT).is_err());
+    assert_eq!(world.presentation_epoch(), 2);
     Ok(())
 }
 #[test]
@@ -120,8 +129,10 @@ fn verify_codec_rollback(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     assert_eq!(world.scene()?, before);
     assert!(world.query::<FallibleCodec>().is_empty());
     assert!(world.query::<Transform>().is_empty());
+    assert_eq!(world.presentation_epoch(), 0);
     // Rolled-back IDs remain reusable.
     world.spawn(CHILD, definition(None))?;
+    assert_eq!(world.presentation_epoch(), 1);
     Ok(())
 }
 #[test]
@@ -137,4 +148,39 @@ fn failed_second_runtime_codec_rolls_back_every_inserted_entity() {
         )
         .unwrap();
     builder.build(empty(), 0).unwrap();
+}
+
+#[test]
+fn only_committed_parent_changes_invalidate_presentation_history() {
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_startup_system(SystemDescriptor::new("test.reparent"), |world, _| {
+            assert_eq!(world.presentation_epoch(), 0);
+            let before = world.scene()?;
+            world.set_parent(CHILD, None)?;
+            assert_eq!(world.presentation_epoch(), 0, "No-op parent change");
+            assert!(world.set_parent(CHILD, Some(CHILD)).is_err());
+            assert!(world.set_parent(CHILD, Some("missing")).is_err());
+            assert!(world.set_parent("missing", None).is_err());
+            assert_eq!(world.presentation_epoch(), 0, "Rejected parent changes");
+            assert_eq!(world.scene()?, before);
+
+            world.set_parent(CHILD, Some(PARENT))?;
+            assert_eq!(world.presentation_epoch(), 1);
+            world.set_parent(CHILD, None)?;
+            assert_eq!(world.presentation_epoch(), 2);
+            assert_eq!(
+                world.scene()?,
+                before,
+                "Final topology alone hides discontinuity"
+            );
+            Ok(())
+        })
+        .unwrap();
+    let mut scene = empty();
+    scene.entities = BTreeMap::from([
+        (CHILD.into(), definition(None)),
+        (PARENT.into(), definition(None)),
+    ]);
+    builder.build(scene, 0).unwrap();
 }

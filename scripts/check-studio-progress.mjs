@@ -27,6 +27,8 @@ function fixture() {
         draws++;
       },
       set_scene_camera() {},
+      capabilities_json: () => '{}',
+      camera_json: () => '{}',
       missing_assets: () => '[]',
       missing_textures: () => '[]',
     },
@@ -46,6 +48,7 @@ function fixture() {
     lastSubmittedAt: null,
     frames: 0,
     lastUi: 100,
+    eventKeys: new Set(),
     build: { build_id: 'build-a', source_hash: 'factory-a', status: 'ready', mutable: {} },
   };
   const context = vm.createContext({
@@ -56,12 +59,21 @@ function fixture() {
     presentationClock: new PresentationClock(),
     profiler: new BrowserProfiler(),
     document: { hidden: false },
-    gameHost: { deviceState: () => ({}) },
+    gameHost: { deviceState: () => ({}), reset() {}, configure() {}, update() {} },
     runtimeGeneration: { generation: 0 },
     state,
     performance: { now: () => clock, timeOrigin: 12345 },
     live: () => ({}),
     actionFrame: () => ({ actions: {} }),
+    configureGameCamera() {},
+    SaveSlots: class {},
+    location: { pathname: '/' },
+    pruneStudioAssets() {},
+    resetClock() {},
+    keys: new Set(),
+    dash: false,
+    syncState() {},
+    renderInspector() {},
     resize() {},
     requestAnimationFrame() {},
     fail() {},
@@ -70,6 +82,9 @@ function fixture() {
     accumulator: 0,
   });
   vm.runInContext(functions, context);
+  const installStart = source.indexOf('function installGame(');
+  const installEnd = source.indexOf('async function startGame(', installStart);
+  vm.runInContext(source.slice(installStart, installEnd), context);
   return {
     state,
     call: (code) => vm.runInContext(code, context),
@@ -146,6 +161,49 @@ let checks = 0;
     'Five steps with only a fractional remainder are not overload',
   );
   assert(Math.abs(clock.reconciliation_error_seconds) < 1e-12);
+  checks++;
+}
+{
+  const f = fixture();
+  f.state.build = { build_id: 'build-b', source_hash: 'factory-b', status: 'ready' };
+  const observed = f.call('studioProfile()');
+  assert.equal(observed.identity.build_id, null);
+  assert.equal(observed.identity.source_hash, 'factory-a');
+  assert.equal(observed.selected_publication.build_id, 'build-b');
+  observed.selected_publication.source_hash = 'changed-copy';
+  assert.equal(f.state.build.source_hash, 'factory-b');
+  f.state.build = { build_id: 'build-c', source_hash: 'factory-a', status: 'ready' };
+  const republished = f.call('studioProfile()');
+  assert.equal(republished.identity.source_hash, 'factory-a');
+  assert.equal(republished.selected_publication.build_id, 'build-c');
+  assert.equal(
+    republished.identity.build_id,
+    null,
+    'A same-source publication does not prove the loaded Wasm payload identity',
+  );
+  checks++;
+}
+{
+  const f = fixture();
+  f.call(`profiler.setEnabled(true);
+    candidate = {
+      profiling:false, set_profiling(value){this.profiling=value},
+      game_host_state_json(){return '{"scene":{"id":"scene-a"}}'},
+      catalog_json(){return '{}'}, scene_json(){return '{"id":"scene-a"}'},
+      free(){this.freed=true}
+    };
+    installGame(candidate,false);`);
+  assert.equal(f.call('candidate.profiling'), true);
+  assert.equal(f.call("profiler.report().lifecycle['load.first_draw_submission'].observed"), 1);
+  assert.equal(f.call("profiler.report().lifecycle['load.first_draw_submission'].failures"), 0);
+  f.failDraw();
+  assert.throws(
+    () => f.call('badCandidate={...candidate};installGame(badCandidate,false)'),
+    /Injected draw failure/,
+  );
+  assert.equal(f.call('state.game === candidate'), true);
+  assert.equal(f.call('candidate.freed'), undefined);
+  assert.equal(f.call("profiler.report().lifecycle['load.first_draw_submission'].failures"), 1);
   checks++;
 }
 assert(source.includes('progress: studioProgress'));

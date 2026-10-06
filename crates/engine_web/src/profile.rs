@@ -133,20 +133,31 @@ impl RuntimeProfiler {
             self.tick_samples(&tick);
         }
     }
-    pub fn json(&self) -> Result<String, serde_json::Error> {
+    /// Build the bounded report once; bindings add cheap identity fields before
+    /// the single final JSON serialization.
+    pub fn report(&self) -> serde_json::Value {
         let summaries: BTreeMap<_, _> = self
             .series
             .iter()
             .map(|(name, values)| (name, values.summary()))
             .collect();
-        serde_json::to_string(&serde_json::json!({
-            "enabled":self.enabled, "clock":"performance.now", "scope":"Monotonic elapsed around CPU work including preemption; not process CPU accounting, GPU duration or physical presentation",
-            "aggregate_scope":"Current Wasm owner since construction or reset; may include prior scenes in this owner",
-            "sample_capacity_per_series":WINDOW, "series_capacity":MAX_SERIES,
-            "quantiles":"nearest-rank over retained samples", "cumulative_scope":"all valid observations since reset; quantiles and unprefixed mean/max describe retained window", "observed_steps":self.observations, "observed_ticks":self.tick_attempts, "completed_ticks":self.completed_ticks,
-            "invalid_clocks":self.invalid_clocks, "faults":self.faults, "dropped_series":self.dropped_series,
-            "series":summaries
-        }))
+        serde_json::json!({
+            "enabled": self.enabled,
+            "clock": "performance.now",
+            "scope": "Monotonic elapsed around CPU work including preemption; not process CPU accounting, GPU duration or physical presentation",
+            "aggregate_scope": "Current Wasm owner since construction or reset; may include prior scenes in this owner",
+            "sample_capacity_per_series": WINDOW,
+            "series_capacity": MAX_SERIES,
+            "quantiles": "nearest-rank over retained samples",
+            "cumulative_scope": "All valid observations since reset; quantiles and unprefixed mean/max describe retained window",
+            "observed_steps": self.observations,
+            "observed_ticks": self.tick_attempts,
+            "completed_ticks": self.completed_ticks,
+            "invalid_clocks": self.invalid_clocks,
+            "faults": self.faults,
+            "dropped_series": self.dropped_series,
+            "series": summaries
+        })
     }
 }
 
@@ -189,7 +200,7 @@ mod tests {
             clock_valid: false,
             ..Default::default()
         });
-        let report: serde_json::Value = serde_json::from_str(&profiler.json().unwrap()).unwrap();
+        let report = profiler.report();
         assert_eq!(report["observed_ticks"], 301);
         assert_eq!(report["invalid_clocks"], 1);
         assert_eq!(report["series"]["tick.total"]["retained"], 240);

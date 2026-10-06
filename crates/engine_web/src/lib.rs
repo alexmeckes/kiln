@@ -168,8 +168,7 @@ impl WasmSimulation {
         self.profiler.reset();
     }
     pub fn runtime_profile_json(&self) -> Result<String, JsValue> {
-        let mut profile: serde_json::Value =
-            serde_json::from_str(&self.profiler.json().map_err(error)?).map_err(error)?;
+        let mut profile = self.profiler.report();
         let engine = self.simulation().engine();
         let session = match &self.runtime {
             BrowserRuntime::World(world) => serde_json::json!({

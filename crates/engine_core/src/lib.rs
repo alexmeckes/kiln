@@ -801,6 +801,7 @@ impl EngineWorld {
     }
     /// Call after a teleport or other discontinuous pose change. Hosts snap to
     /// the new pose; this presentation hint never affects saves or state hashes.
+    /// Successful topology changes already invalidate history automatically.
     pub fn mark_presentation_discontinuity(&mut self) {
         self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
     }
@@ -933,6 +934,11 @@ impl EngineWorld {
             }
             inserted.push(id);
         }
+        if !inserted.is_empty() {
+            // Invalidate only after commit: a failed batch must retain the live
+            // world's history. IDs alone cannot detect same-tick replacements.
+            self.mark_presentation_discontinuity();
+        }
         Ok(())
     }
     /// Despawn a complete subtree, returning IDs in stable order.
@@ -960,6 +966,7 @@ impl EngineWorld {
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
+        self.mark_presentation_discontinuity();
         Ok(removed.into_iter().collect())
     }
     /// Reparent while retaining the local transform. Reject dangling references and cycles.
@@ -974,7 +981,12 @@ impl EngineWorld {
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
-        self.entities.get_mut(id).unwrap().parent = parent.map(str::to_owned);
+        let meta = self.entities.get_mut(id).unwrap();
+        if meta.parent.as_deref() != parent {
+            meta.parent = parent.map(str::to_owned);
+            // An away-and-back reparent in one tick also breaks pose continuity.
+            self.mark_presentation_discontinuity();
+        }
         Ok(())
     }
     pub fn emit(&mut self, kind: &str, entity_id: &str, other_id: Option<&str>, message: &str) {
@@ -1298,7 +1310,7 @@ impl Engine {
         mut trace: Option<&mut Vec<SystemTrace>>,
         mut profiler: Option<&mut profiling::TickProfiler<'_>>,
     ) -> Result<(), String> {
-        profiling::observe(&mut profiler, false, "input_admission", || {
+        profiling::observe_phase(&mut profiler, "input_admission", || {
             input.validate()?;
             for (name, value) in &input.actions {
                 let action = self
@@ -1330,7 +1342,7 @@ impl Engine {
                 self.world.trace_events = Some(Vec::new());
                 self.world.trace_events_dropped = 0;
             }
-            let result = profiling::observe(&mut profiler, true, &system.descriptor.name, || {
+            let result = profiling::observe_system(&mut profiler, &system.descriptor.name, || {
                 (system.run)(&mut self.world, &context)
             });
             if let Some(trace) = &mut trace {
@@ -1349,14 +1361,14 @@ impl Engine {
                 return Err(self.fault.clone().unwrap());
             }
         }
-        if let Err(error) = profiling::observe(&mut profiler, false, "world_validation", || {
-            self.world.validate()
-        }) {
+        if let Err(error) =
+            profiling::observe_phase(&mut profiler, "world_validation", || self.world.validate())
+        {
             self.fault = Some(error.clone());
             return Err(error);
         }
         self.world.tick += 1;
-        let restored = profiling::observe(&mut profiler, false, "restore_validation", || {
+        let restored = profiling::observe_phase(&mut profiler, "restore_validation", || {
             for validate in &self.restore_validators {
                 validate(&self.world)?;
             }
@@ -1366,10 +1378,9 @@ impl Engine {
             self.fault = Some(error.clone());
             return Err(error);
         }
-        self.presentation = profiling::observe(&mut profiler, false, "presentation", || {
-            self.world.presentation()
-        })
-        .inspect_err(|e| self.fault = Some(e.clone()))?;
+        self.presentation =
+            profiling::observe_phase(&mut profiler, "presentation", || self.world.presentation())
+                .inspect_err(|e| self.fault = Some(e.clone()))?;
         Ok(())
     }
     pub fn advance(&mut self, ticks: u32, input: InputState) -> Result<(), String> {

@@ -104,6 +104,7 @@ node scripts/check-game-host.mjs
 node scripts/check-game-host-view.mjs
 node scripts/check-world-bindings.mjs
 node scripts/check-world-host.mjs
+python3 scripts/check-performance-campaign-summary.py
 # Campaign checks require a current Signal Run build and fresh world export; see docs/worlds.md.
 node examples/action-game/tools/check_campaign_conformance.mjs
 node scripts/check-character-authoring.mjs

@@ -477,4 +477,69 @@ mod tests {
             "Restore epoch rejects stale history even before a host reset"
         );
     }
+    #[test]
+    fn same_uuid_replacement_snaps_instead_of_blending_removed_entity() {
+        use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext};
+        use engine_model::{EntityDef, Scene};
+        const ACTOR: &str = "22000000-0000-4000-8000-000000000001";
+        fn entity(x: f32) -> EntityDef {
+            EntityDef {
+                label: "Actor".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    "engine.transform3d@1".into(),
+                    serde_json::to_value(Transform {
+                        translation: [x, 0., 0.],
+                        ..Transform::default()
+                    })
+                    .unwrap(),
+                )]),
+            }
+        }
+        fn replace(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+            if world.tick() == 0 {
+                world.get_mut::<Transform>(ACTOR).unwrap().translation[0] = 2.;
+            } else {
+                world.despawn(ACTOR)?;
+                world.spawn(ACTOR, entity(40.))?;
+            }
+            Ok(())
+        }
+        let scene = Scene {
+            schema_version: 1,
+            id: "22000000-0000-4000-8000-000000000002".into(),
+            label: "Replacement discontinuity".into(),
+            entities: BTreeMap::from([(ACTOR.into(), entity(0.))]),
+        };
+        let mut builder = EngineBuilder::new();
+        builder
+            .add_system(SystemDescriptor::new("replace_actor"), replace)
+            .unwrap();
+        let mut engine = builder.build(scene, 1).unwrap();
+        let mut history = PresentationHistory::default();
+        history.set_enabled(true, &engine);
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert_eq!(
+            history.entities(&engine, 0.5).unwrap()[0].translation[0],
+            1.
+        );
+        engine.step(InputState::default()).unwrap();
+        history.observe(&engine);
+        assert!(
+            history.previous.is_none(),
+            "Same UUID is not proof of entity continuity"
+        );
+        let before = serde_json::to_value(engine.snapshot().unwrap()).unwrap();
+        for alpha in [0., 0.5, 1.] {
+            assert_eq!(
+                history.entities(&engine, alpha).unwrap(),
+                engine.presentation()
+            );
+        }
+        assert_eq!(
+            before,
+            serde_json::to_value(engine.snapshot().unwrap()).unwrap()
+        );
+    }
 }

@@ -78,6 +78,9 @@ class FakeHost {
   }
 }
 class FakeSimulation {
+  set_profiling(enabled) {
+    this.profiling = enabled;
+  }
   action_step() {
     counts.steps++;
   }
@@ -260,11 +263,17 @@ assert.equal(
 );
 assert.equal(vm.runInContext('simulation', context), savedRuntime);
 await assert.rejects(vm.runInContext('restart()', context), /still in progress/);
+context.window.enginePlayer.setProfiling(true);
 releaseAssets();
 await loadingSave;
 assetGate = null;
 assert.equal(savedRuntime.freed, true);
 assert.equal(vm.runInContext('simulation.tick', context), 40);
+assert.equal(
+  vm.runInContext('simulation.profiling', context),
+  true,
+  'Admission reconciles a profiling toggle made during pending assets',
+);
 assert.equal(vm.runInContext('running', context), false, 'Successful load remains paused');
 assert.equal(element('pause').textContent, 'Resume');
 assert.match(element('save-status').textContent, /Loaded.*40.*Paused/);

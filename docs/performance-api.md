@@ -45,12 +45,26 @@ The report contains:
 
 - `identity`: selected build/profile/source identity, actual native executable SHA-256, source document/world revisions, catalog digest and application identity, request digest, and normalized input digest. Direct bundled applications without `engine.toml` identify their actual executable and catalog without claiming a project-source identity.
 - `validation`: independent assertion, exact replay, monotonic-clock, and source/build stability results.
-- `reference`, `warmups`, and `runs`: authoritative hashes and bounded assertion/fault evidence. Full snapshots are compared in memory and omitted from the compact response.
-- `timings`: count, total, minimum, median, nearest-rank p95, and maximum in milliseconds for each named series. `tick.total` includes named `phase.*` and `system.*` work. `session.step_total` includes the engine tick, admission, context checking, and candidate preparation. `session.activation` is timed separately. Both preparation and activation series sample every successful step, including zero preparation and no-op activation checks; their quantiles are not event-only transition latencies. Do not sum overlapping parent and child series.
+- `reference` and `runs`: authoritative hashes and bounded assertion/fault evidence. `warmups` retains state hashes and exact-reference comparison results. Full snapshots are compared in memory and omitted from the compact response.
+- `timings`: count, total, minimum, median, nearest-rank p95, and maximum in milliseconds for each named series. `tick.total` includes named `phase.*` and `system.*` work. `session.step_total` includes the engine tick, admission, context checking, and candidate preparation. Activation is timed separately. Do not sum overlapping parent and child series.
+- `transition_events.prepare` and `transition_events.activation`: `attempted`, `succeeded`, and `failed` counts across measured executions only. Reference runs and warmups are excluded. These are zero for scene mode and session workloads with no transition.
 - `outside_tick.initialization` and `outside_tick.observation_and_assertions`: fresh runtime construction/startup, and final snapshot serialization/assertion evaluation. Replay comparison/evidence construction, setup, warmups, the unprofiled reference, final provenance verification, and report aggregation have separate non-tick observations.
 - `slow_ticks`: at most the requested number of slowest measured engine ticks, with measured run, input index, scene/local tick, session tick where applicable, and failing phase. This is a bounded diagnostic sample, not a per-tick trace or percentile sample.
 
 Clocks and small profiling vectors add overhead. System/phase timers surround their work; outer totals also include instrumentation and orchestration. Statistics pool samples from the requested measured repetitions of one pinned workload, including all visited scenes. A few repeated runs are not a confidence interval or evidence about other devices, browsers, builds, or workloads. Record external load and machine details separately for performance claims.
+
+### Read transition costs without counting idle steps
+
+| Series                             | Sampling domain                                                                        |
+| ---------------------------------- | -------------------------------------------------------------------------------------- |
+| `session.transition_prepare`       | Every attempted session step, including zero when no preparation runs.                 |
+| `session.activation`               | Every successful session step, including the no-op check when no candidate is pending. |
+| `session.transition_prepare_event` | Actual preparation attempts only, including failed destination admission.              |
+| `session.activation_event`         | Actual activation attempts only, including failures.                                   |
+
+Use the `*_event` series for transition latency and `transition_events` for outcome counts. An event with zero measured duration still counts; when no such event occurs, its timing series is absent and its counters are zero. Event statistics include failures rather than selecting only successes, and a failed transition still makes `passed` false. Invalid input and system faults before preparation do not count as transition attempts.
+
+The original per-step series remain available for compatibility and total workload attribution. For example, three measured runs of 1,000 steps with two transitions per run produce 3,000 per-step preparation samples but six preparation events. Both series observe the same work: do not add their totals together. These are native preparation/activation costs; browser asset admission and first draw require browser lifecycle observations.
 
 ## Bounds and read-only behavior
 
@@ -76,14 +90,26 @@ Game plugins are trusted Rust. They can perform external side effects or block i
 Both `engineStudio` and `enginePlayer` provide `setProfiling(true)`, `profile()` and
 `resetProfile()`. `profile({samples: true})` includes retained frame samples. These
 controls observe the existing frame loop; they neither advance nor reset game state.
-Timing is disabled by default unless explicitly enabled (or the player uses
-`?measure=1`). Identity fields describe the current build/runtime; each section
-declares its own aggregation scope. A host report can span several admitted runtime
+Bounded profiling is disabled until explicitly enabled. The player's `?measure=1`
+option separately exposes legacy initial-frame samples and complete snapshot
+observations; it does not enable the runtime profiler. Identity fields describe
+the loaded build/runtime; each section declares its own aggregation scope. A host report can span several admitted runtime
 owners, while `runtime` describes only the current Wasm owner since construction or
 reset. Do not attribute an entire host window to its final scene.
 
+Studio's `identity.source_hash` comes from the running Wasm application. Its
+`identity.build_id` is `null`: compiled source identity does not verify the
+loaded Wasm bytes, and two publications can share a source hash.
+`selected_publication` separately reports the project service's latest selected
+build, which can differ while an edit prevents automatic reload. The player
+reports the identity declared by its immutable export manifest.
+Both include runtime-generation identity; the nested `runtime.identity` also
+contains the catalog, source scene revision, current tick and world identity.
+
 The browser report separates frame simulation, host query/update, render submission
 and lifecycle spans such as save serialization, storage, restore and first draw.
+`load.first_draw_submission` measures runtime candidate admission, including failed
+draws; `editor.first_draw_submission` measures authored-preview admission in Studio.
 Asynchronous spans measure elapsed wall time and can overlap frames. Quantiles use
 bounded retained windows; cumulative totals and maxima cover the full enabled
 interval. Runtime timings retain at most 128 named series with 240 samples each.
@@ -100,7 +126,8 @@ Play mode interpolates the previous and current local transforms, recomposes the
 hierarchy, and derives matching skin palettes and follow-camera poses. It adds up
 to one fixed tick of presentation latency without changing authoritative state.
 Pause, restore, scene activation and incompatible hierarchy/skin changes snap to
-the current pose. Plugins should call
+the current pose. Successful topology changes also invalidate presentation history,
+including a despawn and replacement using the same UUID within one tick. Plugins should call
 `EngineWorld::mark_presentation_discontinuity()` after teleports or respawns. The
 hint and interpolation history are transient and excluded from saves/replay.
 

@@ -221,6 +221,8 @@ export async function readBounded(response, maximum) {
   return result.buffer;
 }
 
+// Presentation clock
+// ------------------
 // A visual clock is separate from simulation time. Pause/loading/visibility and
 // owner changes snap once; resuming cannot briefly rewind into an old bracket.
 export class PresentationClock {
@@ -249,12 +251,24 @@ export class PresentationClock {
   }
 }
 
+// Bounded timing observations
+// ---------------------------
+const FRAME_TIMINGS = Object.freeze([
+  'interval_ms',
+  'simulation_ms',
+  'host_query_ms',
+  'host_update_ms',
+  'camera_ms',
+  'render_submit_ms',
+  'total_cpu_ms',
+]);
+
 // Bounded CPU observations. Quantiles summarize the retained window, not a
 // whole-session latency distribution. This never reports GPU/physical-present time.
 export class BrowserProfiler {
   constructor(capacity = 240) {
     if (!Number.isInteger(capacity) || capacity < 1 || capacity > 7200)
-      throw new Error('Profiler capacity requires1..7200frames');
+      throw new Error('Profiler capacity requires 1..7200 frames');
     this.capacity = capacity;
     this.enabled = false;
     this.reset();
@@ -279,15 +293,7 @@ export class BrowserProfiler {
   }
   record(frame) {
     if (!this.enabled) return;
-    const keys = [
-      'interval_ms',
-      'simulation_ms',
-      'host_query_ms',
-      'host_update_ms',
-      'camera_ms',
-      'render_submit_ms',
-      'total_cpu_ms',
-    ];
+    const keys = FRAME_TIMINGS;
     const sample = {};
     for (const key of keys) {
       const value = frame[key] ?? 0;
@@ -407,15 +413,7 @@ export class BrowserProfiler {
       }),
     );
     const series = {};
-    for (const key of [
-      'interval_ms',
-      'simulation_ms',
-      'host_query_ms',
-      'host_update_ms',
-      'camera_ms',
-      'render_submit_ms',
-      'total_cpu_ms',
-    ]) {
+    for (const key of FRAME_TIMINGS) {
       const values = ordered.map((sample) => sample[key]).sort((a, b) => a - b);
       const at = (fraction) => values[Math.max(0, Math.ceil(values.length * fraction) - 1)] ?? null;
       series[key] = {
@@ -458,6 +456,8 @@ export class BrowserProfiler {
   }
 }
 
+// Fixed-step clock accounting
+// ---------------------------
 // Host clock ledger. It observes the same accumulator operations as the fixed
 // step loop; no simulation state or wall time enters an authoritative snapshot.
 export class FixedStepAccounting {

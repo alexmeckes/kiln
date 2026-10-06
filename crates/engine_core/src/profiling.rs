@@ -98,10 +98,31 @@ impl<'a> TickProfiler<'a> {
     }
 }
 
-/// Both instrumented and ordinary stepping call the same operation exactly once.
-pub(crate) fn observe<T>(
+pub(crate) fn observe_phase<T>(
     profiler: &mut Option<&mut TickProfiler<'_>>,
-    system: bool,
+    name: &str,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    observe(profiler, SampleKind::Phase, name, operation)
+}
+
+pub(crate) fn observe_system<T>(
+    profiler: &mut Option<&mut TickProfiler<'_>>,
+    name: &str,
+    operation: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    observe(profiler, SampleKind::System, name, operation)
+}
+
+enum SampleKind {
+    Phase,
+    System,
+}
+
+/// Both instrumented and ordinary stepping call the same operation exactly once.
+fn observe<T>(
+    profiler: &mut Option<&mut TickProfiler<'_>>,
+    kind: SampleKind,
     name: &str,
     operation: impl FnOnce() -> Result<T, String>,
 ) -> Result<T, String> {
@@ -114,10 +135,9 @@ pub(crate) fn observe<T>(
     if result.is_err() {
         profiler.report.failed_phase = Some(name.to_owned());
     }
-    let samples = if system {
-        &mut profiler.report.systems
-    } else {
-        &mut profiler.report.phases
+    let samples = match kind {
+        SampleKind::System => &mut profiler.report.systems,
+        SampleKind::Phase => &mut profiler.report.phases,
     };
     samples.push(ProfileSample {
         name: name.to_owned(),

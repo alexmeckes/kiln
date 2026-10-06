@@ -37,9 +37,10 @@ state is synthesized, no simulation ticks run faster than the player's own loop,
 and enemies, quality, content and validation remain unchanged. Campaign completion
 snapshots and progress assertions are retained. A partial last repetition is reported.
 
-Report both inclusive wall-clock intervals and active-play intervals. Startup,
-transition admission, deliberate save/restore and restart intervals are separately
-labeled and remain in the inclusive record; they cannot disappear into pause filters.
+Report both inclusive wall-clock intervals and active-play intervals. The inclusive
+RAF distribution starts after warmup and retains transition admission, deliberate
+save/restore and restart intervals; they cannot disappear into pause filters.
+Navigation-to-first-draw startup is reported separately, outside that distribution.
 Any unrequested pause, hidden document, runtime fault, incomplete campaign, backend
 mismatch or unexplained network delivery error is a failed validity check. Startup
 is fresh browser/context navigation to first submitted render, plus first admitted
@@ -217,3 +218,33 @@ partial counter, not total GPU residency or a between-sample peak guarantee. Ear
 raw `performance_gate_passed` fields covered only active pacing/clock and are labeled
 as such in the offline summary. Inclusive lifecycle stalls remain a separate reported
 gate; they do not disappear when active pacing passes.
+
+## Summarizing retained evidence
+
+`scripts/performance-campaign-summary.py` writes a descriptive summary to a fresh
+output path. It preserves the report's recorded verdict and gate scope; it does not
+recompute acceptance or give older reports stronger certification. Its version 3
+format distinguishes complete ledger/segment observations, partial observations and
+missing clock evidence. The global boundary proxy remains a diagnostic alongside
+the recorded ledger, rather than being described as unmeasured reset loss.
+
+Retention groups use recorded restart completion timestamps, not multiples of the
+campaign tape length. Missing restart history is distinct from a retained history
+with no completed restarts. Empty, missing or nonfinite resource observations stay
+unknown; they do not become zero-byte peaks. These sampled counters still cannot
+establish between-sample peaks or long-duration retention. Interrupted runs remain
+distinct from completed runs that failed validity checks.
+
+The pure regression checks require only Python's standard library:
+
+```sh
+python3 scripts/check-performance-campaign-summary.py
+```
+
+This tooling refinement preserves all prior raw reports, their reproduction copies,
+their existing summaries and the portable `docs/performance-campaign.json` evidence.
+It does not change the frozen thresholds or retrospectively regrade the cohort.
+New summaries use a new output path, record both input and summarizer hashes, and
+refuse to overwrite existing files. Use `performance-campaign-acceptance.mjs` for
+explicit offline acceptance assessment rather than treating a descriptive summary
+as an independent verdict.
