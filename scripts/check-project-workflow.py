@@ -21,6 +21,58 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent.parent
 
 
+def log_tail(logs, maximum=8000):
+    # The child shares this file description. pread must not move its write offset.
+    size = os.fstat(logs.fileno()).st_size
+    return os.pread(logs.fileno(), maximum, max(0, size - maximum)).decode("utf-8", errors="replace")
+
+
+def await_dev_http(dev, logs, project, fetch_status, predicate, *, maximum=300, phase="warm watcher transition"):
+    started = time.monotonic()
+    deadline = started + maximum
+    last = None
+    last_http_error = None
+
+    def fail(reason):
+        # Read only a bounded diagnostic tail: never request build-status through
+        # a compiler/lock-taking CLI while the dev process may still be building.
+        status_path = project / ".engine/build-status-dev.json"
+        try:
+            with status_path.open("rb") as status_file:
+                status_file.seek(0, os.SEEK_END)
+                size = status_file.tell()
+                status_file.seek(max(0, size - 8000))
+                dev_status = status_file.read(8000).decode("utf-8", errors="replace")
+        except OSError as error:
+            dev_status = str(error)
+        details = {
+            "phase": phase,
+            "reason": reason,
+            "timeout_seconds": maximum,
+            "elapsed_seconds": round(time.monotonic() - started, 2),
+            "process_exit_code": dev.poll(),
+            "last_http_status": json.dumps(last)[:8000],
+            "last_http_error": last_http_error,
+            "dev_profile_status_tail": dev_status,
+            "dev_logs_tail": log_tail(logs),
+        }
+        raise AssertionError("Dev watch did not reach expected state: " + json.dumps(details))
+
+    while time.monotonic() < deadline:
+        if dev.poll() is not None:
+            fail("dev process exited before readiness")
+        try:
+            last = fetch_status()
+            if dev.poll() is not None:
+                fail("dev process exited while reading readiness")
+            if predicate(last):
+                return last
+        except (OSError, urllib.error.URLError) as error:
+            last_http_error = str(error)
+        time.sleep(0.5)
+    fail("readiness deadline exceeded")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, default=ROOT / "target/debug/engine")
@@ -174,37 +226,33 @@ console.log(JSON.stringify({ok:true,state_hash:native.state_hash}));
                     envelope = json.load(response)
                     assert envelope["ok"], envelope
                     return envelope["result"]
-            def await_http(predicate, maximum=300):
-                deadline = time.monotonic() + maximum
-                last = None
-                while time.monotonic() < deadline:
-                    try:
-                        last = http("/api/reload")
-                        if predicate(last):
-                            return last
-                    except (OSError, urllib.error.URLError):
-                        pass
-                    time.sleep(0.5)
-                raise AssertionError(f"Dev watch did not reach expected state: {last}")
             with tempfile.TemporaryFile(mode="w+") as logs:
                 dev = subprocess.Popen([str(engine), "dev", "--project", str(project), "--port", str(port)], stdout=logs, stderr=logs, start_new_session=True)
                 try:
-                    ready = await_http(lambda status: status["status"] == "ready")
+                    def await_http(predicate, maximum=300, phase="warm watcher transition"):
+                        return await_dev_http(dev, logs, project, lambda: http("/api/reload"), predicate,
+                                              maximum=maximum, phase=phase)
+
+                    # Earlier builds use Release. engine dev builds the separate,
+                    # still-cold Dev native+Wasm profile before binding HTTP.
+                    # Preserve that cold-start coverage with the build's 900s
+                    # budget; incremental reload/failure/recovery stay at 300s.
+                    ready = await_http(lambda status: status["status"] == "ready",
+                                       maximum=900, phase="cold dev profile build and startup")
                     third_source = changed.replace("counter.speed * 2.0", "counter.speed * 3.0")
                     game_file.write_text(third_source)
-                    next_build = await_http(lambda status: status["status"] == "ready" and status["build_id"] != ready["build_id"])
+                    next_build = await_http(lambda status: status["status"] == "ready" and status["build_id"] != ready["build_id"], phase="warm Rust rebuild")
                     result = http("/api/scenario", request)
                     assert result["snapshot"]["scene"]["entities"][entity]["components"]["my_game.counter@1"]["value"] > 2.99
                     game_file.write_text(third_source + "\nfn broken( {\n")
-                    failed = await_http(lambda status: status["status"] == "failed")
+                    failed = await_http(lambda status: status["status"] == "failed", phase="warm compiler failure")
                     assert failed["build_id"] == next_build["build_id"]
                     assert http("/api/project")["scenes"], "Last good service became unavailable"
                     game_file.write_text(third_source)
-                    await_http(lambda status: status["status"] == "ready")
+                    await_http(lambda status: status["status"] == "ready", phase="warm compiler recovery")
                     record("Live dev supervisor reloads changed Rust and keeps the last good service available through compile failure and recovery")
                 except Exception:
-                    logs.seek(0)
-                    print(logs.read()[-8000:])
+                    print(log_tail(logs))
                     raise
                 finally:
                     if dev.poll() is None:

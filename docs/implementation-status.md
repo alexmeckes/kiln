@@ -1,6 +1,6 @@
 # Implementation status
 
-Date: October 6, 2026. Stage: isolated agent debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, and a shared skinned-character pipeline with targeted verification. Imported-character game integration and standalone save/reload pass on both desktop GPU backends; fresh-agent trials and end-to-end edit-to-play measurements remain pending. The full public-preview design gates remain open.
+Date: October 6, 2026. Stage: isolated agent debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, and a shared skinned-character pipeline. Imported-character game integration and standalone save/reload pass on both desktop GPU backends. Twelve fresh-agent submissions passed independent simulation checks and 47/48 browser runs; conflicting fixture instructions invalidate strict clean admission. Twenty complete edit-to-play samples measured 7.87s median and 10.14s p95, narrowly missing the 10s target. The full public-preview design gates remain open.
 
 ## Implemented architecture
 
@@ -73,5 +73,5 @@ Project acceptance is separate from the legacy arena/physics/MotionPlugin confor
 
 1. Tighten measured loading/frame/build budgets with named-device evidence, then expand physical mobile, Safari/Firefox and GPU-loss coverage.
 2. Expand the prespecified agent evaluation beyond the successful Relay Collector creation pilot to both reference genres, diagnosis and repair tasks, repeated trials and a matched baseline. One pilot does not establish a completion-rate or cost advantage. See `docs/agent-evaluation.md`.
-3. Complete the imported-character full-game, agent-evaluation and edit-to-play evidence, then extend blend control, richer physics, UI layout and migration/versioning through executable compatibility contracts.
+3. Extend the imported-character pipeline through blend control, richer physics, UI layout and migration/versioning with executable compatibility contracts. [Character cohort results](character-cohort-results.json) preserve technical outcomes, transcript contamination, the retained browser failure and unverified human artistic review; a clean isolated repeat remains necessary before claiming protocol success.
 4. Extend tracing and debugger retention/session ownership where measured development tasks need them; complete accessibility and public-preview gates.

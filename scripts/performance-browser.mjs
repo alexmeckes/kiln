@@ -127,6 +127,7 @@ export async function launchBrowser({
   executable = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE,
   software = false,
   headed = false,
+  handleSignals = true,
 } = {}) {
   if (!executable && process.platform === 'darwin') {
     const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
@@ -135,6 +136,9 @@ export async function launchBrowser({
   return chromium.launch({
     executablePath: executable,
     headless: !headed,
+    handleSIGINT: handleSignals,
+    handleSIGTERM: handleSignals,
+    handleSIGHUP: handleSignals,
     args: software ? ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] : [],
   });
 }

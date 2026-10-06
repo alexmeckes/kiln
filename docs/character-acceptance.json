@@ -122,8 +122,9 @@
     "cost_equality": "test-results/characters/costs/full-equality-supplement.json"
   },
   "remaining_gates": [
-    "Frozen fresh-agent cohort and transcript audit",
-    "20 controlled edit-to-play samples",
+    "Clean isolated agent evaluation with nonconflicting instructions and a matched baseline",
+    "Human artistic/enjoyment review",
+    "Edit-to-play p95 at most10s (measured10.144s)",
     "Physical mobile/platform/frame-rate budgets"
   ],
   "limits": [
@@ -131,5 +132,10 @@
     "No retargeting, IK, root motion, morph animation or save migration",
     "CesiumMan imports one locomotion clip; idle is rest and jump/pulse are authored poses",
     "Cost comparison overlaps other work and does not establish 60 fps; native/Wasm comparisons retain every field"
-  ]
+  ],
+  "follow_up_evidence": {
+    "agent_cohort": "character-cohort-results.json",
+    "edit_to_play": "character-edit-to-play.json",
+    "scope": "Separate measurements of SDK4459fb3; main-game build identities above are unchanged."
+  }
 }

@@ -136,5 +136,30 @@ equality supplement are in ignored local `test-results/characters/costs/`. The
 original diagnostic report remains retained; its mistaken description of state
 hashes as build-dependent was corrected by a separate full-field equality check.
 The standalone player and both GPU backends have separate functional acceptance
-in [character acceptance](character-acceptance.json). The 20-edit watcher-to-input
-benchmark is a distinct pending measurement.
+in [character acceptance](character-acceptance.json).
+
+## Imported-character edit-to-play measurements — 2026-10-06
+
+Twenty complete edits on frozen SDK commit `4459fb3` measured **7.87s median and
+10.14s nearest-rank p95**. Eighteen of twenty endpoints were at most 10 seconds;
+the provisional p95 target therefore **did not pass**. Ten samples used Fox and
+ten used CesiumMan. The [timing evidence](character-edit-to-play.json) retains every
+endpoint, source/build identity, raw-report hash and statistical method.
+
+Each sample changed a real Rust movement expression, triggered the development
+watcher, published matching native/Wasm applications, reloaded Studio, submitted
+a frame, received a trusted keyboard event, observed movement and motor intent,
+and submitted another frame. These are observed CPU submission endpoints, not
+GPU completion or physical display timing. The machine was an Apple M5 Pro with
+48 GiB RAM, headed Chrome 154.0.8037.98 and hardware WebGL2 through ANGLE Metal.
+Private compiler and OS caches were warm; these two workloads do not establish
+performance for all edits or devices.
+
+All 20 corrected samples completed, and source/build state was restored after
+each asset's series. An earlier interrupted harness run produced zero complete
+samples and remains retained separately: it queried a render snapshot for motor
+state and compared catalogs from different lifecycle stages. The corrected
+adapter reads complete state and compares live native/browser catalogs without
+dropping fields. Wall/monotonic clock audits found no discontinuity, and the
+captured power log showed no sleep/wake event during measurement. The original
+failure is not counted as a successful timing sample.

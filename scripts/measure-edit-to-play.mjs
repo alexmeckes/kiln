@@ -122,7 +122,7 @@ let watcher,
   currentSample = null,
   interrupted = false;
 let signalCount = 0;
-for (const signal of ['SIGINT', 'SIGTERM'])
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'])
   process.on(signal, () => {
     interrupted = true;
     report.interruption = { signal, ...observed() };
@@ -197,15 +197,15 @@ async function movement() {
   return page.evaluate((id) => {
     const progress = window.engineStudio?.progress();
     if (!progress?.ready) return null;
-    const snapshot = window.engineStudio.snapshot();
-    const entity = snapshot.entities.find((entry) => entry.id === id);
+    const snapshot = window.engineStudio.state();
+    const components = snapshot.scene.entities[id]?.components;
     return {
       progress,
       tick: snapshot.tick,
-      position: entity?.translation ?? null,
-      desired_velocity:
-        snapshot.scene?.entities[id]?.components['engine.character_motor@1']?.desired_velocity ??
-        null,
+      state_hash: snapshot.state_hash,
+      scene_revision: snapshot.scene_revision,
+      position: components?.['engine.transform3d@1']?.translation ?? null,
+      desired_velocity: components?.['engine.character_motor@1']?.desired_velocity ?? null,
       physical_key_events: window.__editToPlayKeys || [],
     };
   }, entityId);
@@ -294,6 +294,9 @@ try {
     executable: options.get('executable'),
     software: options.has('software'),
     headed: options.has('headed'),
+    // This script must finish source/build restoration before closing the
+    // browser; Playwright's default signal handlers can exit the process early.
+    handleSignals: false,
   });
   report.browser_version = browser.version();
   const context = await browser.newContext({
@@ -470,11 +473,15 @@ try {
         currentSample,
       );
       // Verification is deliberately after the timed endpoint; it cannot inflate the reported input path.
-      const { stdout } = await execute(nextBuild.native, ['schema'], {
-        cwd: project,
-        timeout: 30000,
-        maxBuffer: 8 * 1024 * 1024,
-      });
+      const { stdout } = await execute(
+        nextBuild.native,
+        ['inspect', join(project, moved.value.progress.scene_path)],
+        {
+          cwd: project,
+          timeout: 30000,
+          maxBuffer: 16 * 1024 * 1024,
+        },
+      );
       const native = JSON.parse(stdout);
       assert.equal(native.ok, true);
       assert.equal(native.result.runtime_catalog.application_identity, nextBuild.source_hash);
