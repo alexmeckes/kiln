@@ -1,9 +1,24 @@
 # World authoring development trials
 
-Status: **planned; no participant results**. This protocol defines two small
-development demonstrations against the completed Signal Run campaign. It does
-not establish a release criterion, comparative advantage, general agent success
-rate, or human enjoyment. Read [worlds.md](worlds.md) for the engine contract.
+Status: **two development observations completed** against frozen SDK
+`84c3c71444411f31015440a264c2922cd91ab1df`. The [retained results](world-evaluation-results.json)
+record an add-level attempt (16.5 minutes of 45) and a one-field travel repair
+(5.0 minutes of 20). Both passed independent replay/save/export checks and the
+four-run Studio/player browser matrix; the added Annex also passed physical
+Studio controls on both backends. Five exact-reader-verified delivery anomalies
+remain `transport_clean:false` across the stock matrices.
+
+All four CLI invocations are retained: two initial Git setup failures had no model
+turns, followed by the two actual tasks after coordinator-authorized `git init` in
+the external roots. The add-level audit records two deliberate temporary evidence
+writes outside its project; the repair audit observed no instruction violation.
+Both participants accurately reported their own browser verification blocked by
+sandbox loopback binding, separate from coordinator verification. Postsubmission
+browser-wrapper provenance, incomplete initial journal/cache-copy inventories,
+and unavailable resolved-model/machine metadata are disclosed in the results.
+No full-protocol-clean pass, release criterion, comparative advantage, general
+agent success rate, or human enjoyment is established. Later SDK fixes are outside
+this evaluated revision. Read [worlds.md](worlds.md) for the engine contract.
 
 ## Tasks and denominator
 
@@ -26,6 +41,16 @@ Completion increments `signal.progression@1.clears.relay_annex` once per visit.
 Returning and re-entering resets local objectives while preserving progression.
 Art, stable entity/edge UUIDs and implementation details remain the participant's
 choice. The original two missions and controls must still work.
+
+The retained prelaunch briefs further fixed the existing player/controller/motor
+and follow-camera initial configuration, and required clear straight segments
+between the prescribed objectives so the independent tape applied fairly. They
+allowed an uncredited Annex counter to be absent or zero, and graph-loader
+adaptations that preserved existing test actions, assertions and seeds. The hub
+button had to be at least 44×32 CSS pixels, visible and hittable without scrolling
+in a 1280×800 Studio viewport. Acceptance completed two Annex visits and a dwell
+in the completed state to check one credit per visit. These clarifications are
+retained with their original hashes in the results.
 
 The repair fixture changes one authored action-to-edge reference, through a
 guarded public operation, in a separately copied working campaign. The private

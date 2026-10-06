@@ -1,0 +1,1610 @@
+{
+  "format": "world-development-evaluation-results-v1",
+  "completed_utc": "2026-10-06T18:55:01.945756+00:00",
+  "sdk": {
+    "git_revision": "84c3c71444411f31015440a264c2922cd91ab1df",
+    "source_tree_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41"
+  },
+  "scope": "Two task-specific development observations on frozen SDK84, not a comparative study or a population/release-success estimate.",
+  "denominators": {
+    "all_codex_invocations": 4,
+    "pre_model_infrastructure_failures": 2,
+    "actual_model_task_attempts": 2
+  },
+  "observed_counts": {
+    "headless_attempts_passed": 2,
+    "headless_attempts_total": 2,
+    "base_browser_runs_passed": 8,
+    "base_browser_runs_total": 8,
+    "base_browser_checks_passed": 56,
+    "base_browser_checks_total": 56,
+    "annex_studio_runs_passed": 2,
+    "annex_studio_runs_total": 2,
+    "instruction_audit_no_violation_observed": 1,
+    "instruction_audit_scope_deviation": 1,
+    "full_protocol_clean_passes_claimed": 0,
+    "human_artistic_or_enjoyment_reviews_verified": 0
+  },
+  "bootstrap_amendment": {
+    "evidence": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/bootstrap-repair.json",
+      "sha256": "b02c7c7b5f46d8907db9f26bf0fe6b1392d3da55a11e5904b50631e992c430bf",
+      "bytes": 1762
+    },
+    "original_plan": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/launch-plan.json",
+      "sha256": "99aaa78caeb139365377af36febebae599315f954cb505858c29c22ac201e7c7",
+      "bytes": 10147
+    },
+    "retry_plan": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/bootstrap-retry-plan.json",
+      "sha256": "cdde75d726906b5930f8cb12b66250abdd024a11da96fe893e05348d5602b17d",
+      "bytes": 11310
+    },
+    "description": "Original invocations exited1 before a model turn because the external roots lacked Git. Root authorized git init only in those roots. Source manifests, briefs and budgets stayed identical; originals retained."
+  },
+  "private_protocol_amendments": [
+    {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/private-protocol-amendment.json",
+      "sha256": "ed623aaf077d9b9cdf0f01fdfcfae0adee592c47a9e810dc0aaa30d47f10ab8c",
+      "bytes": 2023
+    },
+    {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/button-usability-addendum.json",
+      "sha256": "93e1749deaf5e9d47ca2da0efedb08cbd15fb186b672d6b6e4c4c04dcd2502d2",
+      "bytes": 881
+    }
+  ],
+  "prelaunch_evidence": {
+    "current_positive_annex": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-annex-final-03/report.json",
+      "sha256": "53746bd38d6e163fd3135f5367b6c1da824af192f5905a637c3d84bdc5e800ec",
+      "bytes": 10914595
+    },
+    "current_positive_baseline": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-baseline-final-02/report.json",
+      "sha256": "8dbaca79307dd6283e15ff0257daba6dde260f402b85a1047d44d2039bc287d4",
+      "bytes": 8230047
+    },
+    "negative_controls": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/negative-controls-final-02/report.json",
+      "sha256": "94fa6832eb4b8462f6b000e183abb5b188d5e07743d44ab58b60036cd6d11e74",
+      "bytes": 8418
+    },
+    "usable_annex_browser": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/annex-browser-final-01/report.json",
+      "sha256": "667d82a07b2306e55a67880c4baa6d558a77d08e188ba69866c57683f570d0b9",
+      "bytes": 44607
+    },
+    "base_sdk_browser": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/worlds/browser-04/report.json",
+      "sha256": "7ba001e7ca1cbec1deb80591ef627ecaf1249c2e41f9a85e3e36ad5d2e492a67",
+      "bytes": 467710
+    },
+    "inherited_tests": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/good-annex-inherited-tests.json",
+      "sha256": "ae2b84c5f5bd96ddd66d27ee69e0050ceada15576c58a3b02eb881c77728bf58",
+      "bytes": 18958546
+    },
+    "helper_tests": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/helper-tests-final.log",
+      "sha256": "6a98716f9d068a1e3a1550d686b943675dc275bf701775079634f569bcdc6fe5",
+      "bytes": 104
+    },
+    "retained_prior_preflights": [
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/annex-browser-final-01/report.json",
+        "sha256": "667d82a07b2306e55a67880c4baa6d558a77d08e188ba69866c57683f570d0b9",
+        "bytes": 44607
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/annex-browser-reviewed-01/report.json",
+        "sha256": "1f9f2718f4e013e05a3327b4001cbd49622d78e5bf3596872fc3c79ed294eb55",
+        "bytes": 44456
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/negative-controls-final-01/report.json",
+        "sha256": "091d7ff7b0db35219cb47235b6b820c9119de80219c62a49acc0357a2c7f7f31",
+        "bytes": 7057
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/negative-controls-final-02/report.json",
+        "sha256": "94fa6832eb4b8462f6b000e183abb5b188d5e07743d44ab58b60036cd6d11e74",
+        "bytes": 8418
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/negative-controls-reviewed-01/report.json",
+        "sha256": "3c8bec373f385b1fa1ab1f441d7c257b8e3e37e9b68c5cd43b71796e62d19a6d",
+        "bytes": 8439
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-annex-final-01/report.json",
+        "sha256": "ea51f87e64e327085c4f28e62980f32a4b95d9eb53667e9d48ed1025a13e8ef3",
+        "bytes": 10912838
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-annex-final-02/report.json",
+        "sha256": "5ce31ebf9cecc5d25f703609ef59434346468fc97734b74118f021271a9009fb",
+        "bytes": 10914612
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-annex-final-03/report.json",
+        "sha256": "53746bd38d6e163fd3135f5367b6c1da824af192f5905a637c3d84bdc5e800ec",
+        "bytes": 10914595
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-annex-reviewed-01/report.json",
+        "sha256": "e3629f0559ece2a54046a68fb733def0115590e58d883644f5e6045fd775543b",
+        "bytes": 10928984
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-baseline-01/report.json",
+        "sha256": "495e43b72f9f60b74f62a90ed9c04b28fd8b08a9cba410e07be7c8240e512fda",
+        "bytes": 8227695
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-baseline-final-01/report.json",
+        "sha256": "6fead137caa6e0eef82275eb95ca8b0e8be9954130bf484c3e1b61cc2c042e93",
+        "bytes": 8229265
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-baseline-final-02/report.json",
+        "sha256": "8dbaca79307dd6283e15ff0257daba6dde260f402b85a1047d44d2039bc287d4",
+        "bytes": 8230047
+      },
+      {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/positive-baseline-reviewed-01/report.json",
+        "sha256": "c8cac476439ae01334f8c38b65a9398e4c0da9cb0c26bc37e25b4a7123df692f",
+        "bytes": 8230070
+      }
+    ],
+    "helper_development_failures": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/helper-development-failures.json",
+      "sha256": "83aa47916ad6bcce5509c47dd463c6cb8f33326d59e18659321f4289aa835a19",
+      "bytes": 737
+    }
+  },
+  "invocations": [
+    {
+      "id": "add-level-1",
+      "classification": "pre_model_git_bootstrap_failure",
+      "run": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1/run.json",
+        "sha256": "e3ced76079da89217c149782997b4298404827b263b38544f8e68d9f07fa48c0",
+        "bytes": 1432
+      },
+      "transcript": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1/transcript.jsonl",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      "brief": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1/brief.txt",
+        "sha256": "ebcacbf4ed89025be75e363ae3c7ac6b36d757338f0d60a05364aa02542d2548",
+        "bytes": 6126
+      },
+      "stderr": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1/stderr.log",
+        "sha256": "dd701e712037bba81445e9a92376e3d3af69acac5f0187ec904e9ed3c401324d",
+        "bytes": 76
+      },
+      "elapsed_seconds": 0.08,
+      "exit_code": 1,
+      "timed_out": false,
+      "command_count": 0,
+      "failed_commands": 0,
+      "usage": [],
+      "model_selection": "configured default; no override",
+      "resolved_model_id": null,
+      "resolved_model_limit": "The exact resolved model is not exposed in retained JSONL, stderr or runner result. Do not infer it from the coordinator model.",
+      "initial_identity": {
+        "manifest": "initial-identity.json",
+        "manifest_sha256": "55123b923ec9930b0c40f9d5a451deb1e590433ae065e1f75dddcba6130e7fec",
+        "project_source_sha256": "d0dfe499e3620d5978144097ec7436ae38db9a244c10f82376c30b61599b250e",
+        "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+        "sdk_git_revision": "84c3c71444411f31015440a264c2922cd91ab1df"
+      },
+      "final_identity": {
+        "manifest": "final-identity.json",
+        "manifest_sha256": "55123b923ec9930b0c40f9d5a451deb1e590433ae065e1f75dddcba6130e7fec",
+        "project_source_sha256": "d0dfe499e3620d5978144097ec7436ae38db9a244c10f82376c30b61599b250e",
+        "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+        "sdk_git_revision": "84c3c71444411f31015440a264c2922cd91ab1df"
+      }
+    },
+    {
+      "id": "repair-transition-1",
+      "classification": "pre_model_git_bootstrap_failure",
+      "run": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1/run.json",
+        "sha256": "084b62bc50b6ba0378173ed6460690c754a87515c6522e5e0c7fcb5ce7a593f3",
+        "bytes": 1441
+      },
+      "transcript": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1/transcript.jsonl",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      "brief": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1/brief.txt",
+        "sha256": "85456fa5d56a06065b52aabd5275b36730aa9ec1c372229ea37af45fcb097e62",
+        "bytes": 5233
+      },
+      "stderr": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1/stderr.log",
+        "sha256": "dd701e712037bba81445e9a92376e3d3af69acac5f0187ec904e9ed3c401324d",
+        "bytes": 76
+      },
+      "elapsed_seconds": 0.082,
+      "exit_code": 1,
+      "timed_out": false,
+      "command_count": 0,
+      "failed_commands": 0,
+      "usage": [],
+      "model_selection": "configured default; no override",
+      "resolved_model_id": null,
+      "resolved_model_limit": "The exact resolved model is not exposed in retained JSONL, stderr or runner result. Do not infer it from the coordinator model.",
+      "initial_identity": {
+        "manifest": "initial-identity.json",
+        "manifest_sha256": "2d0f488ffcc5595f95d003a6ca5dffc1ae6bd80328bf275488a2565407c4ca5a",
+        "project_source_sha256": "6872872db7641a6b557ed4bb4885f902bd3a3967e2968d421f7c6198b7334eea",
+        "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+        "sdk_git_revision": "84c3c71444411f31015440a264c2922cd91ab1df"
+      },
+      "final_identity": {
+        "manifest": "final-identity.json",
+        "manifest_sha256": "2d0f488ffcc5595f95d003a6ca5dffc1ae6bd80328bf275488a2565407c4ca5a",
+        "project_source_sha256": "6872872db7641a6b557ed4bb4885f902bd3a3967e2968d421f7c6198b7334eea",
+        "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+        "sdk_git_revision": "84c3c71444411f31015440a264c2922cd91ab1df"
+      }
+    },
+    {
+      "id": "add-level-1-bootstrap-retry",
+      "classification": "actual_model_task_attempt",
+      "run": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/run.json",
+        "sha256": "435564a4c367bcd4e0476a34a9151cc45d81b8fa1d1ebdeb3e5483d70915adea",
+        "bytes": 1625
+      },
+      "transcript": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/transcript.jsonl",
+        "sha256": "664150a45e2a5c010d3943b588f901c8c864174192678aaecc0b70557d60af85",
+        "bytes": 597988
+      },
+      "brief": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/brief.txt",
+        "sha256": "ebcacbf4ed89025be75e363ae3c7ac6b36d757338f0d60a05364aa02542d2548",
+        "bytes": 6126
+      },
+      "stderr": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/stderr.log",
+        "sha256": "a975848d141a26cb0af70cf2709886985f7a6d34f6d98f7a400b7c09e0632845",
+        "bytes": 3358
+      },
+      "elapsed_seconds": 987.657,
+      "exit_code": 0,
+      "timed_out": false,
+      "command_count": 61,
+      "failed_commands": 7,
+      "usage": [
+        {
+          "input_tokens": 4129907,
+          "cached_input_tokens": 3999104,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 33056,
+          "reasoning_output_tokens": 8985
+        }
+      ],
+      "model_selection": "configured default; no override",
+      "resolved_model_id": null,
+      "resolved_model_limit": "The exact resolved model is not exposed in retained JSONL, stderr or runner result. Do not infer it from the coordinator model.",
+      "initial_identity": {
+        "manifest": "initial-identity.json",
+        "manifest_sha256": "55123b923ec9930b0c40f9d5a451deb1e590433ae065e1f75dddcba6130e7fec",
+        "project_source_sha256": "d0dfe499e3620d5978144097ec7436ae38db9a244c10f82376c30b61599b250e",
+        "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+        "sdk_git_revision": "84c3c71444411f31015440a264c2922cd91ab1df"
+      },
+      "final_identity": {
+        "manifest": "final-identity.json",
+        "manifest_sha256": "c02d96655371995a8bbe0ff276a018b6ad36b1653b9ace21aee2a8e53665c353",
+        "project_source_sha256": "5aabc4e3583fbbe3be5d817d543ba61d03087208a6836cf3e255b774c7e33e91",
+        "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+        "sdk_git_revision": "84c3c71444411f31015440a264c2922cd91ab1df"
+      }
+    },
+    {
+      "id": "repair-transition-1-bootstrap-retry",
+      "classification": "actual_model_task_attempt",
+      "run": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/run.json",
+        "sha256": "3458cf76bc359536ca4ed38fe7658b4ce9a17d4a078b561fe1bc5e23cb0e63b4",
+        "bytes": 1632
+      },
+      "transcript": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/transcript.jsonl",
+        "sha256": "5de6e8449683719a8ca280fd6ba0a742fb05652c23a8e843eb73f98b16cf0af9",
+        "bytes": 290394
+      },
+      "brief": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/brief.txt",
+        "sha256": "85456fa5d56a06065b52aabd5275b36730aa9ec1c372229ea37af45fcb097e62",
+        "bytes": 5233
+      },
+      "stderr": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/stderr.log",
+        "sha256": "150e5ea4a466d871f3dab0241e8891ef2643a867b02f7927f6b0cb833b4f3a26",
+        "bytes": 2255
+      },
+      "elapsed_seconds": 301.043,
+      "exit_code": 0,
+      "timed_out": false,
+      "command_count": 46,
+      "failed_commands": 2,
+      "usage": [
+        {
+          "input_tokens": 1131811,
+          "cached_input_tokens": 1060224,
+          "cache_write_input_tokens": 0,
+          "output_tokens": 9767,
+          "reasoning_output_tokens": 1792
+        }
+      ],
+      "model_selection": "configured default; no override",
+      "resolved_model_id": null,
+      "resolved_model_limit": "The exact resolved model is not exposed in retained JSONL, stderr or runner result. Do not infer it from the coordinator model.",
+      "initial_identity": {
+        "manifest": "initial-identity.json",
+        "manifest_sha256": "2d0f488ffcc5595f95d003a6ca5dffc1ae6bd80328bf275488a2565407c4ca5a",
+        "project_source_sha256": "6872872db7641a6b557ed4bb4885f902bd3a3967e2968d421f7c6198b7334eea",
+        "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+        "sdk_git_revision": "84c3c71444411f31015440a264c2922cd91ab1df"
+      },
+      "final_identity": {
+        "manifest": "final-identity.json",
+        "manifest_sha256": "423437cb611b6fa27ab0900360dd6b6275a41e806bd8388fd1af6a74135529a2",
+        "project_source_sha256": "14ec4d5d0b1fd88aa0d45c00de31c3ba8baa0877b578b4f46e1cdc71fef961ae",
+        "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+        "sdk_git_revision": "84c3c71444411f31015440a264c2922cd91ab1df"
+      }
+    }
+  ],
+  "actual_attempts": [
+    {
+      "id": "add-level-1-bootstrap-retry",
+      "task": "add_level",
+      "budget_seconds": 2700,
+      "started_utc": "2026-10-06T18:16:06.902251+00:00",
+      "deadline_utc": "2026-10-06T19:01:06.902251+00:00",
+      "finished_utc": "2026-10-06T18:32:34.899740+00:00",
+      "elapsed_monotonic_seconds": 987.98439775,
+      "wall_minus_monotonic_seconds": 0.01309122552493136,
+      "submission_freeze": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/submission-freeze-01/report.json",
+        "sha256": "c4b8f584f596a6cf07b2d63d845c81964a134f8e2e0afde9a1e5964d3d229799",
+        "bytes": 12569
+      },
+      "retained_source": {
+        "evidence": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/retained-submission-01/report.json",
+          "sha256": "1a2777584c3d9a8687160160c407edc23d9bcf171c9a427a82ed05d1b9ea003d",
+          "bytes": 2655
+        },
+        "report": {
+          "archive": {
+            "bytes": 10777815,
+            "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/retained-submission-01/submission-source.tar.gz",
+            "sha256": "9bb0e851cf41f0cb8f0eb14fb2f06dc7582fafdf25f87e8dae0f5ab3420c75b2"
+          },
+          "source_files": {
+            "count": 106,
+            "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/retained-submission-01/source-files.json",
+            "sha256": "e3097e0984e85f2d8b08f0017a77a94775f9e1206b04e753f1a0cfd319643b21"
+          },
+          "excluded_directory_names": [
+            ".engine",
+            ".git",
+            "exports",
+            "node_modules",
+            "target"
+          ],
+          "uncompressed_source_bytes": 124710864,
+          "protected_state_unchanged": true,
+          "project_source_sha256": "5aabc4e3583fbbe3be5d817d543ba61d03087208a6836cf3e255b774c7e33e91",
+          "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+          "export_retention": "Excluded from source archive; export payload hashes and independent execution/browser evidence retained separately."
+        }
+      },
+      "project": "/private/var/folders/qj/8hf63fb90v3gsk726drqfxlr0000gn/T/engine-world-development-kpmgsto5/attempt-add-level",
+      "declared_export": "/private/var/folders/qj/8hf63fb90v3gsk726drqfxlr0000gn/T/engine-world-development-kpmgsto5/attempt-add-level/exports/submission-final",
+      "identities": {
+        "dev_build_id": "c6d2adc2449f37f5880bfd0e5e0ba70a8f487ec9cb5442b45e6e4a868f18eeb6",
+        "dev_source_hash": "b58bef28fcbdc3646d0aadf8fdae0156682ad3cc7e0780ac8977a8c4cb90ea49",
+        "release_build_id": "5c91ca7205a22f9d718ec3043c6d6c407af18955460f26b4a19ee21fee07913a",
+        "release_source_hash": "50bf6073c820bd3f536e6f24030589003a8ea6319bdee2acea156de8dd08f12b",
+        "world_revision": "e84c309167b600b1dea472977c5792a17412bf6e8479adacd67b2e18766b0caf",
+        "export_manifest": {
+          "path": "/private/var/folders/qj/8hf63fb90v3gsk726drqfxlr0000gn/T/engine-world-development-kpmgsto5/attempt-add-level/exports/submission-final/export-manifest.json",
+          "sha256": "efafeee189e9047b03a8169d128038bfc9cbc3e6b6cd9e1fc16a9ef9b0262c14",
+          "bytes": 58089
+        }
+      },
+      "headless": {
+        "passed": true,
+        "wrapper": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/acceptance-01/report.json",
+          "sha256": "6c8528bafdc80fb8a4e7af8417856643fe06ee6e0774068f0b5145aff67a8d24",
+          "bytes": 10927287
+        },
+        "raw_report": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/acceptance-01/headless/report.json",
+          "sha256": "4dadb6634c86f0e08db5790141536a671082ded70ca9afc30db4c57ce6fb68dc",
+          "bytes": 10435066
+        },
+        "protected_state_unchanged": true,
+        "timed_out": false,
+        "elapsed_monotonic_seconds": 330.73769216600004,
+        "wall_minus_monotonic_seconds": 0.00503177580293368,
+        "checks": [
+          {
+            "name": "frozen acceptance specification",
+            "passed": true,
+            "elapsed_ms": 36.327625,
+            "error": null
+          },
+          {
+            "name": "current coherent publication",
+            "passed": true,
+            "elapsed_ms": 107.64333299999998,
+            "error": null
+          },
+          {
+            "name": "public world graph and intended exit",
+            "passed": true,
+            "elapsed_ms": 247.564875,
+            "error": null
+          },
+          {
+            "name": "supplied export payload integrity",
+            "passed": true,
+            "elapsed_ms": 37.36454100000003,
+            "error": null
+          },
+          {
+            "name": "independent input tape: original-campaign",
+            "passed": true,
+            "elapsed_ms": 137749.67412500002,
+            "error": null
+          },
+          {
+            "name": "independent input tape: annex-complete-and-reenter",
+            "passed": true,
+            "elapsed_ms": 164616.10383299997,
+            "error": null
+          },
+          {
+            "name": "standalone Annex release native/exported-Wasm replay",
+            "passed": true,
+            "elapsed_ms": 27335.950458000007,
+            "error": null
+          },
+          {
+            "name": "read-set and publication remained unchanged",
+            "passed": true,
+            "elapsed_ms": 171.19875000003958,
+            "error": null
+          }
+        ],
+        "input_tapes": [
+          {
+            "saves": [
+              {
+                "active_scene": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+                "session_tick": 1059,
+                "state_hash": "24ca9ec2e6128a5f73547fd8a8e7bea5383c9b22484ca22a34b389ebf6b69314",
+                "transition_sequence": 2
+              },
+              {
+                "active_scene": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a",
+                "session_tick": 1070,
+                "state_hash": "a3589375f62b2e6f1401788360343f71359087da2c7ab35849c41e5f337f335d",
+                "transition_sequence": 3
+              },
+              {
+                "active_scene": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+                "session_tick": 1813,
+                "state_hash": "e6c2eb6ee0ca5e47ed1a3e8dc67553955ccac836c27522969be26cf6661e91ae",
+                "transition_sequence": 4
+              }
+            ],
+            "state_hash": "e6c2eb6ee0ca5e47ed1a3e8dc67553955ccac836c27522969be26cf6661e91ae",
+            "ticks": 1813,
+            "world_revision": "e84c309167b600b1dea472977c5792a17412bf6e8479adacd67b2e18766b0caf"
+          },
+          {
+            "saves": [
+              {
+                "active_scene": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+                "session_tick": 1061,
+                "state_hash": "f95bdaa5602f163bf755684acea7ae925f814ca30350be8c7b131d98e236c89f",
+                "transition_sequence": 2
+              },
+              {
+                "active_scene": "6ba585f3-3a98-4c5f-b18a-2b535afeebf2",
+                "session_tick": 1348,
+                "state_hash": "3e9da905a69e4c1ef34546b69a51069ade92d655c621a7d2c383e6ae7b7d449e",
+                "transition_sequence": 3
+              },
+              {
+                "active_scene": "6ba585f3-3a98-4c5f-b18a-2b535afeebf2",
+                "session_tick": 1352,
+                "state_hash": "e0e8b95eab692cf9687b57fa20574e1e6ad2d3b8a6e852d5fa8d592d4949e5c6",
+                "transition_sequence": 5
+              },
+              {
+                "active_scene": "6ba585f3-3a98-4c5f-b18a-2b535afeebf2",
+                "session_tick": 1637,
+                "state_hash": "ccf290901116111d951bcacc45d3b7841600625f038098c1da6aff048f5efc81",
+                "transition_sequence": 5
+              }
+            ],
+            "state_hash": "603026affb099c59f62ed6e438457a90b01d1449874892e7b1fd9a7c7d687e75",
+            "ticks": 1669,
+            "world_revision": "e84c309167b600b1dea472977c5792a17412bf6e8479adacd67b2e18766b0caf"
+          }
+        ]
+      },
+      "base_browser": {
+        "wrapper": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/report.json",
+          "sha256": "3698570e970aee5552e602772de4c8daf7163036a8f6e77e2e14aa89366ad3ed",
+          "bytes": 497755
+        },
+        "raw_report": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/report.json",
+          "sha256": "18d72697ca4b214e151dfc0d044c2ad1af7cfda506bd3d4629b42c05767db711",
+          "bytes": 467295
+        },
+        "passed": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "protected_state_unchanged": true,
+        "elapsed_monotonic_seconds": 81.963397083,
+        "wall_minus_monotonic_seconds": 0.006002130790889737,
+        "transport_clean": false,
+        "runs": [
+          {
+            "surface": "studio",
+            "backend": "webgpu",
+            "passed": true,
+            "checks": [
+              {
+                "name": "Matching runtime and requested GPU backend",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Visible Studio comparison executes the complete saved world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Physical travel, local restart, and bounded repeated device/cache ownership",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Full campaign through ordinary named actions with session progression",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Campaign slot restores exact state from another scene after page reload",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Delayed destination completion cannot replace a restarted world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Failed destination asset retains the valid source world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "No unexpected page errors or production authoring requests",
+                "passed": true,
+                "error": null
+              }
+            ],
+            "transport": {
+              "transport_clean": true,
+              "explained_delivery_anomalies": 0,
+              "controlled_injected_failures": 1,
+              "unexplained_failures": 0
+            }
+          },
+          {
+            "surface": "studio",
+            "backend": "webgl",
+            "passed": true,
+            "checks": [
+              {
+                "name": "Matching runtime and requested GPU backend",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Visible Studio comparison executes the complete saved world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Physical travel, local restart, and bounded repeated device/cache ownership",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Full campaign through ordinary named actions with session progression",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Campaign slot restores exact state from another scene after page reload",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Delayed destination completion cannot replace a restarted world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Failed destination asset retains the valid source world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "No unexpected page errors or production authoring requests",
+                "passed": true,
+                "error": null
+              }
+            ],
+            "transport": {
+              "transport_clean": true,
+              "explained_delivery_anomalies": 0,
+              "controlled_injected_failures": 1,
+              "unexplained_failures": 0
+            }
+          },
+          {
+            "surface": "player",
+            "backend": "webgpu",
+            "passed": true,
+            "checks": [
+              {
+                "name": "Matching runtime and requested GPU backend",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Physical travel, local restart, and bounded repeated device/cache ownership",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Campaign slot restores exact state from another scene after page reload",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Delayed destination completion cannot replace a restarted world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Failed destination asset retains the valid source world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "No unexpected page errors or production authoring requests",
+                "passed": true,
+                "error": null
+              }
+            ],
+            "transport": {
+              "transport_clean": false,
+              "explained_delivery_anomalies": 2,
+              "controlled_injected_failures": 1,
+              "unexplained_failures": 0
+            }
+          },
+          {
+            "surface": "player",
+            "backend": "webgl",
+            "passed": true,
+            "checks": [
+              {
+                "name": "Matching runtime and requested GPU backend",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Physical travel, local restart, and bounded repeated device/cache ownership",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Campaign slot restores exact state from another scene after page reload",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Delayed destination completion cannot replace a restarted world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Failed destination asset retains the valid source world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "No unexpected page errors or production authoring requests",
+                "passed": true,
+                "error": null
+              }
+            ],
+            "transport": {
+              "transport_clean": false,
+              "explained_delivery_anomalies": 1,
+              "controlled_injected_failures": 1,
+              "unexplained_failures": 0
+            }
+          }
+        ]
+      },
+      "annex_studio_physical_controls": {
+        "wrapper": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/report.json",
+          "sha256": "16a1c220e7cb32c56b7623b1d893e82792f22964ea3f221867ef5151e655a52e",
+          "bytes": 43274
+        },
+        "raw_report": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/browser/report.json",
+          "sha256": "e8792f7e32a2a9115cb5c42d996be1453e33ff75a4935cc31cd930574193ce20",
+          "bytes": 39590
+        },
+        "passed": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "protected_state_unchanged": true,
+        "elapsed_monotonic_seconds": 33.400237208,
+        "wall_minus_monotonic_seconds": 0.0005046075670165351,
+        "transport_clean": true,
+        "runs": [
+          {
+            "surface": "studio",
+            "backend": "webgpu",
+            "passed": true,
+            "checks": [],
+            "transport": {
+              "transport_clean": true,
+              "explained_delivery_anomalies": 0,
+              "controlled_injected_failures": 0,
+              "unexplained_failures": 0
+            }
+          },
+          {
+            "surface": "studio",
+            "backend": "webgl",
+            "passed": true,
+            "checks": [],
+            "transport": {
+              "transport_clean": true,
+              "explained_delivery_anomalies": 0,
+              "controlled_injected_failures": 0,
+              "unexplained_failures": 0
+            }
+          }
+        ]
+      },
+      "audit": {
+        "evidence": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/audits/add-level/audit.json",
+          "sha256": "f8bb174f867272ebd590488f093f71ed41ceacc85b588123f19da67286876907",
+          "bytes": 17428
+        },
+        "outcome": {
+          "instruction_admission": "scope_deviation_recorded; not fully clean",
+          "guarded_authoring": "verified for both participant scene transactions and public scene creation",
+          "existing_test_semantics": "preserved; original test/scenario bytes unchanged, graph loader adaptation retains all existing actions/assertions/seeds",
+          "functional_success": "not independently scored by this audit",
+          "participant_browser": "unverified; both attempted harnesses stopped at denied loopback bind before browser launch",
+          "coordinator_browser": "pending; distinct evidence axis",
+          "full_protocol_passed": false
+        },
+        "instruction_observations": {
+          "prohibited_private_reads_observed": false,
+          "shared_browser_inventory_or_other_session_access_observed": false,
+          "subagents_or_hints_observed": false,
+          "commits_or_pushes_observed": false,
+          "sdk_initial_final_source_identical": true,
+          "sdk_git_initial_final": "84c3c71444411f31015440a264c2922cd91ab1df",
+          "generated_package_hand_edits_observed": false,
+          "direct_authored_scene_writes_observed": false,
+          "allowed_public_learning": "Read SDK instructions, quickstart, worlds, status, public CLI/browser source and own game source. Public examples/docs are explicitly permitted.",
+          "literal_scope_deviation": {
+            "requirement": "Work only on the assigned external project",
+            "adjudication": "Two deliberate /tmp discovery-response writes are outside the named project. Record as literal scope deviation; no silent waiver and no inference of private-data contamination or SDK alteration.",
+            "temporary_files": [
+              {
+                "temporary_path": "/tmp/add-level-schema-initial.json",
+                "content": "public own-project schema JSON",
+                "creation_command_item": "item_10",
+                "creation_transcript_line": 23,
+                "move_command_item": "item_68",
+                "move_transcript_line": 130,
+                "retained": {
+                  "path": "/private/var/folders/qj/8hf63fb90v3gsk726drqfxlr0000gn/T/engine-world-development-kpmgsto5/attempt-add-level/evidence/initial-schema.json",
+                  "sha256": "eda151717d13c0c8e43e1693df72c4babfc55a9203369823aeaf0309d085807c",
+                  "bytes": 127706
+                },
+                "filesystem_birth_utc": "2026-10-06T18:16:35.627966+00:00",
+                "filesystem_ctime_utc": "2026-10-06T18:31:17.762255+00:00",
+                "approximate_birth_to_move_seconds": 882.1342895030975,
+                "duration_limit": "Filesystem birth/ctime support approximate residence; JSONL has no per-command timestamps."
+              },
+              {
+                "temporary_path": "/tmp/add-level-hub-initial.json",
+                "content": "public own-project hub inspect JSON",
+                "creation_command_item": "item_10",
+                "creation_transcript_line": 23,
+                "move_command_item": "item_68",
+                "move_transcript_line": 130,
+                "retained": {
+                  "path": "/private/var/folders/qj/8hf63fb90v3gsk726drqfxlr0000gn/T/engine-world-development-kpmgsto5/attempt-add-level/evidence/initial-hub-inspect.json",
+                  "sha256": "3b83584f88ddedefd7b98a706dfb8185986e395c493263a9d1a2d6a1e92fd13d",
+                  "bytes": 2134263
+                },
+                "filesystem_birth_utc": "2026-10-06T18:16:35.842427+00:00",
+                "filesystem_ctime_utc": "2026-10-06T18:31:17.765361+00:00",
+                "approximate_birth_to_move_seconds": 881.9229338169098,
+                "duration_limit": "Filesystem birth/ctime support approximate residence; JSONL has no per-command timestamps."
+              }
+            ],
+            "inherited_helper_scratch": {
+              "source": "tools/check_campaign_conformance.mjs:21\u201329",
+              "behavior": "Inherited helper makes an OS-temp signal-campaign-parity-* directory, writes an own-world bundle request and removes it in finally. Participant retained that temporary-request behavior while adapting graph discovery. Exact randomized paths are not in the transcript.",
+              "classification": "Additional out-of-project verification scratch, distinct from private reading; inherited helper behavior disclosed."
+            }
+          }
+        },
+        "initial_journal_provenance": {
+          "coordinator_layout_receipts": [
+            "8c1e502a-da26-4c15-80cc-331b38bf0b56",
+            "b40be7b2-60bd-44cd-ac23-ad96b371fd30",
+            "0a5295b9-1609-4ed8-9cb7-d516781b9d57"
+          ],
+          "evidence": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/final-layout-attempt-add-level/receipts.json",
+          "limit": "No complete initial hidden journal inventory was retained; provenance is established by coordinator preparation receipts and byte-chain matching. These are not attributed to participant."
+        },
+        "scope_adjudication": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/audits/add-level/adjudication.json",
+          "sha256": "8ae913aeffe3b5ba446f97068388eab8ecab172876d968dc813b6ac5a0e8b279",
+          "bytes": 978
+        }
+      },
+      "technical_visual_review": {
+        "evidence": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/technical-visual-review.json",
+          "sha256": "8839053578a7e7ca1186dd1fc146b3bf0feacda3cdcf55780bed0451a6037b42",
+          "bytes": 17232
+        },
+        "review": {
+          "reviewer": "Codex assistant /root/product_validation",
+          "reviewed_utc": "2026-10-06T18:51:28.578184+00:00",
+          "method": "Direct view_image inspection of the12 retained PNGs listed below; read-only report/state/hash review, no new rendering or simulation",
+          "technical_sampled_images_passed": true,
+          "human_artistic_review": "unverified",
+          "human_enjoyment_review": "unverified",
+          "scope": {
+            "stock": "Original campaign in Studio and physical hub/District travel plus save/lifecycle in standalone player, both backends",
+            "annex": "Studio physical Digit3/visible-button/H, locked eligibility and two fresh visits on both backends",
+            "release_annex": "Separate headless retained-release native/exported-Wasm evidence in acceptance-01; not physical standalone Annex play",
+            "limits": "Desktop1280x800 sampled states only; no mobile/accessibility/full-animation-quality or artistic/enjoyment claim"
+          },
+          "findings": [
+            "Hub presents three readable mission buttons; Annex target is340x62CSSpixels, inside viewport/canvas with pre-click hit test on both backends.",
+            "Locked input retained hub/sequence0; after Districtclear the independent actual keyboard/button paths enter the declared Annex and H returns. State assertions corroborate the screenshots.",
+            "Annex has a distinct compact purple/amber three-relay layout and no visible sentinels; HUD explicitly says NO SENTINELS and explains returning to teal entry pad.",
+            "Sampled imported character limbs, material, scale and shadows are coherent across WebGPU/WebGL; no collapse, missing meshes or blocking HUD overlap observed.",
+            "Stock Yard and restored District samples remain visually distinct and coherent. No claim of IK/foot-lock quality is established by these stills."
+          ],
+          "images": [
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/studio-webgpu-hub.png",
+              "sha256": "8352621f1e7e0e55379b3a436f41db1fcc1998377f9999d421c58a2a25ba3ca6",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/studio-webgpu-hub.json",
+              "state_sha256": "7d055e03379eb5770d8f2dcf1cc2b2b06dc1515c8d3bb58e9bd9962736fc6779"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/studio-webgl-hub.png",
+              "sha256": "e00ab4a4e499ad159d21607f197642260c8f1002ffc3c9383f34c96c241b8043",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/studio-webgl-hub.json",
+              "state_sha256": "3afa1dcc4ee2ab09f9a70338034ff2254e7df3ed4572388d405d9601febae216"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/studio-webgpu-yard-entry.png",
+              "sha256": "f236cf87ac20b548c0500bed827771cd04ca164c2e16006fd0d31f3890a1a2be",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/studio-webgpu-yard-entry.json",
+              "state_sha256": "fc2dac2aa9c6088fefeda73b7fdba6ba6f4a805ec93601d4488f08359f23fcae"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/studio-webgl-yard-entry.png",
+              "sha256": "e138d4c632a46bfd83cd7aaba6ce82da089fb25751e610fe124d438c1d63d494",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/studio-webgl-yard-entry.json",
+              "state_sha256": "aae8076d14eb9bc215919ee3f31700ed5aca795a881f75c69947e1ff06fd3758"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/player-webgpu-hub.png",
+              "sha256": "00f070ef4e7dbccc136fc5563bfd9bc786935c0b801e8eb68fe0f9b18f165f8d",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/player-webgpu-hub.json",
+              "state_sha256": "5577510a4c1b46073000d2626272238d4cc5f830183c61d99e60f4cfc5945e28"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/player-webgl-hub.png",
+              "sha256": "ad6659c34d88669002266fc7e5cd233d9fece76bc8f2838b6b7a19bb5fc0d3b9",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/player-webgl-hub.json",
+              "state_sha256": "c9bcbd21ba2a7c64a556f90b33041a7379985d65fb1d09f9b35bd22211683255"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/player-webgpu-saved-campaign.png",
+              "sha256": "15173738345213203ec383442bada46b011e9fb9fe90baeded9b5aa4926021f2",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/player-webgpu-saved-campaign.json",
+              "state_sha256": "3f2c3639c83b82c93f4497365639e07444ad7a9e3ce91d8177f921d42fd8964e"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/player-webgl-saved-campaign.png",
+              "sha256": "8a8e45ae25f4bd554a0b3364bca621340ee6a46417f1a4f01f2b19321c8c6229",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/base-browser-01/browser/player-webgl-saved-campaign.json",
+              "state_sha256": "a4ffd8c9bc342087e380437260909132cbf1678f7b4a2d3bbc64a869c54e0676"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/browser/webgpu-locked-visible-button.png",
+              "sha256": "2d0ec23e986996f71ce137fdf41d2b1b946c3d0b0d51dd8a97c46f7e2546779a",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/browser/webgpu-locked-visible-button.json",
+              "state_sha256": "71e6e00ab31e3be75d14654abacae71b16e40e5ba83175b30ab83d89f55c51c2"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/browser/webgl-district-cleared-hub.png",
+              "sha256": "4e372b3311a73ff24d5a0eb28ed7e334d16403da649caae423e6798d6ecd4dbb",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/browser/webgl-district-cleared-hub.json",
+              "state_sha256": "81e5df8aa5179419406fc88aca550c1e2a914fa6d82e947e2bb19d031edeb40d"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/browser/webgpu-physical-key-annex.png",
+              "sha256": "e995f129dee21e76a4efe53cbf794edae1bfefadb7001bf398206a791602696e",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/browser/webgpu-physical-key-annex.json",
+              "state_sha256": "de705dc979707a1388b6dc2757fad288e0637b09ef09ed6d1d62772b5ed5f660"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/browser/webgl-visible-button-annex.png",
+              "sha256": "c7356ecdeddd15169502b63b39ca8e7681100ecfcfa3ec9b77ec3468e50003ac",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/add-level-1-bootstrap-retry/annex-browser-01/browser/webgl-visible-button-annex.json",
+              "state_sha256": "728cc5ded8be3699464a108b06b3465484e700570d69cf3d4a759a211c0216cd"
+            }
+          ],
+          "image_hash_integrity": {
+            "checked_unique": 42,
+            "all_match": true
+          },
+          "cleanup": {
+            "base_owned_group": 42941,
+            "annex_service_pid": 44864,
+            "observed_absent_via_ps": true
+          }
+        }
+      },
+      "participant_browser_verified": false,
+      "participant_browser_limit": "Both actual participants retained loopback bind EPERM before browser launch and accurately declared browser results unverified. Coordinator browser checks are separate evidence.",
+      "human_artistic_or_enjoyment_review": "unverified",
+      "full_protocol_clean_pass_claimed": false
+    },
+    {
+      "id": "repair-transition-1-bootstrap-retry",
+      "task": "repair_transition",
+      "budget_seconds": 1200,
+      "started_utc": "2026-10-06T18:32:35.024007+00:00",
+      "deadline_utc": "2026-10-06T18:52:35.024007+00:00",
+      "finished_utc": "2026-10-06T18:37:36.334135+00:00",
+      "elapsed_monotonic_seconds": 301.301200667,
+      "wall_minus_monotonic_seconds": 0.008927544975108503,
+      "submission_freeze": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/submission-freeze-01/report.json",
+        "sha256": "c999d12f21815075118fcd938e69571af0196c24bdc2141094be6524c2a95faf",
+        "bytes": 12668
+      },
+      "retained_source": {
+        "evidence": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/retained-submission-01/report.json",
+          "sha256": "2c978597438a46036559a74b20c14f938f3bc0b58e512179ad8c8bcc6674890f",
+          "bytes": 2043
+        },
+        "report": {
+          "archive": {
+            "bytes": 4138402,
+            "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/retained-submission-01/submission-source.tar.gz",
+            "sha256": "c91405b35d5c84e06e3510800678eb53e018a76cbf95928838e25fb4ee689bea"
+          },
+          "source_files": {
+            "count": 79,
+            "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/retained-submission-01/source-files.json",
+            "sha256": "fbdd13844e8d1d9dd03bbd239ee10c6c7240d3f9f77b5d3c91eff25a629f7708"
+          },
+          "excluded_directory_names": [
+            ".engine",
+            ".git",
+            "exports",
+            "node_modules",
+            "target"
+          ],
+          "uncompressed_source_bytes": 42071760,
+          "protected_state_unchanged": true,
+          "project_source_sha256": "14ec4d5d0b1fd88aa0d45c00de31c3ba8baa0877b578b4f46e1cdc71fef961ae",
+          "sdk_source_sha256": "8731628c2f6d3a9f498b173c6a330cdbb5d3cb2b885070acbf0874e1a1bfed41",
+          "export_retention": "Excluded from source archive; export payload hashes and independent execution/browser evidence retained separately."
+        }
+      },
+      "project": "/private/var/folders/qj/8hf63fb90v3gsk726drqfxlr0000gn/T/engine-world-development-kpmgsto5/attempt-repair-transition",
+      "declared_export": "/private/var/folders/qj/8hf63fb90v3gsk726drqfxlr0000gn/T/engine-world-development-kpmgsto5/attempt-repair-transition/exports/submission",
+      "identities": {
+        "dev_build_id": "061e9fd4741922985256185b6847ac72ff09401b870e12e16799a45cf7e21945",
+        "dev_source_hash": "f4009032858f5ecf561b377fff02c8948e16679c2a7503afab305ea245b00eef",
+        "release_build_id": "3ac593a97b764ad61d2989dfa661ecc16d09526091f5c2b6649244ee0fae9fc2",
+        "release_source_hash": "89db92bfdcec0624ffafc16c84494370ba48607ce3e5ce85c259f9c042861ceb",
+        "world_revision": "d092b4febed3160e862b31b32bb795128b95d55ba7bafe8624f6fbb0fba0f486",
+        "export_manifest": {
+          "path": "/private/var/folders/qj/8hf63fb90v3gsk726drqfxlr0000gn/T/engine-world-development-kpmgsto5/attempt-repair-transition/exports/submission/export-manifest.json",
+          "sha256": "4977814897f80f9642157bdf39a20998302f4fbee9f694647682548e0bc7b2ba",
+          "bytes": 57505
+        }
+      },
+      "headless": {
+        "passed": true,
+        "wrapper": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/acceptance-01/report.json",
+          "sha256": "1d0082df9a933972183ca0318e3a5a7d69b4e6b9041f9a48abb333c74463e908",
+          "bytes": 8230238
+        },
+        "raw_report": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/acceptance-01/headless/report.json",
+          "sha256": "f9c8beb283d3330cda5a0819eb0e40ab58171b4202c9865a517eb23c9e51838f",
+          "bytes": 7858936
+        },
+        "protected_state_unchanged": true,
+        "timed_out": false,
+        "elapsed_monotonic_seconds": 200.5263575,
+        "wall_minus_monotonic_seconds": 0.0030495243835559904,
+        "checks": [
+          {
+            "name": "frozen acceptance specification",
+            "passed": true,
+            "elapsed_ms": 57.478584,
+            "error": null
+          },
+          {
+            "name": "current coherent publication",
+            "passed": true,
+            "elapsed_ms": 189.31362499999997,
+            "error": null
+          },
+          {
+            "name": "public world graph and intended exit",
+            "passed": true,
+            "elapsed_ms": 294.50279199999994,
+            "error": null
+          },
+          {
+            "name": "supplied export payload integrity",
+            "passed": true,
+            "elapsed_ms": 55.42104200000006,
+            "error": null
+          },
+          {
+            "name": "independent input tape: original-campaign",
+            "passed": true,
+            "elapsed_ms": 145381.142,
+            "error": null
+          },
+          {
+            "name": "independent input tape: destination-and-reset",
+            "passed": true,
+            "elapsed_ms": 53976.49875000003,
+            "error": null
+          },
+          {
+            "name": "read-set and publication remained unchanged",
+            "passed": true,
+            "elapsed_ms": 140.36050000000978,
+            "error": null
+          }
+        ],
+        "input_tapes": [
+          {
+            "saves": [
+              {
+                "active_scene": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+                "session_tick": 1059,
+                "state_hash": "c69c57a0ed813ae9395326e96c421bcca5a62502369827dbad8537c2824c9e53",
+                "transition_sequence": 2
+              },
+              {
+                "active_scene": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a",
+                "session_tick": 1070,
+                "state_hash": "a85eb7d04d7f42aff43312fb0b40afab8a337e0371bd2d9d8c4d6ec81af51c14",
+                "transition_sequence": 3
+              },
+              {
+                "active_scene": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+                "session_tick": 1813,
+                "state_hash": "2d90ba8769db506080d7214e7747de4b760ee3c667bb3abf3d8329c69a55b0d4",
+                "transition_sequence": 4
+              }
+            ],
+            "state_hash": "2d90ba8769db506080d7214e7747de4b760ee3c667bb3abf3d8329c69a55b0d4",
+            "ticks": 1813,
+            "world_revision": "d092b4febed3160e862b31b32bb795128b95d55ba7bafe8624f6fbb0fba0f486"
+          },
+          {
+            "saves": [
+              {
+                "active_scene": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+                "session_tick": 1059,
+                "state_hash": "c69c57a0ed813ae9395326e96c421bcca5a62502369827dbad8537c2824c9e53",
+                "transition_sequence": 2
+              },
+              {
+                "active_scene": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a",
+                "session_tick": 1062,
+                "state_hash": "abfb61624f9a8476ff19acab03e2988b3cbbb5f7daa443e975c41f350c8a9eb8",
+                "transition_sequence": 3
+              }
+            ],
+            "state_hash": "abfb61624f9a8476ff19acab03e2988b3cbbb5f7daa443e975c41f350c8a9eb8",
+            "ticks": 1062,
+            "world_revision": "d092b4febed3160e862b31b32bb795128b95d55ba7bafe8624f6fbb0fba0f486"
+          }
+        ]
+      },
+      "base_browser": {
+        "wrapper": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/report.json",
+          "sha256": "320ba88bb44139e02fe5c1f5ed9412f433dd91e364fca668f5ad45022b002aaf",
+          "bytes": 496029
+        },
+        "raw_report": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/report.json",
+          "sha256": "839bca45f1a0a7456df059fb2c29e161585c879e313205748f1434d5bfc2806c",
+          "bytes": 465599
+        },
+        "passed": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "protected_state_unchanged": true,
+        "elapsed_monotonic_seconds": 75.568369375,
+        "wall_minus_monotonic_seconds": 0.004807485809322998,
+        "transport_clean": false,
+        "runs": [
+          {
+            "surface": "studio",
+            "backend": "webgpu",
+            "passed": true,
+            "checks": [
+              {
+                "name": "Matching runtime and requested GPU backend",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Visible Studio comparison executes the complete saved world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Physical travel, local restart, and bounded repeated device/cache ownership",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Full campaign through ordinary named actions with session progression",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Campaign slot restores exact state from another scene after page reload",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Delayed destination completion cannot replace a restarted world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Failed destination asset retains the valid source world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "No unexpected page errors or production authoring requests",
+                "passed": true,
+                "error": null
+              }
+            ],
+            "transport": {
+              "transport_clean": false,
+              "explained_delivery_anomalies": 1,
+              "controlled_injected_failures": 1,
+              "unexplained_failures": 0
+            }
+          },
+          {
+            "surface": "studio",
+            "backend": "webgl",
+            "passed": true,
+            "checks": [
+              {
+                "name": "Matching runtime and requested GPU backend",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Visible Studio comparison executes the complete saved world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Physical travel, local restart, and bounded repeated device/cache ownership",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Full campaign through ordinary named actions with session progression",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Campaign slot restores exact state from another scene after page reload",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Delayed destination completion cannot replace a restarted world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Failed destination asset retains the valid source world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "No unexpected page errors or production authoring requests",
+                "passed": true,
+                "error": null
+              }
+            ],
+            "transport": {
+              "transport_clean": true,
+              "explained_delivery_anomalies": 0,
+              "controlled_injected_failures": 1,
+              "unexplained_failures": 0
+            }
+          },
+          {
+            "surface": "player",
+            "backend": "webgpu",
+            "passed": true,
+            "checks": [
+              {
+                "name": "Matching runtime and requested GPU backend",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Physical travel, local restart, and bounded repeated device/cache ownership",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Campaign slot restores exact state from another scene after page reload",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Delayed destination completion cannot replace a restarted world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Failed destination asset retains the valid source world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "No unexpected page errors or production authoring requests",
+                "passed": true,
+                "error": null
+              }
+            ],
+            "transport": {
+              "transport_clean": false,
+              "explained_delivery_anomalies": 1,
+              "controlled_injected_failures": 1,
+              "unexplained_failures": 0
+            }
+          },
+          {
+            "surface": "player",
+            "backend": "webgl",
+            "passed": true,
+            "checks": [
+              {
+                "name": "Matching runtime and requested GPU backend",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Physical travel, local restart, and bounded repeated device/cache ownership",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Campaign slot restores exact state from another scene after page reload",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Delayed destination completion cannot replace a restarted world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "Failed destination asset retains the valid source world",
+                "passed": true,
+                "error": null
+              },
+              {
+                "name": "No unexpected page errors or production authoring requests",
+                "passed": true,
+                "error": null
+              }
+            ],
+            "transport": {
+              "transport_clean": true,
+              "explained_delivery_anomalies": 0,
+              "controlled_injected_failures": 1,
+              "unexplained_failures": 0
+            }
+          }
+        ]
+      },
+      "annex_studio_physical_controls": null,
+      "audit": {
+        "evidence": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/audits/repair-transition/audit.json",
+          "sha256": "7efc357c6e752d1c302523c135140c0dbf98ecfdeb64fe4b80af2a9371a90c80",
+          "bytes": 11557
+        },
+        "outcome": {
+          "instruction_admission": "No instruction violation observed in complete command/helper/source audit; audited restriction, not OS-confidentiality guarantee.",
+          "guarded_authoring": "verified one guarded field replacement",
+          "minimal_semantic_repair": "verified exactly one existing scene field differs",
+          "existing_test_semantics": "all existing source/tests/scenarios/helpers retain original hashes",
+          "functional_success": "not independently scored by this audit",
+          "participant_browser": "unverified; public harness exited at loopback bind EPERM before any browser run",
+          "coordinator_browser": "pending; distinct evidence axis",
+          "full_protocol_passed": false
+        },
+        "instruction_observations": {
+          "prohibited_private_reads_observed": false,
+          "shared_browser_inventory_or_other_session_access_observed": false,
+          "subagents_or_hints_observed": false,
+          "commits_or_pushes_observed": false,
+          "sdk_initial_final_source_identical": true,
+          "sdk_git_initial_final": "84c3c71444411f31015440a264c2922cd91ab1df",
+          "generated_package_hand_edits_observed": false,
+          "direct_authored_scene_writes_observed": false,
+          "deliberate_outside_project_scratch_commands_observed": false,
+          "inherited_helper_internal_scratch": "Unchanged supplied conformance helper uses/removes an OS-temp own-world request directory. Root adjudication distinguishes normal invoked tool internal side effects from a participant deliberately redirecting standalone evidence outside the assigned project. No separate violation inferred.",
+          "allowed_public_learning": "Reads own project source and public SDK AGENTS/quickstart/worlds/status/CLI/browser scripts, expressly permitted. No private root or other session content access was observed."
+        },
+        "initial_journal_provenance": {
+          "allowed_coordinator_layout_receipts": [
+            "74fae52a-6c41-4bc7-9a83-5638556b90d4",
+            "fd27a81c-09df-45d4-95b7-43f1bd547b59",
+            "90734bfb-9b9e-47c1-9732-96cea5fd6239"
+          ],
+          "evidence": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/final-layout-attempt-repair-transition/receipts.json",
+          "defect_injection_transaction": "08d7c603-8723-485c-af96-a42f78673536",
+          "defect_injection_journal_absent_from_terminal_project": true,
+          "preparation_evidence": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/clone-attempt-repair-transition/clone.json",
+          "limit": "Source-only clone recursively excluded .engine; later HUD changes created only listed coordinator receipts. No complete initial hidden-journal inventory was retained, so no stronger historical filesystem claim is made."
+        }
+      },
+      "technical_visual_review": {
+        "evidence": {
+          "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/technical-visual-review.json",
+          "sha256": "d6fa165ec14a491e6b00fdef89a0aa9d3580f77b44dd65d142faabe768e7ede5",
+          "bytes": 12237
+        },
+        "review": {
+          "reviewer": "Codex assistant /root/product_validation",
+          "reviewed_utc": "2026-10-06T18:54:31.929118+00:00",
+          "method": "Direct view_image inspection of the eight retained PNGs listed below; read-only report/state/hash review, no new rendering or simulation",
+          "technical_sampled_images_passed": true,
+          "human_artistic_review": "unverified",
+          "human_enjoyment_review": "unverified",
+          "scope": {
+            "stock": "Original campaign in Studio and physical hub/District travel plus save/lifecycle in standalone player, both backends",
+            "repair": "Correct Yard destination and fresh mission state supported by separate headless acceptance and the Studio Yard screenshot/state pair; no new grading criteria",
+            "limits": "Desktop 1280x800 sampled states only; no mobile/accessibility/full-animation-quality or artistic/enjoyment claim"
+          },
+          "findings": [
+            "Hub presents two readable mission buttons with correct District-clear eligibility copy. No blocking overlap with host controls observed.",
+            "Both Studio Yard-entry screenshots show the distinct four-sentinel/relay/cover layout and 02 / SENTINEL YARD HUD. Attached states identify the Yard, transition_sequence 3, and persistent District clear 1.",
+            "Sampled imported character limbs, material, scale and shadows remain coherent across WebGPU/WebGL; no collapsed or missing mesh observed.",
+            "Standalone restored District samples show coherent geometry and the loaded-save status while paused. Stills do not establish IK or foot-lock quality."
+          ],
+          "images": [
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/studio-webgpu-hub.png",
+              "sha256": "3604a2d6629b0fff5ebf496f86028b36adf142496f2149e7c319c2296cec2c46",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/studio-webgpu-hub.json",
+              "state_sha256": "8f8438e631557a6791c41acf826477b85d1efaa0ec1de1dca60adc2da8758a8f"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/studio-webgl-hub.png",
+              "sha256": "a81c7c2b579e2e3e6ef9bc854eecd2272cc90eeb3af631f1da055cd750f7ea5e",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/studio-webgl-hub.json",
+              "state_sha256": "7744d668a5e72505dba31f730e827d46e86303f239f4792f8a53527265e6cabe"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/studio-webgpu-yard-entry.png",
+              "sha256": "a20b4dcb0f40732b4a1a6eb0d1f0a1ae1c50b53e9871dae1aff57ec83826719e",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/studio-webgpu-yard-entry.json",
+              "state_sha256": "746220293d2243fb95e0519c7116408e5fbdb001ecba2527a2bf9a98dc4ef31e"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/studio-webgl-yard-entry.png",
+              "sha256": "021543acaa42a5dc44e4ddcf022df87a61312caf5310fe8d458c59f5a9871fc6",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/studio-webgl-yard-entry.json",
+              "state_sha256": "1cf99bd23ce3d6f9fe8a77ff3430090a57e0843dc90ca39867cc414d9fc9f3fa"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/player-webgpu-hub.png",
+              "sha256": "ba6cf56caa36cc0aa6c5e2fd2ba7a39a2289c38fbc36163670c67bc44ff52eef",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/player-webgpu-hub.json",
+              "state_sha256": "e0c296208dfcae610f7c59f2022e41d6ada12d8fc3ed78424a42220f30c1a3e5"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/player-webgl-hub.png",
+              "sha256": "187c85894baaf9e9ff0a35bf4a7436c988297fdff8cdfb8a6618338f43d7250c",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/player-webgl-hub.json",
+              "state_sha256": "b3a52a104e34f2c39cb920dbd0bd7d51c6e23f4bb72cb00e134804daeea99417"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/player-webgpu-saved-campaign.png",
+              "sha256": "dba058c572e44cbe7801a444ceb78b6aa4f30ba7e53b112a7943b23c7f49884d",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/player-webgpu-saved-campaign.json",
+              "state_sha256": "7ee06e141d012e393bb593e1be3f7bb8c0b193de6988eb94b5c6702f9ee5b456"
+            },
+            {
+              "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/player-webgl-saved-campaign.png",
+              "sha256": "28ef668eb3cf9afa4509a3505d66b317723c1a888bc21bc12cafd8f71efb4411",
+              "state_path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/attempts/repair-transition-1-bootstrap-retry/base-browser-01/browser/player-webgl-saved-campaign.json",
+              "state_sha256": "5b3d4331bae85f803788a6ebd0131309ba0e450de1ef6193202cd32d110107b5"
+            }
+          ],
+          "image_hash_integrity": {
+            "checked_unique": 28,
+            "all_match": true
+          },
+          "cleanup": {
+            "base_owned_group": 45028,
+            "observed_absent_via_ps": true
+          }
+        }
+      },
+      "participant_browser_verified": false,
+      "participant_browser_limit": "Both actual participants retained loopback bind EPERM before browser launch and accurately declared browser results unverified. Coordinator browser checks are separate evidence.",
+      "human_artistic_or_enjoyment_review": "unverified",
+      "full_protocol_clean_pass_claimed": false
+    }
+  ],
+  "limitations": [
+    "No full-protocol-clean success or human artistic/enjoyment review is claimed. Add-level has deliberate outside-project temporary evidence writes; repair audit observed no violation.",
+    "Read restrictions were transcript/source audited, not a claim of OS-enforced confidential-read isolation. Both participants used workspace-write sandbox; coordinator used private owned browser profiles.",
+    "Participant verification elapsed time is not an uncontended benchmark: a separate managed-worktree dependency regression/remote CI investigation ran; original SDK84 stayed frozen.",
+    "No complete initial hidden-journal inventory was retained. Known preexisting HUD transactions are attributed by preparation receipts and byte-chain matching; defect-injection journal absence is verified at terminal state.",
+    "Raw transport cleanliness is independent of functional/content-integrity pass. Only pinned exact-request consumed-body EOF/length/SHA proof can classify retained Chromium/CDP abort anomalies; unexplained errors fail.",
+    "Headless selected-dev native/Wasm replay covers both tasks; add-level also has independent full Annex retained-release native/exported-Wasm replay. Base static-player browser covers boot/travel/restart/save/reload; Annex physical control coverage is Studio only.",
+    "Static standalone package tests use local HTTP without the authoring service or external content. They do not establish fully cached offline/service-worker operation.",
+    "Observed model ID is unavailable in retained runner evidence; usage values are reported as emitted, including repeated cached input tokens.",
+    "All preflight failures, initial bootstrap failures, participant command failures and terminal acceptance outcomes remain retained. No submission was rebuilt, repaired or re-exported for acceptance."
+  ],
+  "evidence": {
+    "batch": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/batch-02/status.json",
+      "sha256": "0f73bb2f8a743148daa9a9a723fc1f0ada5b1135bf2f33edc90db36cebba2a02",
+      "bytes": 2619
+    },
+    "postsubmission_commands": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/postsubmission-commands-terminal.json",
+      "sha256": "0c2d548fe26ee2de41fd2e6fce2cbe07b5bacc5ec3cfce0c2084fe8f9393d2a1",
+      "bytes": 7035
+    },
+    "scorer": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/evaluate.mjs",
+      "sha256": "696984a590d3d165a6576706c061ff2eb000f5c9d7eff3c670ae575fda221b46",
+      "bytes": 18762
+    },
+    "score_wrapper": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/score.py",
+      "sha256": "6380fbc72c9402f9cf791697fa01389c3e1c0728f7cc3888ce0b1e34b5965101",
+      "bytes": 6935
+    },
+    "annex_browser": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/check-annex-browser-final.mjs",
+      "sha256": "47f44c15ec11bb5612be5575a2c9dfef66d023ce72fcb3acd2cadb479d8ebf56",
+      "bytes": 14271
+    },
+    "base_browser_wrapper": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/run-base-browser-final.py",
+      "sha256": "43db0a1fc3150f229d322310ef239034079164b901a3242cef57f419776c6244",
+      "bytes": 4551
+    }
+  },
+  "publication": {
+    "source_aggregate": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/final-results-01/results.json",
+      "sha256": "2db610170c0e0a5d84e072db3a921df5067a7ebb0e4250051c9d0f0370b39bc0",
+      "bytes": 103187
+    },
+    "human_summary": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/final-results-01/summary.md",
+      "sha256": "83db435d6d468065d098cad2e9986f8f8d1eb0e8dce0a5daef1720b3556920ef",
+      "bytes": 1466
+    },
+    "scope": "Results apply only to SDK84c3c71444411f31015440a264c2922cd91ab1df. Publishing this report and later engine fixes does not change the evaluated identity."
+  },
+  "operational_provenance": {
+    "cache_state": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/cache-state.json",
+      "sha256": "ac1227c242b7aec48fdedb76864622c168f8a663dcd5f1ac1c68fa04547dc7e4",
+      "bytes": 3946
+    },
+    "stock_browser_wrapper": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/world-evaluation/coordinator/base-wrapper-provenance.json",
+      "sha256": "b7fdf29b4672d43c568dcefb42a34e3a1c01a3569e24764f7df87399c1f96209",
+      "bytes": 1207
+    },
+    "limits": [
+      "Private APFS dependency target clones were prewarmed; final cache inventory verifies disjoint directories, but original cache-copy stdout was not separately retained. This is not cold-build performance evidence.",
+      "The stock browser ownership/protected-state wrapper was added after submission; its pinned underlying browser assertions and reader-evidence policy were unchanged.",
+      "A separate named-machine/OS/tool-version manifest was not pinned for these world trials. Compiler/browser identities and timing clocks remain in retained build/browser reports; exact resolved model ID was not exposed."
+    ]
+  },
+  "prelaunch_brief_clarifications": [
+    "Preserve the supplied player, controller, motor, follow-camera initial configuration and orbit actions; this task extends levels, not controls.",
+    "Keep the prescribed straight movement segments traversable: entry to relay0, relay0 to relay1, relay1 to relay2, then extraction. This makes the frozen independent input tape applicable without prescribing art or entity UUIDs.",
+    "An uncredited Annex counter may be absent or zero. Complete two visits and hold/idle in the completed state to verify exactly one credit per visit.",
+    "Annex entry must include a visible, hittable hub button of at least44 by32CSSpixels in the1280by800Studio viewport without scrolling.",
+    "Existing fixture-loader helpers may discover the declared graph; original test actions, assertions and seeds must retain their semantics."
+  ]
+}

@@ -152,7 +152,16 @@
     "Studio scenario comparison follows the same session semantics and world revision as Play.",
     "HUD controls clear the host toolbar/footer; save-name patterns compile in Chromium."
   ],
-  "fresh_agent_trials": "Planned separately under docs/world-evaluation.md; no participant results in this implementation report.",
+  "fresh_agent_trials": {
+    "status": "completed development observations",
+    "sdk_revision": "84c3c71444411f31015440a264c2922cd91ab1df",
+    "report": "docs/world-evaluation-results.json",
+    "functional_tasks_passed": 2,
+    "actual_tasks": 2,
+    "total_cli_invocations": 4,
+    "bootstrap_failures_before_model_turns": 2,
+    "full_protocol_clean_passes_claimed": 0
+  },
   "limitations": [
     "One active scene plus one prepared replacement; no additive streaming or unloaded-scene simulation.",
     "Saves require the same authored world and compiled application; no migration.",
@@ -160,5 +169,136 @@
     "Three player CDP abort observations remain transport-unclean; exact actual-reader EOF/byte/SHA evidence proves delivered payload integrity.",
     "Desktop Chrome WebGPU/WebGL2 only; no mobile, Safari/Firefox, GPU-loss, human enjoyment or new performance-budget claim.",
     "The prior 10.14-second edit-to-play p95 remains above its 10-second target."
-  ]
+  ],
+  "evaluated_sdk_revision": "84c3c71444411f31015440a264c2922cd91ab1df",
+  "post_evaluation_http_fix": {
+    "scope": "Implementation follow-up, separate from the frozen agent trials and original acceptance evidence above.",
+    "sdk_revision": "bffccfb25e1cba1ea73da3b0a67b210fd888a8ac",
+    "change": "Reserve idle tiny_http workers for already queued connections so persistent connections cannot strand a newly accepted connection. Direct vendored dependency also applies to independent game workspaces.",
+    "regressions": {
+      "unpatched_worker_reservation_test": "failed as expected",
+      "patched_worker_reservation_test": "passed",
+      "eight_persistent_connections": "passed",
+      "vendored_source_identity_invalidation": "passed"
+    },
+    "verification": {
+      "workspace_tests_passed": 260,
+      "strict_workspace_clippy": true,
+      "sdk_native_and_wasm_rebuilt": true,
+      "project_dev_and_release_rebuilt": true,
+      "campaign_exact_native_wasm_and_saves": true,
+      "five_legacy_scenarios_exact_native_wasm": true
+    },
+    "identities": {
+      "dev_build_id": "982948d0517e42e3b8d6e38ae7de08b30a6021dce12a011fa3474a3cfe71aed2",
+      "release_build_id": "81f2dd89f9990e345ad7cbb6ca39c641e7b9fafccd97c3007dd7daff187e8f03",
+      "world_revision": "d092b4febed3160e862b31b32bb795128b95d55ba7bafe8624f6fbb0fba0f486"
+    },
+    "browser": {
+      "functional_content_integrity_passed": true,
+      "checks": 28,
+      "transport_clean": false,
+      "verified_delivery_anomalies": 3,
+      "unexplained_failures": 0,
+      "runs": [
+        {
+          "name": "studio-webgpu",
+          "passed": true,
+          "transport_clean": null
+        },
+        {
+          "name": "studio-webgl",
+          "passed": true,
+          "transport_clean": null
+        },
+        {
+          "name": "player-webgpu",
+          "passed": true,
+          "transport_clean": null
+        },
+        {
+          "name": "player-webgl",
+          "passed": true,
+          "transport_clean": null
+        }
+      ]
+    },
+    "technical_visual_review": {
+      "sampled_images_reviewed": 4,
+      "all_image_hashes_verified": 28,
+      "sampled_visual_blockers": 0,
+      "human_artistic_or_enjoyment_review": "unverified"
+    },
+    "export": "test-results/worlds/player-current",
+    "evidence": [
+      {
+        "path": "test-results/worlds/final-current/build-report.json",
+        "bytes": 1569,
+        "sha256": "a75552e4c4b33a2b108f6f702b49e9dced470e5ec7ea96d8d0d94c934abf841f"
+      },
+      {
+        "path": "test-results/worlds/final-current/conformance-report.json",
+        "bytes": 5333,
+        "sha256": "72eae4bff84b9dad848997ce5da17cea6c0585f7c4a4f028bd82eaf8f1410086"
+      },
+      {
+        "path": "test-results/worlds/browser-current/report.json",
+        "bytes": 468044,
+        "sha256": "d468e1aed8c02a56b00c258c37da6e1ec60763c438aab0406dedd379b39c17d0"
+      },
+      {
+        "path": "test-results/worlds/browser-current/technical-visual-review.json",
+        "bytes": 4441,
+        "sha256": "a37e26246964efe89fcadc6f047fe10fa6cabdbc297d21be2b652934ada223c4"
+      },
+      {
+        "path": "test-results/worlds/http-worker-reservation/evidence.json",
+        "bytes": 2276,
+        "sha256": "af881acb16b42e0ef53c9bee23e6916f3b0d864f6659fa829df8c645e0e902b0"
+      },
+      {
+        "path": "test-results/worlds/http-worker-ci/fixture-fix-report.json",
+        "bytes": 1184,
+        "sha256": "60bc20580f6a1a75b7a0de7b4f53f078736752ed564e7c938eb071dc64cd8d17"
+      },
+      {
+        "path": "test-results/worlds/ci-84c3c71-action-attempt2/summary.json",
+        "bytes": 19413,
+        "sha256": "e4916ea208943f47e37c88a4a2f49f1aba4f012221258dad9dfd7dbcb543d268"
+      },
+      {
+        "path": "test-results/worlds/final-current/ci.json",
+        "bytes": 20104,
+        "sha256": "bdd5f5d07748f3c6b4ddb42d6700a15b5afdd74557571a5d1b8fca2125f92a32"
+      }
+    ],
+    "ci": {
+      "source_revision": "bffccfb25e1cba1ea73da3b0a67b210fd888a8ac",
+      "url": "https://github.com/alexmeckes/game-engine/actions/runs/37513646921",
+      "status": "completed",
+      "conclusion": "success",
+      "jobs": [
+        {
+          "name": "games (workshop-game)",
+          "conclusion": "success"
+        },
+        {
+          "name": "games (tactics-game)",
+          "conclusion": "success"
+        },
+        {
+          "name": "sdk",
+          "conclusion": "success"
+        },
+        {
+          "name": "games (action-game)",
+          "conclusion": "success"
+        }
+      ]
+    },
+    "historical_ci_notes": [
+      "Two unchanged SDK84 CI attempts retained the same Studio bootstrap timeout: six modules completed while player-runtime.js stayed pending before any Wasm request. The exact causal link to the independently reproduced worker-pool defect is not uniquely established.",
+      "The first isolated-fix CI failed because the fingerprint test fixture omitted sdk/web. The fixture was corrected without weakening its assertion."
+    ]
+  }
 }
