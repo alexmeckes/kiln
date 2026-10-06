@@ -457,7 +457,7 @@ fn start(
                 "Build the current game first; experiments pin one coherent published application",
             ));
         }
-        let build = crate::toolchain::current_build(project.root())?;
+        let build = crate::toolchain::ensure_current_build(project.root())?;
         (
             PathBuf::from(build["native"].as_str().unwrap()),
             build["build_id"].as_str().unwrap().to_string(),

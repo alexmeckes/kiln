@@ -1,0 +1,527 @@
+//! Cargo execution, bounded diagnostic parsing and reported artifact selection.
+
+use super::{
+    BuildProfile,
+    output::{CaptureBuffer, CaptureMetadata, CapturedOutput},
+    target_directory,
+};
+use crate::CliError;
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+    process::{ChildStderr, Command as Process, Stdio},
+    thread::JoinHandle,
+};
+
+const CAPTURE_BYTES: usize = 128 * 1024;
+const MAX_LINE_BYTES: usize = 256 * 1024;
+const MAX_DIAGNOSTICS: usize = 512;
+const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum CargoPhase {
+    NativeBuild,
+    WasmBuild,
+    RustTests,
+}
+
+impl CargoPhase {
+    fn failure(self) -> (&'static str, &'static str) {
+        match self {
+            Self::NativeBuild | Self::WasmBuild => {
+                ("build_failed", "Cargo rejected the application build")
+            }
+            Self::RustTests => ("test_failed", "Cargo could not complete the Rust tests"),
+        }
+    }
+}
+
+#[derive(Debug, Default, Serialize)]
+pub(super) struct CargoMessageStats {
+    pub oversized_lines: u64,
+    pub invalid_utf8_lines: u64,
+    pub malformed_json_lines: u64,
+    pub compiler_diagnostics_seen: u64,
+    pub compiler_diagnostics_dropped: u64,
+    pub retained_diagnostic_bytes: usize,
+}
+
+#[derive(Debug, Default, Serialize)]
+pub(super) struct CargoReport {
+    pub stdout: CapturedOutput,
+    pub stderr: CapturedOutput,
+    pub messages: CargoMessageStats,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct CargoSummary<'a> {
+    pub stdout: CaptureMetadata<'a>,
+    pub stderr: CaptureMetadata<'a>,
+    pub messages: &'a CargoMessageStats,
+}
+
+impl CargoReport {
+    /// Status and reload polling need accounting, not compiler progress text.
+    pub(super) fn summary(&self) -> CargoSummary<'_> {
+        CargoSummary {
+            stdout: self.stdout.metadata(),
+            stderr: self.stderr.metadata(),
+            messages: &self.messages,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CargoArtifacts {
+    pub native: Option<PathBuf>,
+    pub wasm: Option<PathBuf>,
+    pub report: CargoReport,
+}
+
+impl CargoArtifacts {
+    /// Cargo's reported path is authoritative, including configured native
+    /// targets. The caller still confines it to the project's private target.
+    pub(super) fn observe(&mut self, message: &Value) {
+        if message["reason"] != "compiler-artifact" {
+            return;
+        }
+        match message["target"]["name"].as_str() {
+            Some("engine_project") => {
+                if let Some(path) = message["executable"].as_str() {
+                    self.native = Some(path.into());
+                }
+            }
+            Some("engine_project_web") => {
+                self.wasm = message["filenames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(PathBuf::from)
+                    .find(|path| {
+                        path.extension()
+                            .is_some_and(|extension| extension == "wasm")
+                    });
+            }
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn run_cargo(
+    root: &Path,
+    args: &[&str],
+    identity: &str,
+    diagnostics: &mut Vec<Value>,
+    profile: BuildProfile,
+    phase: CargoPhase,
+) -> Result<CargoArtifacts, CliError> {
+    let mut command = Process::new("cargo");
+    command
+        .arg("+1.98.1")
+        .args(args)
+        .args(["--profile", profile.name()])
+        .arg("--message-format=json")
+        .current_dir(root)
+        .env("CARGO_TARGET_DIR", target_directory(root))
+        .env("ENGINE_PROJECT_BUILD_ID", identity)
+        .envs(profile.environment());
+    run_command(command, diagnostics, phase)
+}
+
+fn run_command(
+    command: Process,
+    diagnostics: &mut Vec<Value>,
+    phase: CargoPhase,
+) -> Result<CargoArtifacts, CliError> {
+    run_command_with_reader(command, diagnostics, phase, |stderr| {
+        std::thread::Builder::new()
+            .name("cargo-stderr".into())
+            .spawn(move || capture_stream(stderr))
+    })
+}
+
+fn run_command_with_reader(
+    mut command: Process,
+    diagnostics: &mut Vec<Value>,
+    phase: CargoPhase,
+    start_stderr: impl FnOnce(ChildStderr) -> std::io::Result<JoinHandle<CapturedOutput>>,
+) -> Result<CargoArtifacts, CliError> {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| {
+            CliError::new("cargo_start", error.to_string(), json!({"phase": phase}))
+        })?;
+    let stderr = child.stderr.take().expect("Cargo stderr was piped");
+    let stderr_thread = start_stderr(stderr).map_err(|error| {
+        // Child::drop does not reap. Reader startup can fail after the compiler
+        // was launched, so close its pipes and finish ownership on this branch.
+        drop(child.stdout.take());
+        let _ = child.kill();
+        let cleanup_error = child.wait().err().map(|error| error.to_string());
+        CliError::new(
+            "cargo_output",
+            "Could not start Cargo stderr reader",
+            json!({
+                "phase": phase,
+                "stage": "stderr_reader_start",
+                "pid": child.id(),
+                "error": error.to_string(),
+                "cleanup_error": cleanup_error
+            }),
+        )
+    })?;
+    let stdout = child.stdout.take().expect("Cargo stdout was piped");
+    let mut artifacts = read_stdout(stdout, diagnostics);
+
+    // A broken reader must not return early with an owned compiler still alive.
+    // Closing the pipe and killing the direct child also lets stderr drain/reap.
+    if artifacts.report.stdout.read_error.is_some() {
+        let _ = child.kill();
+    }
+    let status = child.wait();
+    if status.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    artifacts.report.stderr = stderr_thread.join().unwrap_or_else(|_| {
+        CaptureBuffer::new(CAPTURE_BYTES).finish(Some("Cargo stderr reader panicked".into()))
+    });
+    let status = status.map_err(|error| {
+        CliError::new(
+            "cargo_wait",
+            error.to_string(),
+            failure_details(phase, diagnostics, &artifacts.report, None),
+        )
+    })?;
+    if artifacts.report.stdout.read_error.is_some() || artifacts.report.stderr.read_error.is_some()
+    {
+        return Err(CliError::new(
+            "cargo_output",
+            "Could not read complete Cargo output",
+            failure_details(phase, diagnostics, &artifacts.report, status.code()),
+        ));
+    }
+    if !status.success() {
+        let (code, message) = phase.failure();
+        return Err(CliError::new(
+            code,
+            message,
+            failure_details(phase, diagnostics, &artifacts.report, status.code()),
+        ));
+    }
+    Ok(artifacts)
+}
+
+fn failure_details(
+    phase: CargoPhase,
+    diagnostics: &[Value],
+    report: &CargoReport,
+    exit_code: Option<i32>,
+) -> Value {
+    // Keep stderr's existing string shape. Stdout contains libtest's assertion
+    // details, which are not Cargo compiler-message records. Metadata describes
+    // the bounded tails without duplicating their potentially large text.
+    json!({
+        "phase": phase,
+        "diagnostics": diagnostics,
+        "exit_code": exit_code,
+        "stdout": report.stdout.text,
+        "stderr": report.stderr.text,
+        "output": report.summary()
+    })
+}
+
+fn capture_stream(mut reader: impl Read) -> CapturedOutput {
+    let mut capture = CaptureBuffer::new(CAPTURE_BYTES);
+    let mut chunk = [0u8; 8192];
+    let error = loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break None,
+            Ok(count) => capture.push(&chunk[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => break Some(error.to_string()),
+        }
+    };
+    capture.finish(error)
+}
+
+fn read_stdout(mut reader: impl Read, diagnostics: &mut Vec<Value>) -> CargoArtifacts {
+    let mut artifacts = CargoArtifacts::default();
+    artifacts.report.messages.retained_diagnostic_bytes = diagnostics
+        .iter()
+        .map(|value| serde_json::to_vec(value).map_or(0, |bytes| bytes.len()))
+        .sum();
+    let mut capture = CaptureBuffer::new(CAPTURE_BYTES);
+    let mut lines = CargoLines::default();
+    let mut chunk = [0u8; 8192];
+    let error = loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break None,
+            Ok(count) => {
+                capture.push(&chunk[..count]);
+                lines.push(&chunk[..count], &mut artifacts, diagnostics);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => break Some(error.to_string()),
+        }
+    };
+    // Only EOF completes a final unterminated line. A read failure must not
+    // admit a partial compiler record as an artifact or diagnostic.
+    if error.is_none() {
+        lines.finish_line(&mut artifacts, diagnostics);
+    }
+    artifacts.report.stdout = capture.finish(error);
+    artifacts
+}
+
+#[derive(Default)]
+struct CargoLines {
+    bytes: Vec<u8>,
+    oversized: bool,
+}
+
+impl CargoLines {
+    fn push(
+        &mut self,
+        mut bytes: &[u8],
+        artifacts: &mut CargoArtifacts,
+        diagnostics: &mut Vec<Value>,
+    ) {
+        while !bytes.is_empty() {
+            let newline = bytes.iter().position(|byte| *byte == b'\n');
+            let end = newline.unwrap_or(bytes.len());
+            if !self.oversized {
+                let available = MAX_LINE_BYTES.saturating_sub(self.bytes.len());
+                self.bytes.extend_from_slice(&bytes[..end.min(available)]);
+                self.oversized = end > available;
+            }
+            if newline.is_some() {
+                self.finish_line(artifacts, diagnostics);
+                bytes = &bytes[end + 1..];
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn finish_line(&mut self, artifacts: &mut CargoArtifacts, diagnostics: &mut Vec<Value>) {
+        if self.oversized {
+            artifacts.report.messages.oversized_lines += 1;
+        } else if !self.bytes.is_empty() {
+            parse_line(&self.bytes, artifacts, diagnostics);
+        }
+        self.bytes.clear();
+        self.oversized = false;
+    }
+}
+
+fn parse_line(bytes: &[u8], artifacts: &mut CargoArtifacts, diagnostics: &mut Vec<Value>) {
+    let Ok(line) = std::str::from_utf8(bytes) else {
+        artifacts.report.messages.invalid_utf8_lines += 1;
+        return;
+    };
+    // Libtest emits ordinary text on the same stdout stream as Cargo JSON.
+    // Keep that text in the capture; only object-shaped lines are candidates.
+    if !line.trim_start().starts_with('{') {
+        return;
+    }
+    let Ok(value) = serde_json::from_str::<Value>(line) else {
+        artifacts.report.messages.malformed_json_lines += 1;
+        return;
+    };
+    artifacts.observe(&value);
+    if value["reason"] == "compiler-message" {
+        let stats = &mut artifacts.report.messages;
+        stats.compiler_diagnostics_seen += 1;
+        let diagnostic = &value["message"];
+        let bytes = serde_json::to_vec(diagnostic).map_or(0, |bytes| bytes.len());
+        if diagnostics.len() < MAX_DIAGNOSTICS
+            && bytes <= MAX_DIAGNOSTIC_BYTES.saturating_sub(stats.retained_diagnostic_bytes)
+        {
+            diagnostics.push(diagnostic.clone());
+            stats.retained_diagnostic_bytes += bytes;
+        } else {
+            stats.compiler_diagnostics_dropped += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, io::Cursor};
+
+    fn fixture(source: &str) -> tempfile::TempDir {
+        let project = tempfile::tempdir().unwrap();
+        fs::create_dir(project.path().join("src")).unwrap();
+        fs::write(
+            project.path().join("Cargo.toml"),
+            "[package]\nname = \"cargo_diagnostics_fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n",
+        )
+        .unwrap();
+        fs::write(project.path().join("src/lib.rs"), source).unwrap();
+        project
+    }
+
+    #[test]
+    fn real_failed_assertion_retains_test_name_expected_actual_and_exit_status() {
+        let project = fixture(
+            "#[test]\nfn gameplay_contract() { assert_eq!(2 + 2, 5, \"relay count differs\"); }\n",
+        );
+        let error = run_cargo(
+            project.path(),
+            &["test", "--offline"],
+            &"a".repeat(64),
+            &mut Vec::new(),
+            BuildProfile::Dev,
+            CargoPhase::RustTests,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "test_failed");
+        assert_eq!(error.details["phase"], "rust_tests");
+        assert_eq!(error.details["exit_code"], 101);
+        let stdout = error.details["stdout"].as_str().unwrap();
+        for evidence in [
+            "gameplay_contract",
+            "relay count differs",
+            "left: 4",
+            "right: 5",
+        ] {
+            assert!(stdout.contains(evidence), "missing {evidence}: {stdout}");
+        }
+        assert_eq!(error.details["output"]["stdout"]["truncated"], false);
+        assert_eq!(error.details["output"]["stdout"]["read_error"], Value::Null);
+        assert!(serde_json::from_str::<Value>(&serde_json::to_string(&error).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn real_compiler_failure_retains_structured_source_spans() {
+        let project = fixture("pub fn broken() -> u32 { \"wrong type\" }\n");
+        let mut diagnostics = Vec::new();
+        let error = run_cargo(
+            project.path(),
+            &["build", "--offline"],
+            &"a".repeat(64),
+            &mut diagnostics,
+            BuildProfile::Dev,
+            CargoPhase::NativeBuild,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "build_failed");
+        assert_eq!(error.details["phase"], "native_build");
+        assert!(diagnostics.iter().any(|diagnostic| {
+            diagnostic["level"] == "error"
+                && diagnostic["spans"].as_array().is_some_and(|spans| {
+                    spans
+                        .iter()
+                        .any(|span| span["file_name"] == "src/lib.rs" && span["line_start"] == 1)
+                })
+        }));
+    }
+
+    #[test]
+    fn oversized_and_malformed_lines_do_not_hide_later_artifacts_or_assertions() {
+        let tail = concat!(
+            "\n{malformed JSON}\n",
+            "{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"engine_project\"},\"executable\":\"/private/current/engine_project\"}\n",
+            "test gameplay_contract ... FAILED\nassertion failed: expected 2, got 1\n"
+        );
+        let reader = std::io::repeat(b'x')
+            .take((MAX_LINE_BYTES * 4) as u64)
+            .chain(Cursor::new(b"\n\xff\n"))
+            .chain(Cursor::new(tail));
+        let artifacts = read_stdout(reader, &mut Vec::new());
+        assert_eq!(
+            artifacts.native.unwrap(),
+            PathBuf::from("/private/current/engine_project")
+        );
+        assert_eq!(artifacts.report.messages.oversized_lines, 1);
+        assert_eq!(artifacts.report.messages.invalid_utf8_lines, 1);
+        assert_eq!(artifacts.report.messages.malformed_json_lines, 1);
+        assert!(artifacts.report.stdout.truncated);
+        assert_eq!(artifacts.report.stdout.retained_bytes, CAPTURE_BYTES);
+        assert!(
+            artifacts
+                .report
+                .stdout
+                .text
+                .ends_with("assertion failed: expected 2, got 1\n")
+        );
+    }
+
+    #[test]
+    fn diagnostic_budget_drops_excess_messages_but_keeps_count_and_artifact_path() {
+        let mut diagnostics = Vec::new();
+        let mut artifacts = CargoArtifacts::default();
+        let diagnostic = json!({"reason":"compiler-message","message":{"level":"warning","rendered":"w".repeat(4096)}});
+        let line = serde_json::to_vec(&diagnostic).unwrap();
+        for _ in 0..600 {
+            parse_line(&line, &mut artifacts, &mut diagnostics);
+        }
+        parse_line(b"{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"engine_project_web\"},\"filenames\":[\"/private/current/game.wasm\"]}", &mut artifacts, &mut diagnostics);
+        let stats = artifacts.report.messages;
+        assert_eq!(stats.compiler_diagnostics_seen, 600);
+        assert!(stats.compiler_diagnostics_dropped > 0);
+        assert_eq!(
+            stats.compiler_diagnostics_dropped as usize + diagnostics.len(),
+            600
+        );
+        assert!(diagnostics.len() <= MAX_DIAGNOSTICS);
+        assert!(stats.retained_diagnostic_bytes <= MAX_DIAGNOSTIC_BYTES);
+        assert_eq!(
+            artifacts.wasm.unwrap(),
+            PathBuf::from("/private/current/game.wasm")
+        );
+    }
+
+    #[test]
+    fn reader_failure_is_explicit_and_does_not_admit_an_unterminated_artifact() {
+        struct FailingReader(Option<Cursor<Vec<u8>>>);
+        impl Read for FailingReader {
+            fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+                if let Some(reader) = &mut self.0 {
+                    let count = reader.read(bytes)?;
+                    if count != 0 {
+                        return Ok(count);
+                    }
+                    self.0 = None;
+                }
+                Err(std::io::Error::other("fixture pipe failure"))
+            }
+        }
+        let input = b"{\"reason\":\"compiler-artifact\",\"target\":{\"name\":\"engine_project\"},\"executable\":\"/not/complete\"}";
+        let artifacts = read_stdout(
+            FailingReader(Some(Cursor::new(input.to_vec()))),
+            &mut Vec::new(),
+        );
+        assert!(artifacts.native.is_none());
+        assert_eq!(
+            artifacts.report.stdout.read_error.as_deref(),
+            Some("fixture pipe failure")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stderr_reader_start_failure_terminates_and_reaps_owned_child() {
+        let mut command = Process::new("sleep");
+        command.arg("30");
+        let error =
+            run_command_with_reader(command, &mut Vec::new(), CargoPhase::NativeBuild, |_| {
+                Err(std::io::Error::other("fixture thread startup failure"))
+            })
+            .unwrap_err();
+        assert_eq!(error.code, "cargo_output");
+        assert_eq!(error.details["stage"], "stderr_reader_start");
+        assert_eq!(error.details["cleanup_error"], Value::Null);
+        let pid = error.details["pid"].as_u64().unwrap().to_string();
+        let alive = Process::new("kill").args(["-0", &pid]).output().unwrap();
+        assert!(!alive.status.success(), "owned child {pid} was not reaped");
+    }
+}

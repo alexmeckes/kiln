@@ -1,6 +1,6 @@
 # Code map for contributors and coding agents
 
-Start with `AGENTS.md`, then this map and `docs/implementation-status.md`. The design document describes the larger direction; implementation status describes what callers can rely on today.
+Start with [AGENTS.md](../AGENTS.md), this map and [implementation status](implementation-status.md). Use the [agent quickstart](agent-quickstart.md) for exact CLI/MCP commands. The [design document](design.md) describes the larger direction; implementation status describes what callers can rely on today.
 
 Engine-owned physics code lives in `crates/engine_physics/src`. The sibling `crates/vendor/` directory
 contains pinned, licensed upstream Rapier/Parry sources with a narrow deterministic
@@ -12,7 +12,7 @@ still include the vendored code.
 
 ## Follow one game through the engine
 
-1. `engine.toml` selects a game crate, SDK and entry scene. `engine_cli/src/toolchain.rs` reads it, generates builds, publishes artifacts and selects the compiled application for project operations.
+1. `engine.toml` selects a game crate, SDK and entry scene. [Toolchain orchestration](../crates/engine_cli/src/toolchain.rs) reads it, publishes matching native/Wasm builds and dispatches project operations to the compiled application.
 2. The game crate's `build()` registers typed components, resources, actions and systems with `EngineBuilder`. `game::application()` adds compile identity. Native and Wasm entrypoints install the same factory in `engine_runtime`.
 3. `engine_model::Scene` is the authored document. `engine_runtime::parse_scene` validates it against the selected application's registry. `EngineBuilder::for_preview` retains that registry while disabling gameplay systems for editing.
 4. `engine_core::Engine` owns the running world. It admits logical actions at fixed ticks, runs ordered systems, validates state and refreshes presentation. `EngineWorld` is the stable-ID interface available to plugins.
@@ -26,42 +26,64 @@ still include the vendored code.
 | Add game rules | `examples/workshop-game/game/src/lib.rs`, or a scaffolded project's game crate | Game Rust tests, project scenarios, project native/Wasm comparison |
 | Change ECS registration, scheduling or checkpoints | `crates/engine_core/src/lib.rs` | `crates/engine_core/tests/plugins.rs`, MotionPlugin comparison |
 | Change authored scene validation | `crates/engine_model/src/lib.rs`, relevant plugin descriptor/validator | Model/plugin boundary tests, native/Wasm scene parsing |
-| Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `tests/features.rs`, `examples/verify_features.mjs` |
-| Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `tests/prefabs.rs`; persistence tests if source writes change |
-| Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `tests/project_service.rs` |
+| Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `crates/engine_features/tests/features.rs`, `crates/engine_features/examples/verify_features.mjs` |
+| Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `crates/engine_features/tests/prefabs.rs`; persistence tests if source writes change |
+| Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `crates/engine_cli/tests/project_service.rs` |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
-| Change capsule locomotion or static mesh collision | `crates/engine_physics/src/{character,geometry}.rs` | `tests/character.rs`, Signal Run traversal, checkpoint and native/Wasm comparison |
-| Change joint rigs or follow cameras | `crates/engine_features/src/{rig,camera}.rs` | `tests/rig_camera.rs`, `examples/verify_rig_camera.mjs`, Signal Run browser play |
-| Import or author weighted characters | `crates/engine_assets/src`, `crates/engine_cli/src/character.rs`, `crates/engine_core/src/skin.rs` | Asset malformed/real-file tests, `engine_cli/tests/characters.rs`, native/Wasm asset comparison and both GPU backends; see `docs/characters.md` |
-| Change animation decisions or camera obstruction | `engine_features/src/animation_machine.rs`, `engine_physics/src/{camera,queries}.rs` | Machine transition/save tests, physics camera sweeps, Signal Run exact replay |
-| Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, matching-build browser capture |
+| Change capsule locomotion or static mesh collision | `crates/engine_physics/src/{character,geometry}.rs` | `crates/engine_physics/tests/character.rs`, Signal Run traversal/checkpoint comparison |
+| Change joint rigs or follow cameras | `crates/engine_features/src/{rig,camera}.rs` | `crates/engine_features/tests/rig_camera.rs`, `crates/engine_features/examples/verify_rig_camera.mjs`, Signal Run browser play |
+| Import or author weighted characters | `crates/engine_assets/src`, `crates/engine_cli/src/character.rs`, `crates/engine_core/src/skin.rs` | `crates/engine_assets/tests`, `crates/engine_cli/tests/characters.rs`, `crates/engine_assets/examples/verify_characters.mjs` and both GPU backends; see [characters](characters.md) |
+| Change animation decisions or camera obstruction | `crates/engine_features/src/animation_machine.rs`, `crates/engine_physics/src/{camera,queries}.rs` | `crates/engine_features/tests/animation_machine.rs`, `crates/engine_physics/tests/camera.rs`, Signal Run exact replay |
+| Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `crates/engine_cli/tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, matching-build browser capture |
 | Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_web/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends |
-| Change grid navigation or sight | `crates/engine_features/src/grid.rs` | `tests/grid.rs`, tactics movement/combat and full campaign |
-| Change standalone packaging or lifecycle | `web/player*.js`, `engine_cli/src/project.rs` export allowlist | `scripts/check-player.mjs`, player measurements, capture negative controls |
-| Change scene transactions | `crates/engine_cli/src/store.rs` | `tests/workflows.rs`, editor recovery harness, real MCP workflow |
-| Change compilation or code reload | `crates/engine_cli/src/toolchain.rs` | `scripts/check-project-workflow.py` from a fresh project |
-| Change HTTP/MCP/CLI surfaces | `service.rs`, `mcp.rs`, `lib.rs`; delegate work to `Project` | Real transport tests in `tests/project_service.rs` |
-| Change GPU assets or rendering | `crates/engine_web/src/renderer*.rs`, `arena.wgsl` | Renderer unit/shader tests, Wasm Clippy, both browser backends |
+| Change grid navigation or sight | `crates/engine_features/src/grid.rs` | `crates/engine_features/tests/grid.rs`, tactics movement/combat and full campaign |
+| Change standalone packaging or lifecycle | `web/player*.js`, `crates/engine_cli/src/project.rs` export allowlist | `scripts/check-player.mjs`, player measurements, capture negative controls |
+| Change scene transactions | `crates/engine_cli/src/store.rs` | `crates/engine_cli/tests/workflows.rs`, editor recovery harness, real MCP workflow |
+| Change compilation or code reload | `crates/engine_cli/src/toolchain.rs` and its `toolchain/` modules below | `scripts/check-project-workflow.py` from a fresh project |
+| Change HTTP/MCP/CLI surfaces | `crates/engine_cli/src/{service,mcp,lib,entry}.rs`; delegate behavior to `Project` | `crates/engine_cli/tests/project_service.rs` |
+| Change GPU assets or rendering | `crates/engine_web/src/renderer*.rs`, `crates/engine_web/src/arena.wgsl` | Renderer unit/shader tests, Wasm Clippy, both browser backends |
 | Change browser devices/persistence | `web/game-host.js` | `scripts/check-game-host.mjs` plus real browser behavior |
 | Change Studio authoring/recovery | `web/app.js` | `scripts/check-editor-recovery.mjs` and browser edit/retry/undo |
 
+## Discover and build deliberately
+
+The CLI command shapes live in [lib.rs](../crates/engine_cli/src/lib.rs); [MCP definitions](../crates/engine_cli/src/mcp.rs) publish request schemas. `engine schema` has no `--project`: run it from the directory containing the desired `engine.toml`. `engine inspect SCENE` also has no `--project`; file-oriented dispatch finds the nearest manifest above the resolved scene. `engine project --project ROOT` uses an explicit root. See [quickstart discovery](agent-quickstart.md#find-the-right-application).
+
+`engine_character` / `Project::character` inspects source skeletons/clips or prepares an entity fragment without a scene write. Persist the merged fragment with the destination's original guards through `engine_apply`; [the character guide](characters.md) gives the request sequence.
+
+Toolchain responsibilities:
+
+- [toolchain.rs](../crates/engine_cli/src/toolchain.rs): manifest discovery, source identities, profile selection, publication, project dispatch and watcher orchestration.
+- [toolchain/cargo.rs](../crates/engine_cli/src/toolchain/cargo.rs): Cargo invocation, compiler diagnostics and actual emitted artifact paths.
+- [toolchain/output.rs](../crates/engine_cli/src/toolchain/output.rs): bounded output tails, truncation/UTF-8 accounting and read-error evidence.
+- [toolchain/service_process.rs](../crates/engine_cli/src/toolchain/service_process.rs): owned service child lifecycle, live stderr and bounded protocol/error capture.
+
+`toolchain::status` (`engine build-status`, `engine_build_status`) recomputes freshness without compiling, publishing, selecting or writing status. `ensure_current_build` may compile and select; `current_build` is its compatibility alias. Manifest-backed project/schema/inspect operations can reach this effectful path. Export ensures a current **release** bundle through `production_build`, while preserving the selected preview. Read `stale` and `current_source_hash` for each retained profile rather than treating a saved build ID as current.
+
 ## State and identity contracts
 
+- **Document revision** hashes exact persisted bytes and guards scene writes. **Scene revision** hashes semantic scene content; runtime `scene_revision` identifies its initial source scene. Neither is a compiled build identity.
+- **Validation catalog** fingerprints registered authoring descriptors and guards validation assumptions. **Runtime catalog** describes components, resources, actions and schedule, including `application_identity`; checkpoint `catalog_hash` fingerprints that complete catalog. Preview disables systems, so compare catalogs from equivalent lifecycle modes.
+- **Source hash** fingerprints declared project/SDK code, lockfiles, configuration, profile and build environment. Generated applications set `application_identity` to this value. **Build ID** identifies the publication from source identity plus emitted native/Wasm payload hashes; it is not interchangeable with `source_hash`.
+- **State hash** identifies complete observed simulation state for replay comparison. It does not replace a document guard, checkpoint or save envelope.
 - **Debug session** pins one source/build. Its controller token grants mutations; generation/tick guards reject stale controls. Durable admission receipts make uncertain worker attempts recover as faulted, without executing them again. Ordinary queries are projections; full evidence is an explicit artifact.
 - **Authored scene** and **running scene** are distinct. Play creates a new runtime; stopping must not copy gameplay mutations into authored data.
 - **Entity UUID** identifies an object. Labels are editable display text. Prefab local IDs differ from expanded instance IDs; remap only declared references.
-- **Document revision** hashes exact persisted bytes and guards edits. **Scene revision** is semantic. **Validation catalog** identifies authoring descriptors. **Application identity** binds the runtime catalog and saves to compiled source inputs.
 - **Request ID** belongs to one normalized mutation request. A retry reuses it; an intentional new edit gets a new ID. **Transaction ID** identifies the resulting durable scene edit and its undo target.
 - **Prefab source update** and **scene instance rebase** are separate transactions. Instantiation/rebase use the latest source under the content lock and record the exact chosen expansion for retry.
 - **Authored feature data** describes intent; runtime state stores playback/UI results. Newly spawned feature data may have implicit default runtime state until its next scheduled update. Existing playback is never reset merely because a frame is observed.
 - **Host clocks** render and play sound. **Simulation ticks** decide game state. Browser audio completion and frame rate must not become hidden gameplay inputs.
 
+For browser evidence, `engineStudio.state()` / `WasmSimulation.state_json()` returns all registered components/resources, presentation, events, fault and state hash. `snapshot()` / `snapshot_json()` returns the compatibility render/HUD view and omits custom gameplay state. `scene()` returns authored data. `hostState()` contains a full live scene plus presentation/events, but no resources or state hash. The internal typed [game-host projection](../crates/engine_web/src/game_host.rs) includes only device components (input/UI/audio) plus presentation/events; never use it as a complete scene, assertion source or save. The [quickstart observation table](agent-quickstart.md#browser-observations) lists the browser entrypoints.
+
 ## Readable changes
 
 Keep game-specific rules in game crates. Prefer a named type/function with a small responsibility over a repeated JSON shape, a long callback or another transport-specific implementation. Add Rust doc comments for public contracts and explain surprising ordering/recovery decisions near the code. Comments should describe the current invariant, not the history of a debugging session.
 
-Use `cargo fmt` for Rust and pinned Prettier for browser code. `npm ci` installs only development formatting tools; the engine and exported game do not depend on Node at runtime. `npm run format:check` checks formatting and `npm run test:host` runs the two browser-host/recovery harnesses.
+Use `cargo fmt` for Rust and pinned Prettier for browser code. `npm ci` installs only development formatting tools; the engine and exported game do not depend on Node at runtime. `npm run format:check` checks formatting. `npm run test:host` runs host, editor, debugger and authoring harnesses; `npm run test:player` covers standalone lifecycle.
 
 Do not merge project `.engine/target` directories with the SDK target. The browser bridge emits an unhashed `rlib` alongside its `cdylib`; sharing those artifacts across workspaces caused a verified duplicate-registry bug. Downloads can be shared; compiled outputs are isolated per project. `engine dev` uses incremental development builds; `engine build --profile release` and export use production builds. Profile and effective compilation settings participate in application identity, so saves do not cross profiles. An export retains the selected development preview.
+
+Export into a fresh project `exports/` directory, or outside the project via CLI. MCP/HTTP use confined project-relative output paths. Code-bearing exported files or helper scripts under other project directories enter the source fingerprint and can make a publication stale. Generated build outputs live in excluded directories; an arbitrary output directory is not automatically excluded.
 
 Do not edit `web/pkg`, `target`, `.engine/builds`, or exported copies to fix source behavior. The build regenerates them. After changes to runtime contracts, rebuild native and Wasm together. A browser screenshot establishes rendering, not simulation parity; a native unit test establishes neither GPU behavior nor IndexedDB persistence.

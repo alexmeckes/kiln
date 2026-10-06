@@ -653,6 +653,7 @@ dependencies = [
  "form_urlencoded",
  "fs2",
  "percent-encoding",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

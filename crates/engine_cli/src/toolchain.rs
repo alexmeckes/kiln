@@ -1,4 +1,13 @@
 //! Trusted local Rust application builds and transport-independent project dispatch.
+mod cargo;
+mod output;
+mod service_process;
+
+#[cfg(test)]
+use cargo::CargoArtifacts;
+use cargo::{CargoPhase, run_cargo};
+use service_process::{ServiceChild, ServiceMode, ServiceRequest};
+
 use crate::{
     Cli, CliError, Command, execute,
     project::{Project, confined_path},
@@ -9,7 +18,7 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::{Command as Process, Stdio},
     time::{Duration, Instant},
@@ -229,6 +238,10 @@ fn source_files(
     for entry in fs::read_dir(directory).map_err(|e| CliError::io(directory, e))? {
         let entry = entry.map_err(|e| CliError::io(directory, e))?;
         let name = entry.file_name().to_string_lossy().to_string();
+        // Code-bearing files outside these output directories are build inputs,
+        // even when they are verification helpers or exported player copies.
+        // Export under exports/ (or outside the project) to avoid making the
+        // just-published application stale by adding its own generated sources.
         if name.starts_with('.')
             || ["target", "node_modules", "exports", "dist", "pkg"].contains(&name.as_str())
         {
@@ -454,6 +467,8 @@ fn refresh_status(root: &Path, manifest: &Manifest, mut value: Value) -> Result<
     Ok(value)
 }
 
+/// Recompute freshness without compiling, selecting a build, or writing status.
+/// Use this for observation; `ensure_current_build` may execute trusted Cargo code.
 pub fn status(path: &Path) -> Result<Value, CliError> {
     let (root, manifest) = manifest(path)?;
     let mut value = refresh_status(&root, &manifest, saved_status(&root))?;
@@ -474,40 +489,6 @@ pub fn status(path: &Path) -> Result<Value, CliError> {
 // cache remains shared normally.
 fn target_directory(root: &Path) -> PathBuf {
     root.join(".engine/target")
-}
-
-#[derive(Default)]
-struct CargoArtifacts {
-    native: Option<PathBuf>,
-    wasm: Option<PathBuf>,
-}
-
-impl CargoArtifacts {
-    fn observe(&mut self, message: &Value) {
-        if message["reason"] != "compiler-artifact" {
-            return;
-        }
-        match message["target"]["name"].as_str() {
-            Some("engine_project") => {
-                if let Some(path) = message["executable"].as_str() {
-                    self.native = Some(path.into());
-                }
-            }
-            Some("engine_project_web") => {
-                self.wasm = message["filenames"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .map(PathBuf::from)
-                    .find(|path| {
-                        path.extension()
-                            .is_some_and(|extension| extension == "wasm")
-                    });
-            }
-            _ => {}
-        }
-    }
 }
 
 fn artifact_path(root: &Path, path: Option<PathBuf>, kind: &str) -> Result<PathBuf, CliError> {
@@ -534,63 +515,6 @@ fn artifact_path(root: &Path, path: Option<PathBuf>, kind: &str) -> Result<PathB
         ));
     }
     Ok(path)
-}
-
-fn run_cargo(
-    root: &Path,
-    args: &[&str],
-    identity: &str,
-    diagnostics: &mut Vec<Value>,
-    profile: BuildProfile,
-) -> Result<CargoArtifacts, CliError> {
-    let mut child = Process::new("cargo")
-        .arg("+1.98.1")
-        .args(args)
-        .args(["--profile", profile.name()])
-        .arg("--message-format=json")
-        .current_dir(root)
-        .env("CARGO_TARGET_DIR", target_directory(root))
-        .env("ENGINE_PROJECT_BUILD_ID", identity)
-        .envs(profile.environment())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| CliError::new("cargo_start", e.to_string(), json!({})))?;
-    let mut stderr = child.stderr.take().unwrap();
-    let stderr_thread = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let mut chunk = [0u8; 8192];
-        while let Ok(count) = stderr.read(&mut chunk) {
-            if count == 0 {
-                break;
-            }
-            let keep = count.min((1024 * 1024usize).saturating_sub(bytes.len()));
-            bytes.extend_from_slice(&chunk[..keep]);
-        }
-        String::from_utf8_lossy(&bytes).into_owned()
-    });
-    let mut artifacts = CargoArtifacts::default();
-    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
-        let line = line.map_err(|e| CliError::new("cargo_output", e.to_string(), json!({})))?;
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            artifacts.observe(&value);
-            if value["reason"] == "compiler-message" && diagnostics.len() < 512 {
-                diagnostics.push(value["message"].clone());
-            }
-        }
-    }
-    let result = child
-        .wait()
-        .map_err(|e| CliError::new("cargo_wait", e.to_string(), json!({})))?;
-    let stderr = stderr_thread.join().unwrap_or_default();
-    if !result.success() {
-        return Err(CliError::new(
-            "build_failed",
-            "Cargo rejected the application build",
-            json!({"diagnostics":diagnostics,"stderr":stderr,"exit_code":result.code()}),
-        ));
-    }
-    Ok(artifacts)
 }
 
 fn copy_tree(source: &Path, target: &Path) -> Result<(), CliError> {
@@ -704,6 +628,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             &source_hash,
             &mut diagnostics,
             profile,
+            CargoPhase::NativeBuild,
         )?;
         let native_ms = native_started.elapsed().as_secs_f64() * 1000.0;
         let wasm_started = Instant::now();
@@ -720,6 +645,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             &source_hash,
             &mut diagnostics,
             profile,
+            CargoPhase::WasmBuild,
         )?;
         let wasm_ms = wasm_started.elapsed().as_secs_f64() * 1000.0;
         let native_artifact = artifact_path(&root, native_artifacts.native, "native")?;
@@ -830,6 +756,10 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                 fs::rename(&staging, &published).map_err(|e| CliError::io(&published, e))?;
             }
             let ready = json!({
+                "cargo_output": {
+                    "native": native_artifacts.report.summary(),
+                    "wasm": wasm_artifacts.report.summary(),
+                },
                 "status": "ready",
                 "profile": profile,
                 "build_id": build_id,
@@ -931,13 +861,21 @@ pub fn selected_web(root: &Path) -> Option<PathBuf> {
     Some(root.join(".engine/builds").join(id).join("web"))
 }
 
-pub fn current_build(root: &Path) -> Result<Value, CliError> {
+/// Return a verified current bundle, compiling and selecting one when necessary.
+/// This is an effectful operation: it can run Cargo and invalidate old saves by
+/// publishing a new source identity. Read-only callers should use `status`.
+pub fn ensure_current_build(root: &Path) -> Result<Value, CliError> {
     let value = status(root)?;
     if value["status"] != "ready" || value["stale"] == true {
         return build_with_profile(root, selected_profile(&value));
     }
     verified_build(root, &value)?;
     Ok(value)
+}
+
+/// Compatibility alias for `ensure_current_build`; this may compile and select.
+pub fn current_build(root: &Path) -> Result<Value, CliError> {
+    ensure_current_build(root)
 }
 
 pub fn dispatch(root: &Path, operation: &str, args: Value) -> Option<Result<Value, CliError>> {
@@ -961,7 +899,7 @@ pub fn dispatch(root: &Path, operation: &str, args: Value) -> Option<Result<Valu
         let build = if operation == "export" {
             production_build(root)?
         } else {
-            current_build(root)?
+            ensure_current_build(root)?
         };
         let native = PathBuf::from(build["native"].as_str().ok_or_else(|| {
             CliError::new(
@@ -1087,14 +1025,15 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
 
 pub fn test_project(root: &Path) -> Result<Value, CliError> {
     let (root, manifest) = manifest(root)?;
-    let build = current_build(&root)?;
+    let build = ensure_current_build(&root)?;
     let mut diagnostics = Vec::new();
-    run_cargo(
+    let rust_tests = run_cargo(
         &root,
         &["test", "--locked", "-p", "game"],
         build["source_hash"].as_str().unwrap(),
         &mut diagnostics,
         selected_profile(&build),
+        CargoPhase::RustTests,
     )?;
     let project = Project::open(&root)?;
     let mut reports = Vec::new();
@@ -1104,9 +1043,14 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
             .map_err(crate::serialization_error)?;
         reports.push(json!({"path":file,"result":project.scenario(request)?}));
     }
-    Ok(
-        json!({"passed":!reports.is_empty()&&reports.iter().all(|r|r["result"]["passed"]==true),"build_id":build["build_id"],"rust_tests":"passed","diagnostics":diagnostics,"tests":reports}),
-    )
+    Ok(json!({
+        "passed": !reports.is_empty() && reports.iter().all(|r| r["result"]["passed"] == true),
+        "build_id": build["build_id"],
+        "rust_tests": "passed",
+        "rust_test_output": rust_tests.report.summary(),
+        "diagnostics": diagnostics,
+        "tests": reports,
+    }))
 }
 
 pub fn reload_status(root: &Path) -> Result<Value, CliError> {
@@ -1118,32 +1062,21 @@ pub fn reload_status(root: &Path) -> Result<Value, CliError> {
 }
 
 pub fn serve_project(root: &Path, port: u16) -> Result<Value, CliError> {
-    let build = current_build(root)?;
-    let status = Process::new(build["native"].as_str().unwrap())
-        .args(["serve", "--project"])
-        .arg(root)
-        .args(["--port", &port.to_string(), "--web"])
-        .arg(build["web"].as_str().unwrap())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .status()
-        .map_err(|e| CliError::new("server_start", e.to_string(), json!({})))?;
-    if status.success() {
+    let build = ensure_current_build(root)?;
+    let mut child = ServiceChild::spawn(
+        ServiceRequest {
+            native: Path::new(build["native"].as_str().unwrap()),
+            project: root,
+            web: Path::new(build["web"].as_str().unwrap()),
+            port,
+        },
+        ServiceMode::Serve,
+    )?;
+    let exit = child.wait()?;
+    if exit.success() {
         Ok(Value::Null)
     } else {
-        Err(CliError::new(
-            "server_exit",
-            format!("Application service exited: {status}"),
-            json!({}),
-        ))
-    }
-}
-
-struct DevChild(std::process::Child);
-impl Drop for DevChild {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        Err(exit.error(ServiceMode::Serve))
     }
 }
 
@@ -1151,22 +1084,26 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
     let (root, _) = manifest(root)?;
     let initial = build_with_profile(&root, BuildProfile::Dev)?;
     let mut active = initial["build_id"].as_str().unwrap().to_owned();
-    let start = |value: &Value| -> Result<std::process::Child, CliError> {
-        let native = value["native"].as_str().unwrap();
-        Process::new(native)
-            .args(["serve", "--project"])
-            .arg(&root)
-            .args(["--port", &port.to_string(), "--web"])
-            .arg(value["web"].as_str().unwrap())
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|e| CliError::new("dev_start", e.to_string(), json!({})))
+    let start = |value: &Value| {
+        ServiceChild::spawn(
+            ServiceRequest {
+                native: Path::new(value["native"].as_str().unwrap()),
+                project: &root,
+                web: Path::new(value["web"].as_str().unwrap()),
+                port,
+            },
+            ServiceMode::Dev,
+        )
     };
-    let mut child = DevChild(start(&initial)?);
+    let mut child = start(&initial)?;
     let mut attempted = initial["source_hash"].as_str().unwrap().to_owned();
     loop {
         std::thread::sleep(Duration::from_millis(750));
+        // Check the owned service before fallible manifest reads. An invalid
+        // edit must not hide an already-exited child behind an endless retry.
+        if let Some(exit) = child.try_wait()? {
+            return Err(exit.error(ServiceMode::Dev));
+        }
         let value = match manifest(&root).and_then(|(_, manifest)| {
             refresh_status(
                 &root,
@@ -1189,9 +1126,9 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
             match build_with_profile(&root, BuildProfile::Dev) {
                 Ok(next) => {
                     if next["build_id"] != active {
-                        let _ = child.0.kill();
-                        let _ = child.0.wait();
-                        child = DevChild(start(&next)?);
+                        // Reap the previous direct child before binding its port.
+                        child.terminate()?;
+                        child = start(&next)?;
                         active = next["build_id"].as_str().unwrap().into();
                     }
                     attempted = next["source_hash"].as_str().unwrap().into();
@@ -1201,17 +1138,6 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
                     json!({"event":"build_failed","error":error,"preview":"last_successful_build"})
                 ),
             }
-        }
-        if let Some(exit) = child
-            .0
-            .try_wait()
-            .map_err(|e| CliError::new("dev_wait", e.to_string(), json!({})))?
-        {
-            return Err(CliError::new(
-                "dev_server_exit",
-                format!("Application server exited: {exit}"),
-                json!({}),
-            ));
         }
     }
 }

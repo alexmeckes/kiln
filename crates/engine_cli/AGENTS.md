@@ -4,6 +4,8 @@ Read the root instructions and `docs/code-map.md` before changing these interfac
 
 `Project` in `project.rs` is the shared operation layer. `lib.rs`, `mcp.rs` and `service.rs` translate transports; they should not implement different authoring rules. `store.rs` owns scene transactions, `content.rs` owns prefab source decisions, `scenario.rs` owns assertion evidence, and `toolchain.rs` owns trusted application builds and selection.
 
+Within `toolchain/`, `cargo.rs` owns Cargo phases, artifact messages and test diagnostics; `output.rs` owns bounded captures and their metadata; `service_process.rs` owns application children and startup evidence. `ensure_current_build` may compile and select; `status` is read-only. Keep successful build/status responses compact. Put captured failure text and truncation metadata in the error envelope, never loose stdout.
+
 Use named serializable request/response types where a contract is reused. Keep diagnostics structured with code, path/span and useful actual/expected evidence. Numeric JSON equality uses engine semantic canonicalization; do not use lossy rounding or raw serde number-spelling equality.
 
 Changes to write/retry behavior need failure-path tests: stale revisions, repeated requests, decisions saved before/after publication and external third values. Never report a precommit rejection after a durable decision without retaining recovery evidence. Document whether an operation reads the latest source or pins an observed revision.
