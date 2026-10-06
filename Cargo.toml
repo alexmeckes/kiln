@@ -1,5 +1,8 @@
 [workspace]
 members = ["crates/engine_model", "crates/engine_core", "crates/engine_features", "crates/engine_physics", "crates/game_arena", "crates/engine_runtime", "crates/engine_cli", "crates/engine_web"]
+# Nested dependencies inside an explicit member are auto-enrolled by Cargo.
+# Keep patched upstream sources as excluded siblings of engine-owned crates.
+exclude = ["crates/vendor"]
 default-members = ["crates/engine_model", "crates/engine_runtime", "crates/engine_cli"]
 resolver = "3"
 
