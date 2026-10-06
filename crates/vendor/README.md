@@ -1,6 +1,6 @@
-# Pinned physics dependencies
+# Pinned upstream dependencies
 
-These directories contain upstream Apache-2.0 source, not engine-authored code:
+The physics directories below contain upstream Apache-2.0 source, not engine-authored code:
 
 - Rapier 3D 0.36.0: https://github.com/dimforge/rapier
 - Parry 3D 0.31.1: https://github.com/dimforge/parry
@@ -59,3 +59,50 @@ backend checkpoints at tick 0 and after mesh contact, plus save continuation.
 
 - `rapier3d-0.36.0.crate`: SHA-256 `c2e2b20538584bb3ba5bfe6a66c2d9a242ee17d15e5398be0fa35279c7d73739`
 - `parry3d-0.31.1.crate`: SHA-256 `7b626edc0b497dba4bdf6e1e0797895294ed9f61dac2bd28cb5d34d37ad2ca7e`
+
+## HTTP connection worker reservation
+
+`tiny_http-0.12.0` retains the exact crates.io runtime sources, MIT and Apache-2.0
+licenses, README, original manifest and Cargo VCS metadata. Its unused upstream
+examples, benches, external tests and dev dependencies are omitted. Rust source
+is normalized by the same pinned formatter as the physics dependencies.
+`engine_cli` uses a direct versioned path dependency, so independent game
+workspaces inherit the fix without requiring consumer `[patch]` tables. The
+existing recursive SDK fingerprint includes these source and manifest files;
+`vendored_http_source_participates_in_application_identity` guards that contract.
+
+The only runtime change is in `TaskPool::spawn_locked`: queued connections reserve
+idle workers. Under the queue mutex, a new connection starts a worker whenever
+`waiting_tasks <= queue.len()`. Previously a burst could enqueue two connections
+against one waiter; the first worker then blocked reading its persistent socket,
+leaving the second connection unprocessed until another socket closed. The
+allocation condition preserves the existing thread growth and shutdown behavior;
+it does not introduce a global thread or socket limit. The small helper extraction
+allows the regression to hold the queue lock across both submissions, exercising
+the failing interleaving deterministically instead of relying on a timing race.
+
+Primary upstream checked on 2026-10-06: the latest published release is still
+[0.12.0](https://github.com/tiny-http/tiny-http/releases/tag/0.12.0), and the
+[current task-pool source](https://github.com/tiny-http/tiny-http/blob/e90289c6a2435e020c850fd308936b2d8906252c/src/util/task_pool.rs)
+still ignores queued reservations. Remove this local patch when a published
+release supplies equivalent behavior and passes the regression.
+
+The deterministic regression fails against the original condition: only the
+first connection starts before it is released. The patched pool starts both.
+`tests/worker_http.rs` also verifies eight actual persistent HTTP connections all
+receive their responses before any client closes. Both tests are included by
+`engine_cli/tests/http_workers.rs`, so normal workspace CI runs them without
+adding the old upstream test-only dependencies. Fast standalone pool check:
+
+```sh
+rustc --edition 2018 --test crates/vendor/tiny_http-0.12.0/src/util/task_pool.rs -o /tmp/engine-http-workers
+/tmp/engine-http-workers
+```
+
+Archive SHA-256: `tiny_http-0.12.0.crate`
+`389915df6413a2e74fb181895f933386023c71110878cd0825588928e64cdc82`.
+The original SDK84 browser failure remains retained: one Studio module received
+no response before navigation timed out. This patch fixes a reproduced starvation
+path consistent with that trace; the original trace contains no server stack that
+could establish that specific scheduling interleaving. Browser timeouts, retry
+policy and assertion gates are unchanged.

@@ -1328,6 +1328,31 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
 mod tests {
     use super::*;
     #[test]
+    fn vendored_http_source_participates_in_application_identity() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("project");
+        let sdk = temporary.path().join("sdk");
+        let source = sdk.join("crates/vendor/tiny_http-0.12.0/src/util/task_pool.rs");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "upstream allocation").unwrap();
+        let manifest = Manifest {
+            format_version: 1,
+            name: "vendor-fingerprint".into(),
+            entry_scene: "scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: sdk,
+            tests: Vec::new(),
+        };
+        let before = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
+        fs::write(&source, "reserved worker allocation").unwrap();
+        assert_ne!(
+            before,
+            fingerprint(&root, &manifest, BuildProfile::Dev).unwrap()
+        );
+    }
+
+    #[test]
     fn embedded_shader_and_sample_scene_edits_invalidate_application_identity() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("project");
