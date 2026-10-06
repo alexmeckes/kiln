@@ -1335,6 +1335,7 @@ mod tests {
         let source = sdk.join("crates/vendor/tiny_http-0.12.0/src/util/task_pool.rs");
         fs::create_dir_all(&root).unwrap();
         fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::create_dir_all(sdk.join("web")).unwrap();
         fs::write(&source, "upstream allocation").unwrap();
         let manifest = Manifest {
             format_version: 1,
