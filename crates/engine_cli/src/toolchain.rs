@@ -12,12 +12,58 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command as Process, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use uuid::Uuid;
 
 const BINDGEN_VERSION: &str = "0.2.129";
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Native and Wasm always use the same named build profile. The profile is part
+/// of application identity, so checkpoints cannot silently cross optimizations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, clap::ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum BuildProfile {
+    Dev,
+    #[default]
+    Release,
+}
+
+impl BuildProfile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::Release => "release",
+        }
+    }
+
+    fn environment(self) -> BTreeMap<&'static str, &'static str> {
+        match self {
+            // Explicit overrides avoid a project's release LTO pipeline during
+            // iteration. Dependency package overrides in Cargo.toml still apply.
+            Self::Dev => BTreeMap::from([
+                ("CARGO_PROFILE_DEV_DEBUG", "0"),
+                ("CARGO_PROFILE_DEV_OPT_LEVEL", "0"),
+                ("CARGO_PROFILE_DEV_LTO", "false"),
+                ("CARGO_PROFILE_DEV_INCREMENTAL", "true"),
+                ("CARGO_PROFILE_DEV_CODEGEN_UNITS", "256"),
+                ("CARGO_PROFILE_DEV_SPLIT_DEBUGINFO", "off"),
+            ]),
+            Self::Release => BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildRequest {
+    #[serde(default)]
+    pub profile: BuildProfile,
+}
+
+fn selected_profile(value: &Value) -> BuildProfile {
+    serde_json::from_value(value["profile"].clone()).unwrap_or_default()
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -203,7 +249,9 @@ fn source_files(
             source_files(root, &path, out, prefix, content)?;
         } else if kind.is_file() {
             let extension = path.extension().and_then(|v| v.to_str()).unwrap_or("");
-            if content || ["rs", "toml", "lock", "js", "mjs", "css", "html"].contains(&extension) {
+            if content
+                || ["rs", "toml", "lock", "js", "mjs", "css", "html", "wgsl"].contains(&extension)
+            {
                 let bytes = read_bounded(
                     &path,
                     if content {
@@ -232,14 +280,51 @@ fn source_files(
     Ok(())
 }
 
-fn fingerprint(root: &Path, manifest: &Manifest) -> Result<String, CliError> {
+fn cargo_config_inputs(root: &Path, files: &mut BTreeMap<String, String>) -> Result<(), CliError> {
+    let mut locations = root
+        .ancestors()
+        .enumerate()
+        .map(|(index, directory)| {
+            (
+                format!("cargo_config/ancestor-{index}"),
+                directory.join(".cargo"),
+            )
+        })
+        .collect::<Vec<_>>();
+    if let Some(home) = std::env::var_os("CARGO_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cargo")))
+    {
+        locations.push(("cargo_config/home".into(), home));
+    }
+    for (label, directory) in locations {
+        for name in ["config", "config.toml"] {
+            let file = directory.join(name);
+            if file.is_file() {
+                files.insert(
+                    format!("{label}/{name}"),
+                    digest(&read_bounded(&file, MAX_SOURCE_BYTES)?),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn fingerprint(
+    root: &Path,
+    manifest: &Manifest,
+    profile: BuildProfile,
+) -> Result<String, CliError> {
     let mut files = BTreeMap::new();
     source_files(root, root, &mut files, "project", false)?;
+    cargo_config_inputs(root, &mut files)?;
     for name in [
         "Cargo.toml",
         "Cargo.lock",
         "rust-toolchain.toml",
         "web/package.json",
+        "examples/arena.scene.json",
     ] {
         let file = manifest.engine_path.join(name);
         if file.is_file() {
@@ -253,16 +338,37 @@ fn fingerprint(root: &Path, manifest: &Manifest) -> Result<String, CliError> {
         let path = manifest.engine_path.join(directory);
         source_files(&manifest.engine_path, &path, &mut files, "sdk", false)?;
     }
-    let environment = [
+    let mut environment = [
         "RUSTFLAGS",
         "CARGO_ENCODED_RUSTFLAGS",
         "RUSTC_WRAPPER",
         "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_INCREMENTAL",
     ]
     .into_iter()
-    .map(|name| (name, std::env::var(name).ok()))
+    .map(|name| (name.to_owned(), std::env::var(name).ok()))
     .collect::<BTreeMap<_, _>>();
-    Ok(digest(&serde_json::to_vec(&json!({"inputs":files,"toolchain":"1.98.1","bindgen":BINDGEN_VERSION,"profile":"native-debug/wasm-release","build_environment": environment})).unwrap()))
+    // Cargo profile overrides affect generated code just as RUSTFLAGS do.
+    for (name, value) in std::env::vars().filter(|(key, _)| {
+        key.starts_with("CARGO_PROFILE_")
+            || key.starts_with("CARGO_BUILD_")
+            || key.starts_with("CARGO_TARGET_")
+    }) {
+        environment.insert(name, Some(value));
+    }
+    for (name, value) in profile.environment() {
+        environment.insert(name.into(), Some(value.into()));
+    }
+    Ok(digest(
+        &serde_json::to_vec(&json!({
+            "inputs": files,
+            "toolchain": "1.98.1",
+            "bindgen": BINDGEN_VERSION,
+            "profile": profile,
+            "build_environment": environment
+        }))
+        .unwrap(),
+    ))
 }
 
 fn metadata_path(root: &Path) -> PathBuf {
@@ -282,16 +388,81 @@ fn save_status(root: &Path, value: &Value) -> Result<(), CliError> {
     )
 }
 
-pub fn status(path: &Path) -> Result<Value, CliError> {
-    let (root, manifest) = manifest(path)?;
-    let current = fingerprint(&root, &manifest)?;
-    let mut value = saved_status(&root);
+fn profile_status_path(root: &Path, profile: BuildProfile) -> PathBuf {
+    root.join(format!(".engine/build-status-{}.json", profile.name()))
+}
+
+fn saved_profile_status(root: &Path, profile: BuildProfile) -> Value {
+    fs::read(profile_status_path(root, profile))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_else(
+            || json!({"status":"unbuilt","profile":profile,"build_id":null,"diagnostics":[]}),
+        )
+}
+
+fn save_profile_status(
+    root: &Path,
+    profile: BuildProfile,
+    value: &Value,
+    select: bool,
+) -> Result<(), CliError> {
+    atomic_write(
+        &profile_status_path(root, profile),
+        &serde_json::to_vec_pretty(value).unwrap(),
+    )?;
+    if select {
+        save_status(root, value)?;
+    }
+    Ok(())
+}
+
+/// Record an unsuccessful attempt without discarding the selected preview,
+/// including when the requested profile has never compiled successfully.
+fn save_failed_status(
+    root: &Path,
+    profile: BuildProfile,
+    failed: &Value,
+    select: bool,
+) -> Result<(), CliError> {
+    save_profile_status(root, profile, failed, false)?;
+    if select {
+        let mut selected = saved_status(root);
+        if selected["build_id"].is_null() {
+            selected = failed.clone();
+        }
+        selected["status"] = json!("failed");
+        selected["attempted_profile"] = json!(profile);
+        selected["diagnostics"] = failed["diagnostics"].clone();
+        selected["error"] = failed["error"].clone();
+        selected["stale"] = json!(true);
+        save_status(root, &selected)?;
+    }
+    Ok(())
+}
+
+fn refresh_status(root: &Path, manifest: &Manifest, mut value: Value) -> Result<Value, CliError> {
+    let profile = selected_profile(&value);
+    let current = fingerprint(root, manifest, profile)?;
+    value["profile"] = json!(profile);
     value["current_source_hash"] = json!(current);
     value["stale"] = json!(value["source_hash"].as_str() != Some(&current));
     if value["stale"] == true && value["status"] == "ready" {
         value["status"] = json!("stale");
     }
     value["project_id"] = json!(digest(root.as_os_str().as_encoded_bytes()));
+    Ok(value)
+}
+
+pub fn status(path: &Path) -> Result<Value, CliError> {
+    let (root, manifest) = manifest(path)?;
+    let mut value = refresh_status(&root, &manifest, saved_status(&root))?;
+    // These are retained artifacts, not claims that an inactive profile matches
+    // current source. Only the selected status above has just been validated.
+    value["retained_profiles"] = json!({
+        "dev": saved_profile_status(&root, BuildProfile::Dev),
+        "release": saved_profile_status(&root, BuildProfile::Release)
+    });
     Ok(value)
 }
 
@@ -304,19 +475,82 @@ fn target_directory(root: &Path) -> PathBuf {
     root.join(".engine/target")
 }
 
+#[derive(Default)]
+struct CargoArtifacts {
+    native: Option<PathBuf>,
+    wasm: Option<PathBuf>,
+}
+
+impl CargoArtifacts {
+    fn observe(&mut self, message: &Value) {
+        if message["reason"] != "compiler-artifact" {
+            return;
+        }
+        match message["target"]["name"].as_str() {
+            Some("engine_project") => {
+                if let Some(path) = message["executable"].as_str() {
+                    self.native = Some(path.into());
+                }
+            }
+            Some("engine_project_web") => {
+                self.wasm = message["filenames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(PathBuf::from)
+                    .find(|path| {
+                        path.extension()
+                            .is_some_and(|extension| extension == "wasm")
+                    });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn artifact_path(root: &Path, path: Option<PathBuf>, kind: &str) -> Result<PathBuf, CliError> {
+    let path = path.ok_or_else(|| {
+        CliError::new(
+            "build_artifact_missing",
+            "Cargo did not report the expected application artifact",
+            json!({"kind":kind}),
+        )
+    })?;
+    let path = fs::canonicalize(&path).map_err(|error| CliError::io(&path, error))?;
+    let target =
+        fs::canonicalize(target_directory(root)).map_err(|error| CliError::io(root, error))?;
+    if !path.starts_with(target)
+        || (kind == "native"
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "wasm"))
+    {
+        return Err(CliError::new(
+            "build_artifact_invalid",
+            "Application artifacts must belong to the project-private target and native application must be executable on this host",
+            json!({"kind":kind,"path":path}),
+        ));
+    }
+    Ok(path)
+}
+
 fn run_cargo(
     root: &Path,
     args: &[&str],
     identity: &str,
     diagnostics: &mut Vec<Value>,
-) -> Result<(), CliError> {
+    profile: BuildProfile,
+) -> Result<CargoArtifacts, CliError> {
     let mut child = Process::new("cargo")
         .arg("+1.98.1")
         .args(args)
+        .args(["--profile", profile.name()])
         .arg("--message-format=json")
         .current_dir(root)
         .env("CARGO_TARGET_DIR", target_directory(root))
         .env("ENGINE_PROJECT_BUILD_ID", identity)
+        .envs(profile.environment())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -334,13 +568,14 @@ fn run_cargo(
         }
         String::from_utf8_lossy(&bytes).into_owned()
     });
+    let mut artifacts = CargoArtifacts::default();
     for line in BufReader::new(child.stdout.take().unwrap()).lines() {
         let line = line.map_err(|e| CliError::new("cargo_output", e.to_string(), json!({})))?;
-        if let Ok(value) = serde_json::from_str::<Value>(&line)
-            && value["reason"] == "compiler-message"
-            && diagnostics.len() < 512
-        {
-            diagnostics.push(value["message"].clone());
+        if let Ok(value) = serde_json::from_str::<Value>(&line) {
+            artifacts.observe(&value);
+            if value["reason"] == "compiler-message" && diagnostics.len() < 512 {
+                diagnostics.push(value["message"].clone());
+            }
         }
     }
     let result = child
@@ -354,7 +589,7 @@ fn run_cargo(
             json!({"diagnostics":diagnostics,"stderr":stderr,"exit_code":result.code()}),
         ));
     }
-    Ok(())
+    Ok(artifacts)
 }
 
 fn copy_tree(source: &Path, target: &Path) -> Result<(), CliError> {
@@ -385,6 +620,19 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), CliError> {
 }
 
 pub fn build(path: &Path) -> Result<Value, CliError> {
+    build_with_profile(path, BuildProfile::Release)
+}
+
+pub fn build_with_profile(path: &Path, profile: BuildProfile) -> Result<Value, CliError> {
+    build_profile(path, profile, true)
+}
+
+/// Production packaging must not change a development server's selected build.
+pub fn production_build(path: &Path) -> Result<Value, CliError> {
+    build_profile(path, BuildProfile::Release, false)
+}
+
+fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Value, CliError> {
     let (root, manifest) = manifest(path)?;
     fs::create_dir_all(root.join(".engine/builds")).map_err(|e| CliError::io(&root, e))?;
     let lock = fs::OpenOptions::new()
@@ -407,13 +655,13 @@ pub fn build(path: &Path) -> Result<Value, CliError> {
             String::from_utf8_lossy(&metadata.stderr),
             json!({"phase":"dependency_resolution","diagnostics":[],"exit_code":metadata.status.code()}),
         );
-        let mut failed = saved_status(&root);
+        let mut failed = saved_profile_status(&root, profile);
         failed["status"] = json!("failed");
-        failed["current_source_hash"] = json!(fingerprint(&root, &manifest)?);
+        failed["current_source_hash"] = json!(fingerprint(&root, &manifest, profile)?);
         failed["stale"] = json!(true);
         failed["diagnostics"] = json!([]);
         failed["error"] = serde_json::to_value(&error).unwrap();
-        save_status(&root, &failed)?;
+        save_failed_status(&root, profile, &failed, select)?;
         return Err(CliError::new(
             "build_failed",
             error.message.clone(),
@@ -434,23 +682,31 @@ pub fn build(path: &Path) -> Result<Value, CliError> {
             }
         }
     }
-    let source_hash = fingerprint(&root, &manifest)?;
-    let previous = saved_status(&root);
+    let source_hash = fingerprint(&root, &manifest, profile)?;
+    let previous = saved_profile_status(&root, profile);
     if previous["status"] == "ready"
         && previous["source_hash"] == source_hash
         && verified_build(&root, &previous).is_ok()
     {
-        return status(&root);
+        let current = refresh_status(&root, &manifest, previous)?;
+        if select {
+            save_status(&root, &current)?;
+        }
+        return Ok(current);
     }
     let mut diagnostics = Vec::new();
     let attempt = (|| {
-        run_cargo(
+        let native_started = Instant::now();
+        let native_artifacts = run_cargo(
             &root,
             &["build", "--locked", "-p", "engine_project_native"],
             &source_hash,
             &mut diagnostics,
+            profile,
         )?;
-        run_cargo(
+        let native_ms = native_started.elapsed().as_secs_f64() * 1000.0;
+        let wasm_started = Instant::now();
+        let wasm_artifacts = run_cargo(
             &root,
             &[
                 "build",
@@ -459,11 +715,15 @@ pub fn build(path: &Path) -> Result<Value, CliError> {
                 "engine_project_web",
                 "--target",
                 "wasm32-unknown-unknown",
-                "--release",
             ],
             &source_hash,
             &mut diagnostics,
+            profile,
         )?;
+        let wasm_ms = wasm_started.elapsed().as_secs_f64() * 1000.0;
+        let native_artifact = artifact_path(&root, native_artifacts.native, "native")?;
+        let wasm_artifact = artifact_path(&root, wasm_artifacts.wasm, "wasm")?;
+        let bindgen_started = Instant::now();
         let bindgen = std::env::var_os("WASM_BINDGEN")
             .map(PathBuf::from)
             .unwrap_or_else(|| manifest.engine_path.join(".tools/bin/wasm-bindgen"));
@@ -487,7 +747,7 @@ pub fn build(path: &Path) -> Result<Value, CliError> {
             ));
         }
         // Cargo.lock may be created or updated by dependency resolution.
-        let final_hash = fingerprint(&root, &manifest)?;
+        let final_hash = fingerprint(&root, &manifest, profile)?;
         if final_hash != source_hash {
             return Err(CliError::new(
                 "build_inputs_changed",
@@ -501,10 +761,7 @@ pub fn build(path: &Path) -> Result<Value, CliError> {
             let web = staging.join("web");
             copy_tree(&manifest.engine_path.join("web"), &web)?;
             let output = Process::new(&bindgen)
-                .arg(
-                    target_directory(&root)
-                        .join("wasm32-unknown-unknown/release/engine_project_web.wasm"),
-                )
+                .arg(&wasm_artifact)
                 .args(["--target", "web", "--out-name", "engine_web", "--out-dir"])
                 .arg(web.join("pkg"))
                 .output()
@@ -537,21 +794,27 @@ pub fn build(path: &Path) -> Result<Value, CliError> {
             )
             .map_err(|e| CliError::io(&web, e))?;
             let executable = staging.join("engine_project");
-            fs::copy(
-                target_directory(&root).join("debug/engine_project"),
-                &executable,
-            )
-            .map_err(|e| CliError::io(&executable, e))?;
+            fs::copy(&native_artifact, &executable).map_err(|e| CliError::io(&executable, e))?;
             let payloads = json!({"native":digest(&fs::read(&executable).map_err(|e|CliError::io(&executable,e))?),"wasm":digest(&fs::read(web.join("pkg/engine_web_bg.wasm")).map_err(|e|CliError::io(&web,e))?)});
             let build_id = digest(
                 &serde_json::to_vec(&json!({"source":final_hash,"payloads":payloads})).unwrap(),
             );
-            let provenance = json!({"format_version":1,"build_id":build_id,"source_hash":final_hash,"application":manifest.name,"payloads":payloads,"bindgen":BINDGEN_VERSION,"cargo_target_scope":"project_private"});
+            let provenance = json!({
+                "format_version": 1,
+                "build_id": build_id,
+                "source_hash": final_hash,
+                "application": manifest.name,
+                "payloads": payloads,
+                "bindgen": BINDGEN_VERSION,
+                "cargo_target_scope": "project_private",
+                "profile": profile,
+                "profile_overrides": profile.environment()
+            });
             atomic_write_new(
                 &staging.join("provenance.json"),
                 &serde_json::to_vec_pretty(&provenance).unwrap(),
             )?;
-            let publication_hash = fingerprint(&root, &manifest)?;
+            let publication_hash = fingerprint(&root, &manifest, profile)?;
             if publication_hash != final_hash {
                 return Err(CliError::new(
                     "build_inputs_changed",
@@ -567,16 +830,22 @@ pub fn build(path: &Path) -> Result<Value, CliError> {
             }
             let ready = json!({
                 "status": "ready",
+                "profile": profile,
                 "build_id": build_id,
                 "source_hash": final_hash,
                 "current_source_hash": final_hash,
                 "stale": false,
                 "diagnostics": diagnostics,
+                "successful_build_timings_ms": {
+                    "native_cargo": native_ms,
+                    "wasm_cargo": wasm_ms,
+                    "bindgen_and_staging": bindgen_started.elapsed().as_secs_f64() * 1000.0
+                },
                 "native": published.join("engine_project"),
                 "web": published.join("web"),
                 "provenance": provenance
             });
-            save_status(&root, &ready)?;
+            save_profile_status(&root, profile, &ready, select)?;
             Ok(ready)
         })();
         if result.is_err() {
@@ -593,7 +862,7 @@ pub fn build(path: &Path) -> Result<Value, CliError> {
             failed["stale"] = json!(true);
             failed["diagnostics"] = json!(diagnostics);
             failed["error"] = serde_json::to_value(&error).unwrap();
-            save_status(&root, &failed)?;
+            save_failed_status(&root, profile, &failed, select)?;
             Err(CliError::new(
                 "build_failed",
                 error.message.clone(),
@@ -615,6 +884,15 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
                 json!({}),
             )
         })?;
+    if selected_profile(status) != selected_profile(&status["provenance"])
+        || status["source_hash"] != status["provenance"]["source_hash"]
+    {
+        return Err(CliError::new(
+            "build_corrupt",
+            "Selected profile or source identity differs from compiled provenance",
+            json!({"build_id": id}),
+        ));
+    }
     let base = root.join(".engine/builds").join(id);
     if status["native"].as_str().map(Path::new) != Some(base.join("engine_project").as_path())
         || status["web"].as_str().map(Path::new) != Some(base.join("web").as_path())
@@ -655,7 +933,7 @@ pub fn selected_web(root: &Path) -> Option<PathBuf> {
 pub fn current_build(root: &Path) -> Result<Value, CliError> {
     let value = status(root)?;
     if value["status"] != "ready" || value["stale"] == true {
-        return build(root);
+        return build_with_profile(root, selected_profile(&value));
     }
     verified_build(root, &value)?;
     Ok(value)
@@ -669,7 +947,8 @@ pub fn dispatch(root: &Path, operation: &str, args: Value) -> Option<Result<Valu
         .ok()
         .and_then(|p| fs::canonicalize(p).ok());
     let saved = saved_status(root);
-    if engine_runtime::has_application()
+    if operation != "export"
+        && engine_runtime::has_application()
         && saved["native"]
             .as_str()
             .and_then(|p| fs::canonicalize(p).ok())
@@ -678,7 +957,11 @@ pub fn dispatch(root: &Path, operation: &str, args: Value) -> Option<Result<Valu
         return None;
     }
     let result = (|| {
-        let build = current_build(root)?;
+        let build = if operation == "export" {
+            production_build(root)?
+        } else {
+            current_build(root)?
+        };
         let native = PathBuf::from(build["native"].as_str().ok_or_else(|| {
             CliError::new(
                 "build_missing",
@@ -807,6 +1090,7 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
         &["test", "--locked", "-p", "game"],
         build["source_hash"].as_str().unwrap(),
         &mut diagnostics,
+        selected_profile(&build),
     )?;
     let project = Project::open(&root)?;
     let mut reports = Vec::new();
@@ -861,7 +1145,7 @@ impl Drop for DevChild {
 
 pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
     let (root, _) = manifest(root)?;
-    let initial = build(&root)?;
+    let initial = build_with_profile(&root, BuildProfile::Dev)?;
     let mut active = initial["build_id"].as_str().unwrap().to_owned();
     let start = |value: &Value| -> Result<std::process::Child, CliError> {
         let native = value["native"].as_str().unwrap();
@@ -879,7 +1163,13 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
     let mut attempted = initial["source_hash"].as_str().unwrap().to_owned();
     loop {
         std::thread::sleep(Duration::from_millis(750));
-        let value = match status(&root) {
+        let value = match manifest(&root).and_then(|(_, manifest)| {
+            refresh_status(
+                &root,
+                &manifest,
+                saved_profile_status(&root, BuildProfile::Dev),
+            )
+        }) {
             Ok(value) => value,
             Err(error) => {
                 eprintln!(
@@ -892,7 +1182,7 @@ pub fn dev(root: &Path, port: u16) -> Result<Value, CliError> {
         let current = value["current_source_hash"].as_str().unwrap_or("");
         if current != attempted {
             attempted = current.into();
-            match build(&root) {
+            match build_with_profile(&root, BuildProfile::Dev) {
                 Ok(next) => {
                     if next["build_id"] != active {
                         let _ = child.0.kill();
@@ -1107,6 +1397,201 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
 mod tests {
     use super::*;
     #[test]
+    fn embedded_shader_and_sample_scene_edits_invalidate_application_identity() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("project");
+        let sdk = temporary.path().join("sdk");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(sdk.join("crates/engine_web/src")).unwrap();
+        fs::create_dir_all(sdk.join("web")).unwrap();
+        fs::create_dir_all(sdk.join("examples")).unwrap();
+        let shader = sdk.join("crates/engine_web/src/arena.wgsl");
+        let sample = sdk.join("examples/arena.scene.json");
+        fs::write(&shader, "fn shade() -> f32 { return 1.0; }").unwrap();
+        fs::write(&sample, r#"{"name":"Starter"}"#).unwrap();
+        fs::write(root.join("scene.json"), r#"{"name":"Authored"}"#).unwrap();
+        let manifest = Manifest {
+            format_version: 1,
+            name: "test".into(),
+            entry_scene: "scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: sdk,
+            tests: Vec::new(),
+        };
+        let previous = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
+        fs::write(root.join("scene.json"), r#"{"name":"Edited"}"#).unwrap();
+        assert_eq!(
+            previous,
+            fingerprint(&root, &manifest, BuildProfile::Dev).unwrap(),
+            "ordinary authored scene edits must not require a code rebuild"
+        );
+        fs::write(&shader, "fn shade() -> f32 { return 0.5; }").unwrap();
+        let shader_edited = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
+        assert_ne!(
+            previous, shader_edited,
+            "included shader code must invalidate retained native/Wasm builds"
+        );
+        fs::write(&sample, r#"{"name":"Updated starter"}"#).unwrap();
+        assert_ne!(
+            shader_edited,
+            fingerprint(&root, &manifest, BuildProfile::Dev).unwrap(),
+            "the SDK sample is embedded by include_str! and changes compiled behavior"
+        );
+    }
+
+    #[test]
+    fn profile_identity_tracks_optimization_and_keeps_private_target() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("project");
+        let sdk = temporary.path().join("sdk");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(sdk.join("crates")).unwrap();
+        fs::create_dir_all(sdk.join("web")).unwrap();
+        fs::write(root.join("game.rs"), "fn main() {}").unwrap();
+        let manifest = Manifest {
+            format_version: 1,
+            name: "test".into(),
+            entry_scene: "scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: sdk,
+            tests: Vec::new(),
+        };
+        let dev = fingerprint(&root, &manifest, BuildProfile::Dev).unwrap();
+        let release = fingerprint(&root, &manifest, BuildProfile::Release).unwrap();
+        assert_ne!(dev, release, "save compatibility must include profile");
+        assert_eq!(
+            dev,
+            fingerprint(&root, &manifest, BuildProfile::Dev).unwrap()
+        );
+        assert_eq!(target_directory(&root), root.join(".engine/target"));
+        assert_eq!(
+            BuildProfile::Dev.environment()["CARGO_PROFILE_DEV_LTO"],
+            "false"
+        );
+        assert_eq!(
+            BuildProfile::Dev.environment()["CARGO_PROFILE_DEV_INCREMENTAL"],
+            "true"
+        );
+    }
+
+    #[test]
+    fn production_publication_and_failed_profile_switch_preserve_preview() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::create_dir(root.join(".engine")).unwrap();
+        let dev = json!({"status":"ready","profile":"dev","build_id":"working-dev","source_hash":"dev-source","native":"native-dev","web":"web-dev"});
+        let release = json!({"status":"ready","profile":"release","build_id":"release-build"});
+        save_profile_status(root, BuildProfile::Dev, &dev, true).unwrap();
+        save_profile_status(root, BuildProfile::Release, &release, false).unwrap();
+        assert_eq!(saved_status(root), dev, "export cannot change live preview");
+        let failed = json!({"status":"failed","profile":"release","build_id":null,"diagnostics":[{"level":"error"}],"error":{"code":"build_failed"}});
+        save_failed_status(root, BuildProfile::Release, &failed, false).unwrap();
+        assert_eq!(
+            saved_status(root),
+            dev,
+            "failed export cannot replace preview status"
+        );
+        save_failed_status(root, BuildProfile::Release, &failed, true).unwrap();
+        let selected = saved_status(root);
+        assert_eq!(selected["build_id"], dev["build_id"]);
+        assert_eq!(selected["native"], dev["native"]);
+        assert_eq!(selected["profile"], "dev");
+        assert_eq!(selected["attempted_profile"], "release");
+        assert_eq!(selected["status"], "failed");
+        assert_eq!(
+            saved_profile_status(root, BuildProfile::Release)["status"],
+            "failed"
+        );
+        save_profile_status(root, BuildProfile::Dev, &dev, true).unwrap();
+        assert_eq!(
+            saved_status(root),
+            dev,
+            "successful retry clears failed attempt"
+        );
+    }
+
+    #[test]
+    fn cargo_reported_target_paths_cannot_reuse_a_stale_default_binary() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let target = target_directory(root);
+        let old = target.join("debug/engine_project");
+        let current = target.join("aarch64-apple-darwin/debug/engine_project");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::create_dir_all(current.parent().unwrap()).unwrap();
+        fs::write(&old, b"old default-target application").unwrap();
+        fs::write(&current, b"new configured-target application").unwrap();
+        let mut artifacts = CargoArtifacts::default();
+        artifacts.observe(&json!({"reason":"compiler-artifact","target":{"name":"engine_project"},"executable":current}));
+        let selected = artifact_path(root, artifacts.native, "native").unwrap();
+        assert_eq!(
+            fs::read(selected).unwrap(),
+            b"new configured-target application"
+        );
+        let outside = root.join("unconfined");
+        fs::write(&outside, b"outside").unwrap();
+        assert_eq!(
+            artifact_path(root, Some(outside), "native")
+                .unwrap_err()
+                .code,
+            "build_artifact_invalid"
+        );
+    }
+
+    #[test]
+    fn project_cargo_target_configuration_changes_source_identity() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        fs::create_dir(root.join(".cargo")).unwrap();
+        let mut before = BTreeMap::new();
+        cargo_config_inputs(root, &mut before).unwrap();
+        fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\ntarget = \"aarch64-apple-darwin\"\n",
+        )
+        .unwrap();
+        let mut after = BTreeMap::new();
+        cargo_config_inputs(root, &mut after).unwrap();
+        assert_ne!(before, after);
+        assert!(after.contains_key("cargo_config/ancestor-0/config.toml"));
+    }
+
+    #[test]
+    fn build_profile_transport_defaults_and_validation_match() {
+        use clap::Parser;
+        let cli = Cli::try_parse_from(["engine", "build", "--profile", "dev"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Build {
+                profile: BuildProfile::Dev,
+                ..
+            }
+        ));
+        let cli = Cli::try_parse_from(["engine", "build"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Build {
+                profile: BuildProfile::Release,
+                ..
+            }
+        ));
+        assert_eq!(
+            serde_json::from_value::<BuildRequest>(json!({}))
+                .unwrap()
+                .profile,
+            BuildProfile::Release
+        );
+        assert_eq!(
+            serde_json::from_value::<BuildRequest>(json!({"profile":"dev"}))
+                .unwrap()
+                .profile,
+            BuildProfile::Dev
+        );
+        assert!(serde_json::from_value::<BuildRequest>(json!({"profile":"fast"})).is_err());
+        assert!(serde_json::from_value::<BuildRequest>(json!({"unknown":true})).is_err());
+    }
+
+    #[test]
     fn verified_bundle_resolves_relative_roots_and_rejects_redirected_paths() {
         let cwd = std::env::current_dir().unwrap();
         let temporary = tempfile::tempdir_in(&cwd).unwrap();
@@ -1119,6 +1604,12 @@ mod tests {
         let mut value = json!({"build_id":id,"native":bundle.join("engine_project"),"web":bundle.join("web"),"provenance":{"payloads":{"native":digest(b"native"),"wasm":digest(b"wasm")}}});
         let relative = root.strip_prefix(fs::canonicalize(&cwd).unwrap()).unwrap();
         assert_eq!(verified_build(relative, &value).unwrap(), bundle);
+        value["profile"] = json!("dev");
+        assert_eq!(
+            verified_build(relative, &value).unwrap_err().code,
+            "build_corrupt"
+        );
+        value["profile"] = json!("release");
         value["native"] = json!(root.join("outside-selected-build"));
         assert_eq!(
             verified_build(relative, &value).unwrap_err().code,

@@ -758,16 +758,36 @@ impl EngineWorld {
         Ok(())
     }
     pub fn spawn(&mut self, id: &str, entity: EntityDef) -> Result<(), String> {
-        if self.entities.contains_key(id) {
+        self.spawn_batch(BTreeMap::from([(id.to_owned(), entity)]))
+    }
+    /// Spawn a mutually referencing group, validating its final combined scene.
+    /// Existing entities cannot be replaced. If any runtime codec fails, all
+    /// entities inserted by this call are removed; existing entities, resources
+    /// and events remain unchanged. This cannot undo external effects in custom
+    /// Deserialize implementations, which must be pure like other codecs.
+    pub fn spawn_batch(&mut self, entities: BTreeMap<String, EntityDef>) -> Result<(), String> {
+        if entities.keys().any(|id| self.entities.contains_key(id)) {
             return Err("Entity ID already exists".into());
         }
         let mut candidate = self.scene()?;
-        candidate.entities.insert(id.into(), entity.clone());
+        candidate.entities.extend(entities.clone());
         let errors = candidate.validate_with_registry(&self.registry.model);
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
-        self.insert_entity(id, entity)
+        let mut inserted = Vec::with_capacity(entities.len());
+        for (id, definition) in entities {
+            if let Err(error) = self.insert_entity(&id, definition) {
+                for id in inserted {
+                    if let Some(meta) = self.entities.remove(&id) {
+                        self.ecs.despawn(meta.entity);
+                    }
+                }
+                return Err(error);
+            }
+            inserted.push(id);
+        }
+        Ok(())
     }
     /// Despawn a complete subtree, returning IDs in stable order.
     pub fn despawn(&mut self, id: &str) -> Result<Vec<String>, String> {

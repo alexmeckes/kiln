@@ -95,6 +95,8 @@ pub enum Command {
     Build {
         #[arg(long, default_value = ".")]
         project: PathBuf,
+        #[arg(long, value_enum, default_value = "release")]
+        profile: toolchain::BuildProfile,
     },
     /// Inspect source/build identities and diagnostics without compiling.
     BuildStatus {
@@ -234,6 +236,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "max_operations": store::MAX_OPERATIONS,
             "debug_limits": debug::schema::limits(),
             "validation_catalog": catalog_revision(),
+            "build_profiles": {
+                "supported": ["dev", "release"],
+                "build_default": "release",
+                "dev_watcher": "dev",
+                "production_export": "release",
+                "profile_is_part_of_application_identity": true,
+                "export_preserves_selected_preview": true
+            },
             "operations": [
                 "schema",
                 "debug",
@@ -310,7 +320,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             };
             project::Project::open(&project)?.prefab_operation(&operation, args)
         }
-        Command::Build { project } => toolchain::build(&project),
+        Command::Build { project, profile } => toolchain::build_with_profile(&project, profile),
         Command::BuildStatus { project } => toolchain::status(&project),
         Command::Dev { project, port } => toolchain::dev(&project, port),
         Command::Test { project } => toolchain::test_project(&project),

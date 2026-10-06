@@ -1,0 +1,304 @@
+#[path = "../examples/support/rig_demo.rs"]
+mod demo;
+use engine_core::{EngineBuilder, InputState, SystemDescriptor, Transform};
+use engine_features::*;
+use serde_json::json;
+fn engine() -> engine_core::Engine {
+    let builder = demo::builder().unwrap();
+    let scene = demo::scene(&builder).unwrap();
+    builder.build(scene, 29).unwrap()
+}
+#[test]
+fn blend_interruption_captures_visible_pose_and_restores_untracked_channels() {
+    let mut run = engine();
+    run.step(demo::input(&[("run", 1.)])).unwrap();
+    assert_eq!(
+        run.world().get::<Transform>(demo::HIP).unwrap().translation[1],
+        1.25
+    );
+    run.step(InputState::default()).unwrap();
+    assert_eq!(
+        run.world().get::<Transform>(demo::HIP).unwrap().translation[1],
+        2.
+    );
+    run.step(demo::input(&[("idle", 1.)])).unwrap();
+    let state = run.world().get::<RigState>(demo::ROOT).unwrap();
+    assert_eq!(
+        state.blend.as_ref().unwrap().from_pose["hip"].translation[1],
+        2.
+    );
+    assert_eq!(
+        run.world().get::<Transform>(demo::HIP).unwrap().translation[1],
+        1.75
+    );
+    run.advance(3, InputState::default()).unwrap();
+    assert!(
+        run.world()
+            .get::<RigState>(demo::ROOT)
+            .unwrap()
+            .blend
+            .is_none()
+    );
+    assert_eq!(
+        run.world().get::<Transform>(demo::HAND).unwrap().rotation,
+        [0., 0., 0., 1.]
+    );
+    assert_eq!(
+        run.world().get::<Transform>(demo::HAND).unwrap().scale,
+        [1.; 3]
+    );
+}
+#[test]
+fn longer_fade_holds_one_shot_endpoint_and_emits_marker_and_finish_once() {
+    let mut run = engine();
+    run.step(demo::input(&[("strike", 1.)])).unwrap();
+    run.advance(2, InputState::default()).unwrap();
+    assert!(run.world().get::<RigState>(demo::ROOT).unwrap().playing);
+    assert_eq!(
+        run.world()
+            .get::<RigState>(demo::ROOT)
+            .unwrap()
+            .position_ticks,
+        3
+    );
+    run.advance(5, InputState::default()).unwrap();
+    assert!(!run.world().get::<RigState>(demo::ROOT).unwrap().playing);
+    assert_eq!(
+        run.world().get::<Transform>(demo::HIP).unwrap().translation,
+        [0., 7., 0.]
+    );
+    run.advance(10, InputState::default()).unwrap();
+    assert_eq!(
+        run.world()
+            .events()
+            .iter()
+            .filter(|e| e.kind == "rig.marker" && e.message == "impact")
+            .count(),
+        1
+    );
+    assert_eq!(
+        run.world()
+            .events()
+            .iter()
+            .filter(|e| e.kind == "rig.finished")
+            .count(),
+        1
+    );
+}
+#[test]
+fn pause_seek_loop_and_json_checkpoint_replay_preserve_all_state() {
+    let mut run = engine();
+    run.step(demo::input(&[("run", 1.), ("move", 1.), ("orbit", 1.)]))
+        .unwrap();
+    run.step(demo::input(&[("pause", 1.)])).unwrap();
+    let before = run.world().get::<RigState>(demo::ROOT).unwrap().clone();
+    run.advance(3, InputState::default()).unwrap();
+    assert_eq!(run.world().get::<RigState>(demo::ROOT).unwrap(), &before);
+    run.step(demo::input(&[("seek", 1.)])).unwrap();
+    assert_eq!(
+        run.world().get::<Transform>(demo::HIP).unwrap().translation[1],
+        3.
+    );
+    assert!(
+        run.world()
+            .get::<RigState>(demo::ROOT)
+            .unwrap()
+            .blend
+            .is_none()
+    );
+    run.step(demo::input(&[("resume", 1.)])).unwrap();
+    let checkpoint =
+        serde_json::from_str(&serde_json::to_string(&run.checkpoint().unwrap()).unwrap()).unwrap();
+    run.advance(
+        71,
+        demo::input(&[("move", 0.3), ("orbit", 1.), ("pitch", 1.)]),
+    )
+    .unwrap();
+    let expected = run.snapshot().unwrap();
+    assert_eq!(
+        run.world()
+            .get::<FollowCameraState>(demo::CAMERA)
+            .unwrap()
+            .pitch,
+        1.3
+    );
+    assert!(run.world().get::<RigState>(demo::ROOT).unwrap().cycles > 0);
+    run.restore(checkpoint).unwrap();
+    run.advance(
+        71,
+        demo::input(&[("move", 0.3), ("orbit", 1.), ("pitch", 1.)]),
+    )
+    .unwrap();
+    assert_eq!(run.snapshot().unwrap(), expected);
+}
+#[test]
+fn follow_camera_smooths_after_movement_and_holds_view_when_target_despawns() {
+    let mut run = engine();
+    run.step(demo::input(&[("move", 1.)])).unwrap();
+    assert_eq!(
+        follow_camera_view(run.world()).unwrap().unwrap().target,
+        [0.075, 1., 0.]
+    );
+    let view = follow_camera_view(run.world()).unwrap();
+    run.step(demo::input(&[("remove_target", 1.), ("orbit", 1.)]))
+        .unwrap();
+    run.advance(5, demo::input(&[("orbit", 1.)])).unwrap();
+    assert_eq!(follow_camera_view(run.world()).unwrap(), view);
+    let checkpoint = run.checkpoint().unwrap();
+    run.restore(checkpoint).unwrap();
+}
+#[test]
+fn rig_schema_rejects_missing_joints_duplicate_names_and_dual_transform_authority() {
+    for kind in ["missing", "duplicate", "self_animation"] {
+        let builder = demo::builder().unwrap();
+        let mut scene = demo::scene(&builder).unwrap();
+        match kind {
+            "missing" => {
+                scene.entities.remove(demo::HAND);
+            }
+            "duplicate" => {
+                scene
+                    .entities
+                    .get_mut(demo::HAND)
+                    .unwrap()
+                    .components
+                    .get_mut(JOINT)
+                    .unwrap()["name"] = json!("hip");
+            }
+            _ => {
+                scene.entities.get_mut(demo::HAND).unwrap().components.insert(ANIMATION.into(), json!({
+                "duration_ticks":1,"tracks":[{"property":"translation","keys":[{"tick":0,"value":[0,0,0]}]}]
+            }));
+            }
+        }
+        assert!(builder.build(scene, 0).is_err(), "{kind}");
+    }
+}
+#[test]
+fn playback_restore_rejects_unknown_clip_out_of_range_position_and_incomplete_blend() {
+    for kind in ["clip", "position", "blend"] {
+        let builder = demo::builder().unwrap();
+        let mut scene = demo::scene(&builder).unwrap();
+        let mut state =
+            json!({"clip":"run","playing":true,"position_ticks":0,"cycles":0,"blend":null});
+        match kind {
+            "clip" => state["clip"] = json!("missing"),
+            "position" => state["position_ticks"] = json!(5),
+            _ => {
+                state["blend"] = json!({"duration_ticks":3,"elapsed_ticks":1,"from_pose":{"hip":Transform::default()}})
+            }
+        }
+        scene
+            .entities
+            .get_mut(demo::ROOT)
+            .unwrap()
+            .components
+            .insert(RIG_STATE.into(), state);
+        assert!(builder.build(scene, 0).is_err(), "{kind}");
+    }
+}
+#[test]
+fn camera_rejects_invalid_projection_unknown_actions_and_multiple_active_views() {
+    let mut camera = FollowCamera {
+        target: demo::ROOT.into(),
+        ..Default::default()
+    };
+    camera.near = camera.far;
+    assert!(validate_follow_camera(&camera).is_err());
+    for kind in ["action", "second"] {
+        let builder = demo::builder().unwrap();
+        let mut scene = demo::scene(&builder).unwrap();
+        if kind == "action" {
+            scene
+                .entities
+                .get_mut(demo::CAMERA)
+                .unwrap()
+                .components
+                .get_mut(FOLLOW_CAMERA)
+                .unwrap()["yaw_action"] = json!("missing");
+        } else {
+            scene
+                .entities
+                .get_mut(demo::ROOT)
+                .unwrap()
+                .components
+                .insert(
+                    "engine.camera2d@1".into(),
+                    json!({"height":10,"minimum_width":10}),
+                );
+        }
+        assert!(builder.build(scene, 0).is_err());
+    }
+}
+#[test]
+fn rig_and_camera_catalog_are_discoverable_and_prefab_references_remap() {
+    let builder = demo::builder().unwrap();
+    let scene = demo::scene(&builder).unwrap();
+    let catalog = builder.catalog();
+    assert_eq!(
+        catalog["components"][JOINT]["entity_references"],
+        json!(["/rig"])
+    );
+    assert_eq!(
+        catalog["components"][FOLLOW_CAMERA]["entity_references"],
+        json!(["/target"])
+    );
+    let template = PrefabTemplate {
+        schema_version: 1,
+        id: scene.id.clone(),
+        label: scene.label,
+        entities: scene.entities,
+    };
+    let instance = PrefabInstance {
+        id: "71000000-0000-4000-8000-000000000010".into(),
+        template_id: template.id.clone(),
+        parent: None,
+        transform: Transform::default(),
+        source: None,
+        overrides: vec![],
+    };
+    let expanded = expand_prefab(&template, &instance, builder.model_registry()).unwrap();
+    let root = &expanded.entity_map[demo::ROOT];
+    let hand = &expanded.entity_map[demo::HAND];
+    let camera = &expanded.entity_map[demo::CAMERA];
+    assert_eq!(
+        expanded.entities[hand].components[JOINT]["rig"],
+        json!(root)
+    );
+    assert_eq!(
+        expanded.entities[camera].components[FOLLOW_CAMERA]["target"],
+        json!(root)
+    );
+}
+#[test]
+fn valid_late_spawn_initializes_next_tick_and_is_checkpointable_in_between() {
+    let source_builder = demo::builder().unwrap();
+    let mut scene = demo::scene(&source_builder).unwrap();
+    scene.entities.clear();
+    let mut builder = EngineBuilder::new();
+    builder.register_action("orbit", "orbit", -1., 1.).unwrap();
+    builder.register_action("pitch", "pitch", -1., 1.).unwrap();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .add_system(
+            SystemDescriptor::new("spawn.late").after("features.follow_camera"),
+            move |world, _| {
+                if !world.contains(demo::ROOT) {
+                    let builder = demo::builder()?;
+                    let source = demo::scene(&builder)?;
+                    world.spawn_batch(source.entities)?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut run = builder.build(scene, 0).unwrap();
+    run.step(InputState::default()).unwrap();
+    assert!(run.world().get::<RigState>(demo::ROOT).is_none());
+    let checkpoint = run.checkpoint().unwrap();
+    run.step(InputState::default()).unwrap();
+    let expected = run.snapshot().unwrap();
+    run.restore(checkpoint).unwrap();
+    run.step(InputState::default()).unwrap();
+    assert_eq!(run.snapshot().unwrap(), expected);
+}

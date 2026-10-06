@@ -2,6 +2,14 @@
 
 Start with `AGENTS.md`, then this map and `docs/implementation-status.md`. The design document describes the larger direction; implementation status describes what callers can rely on today.
 
+Engine-owned physics code lives in `crates/engine_physics/src`. The sibling `crates/vendor/` directory
+contains pinned, licensed upstream Rapier/Parry sources with a narrow deterministic
+mesh-angle patch. Start with the [vendor provenance note](../crates/vendor/README.md) before changing that code;
+ordinary game or controller changes belong in the engine or game modules above it.
+Default ripgrep searches exclude that upstream copy; use `rg --no-ignore PATTERN
+crates/vendor` when investigating the dependency itself. Builds and source identity
+still include the vendored code.
+
 ## Follow one game through the engine
 
 1. `engine.toml` selects a game crate, SDK and entry scene. `engine_cli/src/toolchain.rs` reads it, generates builds, publishes artifacts and selects the compiled application for project operations.
@@ -22,6 +30,8 @@ Start with `AGENTS.md`, then this map and `docs/implementation-status.md`. The d
 | Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `tests/prefabs.rs`; persistence tests if source writes change |
 | Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `tests/project_service.rs` |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
+| Change capsule locomotion or static mesh collision | `crates/engine_physics/src/{character,geometry}.rs` | `tests/character.rs`, Signal Run traversal, checkpoint and native/Wasm comparison |
+| Change joint rigs or follow cameras | `crates/engine_features/src/{rig,camera}.rs` | `tests/rig_camera.rs`, `examples/verify_rig_camera.mjs`, Signal Run browser play |
 | Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, matching-build browser capture |
 | Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_web/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends |
 | Change grid navigation or sight | `crates/engine_features/src/grid.rs` | `tests/grid.rs`, tactics movement/combat and full campaign |
@@ -50,6 +60,6 @@ Keep game-specific rules in game crates. Prefer a named type/function with a sma
 
 Use `cargo fmt` for Rust and pinned Prettier for browser code. `npm ci` installs only development formatting tools; the engine and exported game do not depend on Node at runtime. `npm run format:check` checks formatting and `npm run test:host` runs the two browser-host/recovery harnesses.
 
-Do not merge project `.engine/target` directories with the SDK target. The browser bridge emits an unhashed `rlib` alongside its `cdylib`; sharing those artifacts across workspaces caused a verified duplicate-registry bug. Downloads can be shared; compiled outputs are isolated per project.
+Do not merge project `.engine/target` directories with the SDK target. The browser bridge emits an unhashed `rlib` alongside its `cdylib`; sharing those artifacts across workspaces caused a verified duplicate-registry bug. Downloads can be shared; compiled outputs are isolated per project. `engine dev` uses incremental development builds; `engine build --profile release` and export use production builds. Profile and effective compilation settings participate in application identity, so saves do not cross profiles. An export retains the selected development preview.
 
 Do not edit `web/pkg`, `target`, `.engine/builds`, or exported copies to fix source behavior. The build regenerates them. After changes to runtime contracts, rebuild native and Wasm together. A browser screenshot establishes rendering, not simulation parity; a native unit test establishes neither GPU behavior nor IndexedDB persistence.

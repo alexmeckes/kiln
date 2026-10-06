@@ -1,0 +1,54 @@
+#[path = "support/rig_demo.rs"]
+mod demo;
+use engine_core::InputState;
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn run_rig_camera_demo() -> String {
+    let execute = || -> Result<serde_json::Value, String> {
+        let builder = demo::builder()?;
+        let scene = demo::scene(&builder)?;
+        let mut run = builder.build(scene, 29)?;
+        let mut frames = vec![run.snapshot()?];
+        run.step(demo::input(&[("run", 1.), ("move", 1.), ("orbit", 1.)]))?;
+        run.advance(
+            2,
+            demo::input(&[("move", 1.), ("orbit", 0.7), ("pitch", -0.3)]),
+        )?;
+        frames.push(run.snapshot()?);
+        // Interrupt an unfinished fade; its captured pose is checkpointed.
+        run.step(demo::input(&[("strike", 1.)]))?;
+        let checkpoint = serde_json::from_str(
+            &serde_json::to_string(&run.checkpoint()?).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        run.advance(9, demo::input(&[("move", 0.5), ("orbit", -0.7)]))?;
+        let expected = run.snapshot()?;
+        run.restore(checkpoint)?;
+        run.advance(9, demo::input(&[("move", 0.5), ("orbit", -0.7)]))?;
+        if run.snapshot()? != expected {
+            return Err("Rig/camera checkpoint continuation differs".into());
+        }
+        frames.push(expected);
+        run.step(demo::input(&[("run", 1.)]))?;
+        run.step(demo::input(&[("pause", 1.)]))?;
+        run.advance(3, InputState::default())?;
+        run.step(demo::input(&[("seek", 1.)]))?;
+        run.step(demo::input(&[("resume", 1.)]))?;
+        run.advance(50, demo::input(&[("pitch", 1.), ("orbit", 1.)]))?;
+        frames.push(run.snapshot()?);
+        run.step(demo::input(&[("remove_target", 1.)]))?;
+        run.advance(2, demo::input(&[("orbit", 1.)]))?;
+        frames.push(run.snapshot()?);
+        Ok(serde_json::json!({
+            "catalog":run.catalog(),"frames":frames,
+            "final_camera":engine_features::follow_camera_view(run.world())?,
+            "checkpoint_roundtrip":true
+        }))
+    };
+    match execute() {
+        Ok(result) => serde_json::json!({"ok":true,"result":result}).to_string(),
+        Err(error) => serde_json::json!({"ok":false,"error":error}).to_string(),
+    }
+}
+fn main() {
+    println!("{}", run_rig_camera_demo());
+}

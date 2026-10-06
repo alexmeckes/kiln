@@ -120,17 +120,24 @@ pub fn validate_animation_state(state: &AnimationState) -> Result<(), String> {
     }
     Ok(())
 }
-fn sample(track: &AnimationTrack, tick: u32) -> Vec<f32> {
-    let end = track.keys.partition_point(|k| k.tick <= tick);
-    if end == track.keys.len() {
-        return track.keys.last().unwrap().value.clone();
+pub(crate) fn sample(track: &AnimationTrack, tick: u32) -> Vec<f32> {
+    sample_keyframes(track.property, &track.keys, tick)
+}
+pub(crate) fn sample_keyframes(
+    property: AnimationProperty,
+    keys: &[Keyframe],
+    tick: u32,
+) -> Vec<f32> {
+    let end = keys.partition_point(|k| k.tick <= tick);
+    if end == keys.len() {
+        return keys.last().unwrap().value.clone();
     }
     if end == 0 {
-        return track.keys[0].value.clone();
+        return keys[0].value.clone();
     }
-    let (a, b) = (&track.keys[end - 1], &track.keys[end]);
+    let (a, b) = (&keys[end - 1], &keys[end]);
     let factor = (tick - a.tick) as f32 / (b.tick - a.tick) as f32;
-    if track.property == AnimationProperty::Rotation {
+    if property == AnimationProperty::Rotation {
         let qa = Quat::from_array(a.value.as_slice().try_into().unwrap());
         let mut qb = Quat::from_array(b.value.as_slice().try_into().unwrap());
         if qa.dot(qb) < 0. {

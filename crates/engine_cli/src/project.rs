@@ -359,7 +359,7 @@ impl Project {
             return result;
         }
         let application_build = if crate::toolchain::has_manifest(&self.root) {
-            Some(crate::toolchain::current_build(&self.root)?)
+            Some(crate::toolchain::production_build(&self.root)?)
         } else {
             None
         };
@@ -374,6 +374,7 @@ impl Project {
         let runtime_catalog = Simulation::new(loaded.model.clone(), 1)
             .map_err(crate::runtime_error)?
             .catalog();
+        validate_export_runtime(application_build.as_ref(), &runtime_catalog)?;
         let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
         // Export a positive allowlist. Studio source and service adapters never
         // enter the production package, even if the supplied web root grows.
@@ -493,6 +494,23 @@ impl Project {
         }
         build
     }
+}
+
+/// A source edit may publish a new release between worker dispatch and export.
+/// An older worker must never pair its registry/catalog with that newer Wasm.
+fn validate_export_runtime(build: Option<&Value>, catalog: &Value) -> Result<(), CliError> {
+    if let Some(build) = build {
+        let expected = build["source_hash"].as_str();
+        let actual = catalog["application_identity"].as_str();
+        if expected.is_none() || actual != expected {
+            return Err(CliError::new(
+                "build_inputs_changed",
+                "Export worker differs from the selected release build; retry export",
+                json!({"expected_application_identity": expected, "actual_application_identity": actual, "build_id": build["build_id"]}),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn account_export_bytes(total: &mut usize, bytes: usize) -> Result<(), CliError> {
@@ -936,4 +954,24 @@ fn collect_files(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod build_profile_tests {
+    use super::*;
+
+    #[test]
+    fn export_rejects_a_new_bundle_published_after_worker_dispatch() {
+        let old_catalog = json!({"application_identity": "a".repeat(64)});
+        let old_build = json!({"source_hash": "a".repeat(64), "build_id":"old"});
+        let new_build = json!({"source_hash": "b".repeat(64), "build_id":"new"});
+        validate_export_runtime(Some(&old_build), &old_catalog).unwrap();
+        let error = validate_export_runtime(Some(&new_build), &old_catalog).unwrap_err();
+        assert_eq!(error.code, "build_inputs_changed");
+        assert_eq!(error.details["build_id"], "new");
+        assert_eq!(error.details["actual_application_identity"], "a".repeat(64));
+        assert!(validate_export_runtime(Some(&old_build), &json!({})).is_err());
+        // Legacy non-manifest exports have no application identity contract.
+        validate_export_runtime(None, &json!({})).unwrap();
+    }
 }

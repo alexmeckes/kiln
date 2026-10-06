@@ -2,17 +2,21 @@
 //! Browser device APIs remain in the host; checkpointed intent lives in the kernel.
 pub mod animation;
 pub mod audio;
+pub mod camera;
 pub mod grid;
 pub mod input;
 pub mod prefab;
+pub mod rig;
 pub mod ui;
 pub use animation::*;
 pub use audio::*;
+pub use camera::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_model::{Diagnostic, Scene};
 pub use grid::*;
 pub use input::*;
 pub use prefab::*;
+pub use rig::*;
 use serde_json::{Value, json};
 pub use ui::*;
 pub const ANIMATION: &str = "engine.animation@1";
@@ -291,6 +295,8 @@ fn descriptor(name: &str) -> Value {
 pub struct FeaturesTypesPlugin;
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        rig::register(builder)?;
+        camera::register(builder)?;
         builder.register_component::<AnimationClip>(
             ANIMATION,
             descriptor(ANIMATION),
@@ -454,7 +460,9 @@ impl Plugin for FeaturesPlugin {
         builder.add_startup_system(
             SystemDescriptor::new("features.initialize")
                 .writes(ANIMATION_STATE)
-                .writes(AUDIO_STATE),
+                .writes(AUDIO_STATE)
+                .writes(RIG_STATE)
+                .writes(FOLLOW_CAMERA_STATE),
             initialize,
         )?;
         let physics = builder.catalog()["systems"]
@@ -469,6 +477,24 @@ impl Plugin for FeaturesPlugin {
             animation = animation.before("physics.step");
         }
         builder.add_system(animation, animation::update)?;
+        builder.add_system(
+            SystemDescriptor::new("features.rig")
+                .after("features.animation")
+                .reads(RIG)
+                .reads(JOINT)
+                .writes(RIG_STATE)
+                .writes("engine.transform3d@1"),
+            rig::update,
+        )?;
+        let mut camera = SystemDescriptor::new("features.follow_camera")
+            .after("features.rig")
+            .reads(FOLLOW_CAMERA)
+            .reads("engine.transform3d@1")
+            .writes(FOLLOW_CAMERA_STATE);
+        if physics {
+            camera = camera.after("physics.step");
+        }
+        builder.add_system(camera, camera::update)?;
         builder.add_system(
             SystemDescriptor::new("features.audio")
                 .reads(AUDIO_SOURCE)
@@ -488,11 +514,15 @@ impl Plugin for FeaturesPlugin {
 fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     ui::validate_actions(world)?;
     animation::initialize(world, context)?;
+    rig::initialize(world, context)?;
+    camera::initialize(world, context)?;
     audio::initialize(world, context)?;
     ui::update(world, context)
 }
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
     animation::validate_world(world)?;
+    rig::validate_world(world)?;
+    camera::validate_world(world)?;
     audio::validate_world(world)?;
     ui::validate_actions(world)
 }

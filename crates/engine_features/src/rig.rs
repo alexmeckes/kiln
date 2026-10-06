@@ -1,0 +1,624 @@
+//! Deterministic hierarchy rigs. Joints drive ordinary local transforms; this is
+//! rigid-part skeletal animation, not weighted vertex skinning or GLB animation import.
+use crate::{AnimationClip, AnimationMarker, AnimationProperty, AnimationTrack, Keyframe};
+use bevy_ecs::prelude::Component;
+use engine_core::{EngineBuilder, EngineWorld, TickContext, Transform};
+use engine_model::{Diagnostic, Scene};
+use glam::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const RIG: &str = "engine.rig@1";
+pub const JOINT: &str = "engine.joint@1";
+pub const RIG_STATE: &str = "engine.rig_state@1";
+const MAX_JOINTS: usize = 128;
+
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Rig {
+    pub clips: BTreeMap<String, RigClip>,
+    #[serde(default)]
+    pub autoplay: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RigClip {
+    pub duration_ticks: u32,
+    #[serde(default)]
+    pub looped: bool,
+    pub tracks: Vec<JointTrack>,
+    #[serde(default)]
+    pub markers: Vec<AnimationMarker>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct JointTrack {
+    pub joint: String,
+    pub property: AnimationProperty,
+    pub keys: Vec<Keyframe>,
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Joint {
+    pub rig: String,
+    pub name: String,
+    pub rest: Transform,
+}
+#[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RigState {
+    pub clip: Option<String>,
+    pub playing: bool,
+    pub position_ticks: u32,
+    pub cycles: u64,
+    pub blend: Option<RigBlend>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RigBlend {
+    pub duration_ticks: u32,
+    pub elapsed_ticks: u32,
+    pub from_pose: BTreeMap<String, Transform>,
+}
+
+fn valid_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 96 && !name.chars().any(char::is_control)
+}
+fn validate_pose(pose: &Transform) -> Result<(), String> {
+    if pose
+        .translation
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > 100000.)
+        || pose
+            .scale
+            .iter()
+            .any(|v| !v.is_finite() || !(0.001..=1000.).contains(v))
+        || pose.rotation.iter().any(|v| !v.is_finite())
+        || (pose.rotation.iter().map(|v| v * v).sum::<f32>() - 1.).abs() > 0.0001
+    {
+        return Err(
+            "Rig poses require bounded translation, positive scale and a normalized quaternion"
+                .into(),
+        );
+    }
+    Ok(())
+}
+pub fn validate_rig(rig: &Rig) -> Result<(), String> {
+    if rig.clips.is_empty() || rig.clips.len() > 32 {
+        return Err("A rig requires 1..32 named clips".into());
+    }
+    let mut total_keys = 0;
+    for (name, clip) in &rig.clips {
+        if !valid_name(name) || clip.tracks.len() > MAX_JOINTS * 3 {
+            return Err("Invalid rig clip name or track count".into());
+        }
+        let mut targets = BTreeSet::new();
+        // The existing animation validator owns keyframe/marker bounds and interpolation types.
+        // Validate each track separately because different joints may share a property.
+        if clip.tracks.is_empty() {
+            return Err("Rig clips require at least one joint track".into());
+        }
+        for track in &clip.tracks {
+            if !valid_name(&track.joint)
+                || !matches!(
+                    track.property,
+                    AnimationProperty::Translation
+                        | AnimationProperty::Rotation
+                        | AnimationProperty::Scale
+                )
+                || !targets.insert((&track.joint, track.property))
+            {
+                return Err(
+                    "Rig tracks require unique joint/property targets and transform properties"
+                        .into(),
+                );
+            }
+            total_keys += track.keys.len();
+            crate::validate_animation(&AnimationClip {
+                duration_ticks: clip.duration_ticks,
+                looped: clip.looped,
+                autoplay: false,
+                tracks: vec![AnimationTrack {
+                    property: track.property,
+                    keys: track.keys.clone(),
+                }],
+                markers: clip.markers.clone(),
+            })?;
+        }
+    }
+    if total_keys > 16384 {
+        return Err("Rig exceeds 16384 authored keyframes".into());
+    }
+    if rig
+        .autoplay
+        .as_ref()
+        .is_some_and(|name| !rig.clips.contains_key(name))
+    {
+        return Err("Autoplay must name an existing rig clip".into());
+    }
+    Ok(())
+}
+pub fn validate_joint(joint: &Joint) -> Result<(), String> {
+    if uuid::Uuid::parse_str(&joint.rig).is_err() || !valid_name(&joint.name) {
+        return Err("A joint requires a rig UUID and a bounded name".into());
+    }
+    validate_pose(&joint.rest)
+}
+pub fn validate_rig_state(state: &RigState) -> Result<(), String> {
+    if state.clip.as_ref().is_some_and(|name| !valid_name(name))
+        || state.position_ticks > 216000
+        || state.cycles > engine_core::MAX_TICK
+        || (state.clip.is_none()
+            && (state.playing
+                || state.position_ticks != 0
+                || state.cycles != 0
+                || state.blend.is_some()))
+    {
+        return Err("Invalid rig playback state".into());
+    }
+    if let Some(blend) = &state.blend {
+        if blend.duration_ticks == 0
+            || blend.duration_ticks > 3600
+            || blend.elapsed_ticks >= blend.duration_ticks
+            || blend.from_pose.is_empty()
+            || blend.from_pose.len() > MAX_JOINTS
+        {
+            return Err("A rig crossfade requires 1..3600 ticks and a bounded source pose".into());
+        }
+        for (name, pose) in &blend.from_pose {
+            if !valid_name(name) {
+                return Err("Invalid blend joint name".into());
+            }
+            validate_pose(pose)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<Rig>(RIG, json!({
+        "requires": ["engine.transform3d@1"],
+        "description": "Engine-native rigid-part skeleton: named descendant joints animate local transforms. No weighted skinning, root-motion extraction, IK or GLB clip import. Untracked channels use joint rest poses. At most 32 rigs per scene, 128 joints per rig.",
+        "fields": {
+            "autoplay": {"type":"string_or_null","default":null},
+            "clips": {
+                "type":"object","min_length":1,"max_length":32,
+                "values": {
+                    "duration_ticks":{"type":"integer","minimum":1,"maximum":216000},
+                    "looped":{"type":"boolean","default":false},
+                    "tracks":{"type":"array","max_length":384,"items":{
+                        "joint":"registered joint name",
+                        "property":{"enum":["translation","rotation","scale"]},
+                        "keys":"Strictly ascending ticks from zero through duration; transform values follow engine.animation@1 bounds. At most 16384 keys per rig."
+                    }},
+                    "markers":{"type":"array","max_length":128,"items":{"tick":"0..duration_ticks","name":"1..96 characters"}}
+                }
+            }
+        }
+    }), validate_rig)?;
+    builder.register_component::<Joint>(JOINT, json!({
+        "requires":["engine.transform3d@1"],
+        "entity_references":["/rig"],
+        "description":"Unique joint name within its rig; must descend from the rig entity. Joint transforms have animation authority, so self-animation and physics components are rejected on joints.",
+        "fields": {
+            "rig":{"type":"string","format":"uuid"},
+            "name":{"type":"string","min_length":1,"max_length":96},
+            "rest":{"type":"engine.transform3d@1"}
+        }
+    }), validate_joint)?;
+    builder.register_component::<RigState>(RIG_STATE, json!({
+        "scope":"runtime","requires":[RIG],
+        "description":"Checkpointed playback. Crossfades capture current local pose, including interrupted blends; incoming clip advances while blending. Pausing freezes both timelines. Same-clip play is a no-op; restart is explicit.",
+        "initialization":"Missing state is initialized from autoplay during startup, the next rig update or a control command. Existing state is preserved.",
+        "fields": {
+            "clip":{"type":"string_or_null"},
+            "playing":{"type":"boolean"},
+            "position_ticks":{"type":"integer","minimum":0,"maximum":216000},
+            "cycles":{"type":"integer","minimum":0,"maximum":engine_core::MAX_TICK},
+            "blend":{"type":"object_or_null","fields":{
+                "duration_ticks":{"type":"integer","minimum":1,"maximum":3600},
+                "elapsed_ticks":"integer smaller than duration_ticks",
+                "from_pose":"Object mapping every joint name to its captured local Transform"
+            }}
+        }
+    }), validate_rig_state)?;
+    builder
+        .model_registry_mut()
+        .register_scene_validator("engine.rig.scene@1", validate_scene)?;
+    Ok(())
+}
+
+fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let rigs: BTreeMap<_, _> = scene
+        .entities
+        .iter()
+        .filter_map(|(id, entity)| {
+            entity
+                .components
+                .get(RIG)
+                .and_then(|v| serde_json::from_value::<Rig>(v.clone()).ok())
+                .map(|r| (id, r))
+        })
+        .collect();
+    if rigs.len() > 32 {
+        errors.push(Diagnostic::new(
+            "rig_capacity",
+            "/entities",
+            "At most 32 rigs per scene",
+        ));
+    }
+    let mut joint_names: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (id, entity) in &scene.entities {
+        let Some(joint) = entity
+            .components
+            .get(JOINT)
+            .and_then(|v| serde_json::from_value::<Joint>(v.clone()).ok())
+        else {
+            continue;
+        };
+        let path = format!("/entities/{id}/components/{JOINT}");
+        let names = joint_names.entry(joint.rig.clone()).or_default();
+        if !names.insert(joint.name.clone()) || names.len() > MAX_JOINTS {
+            errors.push(Diagnostic::new(
+                "rig_joint_identity",
+                &path,
+                "Joint names must be unique; at most 128 joints per rig",
+            ));
+        }
+        let mut parent = entity.parent.as_ref();
+        let mut seen = BTreeSet::new();
+        let mut descendant = false;
+        while let Some(p) = parent {
+            if !seen.insert(p) {
+                break;
+            }
+            if p == &joint.rig {
+                descendant = true;
+                break;
+            }
+            parent = scene.entities.get(p).and_then(|e| e.parent.as_ref());
+        }
+        if !rigs.contains_key(&joint.rig) || !descendant {
+            errors.push(Diagnostic::new(
+                "rig_hierarchy",
+                &path,
+                "Joint must descend from its existing rig entity",
+            ));
+        }
+        if [
+            crate::ANIMATION,
+            "engine.rigid_body@1",
+            "engine.collider@1",
+            "engine.body@1",
+        ]
+        .iter()
+        .any(|name| entity.components.contains_key(*name))
+        {
+            errors.push(Diagnostic::new(
+                "rig_authority",
+                &path,
+                "Joint transforms cannot also have self-animation or physics authority",
+            ));
+        }
+    }
+    for (id, rig) in rigs {
+        let names = joint_names.get(id.as_str());
+        for clip in rig.clips.values() {
+            for track in &clip.tracks {
+                if !names.is_some_and(|names| names.contains(&track.joint)) {
+                    errors.push(Diagnostic::new(
+                        "rig_track_target",
+                        format!("/entities/{id}/components/{RIG}"),
+                        format!("Missing joint {}", track.joint),
+                    ));
+                }
+            }
+        }
+    }
+    errors
+}
+fn joints(world: &EngineWorld, rig_id: &str) -> BTreeMap<String, (String, Transform)> {
+    world
+        .query::<Joint>()
+        .into_iter()
+        .filter_map(|id| {
+            let joint = world.get::<Joint>(&id).unwrap();
+            (joint.rig == rig_id).then(|| (joint.name.clone(), (id, joint.rest.clone())))
+        })
+        .collect()
+}
+fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if world.get::<RigState>(id).is_none() {
+        let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
+        let state = RigState {
+            clip: rig.autoplay.clone(),
+            playing: rig.autoplay.is_some(),
+            ..Default::default()
+        };
+        world.insert(id, state)?;
+        sample_rig(world, id)?;
+    }
+    Ok(())
+}
+fn blend_pose(from: &Transform, to: &Transform, amount: f32) -> Transform {
+    if amount == 0. {
+        return from.clone();
+    }
+    if amount == 1. {
+        return to.clone();
+    }
+    let a = Quat::from_array(from.rotation);
+    let mut b = Quat::from_array(to.rotation);
+    if a.dot(b) < 0. {
+        b = -b;
+    }
+    Transform {
+        translation: Vec3::from_array(from.translation)
+            .lerp(Vec3::from_array(to.translation), amount)
+            .to_array(),
+        rotation: (a + (b - a) * amount).normalize().to_array(),
+        scale: Vec3::from_array(from.scale)
+            .lerp(Vec3::from_array(to.scale), amount)
+            .to_array(),
+    }
+}
+/// Evaluate a local pose without advancing time. Untracked channels use rest values.
+pub fn sample_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
+    let state = world
+        .get::<RigState>(id)
+        .ok_or("Rig state has not been initialized")?
+        .clone();
+    let mut poses = joints(world, id);
+    if let Some(name) = &state.clip {
+        let clip = rig
+            .clips
+            .get(name)
+            .ok_or("Rig state names an unknown clip")?;
+        for track in &clip.tracks {
+            let (_, pose) = poses
+                .get_mut(&track.joint)
+                .ok_or("Rig track names a missing joint")?;
+            let value = crate::animation::sample_keyframes(
+                track.property,
+                &track.keys,
+                state.position_ticks,
+            );
+            match track.property {
+                AnimationProperty::Translation => pose.translation = value.try_into().unwrap(),
+                AnimationProperty::Rotation => pose.rotation = value.try_into().unwrap(),
+                AnimationProperty::Scale => pose.scale = value.try_into().unwrap(),
+                _ => return Err("Rig clips only animate transforms".into()),
+            }
+        }
+    }
+    for (name, (joint_id, mut pose)) in poses {
+        if let Some(blend) = &state.blend {
+            let from = blend
+                .from_pose
+                .get(&name)
+                .ok_or("Crossfade source pose lacks a joint")?;
+            pose = blend_pose(
+                from,
+                &pose,
+                blend.elapsed_ticks as f32 / blend.duration_ticks as f32,
+            );
+        }
+        *world
+            .get_mut::<Transform>(&joint_id)
+            .ok_or("Joint transform is missing")? = pose;
+    }
+    Ok(())
+}
+/// Choose a clip. Repeated requests for the current clip preserve progress and
+/// finished state; use restart_rig to explicitly restart a one-shot clip.
+pub fn play_rig(
+    world: &mut EngineWorld,
+    id: &str,
+    clip: &str,
+    fade_ticks: u32,
+) -> Result<(), String> {
+    start(world, id, clip, fade_ticks, false)
+}
+pub fn restart_rig(
+    world: &mut EngineWorld,
+    id: &str,
+    clip: &str,
+    fade_ticks: u32,
+) -> Result<(), String> {
+    start(world, id, clip, fade_ticks, true)
+}
+fn start(
+    world: &mut EngineWorld,
+    id: &str,
+    clip: &str,
+    fade_ticks: u32,
+    restart: bool,
+) -> Result<(), String> {
+    if fade_ticks > 3600 {
+        return Err("Crossfade exceeds 3600 ticks".into());
+    }
+    if !world
+        .get::<Rig>(id)
+        .ok_or("Entity has no rig")?
+        .clips
+        .contains_key(clip)
+    {
+        return Err("Unknown rig clip".into());
+    }
+    ensure_state(world, id)?;
+    if !restart && world.get::<RigState>(id).unwrap().clip.as_deref() == Some(clip) {
+        return Ok(());
+    }
+    let blend = if fade_ticks == 0 {
+        None
+    } else {
+        let from_pose = joints(world, id)
+            .into_iter()
+            .map(|(name, (id, _))| {
+                world
+                    .get::<Transform>(&id)
+                    .cloned()
+                    .map(|pose| (name, pose))
+                    .ok_or("Missing joint transform".to_owned())
+            })
+            .collect::<Result<_, _>>()?;
+        Some(RigBlend {
+            duration_ticks: fade_ticks,
+            elapsed_ticks: 0,
+            from_pose,
+        })
+    };
+    *world.get_mut::<RigState>(id).unwrap() = RigState {
+        clip: Some(clip.into()),
+        playing: true,
+        position_ticks: 0,
+        cycles: 0,
+        blend,
+    };
+    sample_rig(world, id)
+}
+pub fn pause_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    ensure_state(world, id)?;
+    world.get_mut::<RigState>(id).unwrap().playing = false;
+    Ok(())
+}
+pub fn resume_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    ensure_state(world, id)?;
+    let state = world.get_mut::<RigState>(id).unwrap();
+    if state.clip.is_some() {
+        state.playing = true;
+    }
+    Ok(())
+}
+pub fn seek_rig(world: &mut EngineWorld, id: &str, tick: u32) -> Result<(), String> {
+    ensure_state(world, id)?;
+    let name = world
+        .get::<RigState>(id)
+        .unwrap()
+        .clip
+        .as_ref()
+        .ok_or("Rig has no selected clip")?;
+    let clip = &world.get::<Rig>(id).unwrap().clips[name];
+    if tick > clip.duration_ticks {
+        return Err("Seek is outside the selected clip".into());
+    }
+    let state = world.get_mut::<RigState>(id).unwrap();
+    state.position_ticks = tick;
+    state.blend = None;
+    sample_rig(world, id)
+}
+pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    for id in world.query::<Rig>() {
+        ensure_state(world, &id)?;
+    }
+    Ok(())
+}
+pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    for id in world.query::<Rig>() {
+        ensure_state(world, &id)?;
+        let mut state = world.get::<RigState>(&id).unwrap().clone();
+        if !state.playing {
+            continue;
+        }
+        let rig = world.get::<Rig>(&id).unwrap();
+        let clip = rig
+            .clips
+            .get(state.clip.as_ref().ok_or("Playing rig has no clip")?)
+            .ok_or("Unknown rig clip")?
+            .clone();
+        let previous = state.position_ticks;
+        let next = previous.saturating_add(1);
+        let looped = clip.looped && next >= clip.duration_ticks;
+        if looped {
+            state.position_ticks = 0;
+            state.cycles = state
+                .cycles
+                .checked_add(1)
+                .filter(|v| *v <= engine_core::MAX_TICK)
+                .ok_or("Rig cycle limit")?;
+        } else {
+            state.position_ticks = next.min(clip.duration_ticks);
+        }
+        if let Some(blend) = &mut state.blend {
+            blend.elapsed_ticks += 1;
+            if blend.elapsed_ticks >= blend.duration_ticks {
+                state.blend = None;
+            }
+        }
+        // A short one-shot may reach its endpoint before a long crossfade completes.
+        // Hold the destination endpoint until the fade finishes, then stop.
+        if !clip.looped && state.position_ticks == clip.duration_ticks && state.blend.is_none() {
+            state.playing = false;
+        }
+        *world.get_mut::<RigState>(&id).unwrap() = state.clone();
+        sample_rig(world, &id)?;
+        for marker in &clip.markers {
+            if (marker.tick > previous && marker.tick <= next.min(clip.duration_ticks))
+                || (looped && marker.tick == 0)
+            {
+                world.emit("rig.marker", &id, None, &marker.name);
+            }
+        }
+        if looped {
+            world.emit("rig.looped", &id, None, state.clip.as_deref().unwrap());
+        }
+        if !state.playing {
+            world.emit("rig.finished", &id, None, state.clip.as_deref().unwrap());
+        }
+    }
+    Ok(())
+}
+pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    for id in world.query::<Rig>() {
+        let Some(state) = world.get::<RigState>(&id) else {
+            continue;
+        };
+        let rig = world.get::<Rig>(&id).unwrap();
+        if let Some(name) = &state.clip {
+            let clip = rig
+                .clips
+                .get(name)
+                .ok_or("Restored rig names an unknown clip")?;
+            if state.position_ticks > clip.duration_ticks {
+                return Err("Restored rig position exceeds clip duration".into());
+            }
+        }
+        if let Some(blend) = &state.blend {
+            let names: BTreeSet<_> = joints(world, &id).into_keys().collect();
+            if names != blend.from_pose.keys().cloned().collect() {
+                return Err(
+                    "Restored crossfade must include exactly this rig's joint names".into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn crossfade_endpoints_are_exact_and_antipodal_quaternions_take_short_arc() {
+        let near_unit = std::f32::consts::FRAC_1_SQRT_2 * (1. - f32::EPSILON);
+        let from = Transform {
+            rotation: [0., near_unit, 0., near_unit],
+            ..Default::default()
+        };
+        let to = Transform {
+            translation: [2., 4., 6.],
+            rotation: from.rotation.map(|v| -v),
+            scale: [2.; 3],
+        };
+        assert_eq!(blend_pose(&from, &to, 0.), from);
+        assert_eq!(blend_pose(&from, &to, 1.), to);
+        let middle = blend_pose(&from, &to, 0.5);
+        assert_eq!(middle.translation, [1., 2., 3.]);
+        assert_eq!(middle.scale, [1.5; 3]);
+        assert!(Quat::from_array(middle.rotation).dot(Quat::from_array(from.rotation)) > 0.9999);
+        validate_pose(&middle).unwrap();
+    }
+}

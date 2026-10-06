@@ -1,0 +1,313 @@
+//! Authored follow/orbit intent and checkpointed fixed-tick camera state.
+//! Camera obstruction, spring physics and device sampling are separate concerns.
+use bevy_ecs::prelude::Component;
+use engine_core::{EngineBuilder, EngineWorld, TickContext};
+use engine_model::{Diagnostic, Scene};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+pub const FOLLOW_CAMERA: &str = "engine.follow_camera@1";
+pub const FOLLOW_CAMERA_STATE: &str = "engine.follow_camera_state@1";
+
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct FollowCamera {
+    pub target: String,
+    /// World-space offset from the target's world position; it does not rotate with the target.
+    pub offset: [f32; 3],
+    pub distance: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub min_pitch: f32,
+    pub max_pitch: f32,
+    /// Fraction of remaining target displacement consumed each fixed tick.
+    pub follow_factor: f32,
+    /// Radians per fixed tick at logical action magnitude one.
+    pub orbit_speed: f32,
+    pub yaw_action: Option<String>,
+    pub pitch_action: Option<String>,
+    pub fov_y: f32,
+    pub near: f32,
+    pub far: f32,
+    pub enabled: bool,
+}
+impl Default for FollowCamera {
+    fn default() -> Self {
+        Self {
+            target: String::new(),
+            offset: [0., 1., 0.],
+            distance: 7.,
+            yaw: 0.,
+            pitch: 0.4,
+            min_pitch: -0.3,
+            max_pitch: 1.3,
+            follow_factor: 0.2,
+            orbit_speed: 0.04,
+            yaw_action: None,
+            pitch_action: None,
+            fov_y: std::f32::consts::FRAC_PI_4,
+            near: 0.05,
+            far: 4000.,
+            enabled: true,
+        }
+    }
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FollowCameraState {
+    pub target_position: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FollowCameraView {
+    pub target: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub fov_y: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+pub fn validate_follow_camera(camera: &FollowCamera) -> Result<(), String> {
+    if uuid::Uuid::parse_str(&camera.target).is_err()
+        || camera
+            .offset
+            .iter()
+            .any(|v| !v.is_finite() || v.abs() > 10000.)
+        || !camera.distance.is_finite()
+        || !(0.1..=500.).contains(&camera.distance)
+        || !camera.yaw.is_finite()
+        || camera.yaw.abs() > 100000.
+        || !camera.min_pitch.is_finite()
+        || !camera.max_pitch.is_finite()
+        || !(-1.5..=1.5).contains(&camera.min_pitch)
+        || !(-1.5..=1.5).contains(&camera.max_pitch)
+        || camera.min_pitch > camera.max_pitch
+        || !camera.pitch.is_finite()
+        || !(camera.min_pitch..=camera.max_pitch).contains(&camera.pitch)
+        || !camera.follow_factor.is_finite()
+        || !(0.001..=1.).contains(&camera.follow_factor)
+        || !camera.orbit_speed.is_finite()
+        || !(0.001..=1.).contains(&camera.orbit_speed)
+        || !camera.fov_y.is_finite()
+        || !(0.1..=3.).contains(&camera.fov_y)
+        || !camera.near.is_finite()
+        || !(0.001..=100.).contains(&camera.near)
+        || !camera.far.is_finite()
+        || camera.far <= camera.near
+        || camera.far > 100000.
+    {
+        return Err("Follow camera settings exceed projection, orbit or target bounds".into());
+    }
+    for action in [&camera.yaw_action, &camera.pitch_action]
+        .into_iter()
+        .flatten()
+    {
+        if action.is_empty() || action.len() > 96 || action.chars().any(char::is_control) {
+            return Err("Follow camera actions require bounded names".into());
+        }
+    }
+    Ok(())
+}
+pub fn validate_follow_camera_state(state: &FollowCameraState) -> Result<(), String> {
+    if state
+        .target_position
+        .iter()
+        .any(|v| !v.is_finite() || v.abs() > 100000000.)
+        || !state.yaw.is_finite()
+        || !(-std::f32::consts::PI..=std::f32::consts::PI).contains(&state.yaw)
+        || !state.pitch.is_finite()
+        || !(-1.5..=1.5).contains(&state.pitch)
+    {
+        return Err("Invalid follow camera state".into());
+    }
+    Ok(())
+}
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<FollowCamera>(FOLLOW_CAMERA, json!({
+        "entity_references":["/target"],
+        "description":"One enabled authored camera across 2D/follow cameras. World-space target offset; fixed-tick target smoothing and action-driven orbit. Radians use yaw zero at +Z, positive yaw toward +X, positive pitch upward. No obstacle avoidance. Missing target after initialization holds the last view.",
+        "fields": {
+            "target":{"type":"string","format":"uuid"},
+            "offset":{"type":"number_array","length":3,"minimum":-10000,"maximum":10000,"default":[0,1,0]},
+            "distance":{"type":"number","minimum":0.1,"maximum":500,"default":7},
+            "yaw":{"type":"number","minimum":-100000,"maximum":100000,"default":0},
+            "pitch":{"type":"number","minimum":-1.5,"maximum":1.5,"default":0.4},
+            "min_pitch":{"type":"number","minimum":-1.5,"maximum":1.5,"default":-0.3},
+            "max_pitch":{"type":"number","minimum":-1.5,"maximum":1.5,"default":1.3},
+            "follow_factor":{"type":"number","minimum":0.001,"maximum":1,"default":0.2,"units":"fraction per fixed tick"},
+            "orbit_speed":{"type":"number","minimum":0.001,"maximum":1,"default":0.04,"units":"radians per fixed tick"},
+            "yaw_action":{"type":"string_or_null","default":null},
+            "pitch_action":{"type":"string_or_null","default":null},
+            "fov_y":{"type":"number","minimum":0.1,"maximum":3,"default":std::f32::consts::FRAC_PI_4},
+            "near":{"type":"number","minimum":0.001,"maximum":100,"default":0.05},
+            "far":{"type":"number","maximum":100000,"default":4000,"constraint":"greater than near"},
+            "enabled":{"type":"boolean","default":true}
+        }
+    }), validate_follow_camera)?;
+    builder.register_component::<FollowCameraState>(FOLLOW_CAMERA_STATE, json!({
+        "scope":"runtime","requires":[FOLLOW_CAMERA],
+        "description":"Saved smoothed look-at point and orbit angles. Missing state is initialized from the live target on startup, next update or view query; queries do not mutate the world. Disabled cameras retain their state.",
+        "fields": {
+            "target_position":{"type":"number_array","length":3,"minimum":-100000000,"maximum":100000000},
+            "yaw":{"type":"number","minimum":-std::f32::consts::PI,"maximum":std::f32::consts::PI},
+            "pitch":{"type":"number","minimum":-1.5,"maximum":1.5}
+        }
+    }), validate_follow_camera_state)?;
+    builder
+        .model_registry_mut()
+        .register_scene_validator("engine.follow_camera.scene@1", validate_scene)?;
+    Ok(())
+}
+fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let mut enabled = scene
+        .entities
+        .values()
+        .filter(|e| e.components.contains_key("engine.camera2d@1"))
+        .count();
+    let mut total = 0;
+    for (id, entity) in &scene.entities {
+        let Some(camera) = entity
+            .components
+            .get(FOLLOW_CAMERA)
+            .and_then(|v| serde_json::from_value::<FollowCamera>(v.clone()).ok())
+        else {
+            continue;
+        };
+        total += 1;
+        enabled += usize::from(camera.enabled);
+        if camera.target == *id
+            || (!scene.entities.contains_key(&camera.target)
+                && !entity.components.contains_key(FOLLOW_CAMERA_STATE))
+        {
+            errors.push(Diagnostic::new(
+                "follow_camera_target",
+                format!("/entities/{id}/components/{FOLLOW_CAMERA}/target"),
+                "An uninitialized camera requires an existing target other than itself",
+            ));
+        }
+    }
+    if enabled > 1 || total > 16 {
+        errors.push(Diagnostic::new(
+            "follow_camera_capacity",
+            "/entities",
+            "At most one enabled authored camera and 16 follow-camera definitions",
+        ));
+    }
+    errors
+}
+fn wrap_yaw(yaw: f32) -> f32 {
+    let pi = std::f32::consts::PI;
+    let tau = std::f32::consts::TAU;
+    let wrapped = (yaw + pi) % tau;
+    (if wrapped < 0. { wrapped + tau } else { wrapped }) - pi
+}
+fn desired_target(world: &EngineWorld, camera: &FollowCamera) -> Result<Option<Vec3>, String> {
+    if !world.contains(&camera.target) {
+        return Ok(None);
+    }
+    let target = world
+        .world_matrix(&camera.target)?
+        .transform_point3(Vec3::ZERO)
+        + Vec3::from_array(camera.offset);
+    if !target.is_finite() || target.abs().max_element() > 100000000. {
+        return Err("Follow camera target exceeds world bounds".into());
+    }
+    Ok(Some(target))
+}
+fn initial_state(world: &EngineWorld, camera: &FollowCamera) -> Result<FollowCameraState, String> {
+    Ok(FollowCameraState {
+        target_position: desired_target(world, camera)?
+            .ok_or("Camera has no live target or saved follow state")?
+            .to_array(),
+        yaw: wrap_yaw(camera.yaw),
+        pitch: camera.pitch,
+    })
+}
+pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    for id in world.query::<FollowCamera>() {
+        if world.get::<FollowCameraState>(&id).is_none() {
+            let camera = world.get::<FollowCamera>(&id).unwrap();
+            world.insert(&id, initial_state(world, camera)?)?;
+        }
+    }
+    validate_world(world)
+}
+pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    for id in world.query::<FollowCamera>() {
+        let camera = world.get::<FollowCamera>(&id).unwrap().clone();
+        if world.get::<FollowCameraState>(&id).is_none() {
+            world.insert(&id, initial_state(world, &camera)?)?;
+        }
+        if !camera.enabled {
+            continue;
+        }
+        let desired = desired_target(world, &camera)?;
+        let state = world.get_mut::<FollowCameraState>(&id).unwrap();
+        // When the target is despawned, hold the complete last view, including orbit.
+        if let Some(desired) = desired {
+            state.target_position = Vec3::from_array(state.target_position)
+                .lerp(desired, camera.follow_factor)
+                .to_array();
+            if let Some(action) = &camera.yaw_action {
+                state.yaw = wrap_yaw(state.yaw + context.input.action(action) * camera.orbit_speed);
+            }
+            if let Some(action) = &camera.pitch_action {
+                state.pitch = (state.pitch + context.input.action(action) * camera.orbit_speed)
+                    .clamp(camera.min_pitch, camera.max_pitch);
+            }
+        }
+    }
+    Ok(())
+}
+/// Resolve the enabled camera for rendering or camera-relative game controls.
+/// This reads the same checkpointed state on native and Wasm. It does not tick.
+pub fn follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView>, String> {
+    for id in world.query::<FollowCamera>() {
+        let camera = world.get::<FollowCamera>(&id).unwrap();
+        if !camera.enabled {
+            continue;
+        }
+        let state = match world.get::<FollowCameraState>(&id) {
+            Some(state) => state.clone(),
+            None => initial_state(world, camera)?,
+        };
+        return Ok(Some(FollowCameraView {
+            target: state.target_position,
+            yaw: state.yaw,
+            pitch: state.pitch,
+            distance: camera.distance,
+            fov_y: camera.fov_y,
+            near: camera.near,
+            far: camera.far,
+        }));
+    }
+    Ok(None)
+}
+pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    for id in world.query::<FollowCamera>() {
+        let camera = world.get::<FollowCamera>(&id).unwrap();
+        if camera.enabled {
+            desired_target(world, camera)?;
+        }
+        for action in [&camera.yaw_action, &camera.pitch_action]
+            .into_iter()
+            .flatten()
+        {
+            if !world.has_action(action) {
+                return Err(format!("Follow camera action {action} is not registered"));
+            }
+        }
+        if let Some(state) = world.get::<FollowCameraState>(&id)
+            && !(camera.min_pitch..=camera.max_pitch).contains(&state.pitch)
+        {
+            return Err("Saved camera pitch is outside its authored limits".into());
+        }
+    }
+    Ok(())
+}

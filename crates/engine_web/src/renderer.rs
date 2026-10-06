@@ -606,7 +606,7 @@ impl ArenaRenderer {
     }
     pub fn frame_scene(&mut self, simulation: &WasmSimulation) {
         let entities = simulation.simulation.presentation();
-        if self.apply_scene_camera(&entities) {
+        if self.apply_follow_camera(simulation) || self.apply_scene_camera(&entities) {
             return;
         }
         if entities
@@ -629,7 +629,8 @@ impl ArenaRenderer {
     }
     /// Follow the active authored camera. Hosts call this during play, leaving edit-camera control independent.
     pub fn set_scene_camera(&mut self, simulation: &WasmSimulation) -> bool {
-        self.apply_scene_camera(&simulation.simulation.presentation())
+        self.apply_follow_camera(simulation)
+            || self.apply_scene_camera(&simulation.simulation.presentation())
     }
     pub fn frame_entity(&mut self, simulation: &WasmSimulation, id: &str) -> bool {
         let entities = simulation.simulation.presentation();
@@ -1128,6 +1129,27 @@ impl ArenaRenderer {
         } else {
             None
         }
+    }
+    fn apply_follow_camera(&mut self, simulation: &WasmSimulation) -> bool {
+        let Ok(Some(view)) =
+            engine_features::follow_camera_view(simulation.simulation.engine().world())
+        else {
+            return false;
+        };
+        self.camera = Camera {
+            target: Vec3::from_array(view.target),
+            yaw: view.yaw,
+            pitch: view.pitch,
+            distance: view.distance,
+            perspective: true,
+            flat_2d: false,
+            fov_y: view.fov_y,
+            near: view.near,
+            far: view.far,
+            ..Camera::default()
+        };
+        self.update_camera();
+        true
     }
     fn apply_scene_camera(&mut self, entities: &[RenderEntity]) -> bool {
         let Some(entity) = entities.iter().find(|e| e.active && e.camera2d.is_some()) else {

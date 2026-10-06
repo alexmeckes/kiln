@@ -20,7 +20,7 @@ target/debug/engine test --project /tmp/my-game
 
 ## Play and debug the reference games
 
-`examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. Both compile as independent game projects using the same SDK.
+`examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. `examples/action-game` is Signal Run, a third-person action game with capsule movement, ramps/stairs, jumping, combat, articulated animation and relay checkpoints. All three compile as independent game projects using the same SDK.
 
 ```sh
 cargo engine build --project examples/tactics-game
@@ -29,7 +29,7 @@ cargo engine test --project examples/tactics-game
 node examples/tactics-game/tools/check_conformance.mjs
 ```
 
-The [debugger guide](docs/debugger.md) covers isolated sessions, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets.
+The [debugger guide](docs/debugger.md) covers isolated sessions, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile.
 
 ## Run the bundled Studio
 
@@ -77,12 +77,14 @@ Game projects compile their plugins into matching native and Wasm applications. 
 ```sh
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
 ./scripts/build-web.sh
 cargo build -p engine_cli --locked
 node scripts/check-conformance.mjs
 node scripts/check-physics-conformance.mjs
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs
+node crates/engine_features/examples/verify_rig_camera.mjs
 python3 scripts/check-agent-workflow.py
 node scripts/check-editor-recovery.mjs
 node scripts/check-game-host.mjs
@@ -90,7 +92,7 @@ python3 scripts/check-project-workflow.py
 cargo engine export --project . --scene examples/physics.scene.json --web web --output dist
 ```
 
-Export requires a fresh output directory. It includes the selected scene, referenced content-addressed assets, browser runtime, and a manifest of payload hashes. Serve the result on any static host with Wasm MIME support; use HTTPS on public hosts. The development editor code is still included in the package.
+Export requires a fresh output directory. It includes the selected scene, referenced content-addressed assets, standalone browser runtime, and a manifest of payload hashes. Serve the result on any static host with Wasm MIME support; use HTTPS on public hosts. Studio authoring code is excluded.
 
 ## Contributor navigation
 
@@ -102,11 +104,11 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | --- | --- |
 | `engine_model` | Versioned scenes, UUID identity, component registry and validation |
 | `engine_core` | Generic ECS interface, plugins, ordered systems, actions, hierarchy, snapshots and checkpoints |
-| `engine_features` | Prefabs, deterministic animation/audio transport, UI bindings and device-to-action input maps |
-| `engine_physics` | Rapier bodies, contacts, sensors, ray queries and solver-state checkpoints |
+| `engine_features` | Prefabs, timeline/joint animation, follow cameras, audio transport, UI, input maps and grid navigation |
+| `engine_physics` | Rapier bodies, capsule controllers, static mesh collision, contacts, sensors, queries and complete checkpoints |
 | `game_arena` | The example game's movement, combat, pickups and progression |
 | `engine_runtime` | Application factory discovery, save envelopes and bundled compatibility façade |
 | `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
 | `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
 
-This is an engine under active development. The implemented profile includes transform/material keyframes, base-color textures, anchored prefabs, component-driven UI, keyboard/mouse/gamepad mapping, WAV audio and version-bound saves. Skeletal animation, joints/mesh colliders, save migrations and physical-mobile performance gates remain ahead. Static export ships a dedicated player with no Studio authoring code. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.
+This is an engine under active development. Its 3D profile includes capsule controllers, static triangle collision, rigid-part skeletal clips/crossfades, follow cameras, base-color textures and anchored prefabs. Weighted vertex skinning, imported GLB animation, physics joints, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.

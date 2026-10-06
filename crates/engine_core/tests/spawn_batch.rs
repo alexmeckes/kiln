@@ -1,0 +1,140 @@
+use engine_core::{
+    Component, EngineBuilder, EngineWorld, SystemDescriptor, TickContext, Transform,
+};
+use engine_model::{EntityDef, Scene};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::json;
+use std::{cell::Cell, collections::BTreeMap};
+const CHILD: &str = "72000000-0000-4000-8000-000000000001";
+const PARENT: &str = "72000000-0000-4000-8000-000000000002";
+fn definition(parent: Option<&str>) -> EntityDef {
+    EntityDef {
+        label: "Batch entity".into(),
+        parent: parent.map(str::to_owned),
+        components: BTreeMap::from([(
+            "engine.transform3d@1".into(),
+            json!(Transform {
+                translation: [1., 0., 0.],
+                ..Default::default()
+            }),
+        )]),
+    }
+}
+fn empty() -> Scene {
+    Scene {
+        schema_version: 1,
+        id: "72000000-0000-4000-8000-000000000000".into(),
+        label: "Batch test".into(),
+        entities: BTreeMap::new(),
+    }
+}
+fn verify_valid_and_invalid_batches(
+    world: &mut EngineWorld,
+    _: &TickContext,
+) -> Result<(), String> {
+    // Child sorts before parent: group validation must not depend on insertion order.
+    world.spawn_batch(BTreeMap::from([
+        (CHILD.into(), definition(Some(PARENT))),
+        (PARENT.into(), definition(None)),
+    ]))?;
+    assert_eq!(world.world_transform(CHILD)?.translation, [2., 0., 0.]);
+    let before = world.scene()?;
+    assert!(
+        world
+            .spawn_batch(BTreeMap::from([(PARENT.into(), definition(None))]))
+            .is_err()
+    );
+    assert_eq!(world.scene()?, before);
+    assert!(
+        world
+            .spawn_batch(BTreeMap::from([("not-a-uuid".into(), definition(None))]))
+            .is_err()
+    );
+    assert_eq!(world.scene()?, before);
+    world.despawn(PARENT)?;
+    assert!(
+        world
+            .spawn_batch(BTreeMap::from([
+                (CHILD.into(), definition(Some(PARENT))),
+                (PARENT.into(), definition(Some(CHILD)))
+            ]))
+            .is_err()
+    );
+    assert!(world.ids().is_empty());
+    Ok(())
+}
+#[test]
+fn batches_validate_final_hierarchy_and_reject_collisions_ids_and_cycles_atomically() {
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_startup_system(
+            SystemDescriptor::new("test.batch"),
+            verify_valid_and_invalid_batches,
+        )
+        .unwrap();
+    builder.build(empty(), 0).unwrap();
+}
+thread_local! { static DECODES: Cell<u32> = const { Cell::new(0) }; }
+#[derive(Component, Clone, Debug, Serialize)]
+struct FallibleCodec {
+    value: u32,
+}
+impl<'de> Deserialize<'de> for FallibleCodec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Data {
+            value: u32,
+        }
+        let data = Data::deserialize(deserializer)?;
+        let count = DECODES.with(|n| {
+            let count = n.get() + 1;
+            n.set(count);
+            count
+        });
+        // Fault injection: both model validations and the first ECS insert pass,
+        // but the second ECS decode fails. Production codecs must be pure.
+        if count == 4 {
+            return Err(serde::de::Error::custom(
+                "injected second insertion failure",
+            ));
+        }
+        Ok(Self { value: data.value })
+    }
+}
+fn verify_codec_rollback(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    DECODES.with(|n| n.set(0));
+    let mut first = definition(None);
+    first
+        .components
+        .insert("test.fallible@1".into(), json!({"value":1}));
+    let before = world.scene()?;
+    let result = world.spawn_batch(BTreeMap::from([
+        (CHILD.into(), first.clone()),
+        (PARENT.into(), first),
+    ]));
+    assert!(
+        result
+            .unwrap_err()
+            .contains("injected second insertion failure")
+    );
+    assert_eq!(world.scene()?, before);
+    assert!(world.query::<FallibleCodec>().is_empty());
+    assert!(world.query::<Transform>().is_empty());
+    // Rolled-back IDs remain reusable.
+    world.spawn(CHILD, definition(None))?;
+    Ok(())
+}
+#[test]
+fn failed_second_runtime_codec_rolls_back_every_inserted_entity() {
+    let mut builder = EngineBuilder::new();
+    builder
+        .register_component::<FallibleCodec>("test.fallible@1", json!({}), |_| Ok(()))
+        .unwrap();
+    builder
+        .add_startup_system(
+            SystemDescriptor::new("test.codec_rollback"),
+            verify_codec_rollback,
+        )
+        .unwrap();
+    builder.build(empty(), 0).unwrap();
+}

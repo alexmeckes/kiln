@@ -186,7 +186,11 @@ impl McpAdapter {
             }
             "engine_project" => self.project.describe(),
             "engine_schema" => self.project.schema(),
-            "engine_build" => crate::toolchain::build(self.project.root()),
+            "engine_build" => {
+                let request: crate::toolchain::BuildRequest =
+                    serde_json::from_value(args).map_err(crate::serialization_error)?;
+                crate::toolchain::build_with_profile(self.project.root(), request.profile)
+            }
             "engine_build_status" => crate::toolchain::status(self.project.root()),
             "engine_test" => crate::toolchain::test_project(self.project.root()),
             "engine_inspect" => self.project.inspect(&text("path")?),
@@ -262,8 +266,8 @@ pub fn tool_definitions() -> Vec<Value> {
     let definitions = [
         (
             "engine_build",
-            "Compile the project's trusted Rust native and Wasm application; retain last good build on failure",
-            json!({}),
+            "Compile matching native and Wasm profiles; dev favors iteration, release is required for export. Retain last good build on failure",
+            json!({"profile":{"type":"string","enum":["dev","release"],"default":"release"}}),
             vec![],
             false,
         ),

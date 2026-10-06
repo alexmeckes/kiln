@@ -185,8 +185,11 @@ impl ProjectService {
                 self.project.root(),
             )?)),
             ("POST", "/api/build") => {
-                let _: Value = read_json(request)?;
-                Ok(Reply::Json(crate::toolchain::build(self.project.root())?))
+                let body: crate::toolchain::BuildRequest = read_json(request)?;
+                Ok(Reply::Json(crate::toolchain::build_with_profile(
+                    self.project.root(),
+                    body.profile,
+                )?))
             }
             ("POST", "/api/test") => {
                 let _: Value = read_json(request)?;

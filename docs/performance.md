@@ -55,6 +55,34 @@ Reports distinguish total package raw/gzip/Brotli sizes from actual requested bo
 
 ## Native query and Rust feedback
 
+### Incremental development profile — 2026-10-05
+
+`engine dev` and `engine build --profile dev` now compile both applications with an
+incremental development profile, without LTO or debug symbols. Dependencies retain
+their declared optimization overrides. `engine build` defaults to release; export
+selects or builds release while retaining the selected development preview. Profile,
+effective compiler settings and applicable Cargo configuration enter build identity.
+Cargo's reported artifact paths determine publication, including custom target paths.
+
+On the same M5 Pro/macOS machine, **20 quiet one-line gameplay edits** in a generated
+counter game measured **2.59s median, 3.08s p95, 2.34s minimum and 3.86s maximum**.
+These timings include native compilation, Wasm compilation, bindgen, source checks and
+coherent publication. Every edit changed behavior, matched complete native/Wasm
+snapshots and rejected the preceding build's checkpoint. The private target and
+dependency caches were warm; no other compiler jobs ran during the timed window.
+The source/build identities and individual samples are in
+[the development baseline](build-feedback-baseline.json).
+
+This is build-only evidence for one small workload. It excludes watcher detection,
+browser restart, download and first interaction, so the design's complete 10-second
+feedback gate remains open. Development Wasm is larger and less optimized than the
+production payload. Subsequent export/configuration and physics correctness fixes
+have separate verification; the recorded timing cohort is not relabeled as a
+measurement of later source. Compiler-error recovery, release export isolation and
+live watcher recovery were also exercised outside the timing window.
+
+### Earlier release-Wasm baseline
+
 ```sh
 python3 scripts/performance-native.py --project examples/tactics-game \
   --scene scenes/main.scene.json --name 'Lumen Tactics: native idle' \

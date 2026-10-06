@@ -1,0 +1,369 @@
+//! Bounded collision geometry. Meshes are authored collision data, independent of render assets.
+use super::*;
+
+pub const TRIMESH_COLLIDER: &str = "engine.trimesh_collider@1";
+pub const MAX_MESH_VERTICES: usize = 4096;
+pub const MAX_MESH_TRIANGLES: usize = 8192;
+const MAX_WORLD_VERTICES: usize = 32_768;
+const MAX_WORLD_TRIANGLES: usize = 65_536;
+
+/// Local-space, indexed collision triangles. Only fixed bodies may use triangle meshes.
+/// The body's world scale is baked into the collision vertices; pose remains on the body.
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TriMeshCollider {
+    pub vertices: Vec<[f32; 3]>,
+    pub triangles: Vec<[u32; 3]>,
+}
+
+pub(super) fn validate_mesh(mesh: &TriMeshCollider) -> Result<(), String> {
+    if !(3..=MAX_MESH_VERTICES).contains(&mesh.vertices.len())
+        || !(1..=MAX_MESH_TRIANGLES).contains(&mesh.triangles.len())
+        || !mesh
+            .vertices
+            .iter()
+            .flatten()
+            .all(|v| finite_range(*v, -1000., 1000.))
+    {
+        return Err(format!(
+            "Collision mesh needs 3..={MAX_MESH_VERTICES} finite vertices within +/-1000 and 1..={MAX_MESH_TRIANGLES} triangles"
+        ));
+    }
+    for triangle in &mesh.triangles {
+        if triangle.iter().any(|i| *i as usize >= mesh.vertices.len()) {
+            return Err("Collision mesh triangle index is out of bounds".into());
+        }
+        let [a, b, c] = triangle.map(|i| glam::Vec3::from_array(mesh.vertices[i as usize]));
+        if (b - a).cross(c - a).length_squared() <= 1e-12 {
+            return Err(
+                "Collision mesh triangles must have nonzero area (cross-product squared > 1e-12)"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn validate_shape(
+    body: &RigidBody,
+    collider: &Collider,
+    transform: &Transform,
+    mesh: Option<&TriMeshCollider>,
+) -> Result<(), String> {
+    if !transform
+        .scale
+        .iter()
+        .all(|v| finite_range(*v, 0.001, 100_000.))
+    {
+        return Err("Physical world extents must be positive, finite, and at most 100000".into());
+    }
+    if collider.shape == "capsule" {
+        let [x, y, z] = transform.scale;
+        if (x - z).abs() > 1e-5 * x.max(z) || y < x {
+            return Err(
+                "Capsule world extents require X=Z diameter and Y total height >= diameter".into(),
+            );
+        }
+    }
+    match (collider.shape.as_str(), mesh) {
+        ("trimesh", Some(mesh)) if body.kind == "fixed" => validate_mesh(mesh),
+        ("trimesh", _) => Err("Triangle mesh colliders require a fixed rigid body and engine.trimesh_collider@1 geometry".into()),
+        (_, Some(_)) => Err("engine.trimesh_collider@1 requires Collider.shape=trimesh".into()),
+        _ => Ok(()),
+    }
+}
+
+pub(super) fn build_shape(
+    collider: &Collider,
+    transform: &Transform,
+    mesh: Option<&TriMeshCollider>,
+) -> Result<ColliderBuilder, String> {
+    let [x, y, z] = transform.scale;
+    match collider.shape.as_str() {
+        "sphere" => Ok(ColliderBuilder::ball(x.max(y).max(z) * 0.5)),
+        "capsule" => Ok(ColliderBuilder::capsule_y((y - x) * 0.5, x * 0.5)),
+        "box" => Ok(ColliderBuilder::cuboid(x * 0.5, y * 0.5, z * 0.5)),
+        "trimesh" => {
+            let mesh = mesh.ok_or("Missing triangle mesh geometry")?;
+            let vertices = mesh
+                .vertices
+                .iter()
+                .map(|v| Vector::new(v[0] * x, v[1] * y, v[2] * z))
+                .collect();
+            // Fix interior triangulation seams without discarding back-face collisions:
+            // collision meshes can be open floors and walls, not just closed solids.
+            ColliderBuilder::trimesh_with_flags(
+                vertices,
+                mesh.triangles.clone(),
+                TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED,
+            )
+            .map_err(|e| format!("Invalid triangle mesh: {e}"))
+        }
+        _ => Err("Unsupported collision shape".into()),
+    }
+}
+
+/// Validate backend primitive geometry against engine-owned dimensions. Triangle index
+/// values may change when Rapier welds duplicate vertices, but the indexed points must not.
+pub(super) fn shape_matches(link: &BodyLink, shape: &dyn Shape) -> bool {
+    let [x, y, z] = link.last_transform.scale;
+    match link.collider_config.shape.as_str() {
+        "sphere" => shape
+            .as_ball()
+            .is_some_and(|ball| ball.radius == x.max(y).max(z) * 0.5),
+        "box" => shape
+            .as_cuboid()
+            .is_some_and(|cuboid| cuboid.half_extents == Vector::new(x, y, z) * 0.5),
+        "capsule" => shape.as_capsule().is_some_and(|capsule| {
+            capsule.radius == x * 0.5
+                && capsule.segment.a == -Vector::Y * ((y - x) * 0.5)
+                && capsule.segment.b == Vector::Y * ((y - x) * 0.5)
+        }),
+        "trimesh" => match (shape.as_trimesh(), link.mesh_config.as_ref()) {
+            (Some(actual), Some(expected)) => {
+                actual.vertices().len() <= expected.vertices.len()
+                    && actual.vertices().iter().all(|vertex| vertex.is_finite())
+                    && actual.indices().len() == expected.triangles.len()
+                    && actual.indices().iter().zip(&expected.triangles).all(
+                        |(actual_triangle, expected_triangle)| {
+                            actual_triangle.iter().zip(expected_triangle).all(
+                                |(actual_index, expected_index)| {
+                                    let source = expected.vertices[*expected_index as usize];
+                                    actual.vertices().get(*actual_index as usize)
+                                        == Some(&Vector::new(
+                                            source[0] * x,
+                                            source[1] * y,
+                                            source[2] * z,
+                                        ))
+                                },
+                            )
+                        },
+                    )
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    if world.query::<RigidBody>().len() > MAX_BODIES {
+        return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
+    }
+    let (mut vertices, mut triangles) = (0, 0);
+    for id in world.query::<RigidBody>() {
+        let local = world
+            .get::<Transform>(&id)
+            .ok_or("Rigid body missing transform")?;
+        let transform = physical_world_transform(local, physical_parent(world, &id)?)?;
+        let body = world.get::<RigidBody>(&id).unwrap();
+        let collider = world
+            .get::<Collider>(&id)
+            .ok_or("Rigid body missing collider")?;
+        let mesh = world.get::<TriMeshCollider>(&id);
+        validate_shape(body, collider, &transform, mesh)?;
+        if let Some(mesh) = mesh {
+            vertices += mesh.vertices.len();
+            triangles += mesh.triangles.len();
+        }
+    }
+    if world
+        .query::<TriMeshCollider>()
+        .iter()
+        .any(|id| world.get::<RigidBody>(id).is_none())
+    {
+        return Err("Collision mesh is missing its rigid body".into());
+    }
+    validate_total(vertices, triangles)
+}
+
+fn validate_total(vertices: usize, triangles: usize) -> Result<(), String> {
+    if vertices > MAX_WORLD_VERTICES || triangles > MAX_WORLD_TRIANGLES {
+        Err(format!(
+            "Scene collision meshes exceed {MAX_WORLD_VERTICES} vertices or {MAX_WORLD_TRIANGLES} triangles"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Compute a physical pose directly from authored data for cross-component validation.
+pub(super) fn scene_pose(scene: &engine_model::Scene, id: &str) -> Option<Transform> {
+    let entity = scene.entities.get(id)?;
+    let local: Transform =
+        serde_json::from_value(entity.components.get("engine.transform3d@1")?.clone()).ok()?;
+    let mut ancestry = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut parent = entity.parent.as_deref();
+    while let Some(id) = parent {
+        if !visited.insert(id) {
+            return None;
+        }
+        let ancestor = scene.entities.get(id)?;
+        let transform = ancestor
+            .components
+            .get("engine.transform3d@1")
+            .and_then(|value| serde_json::from_value::<Transform>(value.clone()).ok())
+            .unwrap_or_default();
+        ancestry.push(transform);
+        parent = ancestor.parent.as_deref();
+    }
+    let mut matrix = glam::Mat4::IDENTITY;
+    for transform in ancestry.iter().rev() {
+        matrix *= glam::Mat4::from_scale_rotation_translation(
+            glam::Vec3::from_array(transform.scale),
+            glam::Quat::from_array(transform.rotation),
+            glam::Vec3::from_array(transform.translation),
+        );
+    }
+    physical_world_transform(
+        &local,
+        entity.parent.as_ref().map(|_| matrix.to_cols_array_2d()),
+    )
+    .ok()
+}
+
+pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<TriMeshCollider>(TRIMESH_COLLIDER, json!({
+        "requires":[RIGID_BODY,COLLIDER,"engine.transform3d@1"],
+        "description":"Fixed-body, two-sided collision triangles in local coordinates; world scale is baked into vertices. Degenerate and out-of-range triangles are rejected.",
+        "fields":{
+            "vertices":{"type":"array","items":"float3","min_length":3,"max_length":MAX_MESH_VERTICES,"coordinate_bounds":[-1000,1000]},
+            "triangles":{"type":"array","items":"uint3","min_length":1,"max_length":MAX_MESH_TRIANGLES}
+        },
+        "scene_budget":{"vertices":MAX_WORLD_VERTICES,"triangles":MAX_WORLD_TRIANGLES}
+    }), validate_mesh)?;
+    builder.model_registry_mut().register_scene_validator(
+        "engine.physics.geometry@1",
+        |scene| {
+            let mut errors = Vec::new();
+            let (mut vertices, mut triangles) = (0, 0);
+            for (id, entity) in &scene.entities {
+                let Some(body) = entity
+                    .components
+                    .get(RIGID_BODY)
+                    .and_then(|v| serde_json::from_value::<RigidBody>(v.clone()).ok())
+                else {
+                    continue;
+                };
+                let Some(collider) = entity
+                    .components
+                    .get(COLLIDER)
+                    .and_then(|v| serde_json::from_value::<Collider>(v.clone()).ok())
+                else {
+                    continue;
+                };
+                let mesh = entity
+                    .components
+                    .get(TRIMESH_COLLIDER)
+                    .and_then(|v| serde_json::from_value::<TriMeshCollider>(v.clone()).ok());
+                if let Some(mesh) = &mesh {
+                    vertices += mesh.vertices.len();
+                    triangles += mesh.triangles.len();
+                }
+                if let Some(pose) = scene_pose(scene, id)
+                    && let Err(message) = validate_shape(&body, &collider, &pose, mesh.as_ref())
+                {
+                    errors.push(engine_model::Diagnostic::new(
+                        "physics_geometry",
+                        format!("/entities/{id}/components"),
+                        message,
+                    ));
+                }
+            }
+            if let Err(message) = validate_total(vertices, triangles) {
+                errors.push(engine_model::Diagnostic::new(
+                    "physics_geometry_capacity",
+                    "/entities",
+                    message,
+                ));
+            }
+            errors
+        },
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::InputState;
+
+    fn wedge_scene() -> engine_model::Scene {
+        serde_json::from_str(include_str!("../../../examples/physics-mesh.scene.json")).unwrap()
+    }
+
+    #[test]
+    fn wedge_pseudo_normals_use_deterministic_angles() {
+        let scene = wedge_scene();
+        let source = &scene.entities["a8100000-0000-4000-8000-000000000002"].components;
+        let collider: Collider = serde_json::from_value(source[COLLIDER].clone()).unwrap();
+        let transform: Transform =
+            serde_json::from_value(source["engine.transform3d@1"].clone()).unwrap();
+        let mesh: TriMeshCollider =
+            serde_json::from_value(source[TRIMESH_COLLIDER].clone()).unwrap();
+        let shape = build_shape(&collider, &transform, Some(&mesh)).unwrap();
+        let mesh = shape.shape.as_trimesh().unwrap();
+        assert!(
+            mesh.flags()
+                .contains(TriMeshFlags::FIX_INTERNAL_EDGES_TWO_SIDED)
+        );
+        let bits: Vec<[u32; 3]> = mesh
+            .pseudo_normals()
+            .unwrap()
+            .vertices_pseudo_normal
+            .iter()
+            .map(|normal| normal.to_array().map(f32::to_bits))
+            .collect();
+        // Bit-exact libm reference for the wedge that exposed std::acos differences.
+        // Pin all components so removing deterministic angle dispatch fails on native.
+        assert_eq!(
+            bits,
+            vec![
+                [3200438715, 3185972992, 1058363477],
+                [1052955067, 3185972992, 1058363476],
+                [3214433132, 1069198954, 3212625760],
+                [1066949484, 1069198954, 3212625762],
+                [3217625050, 3217625050, 3217625051],
+                [1070141402, 3217625050, 3217625050],
+            ]
+        );
+    }
+
+    #[test]
+    fn wedge_contact_checkpoint_continues_every_backend_field() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        let scene = wedge_scene();
+        let mut original = builder.clone().build(scene.clone(), 17).unwrap();
+        let initial = original.checkpoint().unwrap();
+        let mut restored = builder.build(scene, 31).unwrap();
+        restored.restore(initial).unwrap();
+        assert_eq!(original.snapshot().unwrap(), restored.snapshot().unwrap());
+        let mut contact_seen = false;
+        for tick in 1..=180 {
+            original.step(InputState::default()).unwrap();
+            restored.step(InputState::default()).unwrap();
+            assert_eq!(original.snapshot().unwrap(), restored.snapshot().unwrap());
+            contact_seen |= original
+                .world()
+                .resource::<PhysicsState>()
+                .unwrap()
+                .contacts
+                .iter()
+                .any(|pair| {
+                    (pair.0 == "a8100000-0000-4000-8000-000000000002"
+                        && pair.1 == "a8100000-0000-4000-8000-000000000003")
+                        || (pair.1 == "a8100000-0000-4000-8000-000000000002"
+                            && pair.0 == "a8100000-0000-4000-8000-000000000003")
+                });
+            if tick == 60 {
+                let checkpoint = serde_json::to_string(&original.checkpoint().unwrap()).unwrap();
+                restored
+                    .restore(serde_json::from_str(&checkpoint).unwrap())
+                    .unwrap();
+            }
+        }
+        assert!(contact_seen, "Fixture must exercise actual wedge contact");
+    }
+}

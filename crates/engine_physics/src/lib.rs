@@ -10,12 +10,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod character;
+mod geometry;
+pub use character::{CHARACTER_CONTROLLER, CHARACTER_MOTOR, CharacterController, CharacterMotor};
+pub use geometry::{TRIMESH_COLLIDER, TriMeshCollider};
+
 pub const RIGID_BODY: &str = "engine.rigid_body@1";
 pub const COLLIDER: &str = "engine.collider@1";
 pub const PHYSICS_STATE: &str = "engine.physics.state@1";
 pub const PHYSICS_SETTINGS: &str = "engine.physics.settings@1";
 const MAX_BODIES: usize = 2048;
-const BACKEND: &str = "rapier3d-0.36.0-f32-enhanced-determinism-postcard2-parented";
+const BACKEND: &str =
+    "rapier3d-0.36.0-f32-enhanced-determinism-postcard5-deterministic-mesh-angles";
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -64,6 +70,8 @@ struct BodyLink {
     collider: ColliderHandle,
     config: RigidBody,
     collider_config: Collider,
+    mesh_config: Option<TriMeshCollider>,
+    character: bool,
     last_transform: Transform,
     last_local: Transform,
     parent_matrix: Option<[[f32; 4]; 4]>,
@@ -142,10 +150,10 @@ fn validate_body(value: &RigidBody) -> Result<(), String> {
     Ok(())
 }
 fn validate_collider(value: &Collider) -> Result<(), String> {
-    if ["box", "sphere"].contains(&value.shape.as_str()) {
+    if ["box", "sphere", "capsule", "trimesh"].contains(&value.shape.as_str()) {
         Ok(())
     } else {
-        Err("Collider shape must be box or sphere".into())
+        Err("Collider shape must be box, sphere, capsule, or trimesh".into())
     }
 }
 fn validate_settings(value: &PhysicsSettings) -> Result<(), String> {
@@ -182,6 +190,11 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             .get(link.collider)
             .ok_or("Missing physics collider handle")?;
         if collider.parent() != Some(link.body)
+            // Every authored body owns one centered collider. Rapier serializes the
+            // collider's local and world poses independently: validating only the body
+            // would allow a re-signed checkpoint to move invisible collision geometry.
+            || collider.position_wrt_parent() != Some(&Pose::IDENTITY)
+            || collider.position() != body.position()
             || !body.translation().is_finite()
             || !body.rotation().is_finite()
             || !body.linvel().is_finite()
@@ -204,6 +217,26 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
         }
         validate_body(&link.config)?;
         validate_collider(&link.collider_config)?;
+        geometry::validate_shape(
+            &link.config,
+            &link.collider_config,
+            &link.last_transform,
+            link.mesh_config.as_ref(),
+        )?;
+        let expected_kind = match link.config.kind.as_str() {
+            "fixed" => RigidBodyType::Fixed,
+            "kinematic" => RigidBodyType::KinematicPositionBased,
+            _ => RigidBodyType::Dynamic,
+        };
+        if body.body_type() != expected_kind
+            || collider.is_sensor() != link.collider_config.sensor
+            || !geometry::shape_matches(link, collider.shape())
+        {
+            return Err(
+                "Physics checkpoint backend shape or authority disagrees with its cached state"
+                    .into(),
+            );
+        }
     }
     for (a, b) in value.contacts.iter().chain(&value.sensors) {
         if a >= b || !value.links.contains_key(a) || !value.links.contains_key(b) {
@@ -262,7 +295,7 @@ impl Plugin for PhysicsTypesPlugin {
                 "fields": {
                     "shape": {
                         "type": "string",
-                        "enum": ["box", "sphere"]
+                        "enum": ["box", "sphere", "capsule", "trimesh"]
                     },
                     "sensor": {
                         "type": "boolean"
@@ -271,6 +304,8 @@ impl Plugin for PhysicsTypesPlugin {
             }),
             validate_collider,
         )?;
+        geometry::register(builder)?;
+        character::register(builder)?;
         builder.model_registry_mut().register_scene_validator("engine.physics.scene@1",|scene|{
             let mut diagnostics=Vec::new();
             let count=scene.entities.values().filter(|e|e.components.contains_key(RIGID_BODY)).count();
@@ -313,6 +348,9 @@ impl Plugin for PhysicsPlugin {
             SystemDescriptor::new("physics.initialize")
                 .reads(RIGID_BODY)
                 .reads(COLLIDER)
+                .reads(TRIMESH_COLLIDER)
+                .reads(CHARACTER_CONTROLLER)
+                .reads(CHARACTER_MOTOR)
                 .writes(PHYSICS_STATE),
             initialize,
         )?;
@@ -320,6 +358,9 @@ impl Plugin for PhysicsPlugin {
             SystemDescriptor::new("physics.step")
                 .reads(PHYSICS_SETTINGS)
                 .reads(COLLIDER)
+                .reads(TRIMESH_COLLIDER)
+                .reads(CHARACTER_CONTROLLER)
+                .writes(CHARACTER_MOTOR)
                 .writes(RIGID_BODY)
                 .writes("engine.transform3d@1")
                 .writes(PHYSICS_STATE),
@@ -330,6 +371,8 @@ impl Plugin for PhysicsPlugin {
     }
 }
 fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
+    geometry::validate_world(world)?;
+    character::validate_world(world)?;
     let physics = world
         .resource::<PhysicsState>()
         .ok_or("Missing physics state")?;
@@ -360,6 +403,8 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
             )
             || body != &link.config
             || collider != &link.collider_config
+            || world.get::<TriMeshCollider>(&id) != link.mesh_config.as_ref()
+            || world.get::<CharacterController>(&id).is_some() != link.character
         {
             return Err("Physics checkpoint components disagree with backend state".into());
         }
@@ -463,6 +508,8 @@ fn pose_near(a: &Transform, b: &Transform) -> bool {
             < 1e-4
 }
 fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    geometry::validate_world(world)?;
+    character::validate_world(world)?;
     let mut desired = Vec::new();
     for id in world.query::<RigidBody>() {
         let local = world
@@ -490,6 +537,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 .get::<Collider>(&id)
                 .ok_or("Rigid body missing collider")?
                 .clone(),
+            world.get::<TriMeshCollider>(&id).cloned(),
+            world.get::<CharacterController>(&id).is_some(),
         ));
     }
     let ids: BTreeSet<_> = desired.iter().map(|(id, ..)| id.clone()).collect();
@@ -507,7 +556,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             physics.world.remove_body(link.body);
         }
     }
-    for (id, transform, local, parent, config, collider) in desired {
+    for (id, transform, local, parent, config, collider, mesh, character) in desired {
         let rebuild = physics.links.get(&id).is_none_or(|link| {
             link.last_transform.scale != transform.scale
                 || link.config.kind != config.kind
@@ -516,6 +565,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || link.config.friction != config.friction
                 || link.config.gravity_scale != config.gravity_scale
                 || link.collider_config != collider
+                || link.mesh_config != mesh
+                || link.character != character
         });
         if rebuild {
             if let Some(old) = physics.links.remove(&id) {
@@ -530,15 +581,15 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             .linvel(Vector::from_array(config.velocity))
             .gravity_scale(config.gravity_scale)
             .ccd_enabled(true);
-            let shape = if collider.shape == "sphere" {
-                ColliderBuilder::ball(transform.scale.iter().copied().fold(0f32, f32::max) * 0.5)
-            } else {
-                ColliderBuilder::cuboid(
-                    transform.scale[0] * 0.5,
-                    transform.scale[1] * 0.5,
-                    transform.scale[2] * 0.5,
-                )
-            };
+            let mut shape = geometry::build_shape(&collider, &transform, mesh.as_ref())?;
+            if character {
+                // Position-based characters must still produce fixed sensor events.
+                shape = shape.active_collision_types(
+                    ActiveCollisionTypes::default()
+                        | ActiveCollisionTypes::KINEMATIC_FIXED
+                        | ActiveCollisionTypes::KINEMATIC_KINEMATIC,
+                );
+            }
             let (body, collider_handle) = physics.world.insert(
                 body,
                 shape
@@ -554,6 +605,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     collider: collider_handle,
                     config,
                     collider_config: collider,
+                    mesh_config: mesh,
+                    character,
                     last_transform: transform,
                     last_local: local,
                     parent_matrix: parent,
@@ -563,7 +616,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             let link = physics.links.get_mut(&id).unwrap();
             let body = &mut physics.world.bodies[link.body];
             if transform != link.last_transform {
-                if config.kind == "kinematic" {
+                if config.kind == "kinematic" && !character {
                     body.set_next_kinematic_position(pose(&transform));
                 } else {
                     body.set_position(pose(&transform), true);
@@ -585,6 +638,7 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
 }
 fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     reconcile(world)?;
+    character::step(world, context)?;
     let gravity = world
         .resource::<PhysicsSettings>()
         .ok_or("Missing physics settings")?
@@ -923,7 +977,7 @@ mod tests {
     }
     #[test]
     fn signed_but_inconsistent_backend_checkpoints_are_rejected_without_mutation() {
-        let mutations: [fn(&mut PhysicsState); 4] = [
+        let mutations: [fn(&mut PhysicsState); 6] = [
             |state| {
                 let duplicate = state.links[BALL].clone();
                 state.links.insert(FLOOR.into(), duplicate);
@@ -939,6 +993,14 @@ mod tests {
             |state| {
                 let handle = state.links[BALL].body;
                 state.world.bodies[handle].set_angvel(Vector::new(f32::NAN, 0., 0.), true);
+            },
+            |state| {
+                let handle = state.links[BALL].collider;
+                state.world.colliders[handle].set_translation_wrt_parent(Vector::new(2., 0., 0.));
+            },
+            |state| {
+                let handle = state.links[BALL].collider;
+                state.world.colliders[handle].set_translation(Vector::new(8., 9., 10.));
             },
         ];
         for mutate in mutations {

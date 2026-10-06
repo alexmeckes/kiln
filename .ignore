@@ -1,0 +1,3 @@
+# Keep default agent/code searches focused on engine-owned code.
+# Search the pinned upstream sources explicitly with: rg --no-ignore PATTERN crates/vendor
+/crates/vendor/
