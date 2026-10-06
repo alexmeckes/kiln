@@ -1,0 +1,390 @@
+use engine_core::{Component, EngineBuilder, InputState, Plugin, SystemDescriptor};
+use engine_features::{FeaturesPlugin, SessionContext, WORLD, request_scene_transition};
+use engine_model::{EntityDef, Scene};
+use engine_runtime::session::{SessionPhase, WorldBundle, WorldSession};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+const HUB: &str = "70000000-0000-4000-8000-000000000001";
+const LEVEL: &str = "70000000-0000-4000-8000-000000000002";
+const OUT: &str = "70000000-0000-4000-8000-000000000003";
+const BACK: &str = "70000000-0000-4000-8000-000000000004";
+const META: &str = "70000000-0000-4000-8000-000000000005";
+const ALTERNATE: &str = "70000000-0000-4000-8000-000000000006";
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Progress {
+    score: u32,
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Local {
+    steps: u32,
+    score_at_startup: u32,
+}
+#[derive(Component, Clone, Serialize, Deserialize)]
+struct Refuse {
+    enabled: bool,
+}
+
+fn builder() -> EngineBuilder {
+    let mut builder = EngineBuilder::new();
+    FeaturesPlugin.build(&mut builder).unwrap();
+    builder
+        .register_session_resource("test.progress@1", Progress::default(), |progress| {
+            if progress.score <= 100 {
+                Ok(())
+            } else {
+                Err("score limit".into())
+            }
+        })
+        .unwrap();
+    builder
+        .register_resource("test.local@1", Local::default(), |_| Ok(()))
+        .unwrap();
+    builder
+        .register_component::<Refuse>(
+            "test.refuse@1",
+            json!({"fields":{"enabled":{"type":"boolean"}}}),
+            |_| Ok(()),
+        )
+        .unwrap();
+    builder
+        .register_action("travel", "Travel through the scene's exit", 0., 1.)
+        .unwrap();
+    builder
+        .add_startup_system(SystemDescriptor::new("test.start"), |world, _| {
+            if world
+                .query::<Refuse>()
+                .iter()
+                .any(|id| world.get::<Refuse>(id).unwrap().enabled)
+            {
+                return Err("destination deliberately refuses startup".into());
+            }
+            let score = world.resource::<Progress>().unwrap().score;
+            world.resource_mut::<Local>().unwrap().score_at_startup = score;
+            Ok(())
+        })
+        .unwrap();
+    builder
+        .add_system(SystemDescriptor::new("test.play"), |world, tick| {
+            world.resource_mut::<Progress>().unwrap().score += 1;
+            world.resource_mut::<Local>().unwrap().steps += 1;
+            if tick.input.action("travel") > 0. {
+                let target = if world.resource::<SessionContext>().unwrap().scene_id == HUB {
+                    OUT
+                } else {
+                    BACK
+                };
+                request_scene_transition(world, target)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    builder
+}
+
+fn bundle() -> WorldBundle {
+    let definition = json!({
+        "entry_scene":HUB,
+        "scenes":{HUB:{"path":"scenes/hub.scene.json"},LEVEL:{"path":"scenes/level.scene.json"}},
+        "transitions":{
+            OUT:{"label":"Enter mission","from":HUB,"to":LEVEL},
+            BACK:{"label":"Return to hub","from":LEVEL,"to":HUB}
+        }
+    });
+    let hub = Scene {
+        schema_version: 1,
+        id: HUB.into(),
+        label: "Hub".into(),
+        entities: BTreeMap::from([(
+            META.into(),
+            EntityDef {
+                label: "World".into(),
+                parent: None,
+                components: BTreeMap::from([(WORLD.into(), definition)]),
+            },
+        )]),
+    };
+    let level = Scene {
+        schema_version: 1,
+        id: LEVEL.into(),
+        label: "Mission".into(),
+        entities: BTreeMap::new(),
+    };
+    WorldBundle {
+        format: "engine-world".into(),
+        version: 1,
+        root_scene: HUB.into(),
+        scenes: BTreeMap::from([(HUB.into(), hub), (LEVEL.into(), level)]),
+    }
+}
+fn session() -> WorldSession {
+    WorldSession::from_builder(bundle(), 17, builder()).unwrap()
+}
+fn travel(session: &mut WorldSession) {
+    session
+        .step(InputState {
+            actions: BTreeMap::from([("travel".into(), 1.)]),
+        })
+        .unwrap();
+    assert_eq!(session.status().phase, SessionPhase::Prepared);
+    session.activate_pending().unwrap();
+}
+
+#[test]
+fn gameplay_requests_freeze_and_transfer_only_session_resources_before_startup() {
+    let mut game = session();
+    game.step(InputState::default()).unwrap();
+    game.step(InputState {
+        actions: BTreeMap::from([("travel".into(), 1.)]),
+    })
+    .unwrap();
+    let source = game.snapshot().unwrap();
+    assert_eq!(source.active_scene, HUB);
+    assert_eq!(source.session_tick, 2);
+    assert_eq!(
+        game.step(InputState::default()).unwrap_err().code,
+        "session_paused"
+    );
+    assert_eq!(source, game.snapshot().unwrap());
+    let prepared = game.take_prepared(game.status().epoch).unwrap();
+    let candidate = prepared.simulation().engine().snapshot().unwrap();
+    assert_eq!(candidate.resources["test.progress@1"]["score"], 2);
+    assert_eq!(candidate.resources["test.local@1"]["steps"], 0);
+    assert_eq!(candidate.resources["test.local@1"]["score_at_startup"], 2);
+    game.activate(prepared).unwrap();
+    let arrived = game.snapshot().unwrap();
+    assert_eq!(arrived.active_scene, LEVEL);
+    assert_eq!(arrived.active.tick, 0);
+    assert_eq!(arrived.session_tick, 2);
+    assert_eq!(arrived.transition_sequence, 1);
+    travel(&mut game);
+    let returned = game.snapshot().unwrap();
+    assert_eq!(returned.active_scene, HUB);
+    assert_eq!(returned.active.resources["test.progress@1"]["score"], 3);
+    assert_eq!(returned.active.resources["test.local@1"]["steps"], 0);
+}
+
+#[test]
+fn destination_failure_preserves_active_world_and_can_be_cancelled() {
+    let mut source = bundle();
+    source.scenes.get_mut(LEVEL).unwrap().entities.insert(
+        META.into(),
+        EntityDef {
+            label: "Refusal".into(),
+            parent: None,
+            components: BTreeMap::from([("test.refuse@1".into(), json!({"enabled":true}))]),
+        },
+    );
+    let mut game = WorldSession::from_builder(source, 17, builder()).unwrap();
+    let before = game.snapshot().unwrap();
+    assert_eq!(
+        game.prepare_transition(OUT, 0).unwrap_err().code,
+        "scene_startup"
+    );
+    assert_eq!(game.status().phase, SessionPhase::Failed);
+    assert_eq!(before, game.snapshot().unwrap());
+    game.cancel(game.status().epoch).unwrap();
+    assert_eq!(game.status().phase, SessionPhase::Active);
+    game.step(InputState::default()).unwrap();
+}
+
+#[test]
+fn stale_candidates_cannot_activate_after_cancel_load_or_against_another_owner() {
+    let mut game = session();
+    let save = game.save_game("Before travel").unwrap();
+    let ticket = game.prepare_transition(OUT, 0).unwrap();
+    let stale = game.take_prepared(ticket.epoch).unwrap();
+    game.cancel(ticket.epoch).unwrap();
+    assert_eq!(game.activate(stale).unwrap_err().code, "stale_transition");
+    let ticket = game.prepare_transition(OUT, game.status().epoch).unwrap();
+    let stale = game.take_prepared(ticket.epoch).unwrap();
+    game.load_game(save).unwrap();
+    assert_eq!(game.activate(stale).unwrap_err().code, "stale_transition");
+    let mut other = session();
+    let own = game.prepare_transition(OUT, game.status().epoch).unwrap();
+    other.prepare_transition(OUT, 0).unwrap();
+    let wrong_owner = game.take_prepared(own.epoch).unwrap();
+    assert_eq!(
+        other.activate(wrong_owner).unwrap_err().code,
+        "candidate_owner"
+    );
+    assert_eq!(other.snapshot().unwrap().active_scene, HUB);
+}
+
+#[test]
+fn campaign_save_restores_another_scene_and_continues_exactly() {
+    let mut original = session();
+    travel(&mut original);
+    original.step(InputState::default()).unwrap();
+    let save = original.save_game("In mission").unwrap();
+    let encoded = serde_json::to_string(&save).unwrap();
+    let mut restored = session();
+    restored
+        .load_game(serde_json::from_str(&encoded).unwrap())
+        .unwrap();
+    assert_eq!(original.snapshot().unwrap(), restored.snapshot().unwrap());
+    for _ in 0..10 {
+        travel(&mut original);
+        travel(&mut restored);
+        assert_eq!(original.snapshot().unwrap(), restored.snapshot().unwrap());
+    }
+    // Scene-local entities/resources have not accumulated over repeated visits.
+    assert!(original.snapshot().unwrap().active.scene.entities.len() <= 1);
+    assert_eq!(
+        original.snapshot().unwrap().active.resources["test.local@1"]["steps"],
+        0
+    );
+}
+
+#[test]
+fn malformed_saves_and_content_changes_reject_without_replacing_active_world() {
+    let mut game = session();
+    let save = game.save_game("Hub").unwrap();
+    travel(&mut game);
+    let before = game.snapshot().unwrap();
+    let mut corrupt = save.clone();
+    corrupt
+        .checkpoint
+        .resources
+        .insert("test.progress@1".into(), json!({"score":99}));
+    assert!(game.load_game(corrupt).is_err());
+    assert_eq!(before, game.snapshot().unwrap());
+    let mut changed = bundle();
+    changed.scenes.get_mut(LEVEL).unwrap().label = "Edited mission".into();
+    let mut updated = WorldSession::from_builder(changed, 17, builder()).unwrap();
+    assert_eq!(
+        updated.load_game(save).unwrap_err().code,
+        "session_save_mismatch"
+    );
+}
+
+#[test]
+fn graph_admission_rejects_unreachable_nested_duplicate_and_dangling_content() {
+    let graph = bundle();
+    let registry = builder().model_registry().clone();
+    graph.validate_with_registry(&registry).unwrap();
+    let mut wrong = graph.clone();
+    wrong.scenes.get_mut(LEVEL).unwrap().id = HUB.into();
+    assert!(wrong.validate_with_registry(&registry).is_err());
+    let mut nested = graph.clone();
+    nested.scenes.get_mut(LEVEL).unwrap().entities = graph.scenes[HUB].entities.clone();
+    assert!(nested.validate_with_registry(&registry).is_err());
+    let mut unreachable = graph.clone();
+    unreachable
+        .scenes
+        .get_mut(HUB)
+        .unwrap()
+        .entities
+        .get_mut(META)
+        .unwrap()
+        .components
+        .get_mut(WORLD)
+        .unwrap()["transitions"] = json!({});
+    assert!(unreachable.validate_with_registry(&registry).is_err());
+    let mut dangling = graph;
+    dangling
+        .scenes
+        .get_mut(HUB)
+        .unwrap()
+        .entities
+        .get_mut(META)
+        .unwrap()
+        .components
+        .get_mut(WORLD)
+        .unwrap()["transitions"][OUT]["entry_anchor"] = json!(META);
+    assert!(dangling.validate_with_registry(&registry).is_err());
+    assert!(WorldBundle::from_json(r#"{"format":"engine-world","format":"engine-world","version":1,"root_scene":"x","scenes":{}}"#).is_err());
+}
+
+#[test]
+fn candidates_from_fresh_native_threads_still_have_distinct_owners() {
+    let make = || {
+        std::thread::spawn(|| {
+            let mut game = session();
+            let ticket = game.prepare_transition(OUT, 0).unwrap();
+            let candidate = game.take_prepared(ticket.epoch).unwrap();
+            (game, candidate)
+        })
+        .join()
+        .unwrap()
+    };
+    let (mut first, first_candidate) = make();
+    let (mut second, second_candidate) = make();
+    assert_eq!(first_candidate.ticket(), second_candidate.ticket());
+    assert_eq!(
+        first.activate(second_candidate).unwrap_err().code,
+        "candidate_owner"
+    );
+    assert_eq!(
+        second.activate(first_candidate).unwrap_err().code,
+        "candidate_owner"
+    );
+    assert_eq!(first.snapshot().unwrap().active_scene, HUB);
+    assert_eq!(second.snapshot().unwrap().active_scene, HUB);
+}
+
+fn parallel_edges() -> WorldBundle {
+    let mut source = bundle();
+    source
+        .scenes
+        .get_mut(HUB)
+        .unwrap()
+        .entities
+        .get_mut(META)
+        .unwrap()
+        .components
+        .get_mut(WORLD)
+        .unwrap()["transitions"][ALTERNATE] = json!({"label":"Other entry","from":HUB,"to":LEVEL});
+    source
+}
+
+#[test]
+fn startup_cannot_substitute_another_valid_incoming_edge() {
+    let mut factory = builder();
+    factory
+        .add_startup_system(
+            SystemDescriptor::new("test.change_context").after("test.start"),
+            |world, _| {
+                let context = world.resource_mut::<SessionContext>().unwrap();
+                if context.scene_id == LEVEL {
+                    context.entry_transition = Some(ALTERNATE.into());
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut game = WorldSession::from_builder(parallel_edges(), 17, factory).unwrap();
+    let before = game.snapshot().unwrap();
+    assert_eq!(
+        game.prepare_transition(OUT, 0).unwrap_err().code,
+        "session_context"
+    );
+    assert_eq!(before, game.snapshot().unwrap());
+}
+
+#[test]
+fn gameplay_cannot_substitute_another_valid_incoming_edge() {
+    let mut factory = builder();
+    factory
+        .add_system(
+            SystemDescriptor::new("test.change_context").after("test.play"),
+            |world, _| {
+                let context = world.resource_mut::<SessionContext>().unwrap();
+                if context.scene_id == LEVEL {
+                    context.entry_transition = Some(ALTERNATE.into());
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut game = WorldSession::from_builder(parallel_edges(), 17, factory).unwrap();
+    travel(&mut game);
+    assert_eq!(
+        game.step(InputState::default()).unwrap_err().code,
+        "session_context"
+    );
+    assert_eq!(game.status().phase, SessionPhase::Failed);
+    assert!(game.save_game("Invalid context").is_err());
+}

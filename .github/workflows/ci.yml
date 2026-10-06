@@ -66,6 +66,7 @@ jobs:
       - run: ./scripts/build-web.sh
       - run: node scripts/check-character-assets.mjs
       - run: node scripts/check-game-host-view.mjs
+      - run: node scripts/check-world-bindings.mjs
       - run: python3 scripts/check-agent-workflow.py
       - run: node scripts/check-conformance.mjs
       - run: node scripts/check-physics-conformance.mjs
@@ -133,10 +134,11 @@ jobs:
           root = pathlib.Path.cwd()
           project = root / 'examples' / os.environ['GAME']
           engine = root / 'target/debug/engine'
+          scene = 'scenes/hub.scene.json' if os.environ['GAME'] == 'action-game' else 'scenes/main.scene.json'
           for args in [
-              ['build', '--project', str(project)],
+              ['build', '--project', str(project), '--profile', 'dev'],
               ['test', '--project', str(project)],
-              ['export', '--project', str(project), '--scene', 'scenes/main.scene.json', '--output', str(root / 'test-results/player')],
+              ['export', '--project', str(project), '--scene', scene, '--output', str(root / 'test-results/player')],
           ]:
               output = subprocess.check_output([str(engine), *args], text=True)
               print(output)
@@ -147,6 +149,15 @@ jobs:
           PY
       - name: Native and Wasm game conformance
         run: node examples/${{ matrix.game }}/tools/check_conformance.mjs
+      - name: Campaign session native and Wasm conformance
+        if: matrix.game == 'action-game'
+        run: node examples/action-game/tools/check_campaign_conformance.mjs
+      - name: Campaign browser lifecycle and save admission
+        if: matrix.game == 'action-game'
+        run: >-
+          node scripts/check-world-browser.mjs --project examples/action-game
+          --export test-results/player --output test-results/world-browser
+          --backend webgl --software
       - name: Standalone player smoke and measurement artifact
         run: >-
           node scripts/performance-player.mjs --export test-results/player

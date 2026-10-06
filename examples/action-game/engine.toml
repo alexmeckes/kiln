@@ -1,6 +1,6 @@
 format_version = 1
 name = "Signal Run"
-entry_scene = "scenes/main.scene.json"
+entry_scene = "scenes/hub.scene.json"
 game_crate = "game"
 engine_path = "../.."
-tests = ["tests/traversal.scenario.json", "tests/combat.scenario.json", "tests/mission.scenario.json", "tests/defeat.scenario.json", "tests/restart.scenario.json"]
+tests = ["tests/traversal.scenario.json", "tests/combat.scenario.json", "tests/mission.scenario.json", "tests/defeat.scenario.json", "tests/restart.scenario.json", "tests/campaign.scenario.json"]

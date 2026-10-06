@@ -23,6 +23,17 @@ pub const MAX_LABEL_CHARS: usize = 96;
 pub const MAX_JSON_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_COMPONENTS_PER_ENTITY: usize = 64;
 
+/// Parse bounded structured source without silently overwriting duplicate keys.
+/// Composite documents use this before decoding their individual validated scenes.
+pub fn parse_unique_json(source: &str, maximum_bytes: usize) -> Result<Value, String> {
+    if source.len() > maximum_bytes {
+        return Err(format!("JSON source exceeds {maximum_bytes} bytes"));
+    }
+    serde_json::from_str::<UniqueJson>(source)
+        .map(|value| value.0)
+        .map_err(|error| error.to_string())
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Scene {

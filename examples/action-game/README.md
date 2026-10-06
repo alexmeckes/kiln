@@ -6,6 +6,13 @@ obstructed follow camera, mapped inputs,
 audio, HUD, saves and standalone player. All combat and mission rules live in this
 independent game crate.
 
+The campaign starts in Dispatch Hub. Choose **District [1]**, complete its mission,
+and return with **H** to unlock **Relay Yard [2]**. Relay Yard is a separate combat
+arena: restore its three relays, disable all four sentinels, then return to the
+southern extraction bay. Both sectors feed persistent campaign progression.
+Returning early abandons the current mission. Revisits reconstruct fresh enemies,
+relays and local mission state; completed-sector records remain.
+
 Restore three amber relays and reach the northern extraction beacon. The raised
 terrace has a mesh ramp and stairs. The two districts are separated by a real gap;
 jump across it. Sentinel drones pursue nearby players. Pulse twice to disable a
@@ -21,12 +28,16 @@ Losing all integrity ends the mission; Restart restores its authored initial sta
 | C / gamepad Y | Restore nearby relay or extract |
 | Q/E / right stick horizontal | Orbit camera |
 | R / HUD Restart | Restart mission |
+| 1 / Dispatch button | Deploy to District from the hub |
+| 2 / Dispatch button | Deploy to Relay Yard after clearing District |
+| H / Dispatch button | Return to hub; unfinished local progress is discarded |
 
 ```sh
 target/debug/engine build --project examples/action-game --profile dev
 target/debug/engine dev --project examples/action-game --port 4180
 target/debug/engine test --project examples/action-game
 node examples/action-game/tools/check_conformance.mjs
+node examples/action-game/tools/check_campaign_conformance.mjs
 ```
 
 `game/src/lib.rs` declares typed contracts and scheduling; `rules.rs` implements
@@ -37,17 +48,36 @@ The visual rig follows the physics center as a separate entity. Its limb scales
 cannot change the capsule's dimensions. Defeated drones despawn; a checkpointed
 roster retains the actual authored spawn definitions for restart.
 
+`campaign.rs` declares `signal.progression@1` as a portable session resource.
+Authored `signal.campaign@1` settings choose extraction, required sentinel kills
+and action-to-edge exits. `scenes/hub.scene.json` holds the reusable `engine.world@1`
+graph; `main.scene.json` remains the original District mission, and
+`relay-yard.scene.json` is independently authored. Scene entry anchors are applied
+before physics initialization. The runtime validates a replacement world before
+activation; gameplay never reads a scene file itself.
+
 `tools/author_scene.py` generates original geometry/sound and uses
 `tools/character_content.py` to inspect and prepare the licensed CesiumMan GLB
 through public MCP operations. It discovers the current schema/revision and
 applies the complete authored scene in one guarded replacement. It saves the exact submitted request before transmission. Run it only
 to intentionally regenerate the entire scene; use ordinary guarded component
 operations for individual edits. It needs a successful matching application build.
+`tools/author_campaign.py` reuses the committed imported actor and assets to
+compose the hub and yard. It creates missing documents through the public API,
+retains their UUIDs, and applies each scene with its observed revision/catalog.
+After intentionally regenerating the original mission, run this campaign author
+again to restore its campaign settings and travel controls. Source generation is
+not a multi-document transaction; publish settled scenes before building/exporting.
 
 `game/test_support/mod.rs` drives logical inputs and records the acceptance route.
 `game/examples/record_scenarios.rs` writes the reviewed scenario tapes. The mission
 test cannot teleport the player, change health, mark relays complete or bypass
 collision. Native/Wasm conformance also exercises saves during a jump/crossfade.
+The separate `game/test_support/campaign.rs` drives both missions and return trips
+through `WorldSession`. `record_campaign.rs` records the campaign tape without
+rewriting historical single-scene tapes. Session assertions use `/active/...` for
+current scene state and `/transition_sequence` for travel history. Campaign saves
+restore active scene, progression, physics and animation together.
 
 The character pipeline preserves source nodes, inverse binds and four-weight
 skinning. CesiumMan supplies `animation_0` for locomotion, sampled at 60 Hz. Idle
@@ -70,8 +100,9 @@ retain the current runtime. Slots use IndexedDB and require the same origin,
 player path and scene; they do not provide cloud synchronization or save migration.
 
 [Character acceptance](../../docs/character-acceptance.json) records the imported
-scene, all five exact native/Wasm scenarios, full missions on WebGPU/WebGL2,
+single scene, all five exact native/Wasm scenarios, full missions on WebGPU/WebGL2,
 physical controls, and standalone UI save/reload/restart. The older acceptance
-report remains evidence for the earlier rigid-part character. Independent agent
+report remains evidence for the earlier rigid-part character. Neither report is
+relabeled as campaign acceptance. Independent agent
 trials and edit-to-play measurements remain separate pending gates. Keyboard/gamepad play is the target;
 physical mobile input and performance acceptance remain separate work.

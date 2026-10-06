@@ -226,9 +226,21 @@ struct ComponentBinding {
     insert: fn(&mut EcsWorld, Entity, Value) -> Result<(), String>,
     encode: fn(&EcsWorld, Entity) -> Result<Option<Value>, String>,
 }
+/// Scene resources are rebuilt on entry. Session resources explicitly opt into
+/// carrying portable, typed domain state between independently constructed worlds.
+/// Session scope does not make scene-local entity IDs or backend handles portable.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceScope {
+    #[default]
+    Scene,
+    Session,
+}
+
 #[derive(Clone)]
 struct ResourceBinding {
     ty: TypeId,
+    scope: ResourceScope,
     descriptor: Value,
     initial: Arc<dyn Fn() -> Box<dyn Any + Send + Sync> + Send + Sync>,
     decode: fn(Value) -> Result<Box<dyn Any + Send + Sync>, String>,
@@ -351,6 +363,36 @@ impl EngineBuilder {
         initial: T,
         validator: fn(&T) -> Result<(), String>,
     ) -> Result<&mut Self, String> {
+        self.register_scoped_resource(name, initial, validator, ResourceScope::Scene)
+    }
+
+    /// Register portable progression or other domain state for explicit session
+    /// transfer. The same typed validator runs on defaults and injected values.
+    pub fn register_session_resource<
+        T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static,
+    >(
+        &mut self,
+        name: &str,
+        initial: T,
+        validator: fn(&T) -> Result<(), String>,
+    ) -> Result<&mut Self, String> {
+        self.register_scoped_resource(name, initial, validator, ResourceScope::Session)
+    }
+
+    pub fn resource_scope(&self, name: &str) -> Option<ResourceScope> {
+        self.registry
+            .resources
+            .get(name)
+            .map(|binding| binding.scope)
+    }
+
+    fn register_scoped_resource<T: Clone + Serialize + DeserializeOwned + Send + Sync + 'static>(
+        &mut self,
+        name: &str,
+        initial: T,
+        validator: fn(&T) -> Result<(), String>,
+        scope: ResourceScope,
+    ) -> Result<&mut Self, String> {
         validator(&initial)?;
         let initial_wire = serde_json::to_value(&initial).map_err(|e| e.to_string())?;
         validate_wire_numbers(&initial_wire)?;
@@ -365,11 +407,12 @@ impl EngineBuilder {
         {
             return Err(format!("Duplicate resource name or type: {name}"));
         }
-        let descriptor = json!({"rust_type":std::any::type_name::<T>(),"initial":initial_wire,"checkpointed":true});
+        let descriptor = json!({"rust_type":std::any::type_name::<T>(),"initial":initial_wire,"checkpointed":true,"scope":scope});
         self.registry.resources.insert(
             name.into(),
             ResourceBinding {
                 ty: TypeId::of::<T>(),
+                scope,
                 descriptor,
                 initial: Arc::new(move || Box::new(initial.clone())),
                 decode: |v| {
@@ -490,6 +533,73 @@ impl EngineBuilder {
         catalog(&self.registry, &self.systems, &self.startup)
     }
     pub fn build(self, scene: Scene, seed: u64) -> Result<Engine, String> {
+        self.build_with_resources(scene, seed, BTreeMap::new())
+    }
+
+    /// Construct a world with validated registered resource values before any
+    /// startup system executes. Omitted resources use their registered defaults.
+    /// Callers decide which resource scopes to transfer; this API also supports
+    /// scene-local construction context without changing checkpoint restore rules.
+    pub fn build_with_resources(
+        self,
+        scene: Scene,
+        seed: u64,
+        initial: BTreeMap<String, Value>,
+    ) -> Result<Engine, String> {
+        let (mut engine, startup) = self.prepare_engine(scene, seed)?;
+        // Decode the complete input set before invoking trusted startup code.
+        // A bad later entry must not expose a partially injected world to it.
+        for (name, value) in initial {
+            let binding = engine
+                .registry
+                .resources
+                .get(&name)
+                .ok_or_else(|| format!("Unknown initial resource {name}"))?;
+            validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
+            let resource =
+                (binding.decode)(value).map_err(|error| format!("Resource {name}: {error}"))?;
+            (binding.validate)(resource.as_ref())
+                .map_err(|error| format!("Resource {name}: {error}"))?;
+            engine.world.resources.insert(name, resource);
+        }
+        let context = TickContext {
+            tick: 0,
+            dt: 1. / TICK_HZ as f32,
+            input: InputState::default(),
+        };
+        for system in startup {
+            (system.run)(&mut engine.world, &context)
+                .map_err(|e| format!("Startup {}: {e}", system.descriptor.name))?;
+        }
+        engine.world.validate()?;
+        for validate in &engine.restore_validators {
+            validate(&engine.world)?;
+        }
+        engine.presentation = engine.world.presentation()?;
+        Ok(engine)
+    }
+
+    /// Admit a checkpoint against its original authored scene and full ordered
+    /// catalog without executing startup callbacks. Restored backend resources
+    /// must exist before whole-world validators inspect them. Normal restore
+    /// enforces all format, checksum, source, catalog and resource checks.
+    pub fn restore_checkpoint(
+        self,
+        scene: Scene,
+        checkpoint: Checkpoint,
+    ) -> Result<Engine, String> {
+        let (mut engine, _) = self.prepare_engine(scene, checkpoint.seed)?;
+        engine.restore(checkpoint)?;
+        Ok(engine)
+    }
+
+    // Construct the private shell shared by fresh build and restoration. It is
+    // never returned to callers until the corresponding admission has completed.
+    fn prepare_engine(
+        self,
+        scene: Scene,
+        seed: u64,
+    ) -> Result<(Engine, Vec<RegisteredSystem>), String> {
         if seed > u32::MAX as u64 {
             return Err("Seeds must fit u32 for browser interoperability".into());
         }
@@ -498,22 +608,8 @@ impl EngineBuilder {
         let catalog = catalog(&self.registry, &systems, &startup);
         let fingerprint = hash(&catalog)?;
         let registry = Arc::new(self.registry);
-        let mut world = EngineWorld::from_scene(scene.clone(), seed, registry.clone())?;
-        let context = TickContext {
-            tick: 0,
-            dt: 1. / TICK_HZ as f32,
-            input: InputState::default(),
-        };
-        for system in startup {
-            (system.run)(&mut world, &context)
-                .map_err(|e| format!("Startup {}: {e}", system.descriptor.name))?;
-        }
-        world.validate()?;
-        for validate in &self.restore_validators {
-            validate(&world)?;
-        }
-        let presentation = world.presentation()?;
-        Ok(Engine {
+        let world = EngineWorld::from_scene(scene.clone(), seed, registry.clone())?;
+        let engine = Engine {
             world,
             registry,
             systems,
@@ -523,9 +619,10 @@ impl EngineBuilder {
             source_revision: scene.revision(),
             source_id: scene.id,
             source_label: scene.label,
-            presentation,
+            presentation: Vec::new(),
             fault: None,
-        })
+        };
+        Ok((engine, startup))
     }
 }
 fn catalog(
@@ -718,6 +815,29 @@ impl EngineWorld {
             .get(name)
             .ok_or_else(|| format!("Missing resource {name}"))?;
         (binding.encode)(resource.as_ref())
+    }
+
+    /// Encode only one declared resource scope, avoiding unrelated backend state.
+    /// Transfer rejects invalid or nonroundtrippable values before candidate work.
+    pub fn resource_values_with_scope(
+        &self,
+        scope: ResourceScope,
+    ) -> Result<BTreeMap<String, Value>, String> {
+        self.registry
+            .resources
+            .iter()
+            .filter(|(_, binding)| binding.scope == scope)
+            .map(|(name, binding)| {
+                let resource = self.resources[name].as_ref();
+                (binding.validate)(resource)
+                    .map_err(|error| format!("Resource {name}: {error}"))?;
+                let value = (binding.encode)(resource)?;
+                validate_wire_numbers(&value)
+                    .map_err(|error| format!("Resource {name}: {error}"))?;
+                (binding.decode)(value.clone())?;
+                Ok((name.clone(), value))
+            })
+            .collect()
     }
     pub fn has_action(&self, name: &str) -> bool {
         self.registry.actions.contains_key(name)
@@ -1069,6 +1189,61 @@ impl Engine {
     }
     pub fn presentation(&self) -> Vec<RenderEntity> {
         self.presentation.clone()
+    }
+
+    /// Atomically replace named registered resources without exposing mutable
+    /// world access. Decode first, then check whole-world invariants and rebuild
+    /// presentation. Returned validation errors restore every previous resource.
+    /// As with other plugin callbacks, validators are trusted Rust code.
+    pub fn replace_resources(
+        &mut self,
+        replacements: BTreeMap<String, Value>,
+    ) -> Result<(), String> {
+        if self.fault.is_some() {
+            return Err("Cannot replace resources in a faulted world".into());
+        }
+        let mut decoded = BTreeMap::new();
+        for (name, value) in replacements {
+            let binding = self
+                .registry
+                .resources
+                .get(&name)
+                .ok_or_else(|| format!("Unknown replacement resource {name}"))?;
+            validate_wire_numbers(&value).map_err(|error| format!("Resource {name}: {error}"))?;
+            let resource =
+                (binding.decode)(value).map_err(|error| format!("Resource {name}: {error}"))?;
+            (binding.validate)(resource.as_ref())
+                .map_err(|error| format!("Resource {name}: {error}"))?;
+            decoded.insert(name, resource);
+        }
+        let previous: BTreeMap<_, _> = decoded
+            .into_iter()
+            .map(|(name, value)| {
+                let old = self
+                    .world
+                    .resources
+                    .insert(name.clone(), value)
+                    .expect("Replacement resource was registered and initialized");
+                (name, old)
+            })
+            .collect();
+        let validated = (|| {
+            self.world.validate()?;
+            for validate in &self.restore_validators {
+                validate(&self.world)?;
+            }
+            self.world.presentation()
+        })();
+        match validated {
+            Ok(presentation) => {
+                self.presentation = presentation;
+                Ok(())
+            }
+            Err(error) => {
+                self.world.resources.extend(previous);
+                Err(error)
+            }
+        }
     }
     pub fn step(&mut self, input: InputState) -> Result<(), String> {
         self.step_inner(input, None)

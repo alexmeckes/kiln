@@ -1,6 +1,13 @@
 import { GameHost, SaveSlots } from './game-host.js';
 import {
   configureGameCamera,
+  RuntimeGeneration,
+  admitPreparedScene,
+  sessionStatus,
+  recoverableTransition,
+  retainRenderAssets,
+  verifyWorldPayload,
+  verifyWorldIdentity,
   loadRenderAssets,
   readBounded,
   resizeRenderer,
@@ -27,6 +34,8 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
 });
 host.audioEnabled = false;
 let simulation, renderer, wasm, scene, manifest, WasmSimulation;
+const runtimeGeneration = new RuntimeGeneration();
+let transitionLoading = false;
 let faulted = false;
 let operationBusy = false,
   saves;
@@ -63,15 +72,21 @@ function fail(error) {
 function updateHost() {
   snapshot = JSON.parse(simulation.game_host_state_json());
   tick = snapshot.tick;
-  host.update(snapshot, { running, playing: true, camera: JSON.parse(renderer.camera_json()) });
+  host.update(snapshot, {
+    running: running && !loadingAssets && !operationBusy,
+    playing: true,
+    camera: JSON.parse(renderer.camera_json()),
+  });
 }
 
 function updateControls() {
   pauseButton.disabled = operationBusy || faulted || !simulation;
   pauseButton.textContent = running ? 'Pause' : 'Resume';
-  restartButton.disabled = operationBusy || loadingAssets || !WasmSimulation || !scene;
+  restartButton.disabled =
+    operationBusy || (loadingAssets && !transitionLoading) || !WasmSimulation || !scene;
   saveButton.disabled = operationBusy || loadingAssets || faulted || !simulation || !saves;
-  loadButton.disabled = operationBusy || loadingAssets || !simulation || !saves;
+  loadButton.disabled =
+    operationBusy || (loadingAssets && !transitionLoading) || !simulation || !saves;
   slotInput.disabled = operationBusy;
 }
 function saveMessage(message, error = false) {
@@ -81,7 +96,15 @@ function saveMessage(message, error = false) {
 }
 async function playerOperation(operation) {
   if (operationBusy) throw new Error('Another player operation is still in progress');
-  if (loadingAssets) throw new Error('Wait for the current game assets to finish loading');
+  if (loadingAssets && !transitionLoading)
+    throw new Error('Wait for the current game assets to finish loading');
+  runtimeGeneration.invalidate();
+  if (transitionLoading) {
+    const status = sessionStatus(simulation);
+    simulation.cancel_transition(status.epoch);
+    transitionLoading = false;
+    loadingAssets = false;
+  }
   const wasRunning = running;
   operationBusy = true;
   running = false;
@@ -114,12 +137,17 @@ async function prepareSimulation(json = null) {
     )
       throw new Error('Saved game must be a JSON string of at most 8 MiB');
     candidate = new WasmSimulation(JSON.stringify(scene), 17);
+    verifyWorldIdentity(candidate, manifest);
     if (json !== null) candidate.load_game(json);
-    await loadRenderAssets(renderer, candidate);
+    const token = runtimeGeneration.begin(candidate);
+    retainRenderAssets(renderer, [simulation, candidate]);
+    await loadRenderAssets(renderer, candidate, undefined, token);
+    if (!token.isCurrent()) throw new DOMException('Superseded load', 'AbortError');
     const restored = JSON.parse(candidate.game_host_state_json());
     return { candidate, restored };
   } catch (error) {
     candidate?.free();
+    retainRenderAssets(renderer, [simulation]);
     throw error;
   }
 }
@@ -158,7 +186,67 @@ function installSimulation({ candidate, restored }) {
   loadingAssets = false;
   errorPanel.hidden = true;
   previousSimulation?.free();
+  try {
+    retainRenderAssets(renderer, [simulation]);
+  } catch (error) {
+    error.runtimeCommitted = true;
+    fail(error);
+    throw error;
+  }
 }
+function preparePendingTransition() {
+  const owner = simulation,
+    status = sessionStatus(owner);
+  if (status.phase === 'failed') {
+    if (!recoverableTransition(status))
+      throw new Error(status.failure?.message || 'World runtime fault');
+    saveMessage(
+      `Transition failed: ${status.failure?.message || 'Destination preparation failed'}`,
+      true,
+    );
+    owner.cancel_transition(status.epoch);
+    return;
+  }
+  if (status.phase !== 'prepared' || transitionLoading) return;
+  const token = runtimeGeneration.begin(owner);
+  transitionLoading = true;
+  loadingAssets = true;
+  host.enabled = false;
+  host.clearInput();
+  host.stopVoices();
+  updateControls();
+  admitPreparedScene({
+    owner,
+    renderer,
+    token,
+    onActivated: () => {
+      host.reset();
+      snapshot = JSON.parse(owner.game_host_state_json());
+      host.configure(snapshot.scene);
+      errorPanel.hidden = true;
+    },
+  })
+    .catch((error) => {
+      if (token.isCurrent() && simulation === owner) {
+        if (error.transitionCommitted) fail(error);
+        else
+          saveMessage(
+            `Transition rejected; current scene retained: ${error.message || error}`,
+            true,
+          );
+      }
+    })
+    .finally(() => {
+      if (!token.isCurrent() || simulation !== owner) return;
+      transitionLoading = false;
+      loadingAssets = false;
+      accumulator = 0;
+      previous = performance.now();
+      updateControls();
+      if (!faulted) updateHost();
+    });
+}
+
 async function restart() {
   return playerOperation(async () => {
     installSimulation(await prepareSimulation());
@@ -212,11 +300,24 @@ function draw(now) {
       accumulator += Math.min(elapsed, 0.1);
       const before = performance.now();
       while (accumulator >= 1 / 60) {
-        simulation.action_step(1, JSON.stringify(host.input(simulation)));
+        try {
+          simulation.action_step(1, JSON.stringify(host.input(simulation)));
+        } catch (error) {
+          const failed = sessionStatus(simulation);
+          if (!recoverableTransition(failed)) throw error;
+          preparePendingTransition();
+          accumulator = 0;
+          break;
+        }
         accumulator -= 1 / 60;
+        if (sessionStatus(simulation).phase !== 'active') {
+          accumulator = 0;
+          break;
+        }
       }
       frame.simulation_ms = performance.now() - before;
     } else accumulator = 0;
+    preparePendingTransition();
     const queryStart = performance.now();
     snapshot = JSON.parse(simulation.game_host_state_json());
     frame.host_query_ms = performance.now() - queryStart;
@@ -234,15 +335,20 @@ function draw(now) {
       JSON.parse(renderer.missing_assets(simulation)).length +
       JSON.parse(renderer.missing_textures(simulation)).length;
     if (missing && !loadingAssets) {
+      const owner = simulation;
+      const token = runtimeGeneration.begin(owner);
       loadingAssets = true;
       updateControls();
-      loadRenderAssets(renderer, simulation)
+      loadRenderAssets(renderer, owner, undefined, token)
         .then(() => {
+          if (!token.isCurrent() || simulation !== owner) return;
           loadingAssets = false;
           previous = performance.now();
           updateControls();
         })
-        .catch(fail);
+        .catch((error) => {
+          if (token.isCurrent() && simulation === owner) fail(error);
+        });
     }
     if (!missing) {
       const renderStart = performance.now();
@@ -252,7 +358,7 @@ function draw(now) {
         marks.first_frame_submitted = performance.now();
         loading.hidden = true;
         readyResolve({
-          scene_id: scene.id,
+          scene_id: sessionStatus(simulation).active_scene || scene.id,
           build_id: manifest.application_build?.build_id || null,
           backend: JSON.parse(renderer.capabilities_json()).backend,
         });
@@ -286,7 +392,10 @@ pauseButton.addEventListener('click', () => {
 });
 restartButton.addEventListener('click', () => {
   restart().catch((error) =>
-    saveMessage(`Restart failed: ${error.message || error}. Current game retained.`, true),
+    saveMessage(
+      `Restart failed: ${error.message || error}. ${error.runtimeCommitted ? 'Replacement committed; presentation stopped.' : 'Current game retained.'}`,
+      true,
+    ),
   );
 });
 saveButton.addEventListener('click', () => {
@@ -294,7 +403,10 @@ saveButton.addEventListener('click', () => {
 });
 loadButton.addEventListener('click', () => {
   loadSlot().catch((error) =>
-    saveMessage(`Load failed: ${error.message || error}. Current game retained.`, true),
+    saveMessage(
+      `Load failed: ${error.message || error}. ${error.runtimeCommitted ? 'Replacement committed; presentation stopped.' : 'Current game retained.'}`,
+      true,
+    ),
   );
 });
 soundButton.addEventListener('click', async () => {
@@ -328,12 +440,21 @@ if (measuring) {
   // Read-only evidence. No source editor, service routes, arbitrary eval, or live state mutation.
   window.enginePlayer = Object.freeze({
     ready,
-    progress: () => ({ frames, tick }),
+    progress: () => ({
+      frames,
+      tick,
+      runtime_generation: runtimeGeneration.generation,
+      session: simulation ? sessionStatus(simulation) : null,
+      transition_loading: transitionLoading,
+    }),
     snapshot: () => JSON.parse(simulation.state_json()),
     report: () => ({
       marks: { ...marks },
       frames,
       tick,
+      session: simulation ? sessionStatus(simulation) : null,
+      devices: host.deviceState(),
+      world_id: scene?.format === 'engine-world' ? scene.root_scene : null,
       dropped_seconds: droppedSeconds,
       samples: samples.map((sample) => ({ ...sample })),
       backend: renderer ? JSON.parse(renderer.capabilities_json()) : null,
@@ -349,19 +470,28 @@ async function boot() {
   const imported = await import('./pkg/engine_web.js');
   WasmSimulation = imported.WasmSimulation;
   marks.glue_ready = performance.now();
-  const scenePromise = fetch('./scene.json').then(async (response) => {
-    if (!response.ok) throw new Error('Exported scene.json is missing');
-    return JSON.parse(new TextDecoder().decode(await readBounded(response, 16 * 1024 * 1024)));
-  });
-  const manifestPromise = fetch('./export-manifest.json').then((response) => {
+  const manifestPromise = fetch('./export-manifest.json').then(async (response) => {
     if (!response.ok) throw new Error('Exported manifest is missing');
-    return response.json();
+    return JSON.parse(new TextDecoder().decode(await readBounded(response, 1024 * 1024)));
+  });
+  const scenePromise = manifestPromise.then(async (description) => {
+    const path = description.entry_kind === 'world' ? description.entry_world : 'scene.json';
+    if (path !== 'world.json' && path !== 'scene.json')
+      throw new Error('Unsupported exported entry path');
+    const response = await fetch(`./${path}`);
+    if (!response.ok) throw new Error(`Exported ${path} is missing`);
+    const bytes = await readBounded(response, 64 * 1024 * 1024);
+    if (description.entry_kind === 'world') await verifyWorldPayload(bytes, description);
+    return JSON.parse(new TextDecoder().decode(bytes));
   });
   wasm = await imported.default();
   imported.initialize();
   marks.wasm_ready = performance.now();
   [scene, manifest] = await Promise.all([scenePromise, manifestPromise]);
-  saves = new SaveSlots(`standalone:${location.pathname}`, scene.id);
+  saves = new SaveSlots(
+    `standalone:${location.pathname}`,
+    scene.format === 'engine-world' ? `world:${scene.root_scene}` : scene.id,
+  );
   document.title = scene.label || 'Game';
   document.getElementById('game-title').textContent = scene.label || 'Game';
   renderer = await imported.ArenaRenderer.create(canvas, query.get('backend') || 'auto');

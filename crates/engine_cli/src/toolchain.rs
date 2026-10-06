@@ -983,6 +983,7 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "character" => {
             project.character(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "world" => project.world(serde_json::from_value(args).map_err(crate::serialization_error)?),
         "prefab" => project.prefab_operation(text("operation")?, args["arguments"].clone()),
         "schema" => execute(Cli {
             command: Command::Schema,

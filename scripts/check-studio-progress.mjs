@@ -1,3 +1,4 @@
+import { sessionStatus } from '../web/player-runtime.js';
 // Exercise actual Studio draw admission and read-only benchmark telemetry.
 // This is a host contract test, not evidence of GPU completion or display presentation.
 import assert from 'node:assert/strict';
@@ -41,6 +42,9 @@ function fixture() {
     build: { build_id: 'build-a', source_hash: 'factory-a', status: 'ready', mutable: {} },
   };
   const context = vm.createContext({
+    sessionStatus,
+    gameHost: { deviceState: () => ({}) },
+    runtimeGeneration: { generation: 0 },
     state,
     performance: { now: () => clock, timeOrigin: 12345 },
     live: () => ({}),

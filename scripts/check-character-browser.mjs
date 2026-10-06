@@ -288,8 +288,8 @@ async function studioChecks(page, run) {
     'four paused machine states and imported skin GPU submission',
     async () => {
       const captures = {};
-      await page.evaluate(() => {
-        window.engineStudio.play();
+      await page.evaluate(async () => {
+        await window.engineStudio.play();
         window.engineStudio.pause();
       });
       for (const [name, ticks, actions] of [
@@ -318,8 +318,8 @@ async function studioChecks(page, run) {
   await check(
     'original full mission through development named actions',
     async () => {
-      const state = await page.evaluate((tape) => {
-        window.engineStudio.play();
+      const state = await page.evaluate(async (tape) => {
+        await window.engineStudio.play();
         window.engineStudio.pause();
         let result;
         for (const frame of tape) result = window.engineStudio.actionStep(1, frame.actions);

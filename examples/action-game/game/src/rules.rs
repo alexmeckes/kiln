@@ -1,5 +1,5 @@
 //! Input, combat and mission progression. Every decision runs at the fixed tick.
-use crate::{CAMERA, Drone, EXTRACTION, PLAYER, Phase, Relay, SignalState};
+use crate::{CAMERA, Drone, PLAYER, Phase, Relay, SignalState};
 use engine_core::{EngineWorld, TickContext, Transform};
 use engine_physics::CharacterMotor;
 use glam::{Quat, Vec3};
@@ -283,7 +283,10 @@ pub fn mission(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
                 engine_features::play_audio(world, crate::SOUND)?;
             }
         }
-        if state.relays == 3 && player_position.distance(Vec3::from(EXTRACTION)) < 2.5 {
+        if state.relays == 3
+            && state.kills >= crate::campaign::required_kills(world)
+            && player_position.distance(Vec3::from(crate::campaign::extraction(world))) < 2.5
+        {
             state.phase = Phase::Complete;
             state.status = "SIGNAL RESTORED. Sector secured. Press R to run again.".into();
             world.emit(

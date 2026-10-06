@@ -6,11 +6,22 @@ import init, {
 } from './pkg/engine_web.js';
 import { GameHost, SaveSlots } from './game-host.js';
 import { mountDebugger } from './debug-panel.js';
+import {
+  RuntimeGeneration,
+  admitPreparedScene,
+  sessionStatus,
+  recoverableTransition,
+  retainRenderAssets,
+  loadRenderAssets,
+  loadAssetBytes,
+  configureGameCamera,
+} from './player-runtime.js';
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
 const playMode = query.get('play') === '1';
 if (playMode) document.body.classList.add('play-mode');
+const runtimeGeneration = new RuntimeGeneration();
 const TRANSFORM = 'engine.transform3d@1';
 const SHAPE = 'engine.shape@1';
 const canvas = $('canvas');
@@ -51,6 +62,10 @@ const state = {
   assetLoading: null,
   assetError: false,
   hostSnapshot: null,
+  transitionLoading: false,
+  transitionPromise: null,
+  runtimeStepping: null,
+  runtimeLoading: false,
   actions: {},
   saves: null,
   build: null,
@@ -212,7 +227,7 @@ function renderScenes() {
   }
   $('scene-list').replaceChildren(fragment);
 }
-async function loadAssets(scene) {
+async function loadAssets(scene, options = {}) {
   const ids = new Map();
   for (const entity of Object.values(scene.entities)) {
     if (entity.components['engine.mesh@1']?.asset)
@@ -225,10 +240,9 @@ async function loadAssets(scene) {
   for (const [id, kind] of ids) {
     if (state.loadedAssets.has(id)) continue;
     const url = state.connected ? `/assets/${id}` : `./assets/${id}`;
-    const response = await fetch(url);
-    if (!response.ok)
-      throw new Error(`${kind} asset ${id.slice(0, 12)} could not be loaded (${response.status}).`);
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    const bytes = new Uint8Array(await loadAssetBytes(id, url, options.signal));
+    if (options.isCurrent && !options.isCurrent())
+      throw new DOMException('Superseded asset load', 'AbortError');
     const metadata = JSON.parse(
       kind === 'mesh'
         ? state.renderer.import_glb(id, bytes)
@@ -247,11 +261,21 @@ async function loadAssets(scene) {
   renderAssets();
 }
 async function activateScene(scene, revision = '', preserveHistory = false) {
-  await loadAssets(scene);
+  const token = runtimeGeneration.begin(state.editor);
   const candidate = WasmSimulation.editor(JSON.stringify(scene), 17);
-  stopGame(false);
+  try {
+    await loadAssets(scene, token);
+    if (!token.isCurrent()) throw new DOMException('Superseded scene load', 'AbortError');
+    drawSubmitted(candidate);
+  } catch (error) {
+    candidate.free();
+    pruneStudioAssets();
+    throw error;
+  }
+  stopGame(false, [candidate]);
   state.editor?.free();
   state.editor = candidate;
+  pruneStudioAssets();
   state.scene = clone(scene);
   state.revision = revision;
   const catalog = JSON.parse(candidate.catalog_json());
@@ -1172,6 +1196,7 @@ function inputFrame() {
   return frame;
 }
 function updateTransport() {
+  $('play-button').disabled = state.runtimeLoading;
   $('play-button').textContent = state.playing ? '▶ Restart' : '▶ Play';
   $('pause-button').disabled = !state.playing;
   $('pause-button').textContent = state.running ? 'Ⅱ' : '▶';
@@ -1191,48 +1216,245 @@ function updateTransport() {
     button.disabled = state.playing;
   $('save-game-button').disabled = !state.playing;
   $('load-game-button').disabled = !state.playing;
-  gameHost.enabled = state.playing && state.running;
+  gameHost.enabled =
+    state.playing && state.running && !state.transitionLoading && !state.runtimeLoading;
   if (!state.running) gameHost.stopVoices();
   savedStatus();
 }
-function startGame() {
+function invalidateRuntimeWork() {
+  runtimeGeneration.invalidate();
+  if (state.game?.is_world?.()) {
+    const status = sessionStatus(state.game);
+    if (status.phase === 'prepared' || recoverableTransition(status))
+      state.game.cancel_transition(status.epoch);
+  }
+  state.transitionLoading = false;
+  state.transitionPromise = null;
+  state.assetLoading = null;
+}
+function pruneStudioAssets(additional = []) {
+  const simulations = [state.editor, state.game, ...additional].filter(Boolean);
+  retainRenderAssets(state.renderer, simulations);
+  if (!state.renderer?.render_asset_ids) return;
+  const retained = new Set(
+    simulations.flatMap((simulation) => {
+      const ids = JSON.parse(state.renderer.render_asset_ids(simulation));
+      return [...ids.meshes, ...ids.textures];
+    }),
+  );
+  for (const id of state.loadedAssets) if (!retained.has(id)) state.loadedAssets.delete(id);
+}
+function importedAsset({ id, kind, metadata, bytes }) {
+  state.loadedAssets.add(id);
+  state.assets.set(id, { ...state.assets.get(id), asset_id: id, kind, metadata, bytes });
+}
+const runtimeAssetUrl = (id) => (state.connected ? `/assets/${id}` : `./assets/${id}`);
+
+function installGame(candidate, running) {
+  const previous = state.game;
+  let actions, saves;
   try {
-    const candidate = new WasmSimulation(JSON.stringify(state.scene), 17);
-    state.game?.free();
-    state.game = candidate;
-    gameHost.configure(state.scene);
-    state.assetError = false;
-    gameHost.enabled = true;
-    gameHost.unlockAudio().catch(fail);
-    state.actions = JSON.parse(candidate.catalog_json()).actions || {};
-    state.playing = true;
-    state.running = true;
+    configureGameCamera(state.renderer, candidate);
+    drawSubmitted(candidate);
+    const observed = JSON.parse(candidate.game_host_state_json());
+    actions = JSON.parse(candidate.catalog_json()).actions || {};
+    const source = JSON.parse(candidate.scene_json());
+    saves = new SaveSlots(
+      state.project?.project_id || location.pathname,
+      source.format === 'engine-world' ? `world:${source.root_scene}` : source.id,
+    );
+    gameHost.reset();
+    gameHost.configure(observed.scene);
+    gameHost.update(observed, {
+      running: false,
+      playing: true,
+      camera: JSON.parse(state.renderer.camera_json()),
+    });
+  } catch (error) {
+    candidate.free();
+    if (previous) {
+      try {
+        configureGameCamera(state.renderer, previous);
+        gameHost.configure(JSON.parse(previous.game_host_state_json()).scene);
+      } catch {
+        /* Preserve the admission failure; the draw loop reports device loss. */
+      }
+    }
+    throw error;
+  }
+  state.game = candidate;
+  state.playing = true;
+  state.running = running;
+  state.assetError = false;
+  state.assetLoading = null;
+  state.transitionLoading = false;
+  state.actions = actions;
+  state.saves = saves;
+  previous?.free();
+  try {
+    pruneStudioAssets();
     accumulator = 0;
     lastTime = performance.now();
-    state.checkpoint = null;
-    $('restore-button').disabled = true;
     state.eventKeys.clear();
     keys.clear();
     dash = false;
     syncState();
     updateTransport();
     renderInspector();
-    record('play', 'Started a separate runtime from the authored scene');
-    state.renderer.set_grid(false);
-    state.renderer.set_gizmos(false);
-    state.renderer.select('');
-    canvas.focus();
   } catch (error) {
-    fail(error);
+    state.running = false;
+    state.assetError = true;
+    error.runtimeCommitted = true;
+    throw error;
   }
 }
-function stopGame(refresh = true) {
+async function startGame() {
+  if (state.runtimeLoading) return;
+  const wasRunning = state.running;
+  invalidateRuntimeWork();
+  const token = runtimeGeneration.begin(state.game);
+  let candidate;
+  state.runtimeLoading = true;
+  state.running = false;
+  gameHost.enabled = false;
+  updateTransport();
+  try {
+    let source = state.scene;
+    const world = Object.values(source.entities).some(
+      (entity) => entity.components['engine.world@1'],
+    );
+    if (world) {
+      if (!state.connected)
+        throw new Error('World play requires a project service or a world export');
+      source = (await api('/api/world', { path: state.path, op: 'bundle' })).bundle;
+    }
+    if (!token.isCurrent()) throw new DOMException('Superseded game start', 'AbortError');
+    candidate = new WasmSimulation(JSON.stringify(source), 17);
+    retainRenderAssets(state.renderer, [state.editor, state.game, candidate]);
+    await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
+      ...token,
+      onImport: importedAsset,
+    });
+    if (!token.isCurrent()) throw new DOMException('Superseded game start', 'AbortError');
+    const accepted = candidate;
+    candidate = null;
+    installGame(accepted, true);
+    state.checkpoint = null;
+    $('restore-button').disabled = true;
+    gameHost.unlockAudio().catch(fail);
+    record('play', 'Started a separate runtime from the authored scene');
+    canvas.focus();
+  } catch (error) {
+    candidate?.free();
+    if (token.isCurrent() && !error.runtimeCommitted) {
+      state.running = wasRunning;
+      pruneStudioAssets();
+      syncState();
+    }
+    throw error;
+  } finally {
+    if (token.isCurrent()) {
+      state.runtimeLoading = false;
+      updateTransport();
+    }
+  }
+}
+async function stepWorld(ticks, actions) {
+  return stepWorldTape(Array.from({ length: ticks }, () => ({ actions })));
+}
+async function stepWorldTape(frames) {
+  if (!Array.isArray(frames) || frames.length > 3600)
+    throw new Error('An action tape permits at most 3600 frames');
+  if (state.runtimeStepping || state.runtimeLoading)
+    throw new Error('Another runtime control operation is in progress');
+  const owner = state.game;
+  state.runtimeStepping = owner;
+  try {
+    if (sessionStatus(owner).phase !== 'active') await prepareStudioTransition();
+    for (const frame of frames) {
+      if (state.game !== owner) throw new Error('World step was superseded by another runtime');
+      try {
+        owner.action_step(1, JSON.stringify(frame));
+      } catch (error) {
+        const failed = sessionStatus(owner);
+        if (recoverableTransition(failed)) owner.cancel_transition(failed.epoch);
+        throw error;
+      }
+      if (sessionStatus(owner).phase !== 'active') await prepareStudioTransition();
+    }
+    if (state.game !== owner) throw new Error('World step was superseded by another runtime');
+    syncState();
+    updateTransport();
+    return JSON.parse(owner.state_json());
+  } finally {
+    if (state.runtimeStepping === owner) state.runtimeStepping = null;
+  }
+}
+function prepareStudioTransition() {
+  if (state.transitionPromise) return state.transitionPromise;
+  const pending = runStudioTransition();
+  state.transitionPromise = pending;
+  const clear = () => {
+    if (state.transitionPromise === pending) state.transitionPromise = null;
+  };
+  pending.then(clear, clear);
+  return pending;
+}
+async function runStudioTransition() {
+  const owner = state.game,
+    status = sessionStatus(owner);
+  if (status.phase === 'failed') {
+    if (!recoverableTransition(status))
+      throw new Error(status.failure?.message || 'World runtime fault');
+    owner.cancel_transition(status.epoch);
+    throw new Error(
+      `Transition rejected: ${status.failure?.message || 'Destination preparation failed'}`,
+    );
+  }
+  if (status.phase !== 'prepared' || state.transitionLoading) return;
+  const token = runtimeGeneration.begin(owner);
+  state.transitionLoading = true;
+  gameHost.enabled = false;
+  gameHost.clearInput();
+  gameHost.stopVoices();
+  try {
+    await admitPreparedScene({
+      owner,
+      renderer: state.renderer,
+      token,
+      assetUrl: runtimeAssetUrl,
+      retained: [state.editor],
+      onImport: importedAsset,
+      submit: drawSubmitted,
+      onActivated: () => {
+        gameHost.reset();
+        gameHost.configure(JSON.parse(owner.game_host_state_json()).scene);
+      },
+    });
+    if (!token.isCurrent() || state.game !== owner) return;
+    pruneStudioAssets();
+    syncState();
+  } finally {
+    if (token.isCurrent() && state.game === owner) {
+      state.transitionLoading = false;
+      accumulator = 0;
+      lastTime = performance.now();
+      updateTransport();
+    }
+  }
+}
+function stopGame(refresh = true, retained = []) {
+  invalidateRuntimeWork();
+  state.runtimeLoading = false;
+  state.transitionLoading = false;
+  state.assetLoading = null;
   gameHost.reset();
   gameHost.enabled = false;
   state.running = false;
   state.playing = false;
   state.game?.free();
   state.game = null;
+  pruneStudioAssets(retained);
   state.renderer?.set_grid(state.grid);
   state.renderer?.set_gizmos(state.tool === 'move');
   state.renderer?.select(state.selected);
@@ -1255,7 +1477,7 @@ function syncState() {
   state.snapshot = JSON.parse(live().snapshot_json());
   state.hostSnapshot = JSON.parse(live().game_host_state_json());
   gameHost.update(state.hostSnapshot, {
-    running: state.running,
+    running: state.running && !state.transitionLoading && !state.runtimeLoading,
     playing: state.playing,
     camera: JSON.parse(state.renderer.camera_json()),
   });
@@ -1512,7 +1734,7 @@ async function deleteEntity() {
   );
   select('');
 }
-$('play-button').addEventListener('click', startGame);
+$('play-button').addEventListener('click', () => startGame().catch(fail));
 $('stop-button').addEventListener('click', () => stopGame());
 $('pause-button').addEventListener('click', () => {
   gameHost.unlockAudio().catch(fail);
@@ -1600,11 +1822,12 @@ $('checkpoint-button').addEventListener('click', () => {
     fail(error);
   }
 });
-$('restore-button').addEventListener('click', () => {
+$('restore-button').addEventListener('click', async () => {
   try {
     if (state.checkpoint.mode !== state.playing)
       throw new Error('Checkpoint belongs to a different editor/play world.');
-    live().restore_checkpoint(state.checkpoint.json);
+    if (state.playing) await loadGameJson(state.checkpoint.json, true);
+    else live().restore_checkpoint(state.checkpoint.json);
     state.running = false;
     syncState();
     updateTransport();
@@ -1807,6 +2030,10 @@ function studioProgress() {
     asset_loading: Boolean(state.assetLoading),
     asset_error: state.assetError,
     submitted_frames: state.submittedFrames,
+    session: live() ? sessionStatus(live()) : null,
+    devices: gameHost.deviceState(),
+    runtime_generation: runtimeGeneration.generation,
+    transition_loading: state.transitionLoading,
     first_submitted_at_ms: state.firstSubmittedAt,
     last_submitted_at_ms: state.lastSubmittedAt,
     browser_time_origin_ms: performance.timeOrigin,
@@ -1827,35 +2054,72 @@ function animate(now) {
       if (state.playing) state.renderer.set_scene_camera(live());
       const elapsed = Math.min(now - lastTime, 100);
       lastTime = now;
-      if (!state.assetError && !state.assetLoading) {
+      if (
+        !state.assetError &&
+        !state.assetLoading &&
+        !state.transitionLoading &&
+        !state.runtimeLoading
+      ) {
         const missing =
           JSON.parse(state.renderer.missing_assets(live())).length +
           JSON.parse(state.renderer.missing_textures(live())).length;
         if (missing) {
-          const scene = JSON.parse(live().host_state_json()).scene;
-          state.assetLoading = loadAssets(scene)
+          const owner = live(),
+            token = runtimeGeneration.begin(owner);
+          state.assetLoading = loadRenderAssets(state.renderer, owner, runtimeAssetUrl, {
+            ...token,
+            onImport: importedAsset,
+          })
             .catch((error) => {
+              if (!token.isCurrent() || live() !== owner) return;
               state.assetError = true;
               state.running = false;
               fail(error);
               updateTransport();
             })
             .finally(() => {
+              if (!token.isCurrent() || live() !== owner) return;
               state.assetLoading = null;
               accumulator = 0;
             });
         }
       }
-      if (!state.assetLoading && !state.assetError) {
+      if (
+        !state.assetLoading &&
+        !state.assetError &&
+        !state.transitionLoading &&
+        !state.runtimeLoading
+      ) {
         if (state.running && state.playing) {
           accumulator += Math.max(0, elapsed);
           let steps = 0;
           while (accumulator >= 1000 / 60 && steps < 5) {
-            state.game.action_step(1, JSON.stringify(actionFrame()));
+            try {
+              state.game.action_step(1, JSON.stringify(actionFrame()));
+            } catch (error) {
+              const failed = sessionStatus(state.game);
+              if (!recoverableTransition(failed)) throw error;
+              state.game.cancel_transition(failed.epoch);
+              state.running = false;
+              accumulator = 0;
+              fail(error);
+              updateTransport();
+              break;
+            }
             accumulator -= 1000 / 60;
             steps++;
+            if (sessionStatus(state.game).phase !== 'active') {
+              accumulator = 0;
+              break;
+            }
           }
           if (steps === 5) accumulator = 0;
+          if (sessionStatus(state.game).phase !== 'active')
+            prepareStudioTransition().catch((error) => {
+              state.running = false;
+              fail(error);
+              updateTransport();
+            });
         }
         // Gameplay can introduce another asset on this tick; preload before its first draw.
         if (
@@ -1890,9 +2154,34 @@ if (!playMode)
     }),
     snapshot: () => JSON.parse(live().snapshot_json()),
     state: () => JSON.parse(live().state_json()),
+    session: () => sessionStatus(live()),
+    transition: async (edge, epoch) => {
+      if (!state.playing) throw new Error('Start a world session before transitioning');
+      state.running = false;
+      state.game.prepare_transition(edge, epoch);
+      await prepareStudioTransition();
+      return JSON.parse(state.game.state_json());
+    },
+    cancelTransition: () => {
+      const status = sessionStatus(state.game);
+      runtimeGeneration.invalidate();
+      state.game.cancel_transition(status.epoch);
+      state.transitionLoading = false;
+      state.transitionPromise = null;
+      pruneStudioAssets();
+      updateTransport();
+      return sessionStatus(state.game);
+    },
+    actionTape: (frames) => {
+      state.running = false;
+      return stepWorldTape(frames);
+    },
     catalog: () => JSON.parse(live().catalog_json()),
     actionStep: (ticks, actions = {}) => {
+      if (!Number.isInteger(ticks) || ticks < 0 || ticks > 3600)
+        throw new Error('A browser step requires 0..3600 ticks');
       state.running = false;
+      if (live().is_world?.()) return stepWorld(ticks, actions);
       live().action_step(ticks, JSON.stringify({ actions }));
       syncState();
       updateTransport();
@@ -1917,6 +2206,7 @@ if (!playMode)
     },
     checkpoint: () => live().checkpoint_json(),
     restore: (json) => {
+      if (state.playing) return loadGameJson(json, true);
       live().restore_checkpoint(json);
       gameHost.reset();
       syncState();
@@ -1971,18 +2261,49 @@ async function loadGame(slot = 'quick') {
   if (!state.playing) throw new Error('Start the game before loading a save.');
   return loadGameJson(await state.saves.read(slot));
 }
-function loadGameJson(json) {
+async function loadGameJson(json, checkpoint = false) {
   if (!state.playing) throw new Error('Start the game before loading a save.');
-  state.game.load_game(json);
-  gameHost.reset();
+  const owner = state.game;
+  invalidateRuntimeWork();
+  const token = runtimeGeneration.begin(owner);
+  const wasRunning = state.running;
+  let candidate;
+  state.runtimeLoading = true;
   state.running = false;
-  accumulator = 0;
-  syncState();
-  updateTransport();
-  record('load', `Restored tick ${state.snapshot.tick}`);
-  notify('Game restored and paused. Resume to continue.');
-  return JSON.parse(state.game.state_json());
+  gameHost.enabled = false;
+  try {
+    candidate = new WasmSimulation(owner.scene_json(), 17);
+    if (checkpoint) candidate.restore_checkpoint(json);
+    else candidate.load_game(json);
+    retainRenderAssets(state.renderer, [state.editor, owner, candidate]);
+    await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
+      ...token,
+      onImport: importedAsset,
+    });
+    if (!token.isCurrent() || state.game !== owner)
+      throw new DOMException('Superseded save load', 'AbortError');
+    const accepted = candidate;
+    candidate = null;
+    installGame(accepted, false);
+    record('load', `Restored tick ${state.snapshot.tick}`);
+    notify('Game restored and paused. Resume to continue.');
+    return JSON.parse(state.game.state_json());
+  } catch (error) {
+    candidate?.free();
+    if (token.isCurrent() && state.game === owner && !error.runtimeCommitted) {
+      state.running = wasRunning;
+      pruneStudioAssets();
+      syncState();
+    }
+    throw error;
+  } finally {
+    if (token.isCurrent()) {
+      state.runtimeLoading = false;
+      updateTransport();
+    }
+  }
 }
+
 async function renderSaves() {
   const container = $('save-list');
   container.replaceChildren();
@@ -2038,7 +2359,7 @@ $('save-file').addEventListener('change', async () => {
     const file = $('save-file').files[0];
     if (!file) return;
     if (file.size > 8 * 1024 * 1024) throw new Error('Save exceeds 8 MiB');
-    loadGameJson(await file.text());
+    await loadGameJson(await file.text());
     $('save-game-dialog').close();
   } catch (error) {
     fail(error);
@@ -2354,7 +2675,7 @@ async function boot() {
     $('loading').hidden = true;
     lastTime = performance.now();
     requestAnimationFrame(animate);
-    if (playMode) startGame();
+    if (playMode) await startGame();
     state.ready = true;
     readyResolve({ capabilities: caps, scene_id: state.scene.id, connected: state.connected });
     if (state.connected) {
@@ -2379,8 +2700,9 @@ mountDebugger({
   projectId: () => state.project?.project_id || location.origin,
   onError: fail,
   preview: async (bundle) => {
-    await loadAssets(bundle.scene);
-    const candidate = new WasmSimulation(JSON.stringify(bundle.scene), bundle.seed);
+    invalidateRuntimeWork();
+    const token = runtimeGeneration.begin(state.game);
+    let candidate = new WasmSimulation(JSON.stringify(bundle.scene), bundle.seed);
     try {
       candidate.restore_checkpoint(JSON.stringify(bundle.checkpoint));
       const observed = JSON.parse(candidate.state_json());
@@ -2388,22 +2710,19 @@ mountDebugger({
         throw new Error(
           'Browser state does not match the pinned debugger experiment. Reload its matching build.',
         );
+      await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
+        ...token,
+        onImport: importedAsset,
+      });
+      if (!token.isCurrent()) throw new DOMException('Superseded debugger preview', 'AbortError');
+      const accepted = candidate;
+      candidate = null;
+      installGame(accepted, false);
     } catch (error) {
-      candidate.free();
+      candidate?.free();
+      if (token.isCurrent()) pruneStudioAssets();
       throw error;
     }
-    stopGame(false);
-    state.game = candidate;
-    state.playing = true;
-    state.running = false;
-    gameHost.configure(bundle.scene);
-    state.renderer.frame_scene(candidate);
-    state.renderer.set_grid(false);
-    state.renderer.set_gizmos(false);
-    state.renderer.select('');
-    syncState();
-    updateTransport();
-    renderInspector();
     record(
       'debugger preview',
       `${bundle.identity.session_id} · generation ${bundle.identity.generation} · tick ${bundle.identity.tick}`,

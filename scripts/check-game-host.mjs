@@ -269,3 +269,40 @@ console.log('Pointer/touch sampling and responsive UI bounds passed');
 globalThis.fetch = async () => new Response(wav);
 await assert.rejects(host.loadAudio('c'.repeat(64)), /SHA256 integrity check/);
 console.log('Audio bytes are verified before decode');
+
+// A destination change invalidates an in-flight decode before it can populate the
+// new world's cache or report an obsolete failure through the current host.
+view.setUint16(22, 1, true);
+const audioDigest = new Uint8Array(await crypto.subtle.digest('SHA-256', wav));
+const audioId = [...audioDigest].map((byte) => byte.toString(16).padStart(2, '0')).join('');
+const asyncHost = new GameHost(new Surface('CANVAS'), new Surface());
+await asyncHost.unlockAudio();
+let releaseDecode, enteredDecode;
+const decodeStarted = new Promise((resolve) => {
+  enteredDecode = resolve;
+});
+asyncHost.audioContext.decodeAudioData = async () => {
+  enteredDecode();
+  return new Promise((resolve) => {
+    releaseDecode = resolve;
+  });
+};
+globalThis.fetch = async () => new Response(wav);
+const pendingDecode = asyncHost.loadAudio(audioId);
+await decodeStarted;
+assert(asyncHost.audioBytes > 0, 'Pending allocation is included in the budget');
+asyncHost.configure({ entities: {} });
+releaseDecode({ length: 2, numberOfChannels: 1 });
+assert.equal(await pendingDecode, null);
+assert.equal(asyncHost.audioBytes, 0);
+assert.equal(asyncHost.audioBuffers.size, 0);
+assert.equal(asyncHost.audioLoads.size, 0);
+asyncHost.audioContext.decodeAudioData = async () => ({ length: 2, numberOfChannels: 1 });
+await asyncHost.loadAudio(audioId);
+assert.equal(asyncHost.audioBytes, 8);
+asyncHost.configure({ entities: {} });
+assert.equal(asyncHost.audioBytes, 0);
+assert.equal(asyncHost.audioBuffers.size, 0);
+console.log(
+  'Scene replacement invalidates pending audio decode and releases unreachable cached sounds',
+);

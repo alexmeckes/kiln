@@ -1,0 +1,128 @@
+// Actual Wasm ownership/serialization checks, independent of DOM and GPU. Game
+// campaign conformance separately compares complete native/Wasm input tapes.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { initSync, WasmSimulation, default_scene_json } from '../web/pkg/engine_web.js';
+
+initSync({ module: readFileSync(new URL('../web/pkg/engine_web_bg.wasm', import.meta.url)) });
+const id = (last) => `92000000-0000-4000-8000-${String(last).padStart(12, '0')}`;
+const root = id(1),
+  destination = id(2),
+  outward = id(4),
+  homeward = id(5);
+const base = JSON.parse(default_scene_json());
+const hub = { ...base, id: root, label: 'Binding hub', entities: {} };
+const mission = { ...base, id: destination, label: 'Binding destination', entities: {} };
+hub.entities[id(3)] = {
+  label: 'World graph',
+  parent: null,
+  components: {
+    'engine.world@1': {
+      entry_scene: root,
+      scenes: { [root]: { path: 'hub.scene.json' }, [destination]: { path: 'mission.scene.json' } },
+      transitions: {
+        [outward]: { label: 'Enter', from: root, to: destination, entry_anchor: null },
+        [homeward]: { label: 'Return', from: destination, to: root, entry_anchor: null },
+      },
+    },
+  },
+};
+const bundle = {
+  format: 'engine-world',
+  version: 1,
+  root_scene: root,
+  scenes: { [root]: hub, [destination]: mission },
+};
+const duplicate = JSON.stringify(bundle).replace('"version":1', '"version":1,"version":1');
+assert.throws(() => new WasmSimulation(duplicate, 17), /duplicate/i);
+const make = () => new WasmSimulation(JSON.stringify(bundle), 17);
+const state = (simulation) => JSON.parse(simulation.state_json());
+const status = (simulation) => JSON.parse(simulation.session_status_json());
+const owner = make(),
+  foreign = make();
+const checks = ['Duplicate world keys are rejected before deserialization'];
+try {
+  assert(owner.is_world());
+  const before = state(owner);
+  assert.equal(before.active_scene, root);
+  assert.equal(before.session_tick, 0);
+  owner.prepare_transition(outward, status(owner).epoch);
+  assert.deepEqual(state(owner), before, 'Preparation cannot mutate active authoritative state');
+  const pending = status(owner),
+    candidate = owner.take_prepared(pending.epoch);
+  assert.equal(JSON.parse(candidate.host_state_json()).scene.id, destination);
+  assert.throws(() => candidate.action_step(1, '{"actions":{}}'), /read-only/);
+  assert.throws(() => candidate.save_game('invalid'), /independently/);
+  assert.throws(() => owner.save_game('pending'), /pending|active|transition/i);
+  const stopped = JSON.parse(owner.action_step_report(12, '{"actions":{}}'));
+  assert.equal(stopped.consumed_ticks, 0);
+  assert.deepEqual(state(owner), before);
+  checks.push('Prepared destination is read-only; pending worlds freeze stepping and saves');
+
+  assert.throws(() => foreign.activate_prepared(candidate), /owner|session|candidate|ticket/i);
+  assert.equal(state(foreign).active_scene, root);
+  owner.cancel_transition(pending.epoch);
+  assert.deepEqual(state(owner), before);
+  checks.push(
+    'A prepared candidate cannot activate in another session; cancel preserves source state',
+  );
+
+  owner.prepare_transition(outward, status(owner).epoch);
+  owner.activate_prepared(owner.take_prepared(status(owner).epoch));
+  assert.equal(state(owner).active_scene, destination);
+  assert.equal(state(owner).transition_sequence, 1);
+  assert.equal(state(owner).session_tick, 0);
+  const stepped = JSON.parse(owner.action_step_report(7, '{"actions":{}}'));
+  assert.equal(stepped.consumed_ticks, 7);
+  const saved = owner.save_game('mission'),
+    complete = state(owner);
+  assert.equal(JSON.parse(saved).format, 'engine-session-save');
+  checks.push('Activation changes scene/sequence once; reports count admitted session ticks');
+
+  owner.prepare_transition(homeward, status(owner).epoch);
+  const late = owner.take_prepared(status(owner).epoch);
+  owner.load_game(saved);
+  assert.deepEqual(state(owner), complete);
+  assert.throws(() => owner.activate_prepared(late), /epoch|ticket|stale|candidate|prepared/i);
+  assert.deepEqual(state(owner), complete);
+  checks.push(
+    'Loading a campaign invalidates externally held candidates without changing saved state',
+  );
+
+  const corrupt = JSON.parse(saved);
+  corrupt.active_scene = root;
+  assert.throws(() => owner.load_game(JSON.stringify(corrupt)), /checksum|save|identity/i);
+  assert.deepEqual(state(owner), complete);
+  owner.action_step(3, '{"actions":{}}');
+  owner.restore_checkpoint(JSON.stringify(JSON.parse(saved)));
+  assert.deepEqual(state(owner), complete);
+  assert.equal(JSON.parse(owner.checkpoint_json()).format, 'engine-session-save');
+  checks.push('Campaign load/checkpoint restores full state and rejects corrupt input atomically');
+
+  const single = new WasmSimulation(JSON.stringify(mission), 17);
+  try {
+    assert.equal(single.is_world(), false);
+    assert.equal(state(single).tick, 0);
+    assert.equal(JSON.parse(single.save_game('legacy')).format, 'engine-save');
+    single.action_step(1, '{"actions":{}}');
+    assert.equal(state(single).tick, 1);
+  } finally {
+    single.free();
+  }
+  checks.push('Single-scene snapshot, tick, and save envelopes remain compatible');
+  console.log(
+    JSON.stringify(
+      {
+        passed: true,
+        checks,
+        final_state_hash: complete.state_hash,
+        scope: 'Actual Wasm binding ownership; no browser/GPU claim',
+      },
+      null,
+      2,
+    ),
+  );
+} finally {
+  owner.free();
+  foreign.free();
+}

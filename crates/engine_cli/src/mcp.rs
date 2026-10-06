@@ -173,6 +173,10 @@ impl McpAdapter {
                 })
         };
         match name {
+            "engine_world" => self.project.world(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_character" => self.project.character(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -339,6 +343,13 @@ pub fn tool_definitions() -> Vec<Value> {
             true,
         ),
         (
+            "engine_world",
+            "Validate a world's declared scene graph or return a pinned bundle; authored graph edits use guarded engine_apply",
+            json!({"request":crate::world::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
             "engine_assets",
             "List imported content-addressed GLB, PNG, JPEG and WAV assets",
             json!({}),
@@ -361,7 +372,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_scenario",
-            "Run named actions and evaluate JSON-pointer assertions against generic scene, resources, and events; failed assertions return passed:false",
+            "Run named actions in scene or session mode and evaluate complete state assertions; failed assertions return passed:false",
             json!({"request":crate::scenario::request_schema()}),
             vec!["request"],
             true,
@@ -409,7 +420,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_export",
-            "Export a scene and referenced assets with the configured built web runtime into a new project-relative directory",
+            "Export a scene or complete reachable world and referenced assets with the configured built web runtime into a fresh project-relative directory",
             json!({"path":path,"output":path}),
             vec!["path", "output"],
             false,

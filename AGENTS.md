@@ -10,7 +10,7 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 - `engine_physics`: reusable Rapier plugin. Physical bodies may descend from nonphysical anchors with positive uniform composed scale and no shear; nested rigid-body authority is rejected.
 - `engine_features`: prefabs, timeline animation, audio transport, UI/resource bindings, input maps and bounded grid navigation.
 - `game_arena`: the example game's rules. Put game behavior here or in another plugin, not in core/rendering.
-- `engine_runtime`: application factory composition and save envelopes. `engine.toml` projects compile one matching native/Wasm game factory.
+- `engine_runtime`: application factory composition, world sessions, prepared scene admission and save envelopes. `engine.toml` projects compile one matching native/Wasm game factory.
 - `engine_cli`: shared project operations, transactions, scenarios, MCP, HTTP and export.
 - `engine_web`: Wasm bindings and renderer. `web/` is Studio, a client of project operations.
 
@@ -30,7 +30,7 @@ Rust and wasm-bindgen versions are pinned. Do not hand-edit generated `web/pkg`.
 
 ## Author through public operations
 
-Discover with `engine project --project ROOT`, `engine schema`, and `engine inspect SCENE`. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR` and discover its tools.
+Discover with `engine project --project ROOT`, `engine schema`, and `engine inspect SCENE`. Use `engine world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR` and discover its tools.
 
 For persistent project edits, use `engine apply RELATIVE_SCENE --project ROOT --request REQUEST.json`, or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices.
 

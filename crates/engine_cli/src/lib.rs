@@ -9,6 +9,7 @@ pub mod scenario;
 pub mod service;
 pub mod store;
 pub mod toolchain;
+pub mod world;
 
 use clap::{Parser, Subcommand};
 use engine_model::sample_scene;
@@ -32,6 +33,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect a world graph or resolve its pinned multi-scene bundle.
+    World {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Inspect a GLB character or prepare an authored fragment without writing a scene.
     Character {
         #[arg(long, default_value = ".")]
@@ -229,6 +237,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "scenario_schema": scenario::request_schema(),
             "debug_schema": debug::schema::request_schema(),
             "character_schema": character::request_schema(),
+            "world_schema": world::request_schema(),
             "runtime_catalog": engine_runtime::application_catalog().map_err(runtime_error)?,
         })),
         Command::Capabilities => Ok(json!({
@@ -242,6 +251,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "max_asset_bytes": project::MAX_ASSET_BYTES,
             "max_export_content_bytes": project::MAX_EXPORT_BYTES,
             "max_document_bytes": MAX_DOCUMENT_BYTES,
+            "max_world_bytes": world::MAX_WORLD_BYTES,
             "max_operations": store::MAX_OPERATIONS,
             "debug_limits": debug::schema::limits(),
             "validation_catalog": catalog_revision(),
@@ -269,6 +279,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "assets.list",
                 "character.inspect",
                 "character.prepare",
+                "world.inspect",
+                "world.bundle",
+                "scenario.session",
                 "export",
                 "scenario",
                 "build",
@@ -304,6 +317,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
         Command::Character { project, request } => project::Project::open(&project)?.character(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
+        Command::World { project, request } => project::Project::open(&project)?.world(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,
         ),

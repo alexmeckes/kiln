@@ -6,6 +6,7 @@ use engine_model::{ComponentRegistry, Diagnostic, Scene};
 pub use game_arena::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
+pub mod session;
 pub const RUNTIME_VERSION: &str = engine_core::CORE_VERSION;
 
 /// Each application links one factory into both its native and Wasm runtimes.

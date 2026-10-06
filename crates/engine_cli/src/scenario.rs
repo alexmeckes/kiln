@@ -9,12 +9,22 @@ use serde_json::{Value, json};
 #[serde(deny_unknown_fields)]
 pub struct ScenarioRequest {
     pub path: String,
+    #[serde(default)]
+    pub mode: ScenarioMode,
     pub ticks: u32,
     #[serde(default = "default_seed")]
     pub seed: u64,
     #[serde(default)]
     pub actions: Vec<InputState>,
     pub assertions: Vec<Assertion>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ScenarioMode {
+    #[default]
+    Scene,
+    Session,
 }
 fn default_seed() -> u64 {
     1
@@ -57,6 +67,9 @@ pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliErro
             .validate()
             .map_err(|error| CliError::new("invalid_actions", error, json!({})))?;
     }
+    if request.mode == ScenarioMode::Session {
+        return run_session(project, request);
+    }
     let store = SceneStore::open(&project.scene_path(&request.path)?)?;
     let loaded = store.read_scene()?;
     let scene_revision = loaded.model.revision();
@@ -95,6 +108,65 @@ pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliErro
         "state_hash": snapshot["state_hash"],
         "scene_revision": scene_revision,
         "catalog": simulation.catalog(),
+        "fault": fault,
+        "snapshot": snapshot
+    }))
+}
+
+/// Native sessions admit a prepared destination immediately: there is no GPU or
+/// audio-device admission stage. The same explicit prepare/activate boundary is
+/// used by browser hosts, which may keep the previous scene visible while loading.
+fn run_session(project: &Project, request: ScenarioRequest) -> Result<Value, CliError> {
+    use engine_runtime::session::WorldSession;
+
+    let world = project.resolve_world(&request.path)?;
+    let graph = world.report(&request.path)?;
+    let mut session = WorldSession::new(world.bundle, request.seed)
+        .map_err(|error| CliError::new(&error.code, error.message, error.details))?;
+    let mut fault = None;
+    let mut actions = request.actions.into_iter();
+    for _ in 0..request.ticks {
+        let result = session
+            .step(actions.next().unwrap_or_default())
+            .and_then(|()| {
+                if session.status().pending.is_some() {
+                    session.activate_pending()
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(error) = result {
+            fault = Some(wire_value(&error)?);
+            break;
+        }
+    }
+    let snapshot = match session.snapshot() {
+        Ok(snapshot) => wire_value(&snapshot)?,
+        Err(error) => {
+            fault = Some(json!({"code": "session_snapshot_failed", "message": error}));
+            Value::Null
+        }
+    };
+    if fault.is_none()
+        && let Some(message) = snapshot["active"]["fault"].as_str()
+    {
+        fault = Some(json!({"code": "runtime_fault", "message": message}));
+    }
+    let assertions = evaluate_assertions(&snapshot, &request.assertions, fault.is_some());
+    Ok(json!({
+        "mode": "session",
+        "passed": fault.is_none() && assertions.iter().all(|a| a["passed"] == true),
+        "assertions": assertions,
+        "tick": snapshot["session_tick"],
+        "requested_ticks": request.ticks,
+        "seed": request.seed,
+        "document_revision": graph["document_revision"],
+        "world_id": graph["world_id"],
+        "world_revision": graph["world_revision"],
+        "scenes": graph["scenes"],
+        "state_hash": snapshot["state_hash"],
+        "catalog": session.active().catalog(),
+        "session_status": wire_value(&session.status())?,
         "fault": fault,
         "snapshot": snapshot
     }))
@@ -194,9 +266,14 @@ pub fn request_schema() -> Value {
             "assertions"
         ],
         "properties": {
+            "mode": {
+                "enum": ["scene", "session"],
+                "default": "scene",
+                "description": "Session mode resolves the complete world graph and activates successful scene transitions between ticks. Assertions address SessionSnapshot; /active contains the current scene's full state."
+            },
             "path": {
                 "type": "string",
-                "description": "Project-relative scene path"
+                "description": "Project-relative scene path; session mode requires a world root"
             },
             "ticks": {
                 "type": "integer",

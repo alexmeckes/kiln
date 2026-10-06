@@ -551,6 +551,18 @@ impl ArenaRenderer {
             "max_deformed_vertices":skin::MAX_DEFORMED_VERTICES,"last_draws":self.skin_draws,
             "last_vertices":self.skin_vertices,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"});
         value["cached_meshes"] = self.assets.len().into();
+        value["cached_textures"] = self.textures.len().into();
+        value["texture_resident_bytes"] = (self
+            .textures
+            .values()
+            .map(|asset| asset.bytes)
+            .sum::<usize>()
+            + self
+                .assets
+                .values()
+                .map(|asset| asset.texture_bytes)
+                .sum::<usize>())
+        .into();
         value["mesh_resident_bytes"] = self
             .assets
             .values()
@@ -686,7 +698,7 @@ impl ArenaRenderer {
         Ok(())
     }
     pub fn frame_scene(&mut self, simulation: &WasmSimulation) {
-        let entities = simulation.simulation.presentation();
+        let entities = simulation.simulation().presentation();
         if self.apply_follow_camera(simulation) || self.apply_scene_camera(&entities) {
             return;
         }
@@ -711,14 +723,14 @@ impl ArenaRenderer {
     /// Follow the active authored camera. Hosts call this during play, leaving edit-camera control independent.
     pub fn set_scene_camera(&mut self, simulation: &WasmSimulation) -> bool {
         self.apply_follow_camera(simulation)
-            || self.apply_scene_camera(&simulation.simulation.presentation())
+            || self.apply_scene_camera(&simulation.simulation().presentation())
     }
     pub fn frame_entity(&mut self, simulation: &WasmSimulation, id: &str) -> bool {
-        let entities = simulation.simulation.presentation();
+        let entities = simulation.simulation().presentation();
         let Some(entity) = entities.iter().find(|e| e.id == id) else {
             return false;
         };
-        let world = simulation.simulation.engine().world();
+        let world = simulation.simulation().engine().world();
         let descendants: Vec<_> = entities
             .iter()
             .filter(|candidate| {
@@ -749,7 +761,7 @@ impl ArenaRenderer {
         simulation: &WasmSimulation,
         id: &str,
     ) -> Result<String, JsValue> {
-        let entities = simulation.simulation.presentation();
+        let entities = simulation.simulation().presentation();
         let entity = entities
             .iter()
             .find(|e| e.id == id)
@@ -1016,12 +1028,60 @@ impl ArenaRenderer {
         );
         Ok(metadata)
     }
+    /// Reference sets let the host retain old + candidate assets during admission,
+    /// then release unreachable GPU/CPU caches after commit or cancellation.
+    pub fn render_asset_ids(&self, simulation: &WasmSimulation) -> String {
+        let entities = simulation.simulation().presentation();
+        let meshes: BTreeSet<_> = entities.iter().filter_map(|e| e.mesh_id.as_ref()).collect();
+        let textures: BTreeSet<_> = entities
+            .iter()
+            .flat_map(|e| {
+                [
+                    e.color_texture.as_ref(),
+                    e.sprite.as_ref().map(|s| &s.texture),
+                    e.tilemap.as_ref().map(|m| &m.texture),
+                ]
+            })
+            .flatten()
+            .collect();
+        serde_json::json!({"meshes":meshes,"textures":textures}).to_string()
+    }
+
+    pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), JsValue> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct References {
+            meshes: BTreeSet<String>,
+            textures: BTreeSet<String>,
+        }
+        if references_json.len() > 1024 * 1024 {
+            return Err(error("Asset references exceed 1 MiB"));
+        }
+        let references: References = serde_json::from_str(references_json).map_err(error)?;
+        if references
+            .meshes
+            .iter()
+            .chain(&references.textures)
+            .any(|id| {
+                id.len() != 64
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
+        {
+            return Err(error("Invalid content-addressed asset reference"));
+        }
+        self.assets.retain(|id, _| references.meshes.contains(id));
+        self.textures
+            .retain(|id, _| references.textures.contains(id));
+        Ok(())
+    }
     pub fn remove_texture(&mut self, asset_id: &str) {
         self.textures.remove(asset_id);
     }
     pub fn missing_textures(&self, simulation: &WasmSimulation) -> String {
         let missing: BTreeSet<String> = simulation
-            .simulation
+            .simulation()
             .presentation()
             .iter()
             .flat_map(|e| {
@@ -1043,7 +1103,7 @@ impl ArenaRenderer {
     }
     pub fn missing_assets(&self, simulation: &WasmSimulation) -> String {
         let missing: BTreeSet<String> = simulation
-            .simulation
+            .simulation()
             .presentation()
             .iter()
             .filter_map(|e| e.mesh_id.as_ref())
@@ -1086,7 +1146,7 @@ impl ArenaRenderer {
             return String::new();
         }
         let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
-        let entities = simulation.simulation.presentation();
+        let entities = simulation.simulation().presentation();
         if let Ok(quads) = sprites::quads(&entities)
             && let Some(id) = sprites::pick(&quads, origin, direction)
         {
@@ -1154,7 +1214,7 @@ impl ArenaRenderer {
         if !self.gizmos || !nx.is_finite() || !ny.is_finite() {
             return String::new();
         }
-        let entities = simulation.simulation.presentation();
+        let entities = simulation.simulation().presentation();
         let Some(entity) = entities.iter().find(|e| e.id == self.selected) else {
             return String::new();
         };
@@ -1196,7 +1256,7 @@ impl ArenaRenderer {
             "z" => Vec3::Z,
             _ => return Err(error("Gizmo axis must be x, y, or z")),
         };
-        let entities = simulation.simulation.presentation();
+        let entities = simulation.simulation().presentation();
         let entity = entities
             .iter()
             .find(|e| e.id == self.selected)
@@ -1220,7 +1280,7 @@ impl ArenaRenderer {
         Ok(serde_json::json!((axis * distance.clamp(-100_000., 100_000.)).to_array()).to_string())
     }
     pub fn draw(&mut self, simulation: &WasmSimulation) -> Result<(), JsValue> {
-        self.draw_entities(&simulation.simulation.presentation())
+        self.draw_entities(&simulation.simulation().presentation())
     }
 }
 
@@ -1318,7 +1378,7 @@ impl ArenaRenderer {
     }
     fn apply_follow_camera(&mut self, simulation: &WasmSimulation) -> bool {
         let Ok(Some(view)) =
-            engine_features::follow_camera_view(simulation.simulation.engine().world())
+            engine_features::follow_camera_view(simulation.simulation().engine().world())
         else {
             return false;
         };

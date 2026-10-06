@@ -58525,6 +58525,24 @@
               "button": 5,
               "gamepad": 0,
               "kind": "gamepad_button"
+            },
+            {
+              "action": "mission_district",
+              "code": "Digit1",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "mission_yard",
+              "code": "Digit2",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "return_hub",
+              "code": "KeyH",
+              "kind": "keyboard",
+              "value": 1
             }
           ]
         }
@@ -61246,7 +61264,7 @@
             340,
             32
           ],
-          "text": "SIGNAL / RUN",
+          "text": "01 / RELAY DISTRICT",
           "visible": true,
           "z_index": 0
         }
@@ -61439,6 +61457,168 @@
         }
       },
       "label": "Restart",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000900": {
+      "components": {
+        "signal.campaign@1": {
+          "exits": [
+            {
+              "action": "return_hub",
+              "require_complete": false,
+              "transition": "31000000-0000-4000-8000-000000000011",
+              "unlock": null
+            }
+          ],
+          "extraction": [
+            0,
+            0.95,
+            -16
+          ],
+          "mission": "district",
+          "required_kills": 0,
+          "role": "mission",
+          "title": "01 / RELAY DISTRICT"
+        }
+      },
+      "label": "Campaign settings",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000901": {
+      "components": {
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0.95,
+            12
+          ]
+        }
+      },
+      "label": "District entry anchor",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000920": {
+      "components": {
+        "engine.ui@1": {
+          "action": "return_hub",
+          "anchor": "top_right",
+          "background": [
+            0.06,
+            0.26,
+            0.29,
+            0.96
+          ],
+          "binding": null,
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 12,
+          "kind": "button",
+          "rect": [
+            120,
+            18,
+            146,
+            32
+          ],
+          "text": "Dispatch / H",
+          "visible": true,
+          "z_index": 920
+        }
+      },
+      "label": "Return to dispatch",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000921": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.02,
+            0.055,
+            0.085,
+            0.86
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/progress",
+            "resource": "signal.campaign_state@1"
+          },
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 12,
+          "kind": "text",
+          "rect": [
+            20,
+            115,
+            560,
+            26
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 921
+        }
+      },
+      "label": "Persistent campaign progress",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000922": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.02,
+            0.055,
+            0.085,
+            0.86
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/status",
+            "resource": "signal.campaign_state@1"
+          },
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 11,
+          "kind": "text",
+          "rect": [
+            20,
+            146,
+            610,
+            38
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 922
+        }
+      },
+      "label": "Campaign travel status",
       "parent": null
     },
     "39315134-4bd2-8052-8eb6-0c8cd4274ea6": {

@@ -1,0 +1,899 @@
+//! A campaign owns one authoritative scene and at most one prepared replacement.
+//!
+//! Scene-local state starts fresh on entry. Only explicitly session-scoped typed
+//! resources cross a transition, and they enter the destination before startup.
+//! Host asset loading happens while the authoritative world is frozen. A prepared
+//! candidate is an owned Rust value: validation or device admission can discard it
+//! without replacing the active world. Trusted plugins must keep startup free of
+//! external side effects; arbitrary external work cannot be rolled back here.
+
+use crate::Simulation;
+use engine_core::{EngineBuilder, InputState, Plugin, ResourceScope, canonical_hash};
+use engine_features::{
+    FeaturesPlugin, SESSION_CONTEXT, SESSION_TRANSITION, SessionContext, SessionTransition, WORLD,
+    WorldDefinition,
+};
+use engine_model::{ComponentRegistry, Scene};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+pub const MAX_WORLD_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_SESSION_SAVE_BYTES: usize = 8 * 1024 * 1024;
+
+/// Immutable authored inputs resolved by the project service or static export.
+/// Paths remain descriptive graph data; this runtime never reads a filesystem.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorldBundle {
+    pub format: String,
+    pub version: u32,
+    pub root_scene: String,
+    pub scenes: BTreeMap<String, Scene>,
+}
+
+impl WorldBundle {
+    pub fn from_json(source: &str) -> Result<Self, String> {
+        let value = engine_model::parse_unique_json(source, MAX_WORLD_BYTES)?;
+        serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+
+    pub fn revision(&self) -> Result<String, String> {
+        canonical_hash(self)
+    }
+
+    pub fn validate(&self) -> Result<WorldDefinition, String> {
+        self.validate_with_registry(&crate::application_registry()?)
+    }
+
+    pub fn validate_with_registry(
+        &self,
+        registry: &ComponentRegistry,
+    ) -> Result<WorldDefinition, String> {
+        if self.format != "engine-world" || self.version != 1 {
+            return Err("Expected engine-world bundle version 1".into());
+        }
+        if self.scenes.is_empty() || self.scenes.len() > engine_features::MAX_WORLD_SCENES {
+            return Err("World bundle requires 1..64 declared scenes".into());
+        }
+        if serde_json::to_vec(self)
+            .map_err(|error| error.to_string())?
+            .len()
+            > MAX_WORLD_BYTES
+        {
+            return Err("World bundle exceeds 64 MiB".into());
+        }
+        let root = self
+            .scenes
+            .get(&self.root_scene)
+            .ok_or("World root scene is absent")?;
+        let definitions: Vec<_> = root
+            .entities
+            .values()
+            .filter_map(|entity| entity.components.get(WORLD))
+            .collect();
+        if definitions.len() != 1 {
+            return Err("World root requires exactly one engine.world@1 component".into());
+        }
+        let definition: WorldDefinition =
+            serde_json::from_value(definitions[0].clone()).map_err(|error| error.to_string())?;
+        engine_features::world::validate_world_definition(&definition)?;
+        if definition.scenes.keys().ne(self.scenes.keys()) {
+            return Err("Bundle scene IDs must exactly match the world graph".into());
+        }
+        let mut paths = BTreeSet::new();
+        for (id, scene) in &self.scenes {
+            if scene.id != *id {
+                return Err(format!("Scene ID mismatch for {id}"));
+            }
+            if !paths.insert(&definition.scenes[id].path) {
+                return Err("Two world scenes use the same source path".into());
+            }
+            if id != &self.root_scene
+                && scene
+                    .entities
+                    .values()
+                    .any(|entity| entity.components.contains_key(WORLD))
+            {
+                return Err(format!("Scene {id} contains a nested world definition"));
+            }
+            let bytes = serde_json::to_vec(scene).map_err(|error| error.to_string())?;
+            if bytes.len() > engine_model::MAX_JSON_BYTES {
+                return Err(format!("Scene {id} exceeds the 8 MiB scene limit"));
+            }
+            let diagnostics = scene.validate_with_registry(registry);
+            if !diagnostics.is_empty() {
+                return Err(format!(
+                    "Scene {id}: {}",
+                    serde_json::to_string(&diagnostics.into_iter().take(64).collect::<Vec<_>>())
+                        .map_err(|error| error.to_string())?
+                ));
+            }
+        }
+        let mut reachable = BTreeSet::from([definition.entry_scene.clone()]);
+        loop {
+            let previous = reachable.len();
+            for edge in definition.transitions.values() {
+                if reachable.contains(&edge.from) {
+                    reachable.insert(edge.to.clone());
+                }
+                if let Some(anchor) = &edge.entry_anchor {
+                    let destination = &self.scenes[&edge.to];
+                    if !destination.entities.get(anchor).is_some_and(|entity| {
+                        entity.components.contains_key(engine_model::TRANSFORM)
+                    }) {
+                        return Err(format!(
+                            "Destination {} has no transformed entry anchor {anchor}",
+                            edge.to
+                        ));
+                    }
+                }
+            }
+            if previous == reachable.len() {
+                break;
+            }
+        }
+        if reachable.len() != self.scenes.len() {
+            return Err(format!(
+                "World has unreachable scenes: {:?}",
+                self.scenes
+                    .keys()
+                    .filter(|id| !reachable.contains(*id))
+                    .collect::<Vec<_>>()
+            ));
+        }
+        Ok(definition)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionError {
+    pub code: String,
+    pub message: String,
+    pub details: Value,
+}
+impl SessionError {
+    fn new(code: &str, message: impl Into<String>, details: Value) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            details,
+        }
+    }
+}
+impl std::fmt::Display for SessionError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.code, self.message)
+    }
+}
+impl std::error::Error for SessionError {}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionPhase {
+    Active,
+    Prepared,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TransitionTicket {
+    pub epoch: u32,
+    pub edge: String,
+    pub from: String,
+    pub to: String,
+    pub sequence: u64,
+    pub source_state_hash: String,
+    pub world_revision: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SessionStatus {
+    /// An admission guard, never restored from a save. Hosts also guard owner identity.
+    pub epoch: u32,
+    pub phase: SessionPhase,
+    pub pending: Option<TransitionTicket>,
+    pub failure: Option<SessionError>,
+    pub world_id: String,
+    pub world_revision: String,
+    pub active_scene: String,
+    pub session_tick: u64,
+    pub transition_sequence: u64,
+}
+
+/// Complete authoritative game state. Async ownership is observed separately in
+/// SessionStatus so a load can invalidate old callbacks without changing replay.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSnapshot {
+    pub world_id: String,
+    pub world_revision: String,
+    pub active_scene: String,
+    pub session_tick: u64,
+    pub transition_sequence: u64,
+    pub active: engine_core::Snapshot,
+    pub state_hash: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSave {
+    pub format: String,
+    pub version: u32,
+    pub label: String,
+    pub world_id: String,
+    pub world_revision: String,
+    pub active_scene: String,
+    pub session_tick: u64,
+    pub transition_sequence: u64,
+    pub checkpoint: engine_core::Checkpoint,
+    pub checksum: String,
+}
+impl SessionSave {
+    fn digest(&self) -> Result<String, String> {
+        canonical_hash(&(
+            &self.format,
+            self.version,
+            &self.label,
+            &self.world_id,
+            &self.world_revision,
+            &self.active_scene,
+            self.session_tick,
+            self.transition_sequence,
+            &self.checkpoint,
+        ))
+    }
+}
+
+/// An unmodifiable candidate owned by the host until device admission succeeds.
+/// Only its originating session and current ticket may activate it.
+pub struct PreparedScene {
+    simulation: Simulation,
+    ticket: TransitionTicket,
+    owner: Arc<()>,
+}
+impl PreparedScene {
+    pub fn simulation(&self) -> &Simulation {
+        &self.simulation
+    }
+    pub fn ticket(&self) -> &TransitionTicket {
+        &self.ticket
+    }
+}
+
+pub struct WorldSession {
+    owner: Arc<()>,
+    bundle: WorldBundle,
+    definition: WorldDefinition,
+    revision: String,
+    builder: EngineBuilder,
+    active: Simulation,
+    active_scene: String,
+    active_entry: Option<String>,
+    session_tick: u64,
+    transition_sequence: u64,
+    epoch: u32,
+    pending: Option<TransitionTicket>,
+    prepared: Option<PreparedScene>,
+    failure: Option<SessionError>,
+}
+
+impl WorldSession {
+    pub fn new(bundle: WorldBundle, seed: u64) -> Result<Self, SessionError> {
+        let builder = match crate::application_builder()
+            .map_err(|error| SessionError::new("session_factory", error, json!({})))?
+        {
+            Some(builder) => builder,
+            None => {
+                // Choose one stable fallback catalog for the entire bundle, never
+                // a different application composition at each destination.
+                let mut builder = EngineBuilder::new();
+                engine_physics::PhysicsPlugin
+                    .build(&mut builder)
+                    .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                FeaturesPlugin
+                    .build(&mut builder)
+                    .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                if bundle.scenes.values().any(|scene| {
+                    scene
+                        .entities
+                        .values()
+                        .any(|entity| entity.components.contains_key("game.player@1"))
+                }) {
+                    let every_scene_has_one_player = bundle.scenes.values().all(|scene| {
+                        scene
+                            .entities
+                            .values()
+                            .filter(|entity| entity.components.contains_key("game.player@1"))
+                            .count()
+                            == 1
+                    });
+                    if !every_scene_has_one_player {
+                        return Err(SessionError::new(
+                            "session_factory",
+                            "Mixed legacy-arena and generic scenes require a custom application \
+                             factory; the bundled arena needs exactly one player in every scene",
+                            json!({}),
+                        ));
+                    }
+                    game_arena::ArenaPlugin.build(&mut builder)
+                } else {
+                    game_arena::ArenaTypesPlugin.build(&mut builder)
+                }
+                .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                builder
+            }
+        };
+        Self::from_builder(bundle, seed, builder)
+    }
+
+    pub fn from_builder(
+        bundle: WorldBundle,
+        seed: u64,
+        builder: EngineBuilder,
+    ) -> Result<Self, SessionError> {
+        let definition = bundle
+            .validate_with_registry(builder.model_registry())
+            .map_err(|error| SessionError::new("world_invalid", error, json!({})))?;
+        for name in [SESSION_CONTEXT, SESSION_TRANSITION] {
+            if builder.resource_scope(name) != Some(ResourceScope::Scene) {
+                return Err(SessionError::new(
+                    "session_contract",
+                    "FeaturesPlugin scene-local session resources are required",
+                    json!({"resource":name}),
+                ));
+            }
+        }
+        let revision = bundle
+            .revision()
+            .map_err(|error| SessionError::new("world_invalid", error, json!({})))?;
+        let active_scene = definition.entry_scene.clone();
+        let context = SessionContext {
+            world_id: bundle.root_scene.clone(),
+            scene_id: active_scene.clone(),
+            entry_transition: None,
+            entry_anchor: None,
+            transition_sequence: 0,
+        };
+        let resources = BTreeMap::from([(
+            SESSION_CONTEXT.into(),
+            serde_json::to_value(context).expect("session context"),
+        )]);
+        let engine = builder
+            .clone()
+            .build_with_resources(bundle.scenes[&active_scene].clone(), seed, resources)
+            .map_err(|error| {
+                SessionError::new("scene_startup", error, json!({"scene":active_scene}))
+            })?;
+        Self::check_idle_request(&engine)?;
+        let session = Self {
+            owner: Arc::new(()),
+            bundle,
+            definition,
+            revision,
+            builder,
+            active: Simulation { engine },
+            active_scene,
+            active_entry: None,
+            session_tick: 0,
+            transition_sequence: 0,
+            epoch: 0,
+            pending: None,
+            prepared: None,
+            failure: None,
+        };
+        session.check_context(session.active.engine(), &session.active_scene, 0, None)?;
+        Ok(session)
+    }
+
+    fn check_idle_request(engine: &engine_core::Engine) -> Result<(), SessionError> {
+        if engine
+            .world()
+            .resource::<SessionTransition>()
+            .is_none_or(|request| request.transition.is_some())
+        {
+            return Err(SessionError::new(
+                "scene_startup_transition",
+                "A scene must finish startup with no queued transition",
+                json!({}),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn active(&self) -> &Simulation {
+        &self.active
+    }
+
+    pub fn world_id(&self) -> &str {
+        &self.bundle.root_scene
+    }
+    pub fn world_revision(&self) -> &str {
+        &self.revision
+    }
+    pub fn active_scene(&self) -> &str {
+        &self.active_scene
+    }
+    pub fn session_tick(&self) -> u64 {
+        self.session_tick
+    }
+    pub fn transition_sequence(&self) -> u64 {
+        self.transition_sequence
+    }
+
+    fn check_context(
+        &self,
+        engine: &engine_core::Engine,
+        scene: &str,
+        sequence: u64,
+        expected_entry: Option<&str>,
+    ) -> Result<(), SessionError> {
+        let context = engine.world().resource::<SessionContext>().ok_or_else(|| {
+            SessionError::new("session_context", "Missing session context", json!({}))
+        })?;
+        let valid_entry = if sequence == 0 {
+            scene == self.definition.entry_scene
+                && context.entry_transition.is_none()
+                && context.entry_anchor.is_none()
+        } else {
+            context.entry_transition.as_ref().is_some_and(|id| {
+                self.definition.transitions.get(id).is_some_and(|edge| {
+                    edge.to == scene && edge.entry_anchor == context.entry_anchor
+                })
+            })
+        };
+        if context.world_id != self.bundle.root_scene
+            || context.scene_id != scene
+            || context.transition_sequence != sequence
+            || context.entry_transition.as_deref() != expected_entry
+            || !valid_entry
+        {
+            return Err(SessionError::new(
+                "session_context",
+                "Scene context differs from the pinned world and transition sequence",
+                json!({"scene":scene,"sequence":sequence}),
+            ));
+        }
+        let definitions = engine.world().query::<WorldDefinition>();
+        let valid_graph = if scene == self.bundle.root_scene {
+            definitions.len() == 1
+                && self.bundle.scenes[scene]
+                    .entities
+                    .get(&definitions[0])
+                    .is_some_and(|entity| entity.components.contains_key(WORLD))
+                && engine.world().get::<WorldDefinition>(&definitions[0]) == Some(&self.definition)
+        } else {
+            definitions.is_empty()
+        };
+        if !valid_graph {
+            return Err(SessionError::new(
+                "world_mutated",
+                "Runtime systems must not change the pinned authored world graph",
+                json!({"scene":scene}),
+            ));
+        }
+        Ok(())
+    }
+    pub fn status(&self) -> SessionStatus {
+        SessionStatus {
+            epoch: self.epoch,
+            phase: if self.failure.is_some() {
+                SessionPhase::Failed
+            } else if self.pending.is_some() {
+                SessionPhase::Prepared
+            } else {
+                SessionPhase::Active
+            },
+            pending: self.pending.clone(),
+            failure: self.failure.clone(),
+            world_id: self.world_id().into(),
+            world_revision: self.world_revision().into(),
+            active_scene: self.active_scene.clone(),
+            session_tick: self.session_tick,
+            transition_sequence: self.transition_sequence,
+        }
+    }
+    fn guard_epoch(&self, epoch: u32) -> Result<(), SessionError> {
+        if epoch != self.epoch {
+            Err(SessionError::new(
+                "stale_transition",
+                "Session control epoch changed",
+                json!({"expected":epoch,"actual":self.epoch}),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    fn next_epoch(&self) -> Result<u32, SessionError> {
+        self.epoch.checked_add(1).ok_or_else(|| {
+            SessionError::new(
+                "session_epoch_limit",
+                "Session control epoch exhausted",
+                json!({}),
+            )
+        })
+    }
+
+    pub fn snapshot(&self) -> Result<SessionSnapshot, String> {
+        let active = self.active.engine().snapshot()?;
+        let state_hash = canonical_hash(&(
+            &self.bundle.root_scene,
+            &self.revision,
+            &self.active_scene,
+            self.session_tick,
+            self.transition_sequence,
+            &active.state_hash,
+        ))?;
+        Ok(SessionSnapshot {
+            world_id: self.bundle.root_scene.clone(),
+            world_revision: self.revision.clone(),
+            active_scene: self.active_scene.clone(),
+            session_tick: self.session_tick,
+            transition_sequence: self.transition_sequence,
+            active,
+            state_hash,
+        })
+    }
+
+    pub fn step(&mut self, input: InputState) -> Result<(), SessionError> {
+        if self.status().phase != SessionPhase::Active {
+            return Err(SessionError::new(
+                "session_paused",
+                "Activate or cancel the current scene transition before stepping",
+                json!({"status":self.status()}),
+            ));
+        }
+        if self.session_tick >= engine_core::MAX_TICK {
+            return Err(SessionError::new(
+                "session_tick_limit",
+                "Session tick limit reached",
+                json!({}),
+            ));
+        }
+        if let Err(error) = self.active.engine_mut().step(input) {
+            let error = SessionError::new(
+                "session_step",
+                error,
+                json!({"scene":self.active_scene,"session_tick":self.session_tick}),
+            );
+            self.failure = Some(error.clone());
+            return Err(error);
+        }
+        self.session_tick += 1;
+        if let Err(error) = self.check_context(
+            self.active.engine(),
+            &self.active_scene,
+            self.transition_sequence,
+            self.active_entry.as_deref(),
+        ) {
+            self.failure = Some(error.clone());
+            return Err(error);
+        }
+        let request = self
+            .active
+            .engine()
+            .world()
+            .resource::<SessionTransition>()
+            .and_then(|request| request.transition.clone());
+        if let Some(edge) = request {
+            self.prepare_transition(&edge, self.epoch)?;
+        }
+        Ok(())
+    }
+
+    pub fn prepare_transition(
+        &mut self,
+        edge_id: &str,
+        epoch: u32,
+    ) -> Result<TransitionTicket, SessionError> {
+        self.guard_epoch(epoch)?;
+        if self.pending.is_some() || self.failure.is_some() {
+            return Err(SessionError::new(
+                "transition_busy",
+                "Activate or cancel the existing transition first",
+                json!({"status":self.status()}),
+            ));
+        }
+        let next_epoch = self.next_epoch()?;
+        let candidate = (|| {
+            self.check_context(
+                self.active.engine(),
+                &self.active_scene,
+                self.transition_sequence,
+                self.active_entry.as_deref(),
+            )?;
+            let edge = self.definition.transitions.get(edge_id).ok_or_else(|| {
+                SessionError::new(
+                    "unknown_transition",
+                    "Transition UUID is not declared in the world graph",
+                    json!({"edge":edge_id}),
+                )
+            })?;
+            if edge.from != self.active_scene {
+                return Err(SessionError::new(
+                    "transition_source",
+                    "Transition does not leave the active scene",
+                    json!({"edge":edge_id,"active_scene":self.active_scene,"from":edge.from}),
+                ));
+            }
+            let sequence = self
+                .transition_sequence
+                .checked_add(1)
+                .filter(|value| *value <= engine_core::MAX_TICK)
+                .ok_or_else(|| {
+                    SessionError::new(
+                        "transition_limit",
+                        "Transition sequence limit reached",
+                        json!({}),
+                    )
+                })?;
+            let source_state_hash = self
+                .active
+                .engine()
+                .snapshot()
+                .map_err(|error| SessionError::new("transition_source", error, json!({})))?
+                .state_hash;
+            let mut resources = self
+                .active
+                .engine()
+                .world()
+                .resource_values_with_scope(ResourceScope::Session)
+                .map_err(|error| SessionError::new("session_resources", error, json!({})))?;
+            let context = SessionContext {
+                world_id: self.bundle.root_scene.clone(),
+                scene_id: edge.to.clone(),
+                entry_transition: Some(edge_id.into()),
+                entry_anchor: edge.entry_anchor.clone(),
+                transition_sequence: sequence,
+            };
+            resources.insert(
+                SESSION_CONTEXT.into(),
+                serde_json::to_value(context).expect("session context"),
+            );
+            let engine = self
+                .builder
+                .clone()
+                .build_with_resources(
+                    self.bundle.scenes[&edge.to].clone(),
+                    self.active.engine().seed(),
+                    resources,
+                )
+                .map_err(|error| {
+                    SessionError::new(
+                        "scene_startup",
+                        error,
+                        json!({"edge":edge_id,"destination":edge.to}),
+                    )
+                })?;
+            Self::check_idle_request(&engine)?;
+            self.check_context(&engine, &edge.to, sequence, Some(edge_id))?;
+            engine.checkpoint().map_err(|error| {
+                SessionError::new("scene_admission", error, json!({"destination":edge.to}))
+            })?;
+            let ticket = TransitionTicket {
+                epoch: next_epoch,
+                edge: edge_id.into(),
+                from: edge.from.clone(),
+                to: edge.to.clone(),
+                sequence,
+                source_state_hash,
+                world_revision: self.revision.clone(),
+            };
+            Ok(PreparedScene {
+                simulation: Simulation { engine },
+                ticket,
+                owner: self.owner.clone(),
+            })
+        })();
+        self.epoch = next_epoch;
+        match candidate {
+            Ok(candidate) => {
+                let ticket = candidate.ticket.clone();
+                self.pending = Some(ticket.clone());
+                self.prepared = Some(candidate);
+                Ok(ticket)
+            }
+            Err(error) => {
+                self.failure = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    pub fn take_prepared(&mut self, epoch: u32) -> Result<PreparedScene, SessionError> {
+        self.guard_epoch(epoch)?;
+        self.prepared.take().ok_or_else(|| {
+            SessionError::new(
+                "candidate_unavailable",
+                "No owned candidate is available; it may already be with the host",
+                json!({"epoch":epoch}),
+            )
+        })
+    }
+
+    pub fn activate(&mut self, candidate: PreparedScene) -> Result<(), SessionError> {
+        if !Arc::ptr_eq(&candidate.owner, &self.owner) {
+            return Err(SessionError::new(
+                "candidate_owner",
+                "Candidate belongs to another session",
+                json!({}),
+            ));
+        }
+        self.guard_epoch(candidate.ticket.epoch)?;
+        if self.pending.as_ref() != Some(&candidate.ticket)
+            || candidate.ticket.world_revision != self.revision
+            || candidate.ticket.source_state_hash
+                != self
+                    .active
+                    .engine()
+                    .snapshot()
+                    .map_err(|error| SessionError::new("transition_source", error, json!({})))?
+                    .state_hash
+        {
+            return Err(SessionError::new(
+                "stale_transition",
+                "Candidate does not match the frozen source and pending ticket",
+                json!({}),
+            ));
+        }
+        let next_epoch = self.next_epoch()?;
+        // All fallible checks precede replacement. Dropping the previous Engine
+        // releases its ECS, physics state, camera state and scene-local resources.
+        candidate
+            .simulation
+            .engine()
+            .checkpoint()
+            .map_err(|error| SessionError::new("scene_admission", error, json!({})))?;
+        self.active_scene = candidate.ticket.to.clone();
+        self.active_entry = Some(candidate.ticket.edge.clone());
+        self.transition_sequence = candidate.ticket.sequence;
+        self.active = candidate.simulation;
+        self.epoch = next_epoch;
+        self.pending = None;
+        self.prepared = None;
+        self.failure = None;
+        Ok(())
+    }
+
+    /// Headless execution uses the same candidate admission, without GPU/device work.
+    pub fn activate_pending(&mut self) -> Result<(), SessionError> {
+        if self.pending.is_some() {
+            let candidate = self.take_prepared(self.epoch)?;
+            self.activate(candidate)?;
+        }
+        Ok(())
+    }
+
+    pub fn cancel(&mut self, epoch: u32) -> Result<(), SessionError> {
+        self.guard_epoch(epoch)?;
+        let next_epoch = self.next_epoch()?;
+        self.active
+            .engine_mut()
+            .replace_resources(BTreeMap::from([(
+                SESSION_TRANSITION.into(),
+                serde_json::to_value(SessionTransition::default()).expect("transition request"),
+            )]))
+            .map_err(|error| SessionError::new("transition_cancel", error, json!({})))?;
+        self.epoch = next_epoch;
+        self.pending = None;
+        self.prepared = None;
+        self.failure = None;
+        Ok(())
+    }
+
+    pub fn save_game(&self, label: &str) -> Result<SessionSave, SessionError> {
+        if self.status().phase != SessionPhase::Active {
+            return Err(SessionError::new(
+                "session_busy",
+                "Save after activating or cancelling the pending transition",
+                json!({}),
+            ));
+        }
+        if label.len() > 128 || label.chars().any(char::is_control) {
+            return Err(SessionError::new(
+                "save_label",
+                "Save label must be at most 128 bytes without control characters",
+                json!({}),
+            ));
+        }
+        self.check_context(
+            self.active.engine(),
+            &self.active_scene,
+            self.transition_sequence,
+            self.active_entry.as_deref(),
+        )?;
+        let mut save = SessionSave {
+            format: "engine-session-save".into(),
+            version: 1,
+            label: label.into(),
+            world_id: self.bundle.root_scene.clone(),
+            world_revision: self.revision.clone(),
+            active_scene: self.active_scene.clone(),
+            session_tick: self.session_tick,
+            transition_sequence: self.transition_sequence,
+            checkpoint: self
+                .active
+                .try_checkpoint()
+                .map_err(|error| SessionError::new("session_checkpoint", error, json!({})))?,
+            checksum: String::new(),
+        };
+        save.checksum = save
+            .digest()
+            .map_err(|error| SessionError::new("session_checkpoint", error, json!({})))?;
+        Self::check_save_size(&save)?;
+        Ok(save)
+    }
+
+    fn check_save_size(save: &SessionSave) -> Result<(), SessionError> {
+        let bytes = serde_json::to_vec(save)
+            .map_err(|error| SessionError::new("session_save", error.to_string(), json!({})))?;
+        if bytes.len() > MAX_SESSION_SAVE_BYTES {
+            return Err(SessionError::new(
+                "save_size",
+                "Session save exceeds 8 MiB",
+                json!({"bytes":bytes.len()}),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn load_game(&mut self, save: SessionSave) -> Result<(), SessionError> {
+        Self::check_save_size(&save)?;
+        if save.format != "engine-session-save"
+            || save.version != 1
+            || save.label.len() > 128
+            || save.label.chars().any(char::is_control)
+            || save.world_id != self.bundle.root_scene
+            || save.world_revision != self.revision
+            || !self.bundle.scenes.contains_key(&save.active_scene)
+            || save.session_tick > engine_core::MAX_TICK
+            || save.checkpoint.tick > save.session_tick
+            || save.transition_sequence > engine_core::MAX_TICK
+            || save.checksum
+                != save
+                    .digest()
+                    .map_err(|error| SessionError::new("session_save", error, json!({})))?
+        {
+            return Err(SessionError::new(
+                "session_save_mismatch",
+                "Session save format, world identity, bounds or checksum mismatch",
+                json!({}),
+            ));
+        }
+        let next_epoch = self.next_epoch()?;
+        let engine = self
+            .builder
+            .clone()
+            .restore_checkpoint(
+                self.bundle.scenes[&save.active_scene].clone(),
+                save.checkpoint,
+            )
+            .map_err(|error| {
+                SessionError::new("session_restore", error, json!({"scene":save.active_scene}))
+            })?;
+        let active_entry = engine
+            .world()
+            .resource::<SessionContext>()
+            .and_then(|context| context.entry_transition.clone());
+        self.check_context(
+            &engine,
+            &save.active_scene,
+            save.transition_sequence,
+            active_entry.as_deref(),
+        )?;
+        Self::check_idle_request(&engine)?;
+        self.active = Simulation { engine };
+        self.active_scene = save.active_scene;
+        self.active_entry = active_entry;
+        self.session_tick = save.session_tick;
+        self.transition_sequence = save.transition_sequence;
+        self.epoch = next_epoch;
+        self.pending = None;
+        self.prepared = None;
+        self.failure = None;
+        Ok(())
+    }
+}

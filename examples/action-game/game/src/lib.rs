@@ -1,5 +1,6 @@
 //! Signal Run: a small third-person action game built entirely as an SDK client.
 //! Generic collision, character movement, animation and cameras live in engine crates.
+pub mod campaign;
 pub mod rules;
 pub mod view;
 
@@ -199,6 +200,7 @@ impl Plugin for SignalPlugin {
         )?;
         // View selects a named clip after gameplay; the animation system samples it.
         view::register(builder)?;
+        campaign::register(builder)?;
         builder.add_restore_validator(validate_spawn_definitions);
         Ok(())
     }
@@ -235,6 +237,7 @@ fn spawn_registry() -> &'static engine_model::ComponentRegistry {
             .expect("static feature types");
         register_drone(&mut builder).expect("static drone type");
         register_relay(&mut builder).expect("static relay type");
+        campaign::register_types(&mut builder).expect("static campaign type");
         builder.model_registry().clone()
     })
 }

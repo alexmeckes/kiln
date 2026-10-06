@@ -37,10 +37,11 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | `engine_apply`, `engine_undo` | Commit structural transactions and guarded undo |
 | `engine_assets`, `engine_asset_import` | List assets; import project-local GLB, PNG, JPEG or WAV into content-addressed storage |
 | `engine_character` | Inspect a GLB's nodes, skins and clips, or prepare entities for one guarded apply; see [character guide](characters.md) |
+| `engine_world` | Validate a scene graph and discover its pinned scene bundle, revisions and destinations; see [world guide](worlds.md) |
 | `engine_simulate` | Run the bundled compatibility input format and return a checkpoint |
 | `engine_debug` | Isolated sessions, guarded stepping, bounded queries, event traces, replay and evidence bundles; see [debugger guide](debugger.md) |
-| `engine_scenario` | Run named actions and assert generic components, resources and events |
-| `engine_export` | Export a selected scene, runtime, referenced meshes and hash manifest |
+| `engine_scenario` | Run named actions and assert generic state; `mode:"session"` follows a world's scene transitions |
+| `engine_export` | Export a selected scene or complete world, runtime, referenced assets and hash manifest |
 | `engine_build`, `engine_build_status`, `engine_test` | Compile, observe build freshness without compiling, or run game tests and scenarios |
 
 The HTTP service uses the same `Project` methods. Start it with `cargo engine serve --project . --web web --port 4180`. Studio saves immediately through those operations. Studio polls external authored changes, and `engine dev` watches Rust builds while preserving the last successful application. Debugger experiments remain pinned to their original scene/build.
@@ -157,7 +158,7 @@ The default workbench exposes `window.engineStudio` for local inspection and con
 | Observation | Contents and use |
 | --- | --- |
 | `engineStudio.scene()` | Authored document; gameplay changes are not copied here |
-| `engineStudio.state()` | Complete registered runtime scene/resources, presentation, events, fault and state hash; use for gameplay assertions |
+| `engineStudio.state()` | Complete registered runtime state; a world returns the session snapshot with its active engine snapshot under `active`; use for gameplay assertions |
 | `engineStudio.snapshot()` | Compatibility/render snapshot with presented entities and legacy arena HUD fields; it omits custom components/resources |
 | `engineStudio.catalog()` | Active world's declarations and application identity; preview disables systems, so compare runtime catalogs with runtime catalogs |
 | `engineStudio.hostState()` | Full live scene plus presentation/events, without resources or a state hash |

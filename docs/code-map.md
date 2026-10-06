@@ -16,6 +16,7 @@ still include the vendored code.
 2. The game crate's `build()` registers typed components, resources, actions and systems with `EngineBuilder`. `game::application()` adds compile identity. Native and Wasm entrypoints install the same factory in `engine_runtime`.
 3. `engine_model::Scene` is the authored document. `engine_runtime::parse_scene` validates it against the selected application's registry. `EngineBuilder::for_preview` retains that registry while disabling gameplay systems for editing.
 4. `engine_core::Engine` owns the running world. It admits logical actions at fixed ticks, runs ordered systems, validates state and refreshes presentation. `EngineWorld` is the stable-ID interface available to plugins.
+   A multi-scene `WorldSession` owns one active engine and a prepared replacement. Its scoped resources enter before startup; its save restores an admitted checkpoint without rerunning startup. See [world lifecycle](worlds.md).
 5. `engine_web::WasmSimulation` exposes that runtime. `ArenaRenderer` renders its presentation; its historical name does not imply arena-specific simulation behavior.
 6. `web/game-host.js` adapts keyboard/mouse/gamepad samples, DOM UI, Web Audio and IndexedDB to serialized engine contracts. `web/app.js` coordinates Studio and the project service.
 
@@ -25,6 +26,8 @@ still include the vendored code.
 | --- | --- | --- |
 | Add game rules | `examples/workshop-game/game/src/lib.rs`, or a scaffolded project's game crate | Game Rust tests, project scenarios, project native/Wasm comparison |
 | Change ECS registration, scheduling or checkpoints | `crates/engine_core/src/lib.rs` | `crates/engine_core/tests/plugins.rs`, MotionPlugin comparison |
+| Change world lifecycle or progression transfer | `crates/engine_runtime/src/session.rs`, `crates/engine_features/src/world.rs` | Runtime session tests, core resource-scope tests, `scripts/check-world-bindings.mjs`, Signal Run campaign conformance |
+| Change world graph discovery or packaging | `crates/engine_cli/src/world.rs`, `project.rs`, `scenario.rs` | `crates/engine_cli/tests/worlds.rs`, world export and browser transitions |
 | Change authored scene validation | `crates/engine_model/src/lib.rs`, relevant plugin descriptor/validator | Model/plugin boundary tests, native/Wasm scene parsing |
 | Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `crates/engine_features/tests/features.rs`, `crates/engine_features/examples/verify_features.mjs` |
 | Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `crates/engine_features/tests/prefabs.rs`; persistence tests if source writes change |
@@ -73,6 +76,7 @@ Toolchain responsibilities:
 - **Prefab source update** and **scene instance rebase** are separate transactions. Instantiation/rebase use the latest source under the content lock and record the exact chosen expansion for retry.
 - **Authored feature data** describes intent; runtime state stores playback/UI results. Newly spawned feature data may have implicit default runtime state until its next scheduled update. Existing playback is never reset merely because a frame is observed.
 - **Host clocks** render and play sound. **Simulation ticks** decide game state. Browser audio completion and frame rate must not become hidden gameplay inputs.
+- **World revision** binds every declared scene and graph edge. **Session tick** spans scene-local ticks; **transition sequence** is replayed game history. Control **epochs** and browser owner generations invalidate async work and never roll back when a save is loaded.
 
 For browser evidence, `engineStudio.state()` / `WasmSimulation.state_json()` returns all registered components/resources, presentation, events, fault and state hash. `snapshot()` / `snapshot_json()` returns the compatibility render/HUD view and omits custom gameplay state. `scene()` returns authored data. `hostState()` contains a full live scene plus presentation/events, but no resources or state hash. The internal typed [game-host projection](../crates/engine_web/src/game_host.rs) includes only device components (input/UI/audio) plus presentation/events; never use it as a complete scene, assertion source or save. The [quickstart observation table](agent-quickstart.md#browser-observations) lists the browser entrypoints.
 

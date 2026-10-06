@@ -3,7 +3,17 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { SaveSlots } from '../web/game-host.js';
-import { readBounded, loadRenderAssets } from '../web/player-runtime.js';
+import {
+  readBounded,
+  loadRenderAssets,
+  RuntimeGeneration,
+  sessionStatus,
+  recoverableTransition,
+  retainRenderAssets,
+  admitPreparedScene,
+  verifyWorldPayload,
+  verifyWorldIdentity,
+} from '../web/player-runtime.js';
 
 const elements = new Map();
 function element(id) {
@@ -52,6 +62,9 @@ class FakeHost {
     this.stopVoices();
   }
   configure() {}
+  deviceState() {
+    return {};
+  }
   update(_snapshot, { running, playing }) {
     this.enabled = running && playing;
     counts.updates++;
@@ -122,6 +135,14 @@ const renderer = {
 };
 const context = vm.createContext({
   GameHost: FakeHost,
+  RuntimeGeneration,
+  sessionStatus,
+  recoverableTransition,
+  retainRenderAssets,
+  admitPreparedScene,
+  verifyWorldPayload,
+  verifyWorldIdentity,
+  DOMException,
   SaveSlots: MemorySlots,
   TextEncoder,
   URLSearchParams,

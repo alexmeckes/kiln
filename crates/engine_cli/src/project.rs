@@ -84,7 +84,25 @@ impl Project {
             let name = relative_string(&self.root, &path)?;
             // Discovery reads authored data without instantiating every scene's runtime.
             match crate::inspect_scene(&path, false) {
-                Ok(value) => scenes.push(json!({"path":name,"valid":true,"document_id":value["document_id"],"label":value["scene"]["label"],"document_revision":value["document_revision"],"scene_revision":value["scene_revision"]})),
+                Ok(value) => {
+                    let world_root =
+                        value["scene"]["entities"]
+                            .as_object()
+                            .is_some_and(|entities| {
+                                entities.values().any(|entity| {
+                                    entity["components"].get(engine_features::WORLD).is_some()
+                                })
+                            });
+                    scenes.push(json!({
+                        "path": name,
+                        "valid": true,
+                        "world_root": world_root,
+                        "document_id": value["document_id"],
+                        "label": value["scene"]["label"],
+                        "document_revision": value["document_revision"],
+                        "scene_revision": value["scene_revision"]
+                    }));
+                }
                 Err(error) => scenes.push(json!({"path":name,"valid":false,"error":error})),
             }
         }
@@ -370,11 +388,28 @@ impl Project {
             .map(PathBuf::from);
         let web = selected_web.as_deref().unwrap_or(web);
         let store = SceneStore::open(&self.scene_path(relative)?)?;
-        let loaded = store.read_scene()?;
+        let initial = store.read_scene()?;
         drop(store);
-        let runtime_catalog = Simulation::new(loaded.model.clone(), 1)
-            .map_err(crate::runtime_error)?
-            .catalog();
+        let world = if crate::world::has_world(&initial.model) {
+            Some(self.resolve_world(relative)?)
+        } else {
+            None
+        };
+        let loaded = world.as_ref().map_or(&initial, |world| &world.root);
+        let scenes: Vec<&Scene> = match &world {
+            Some(world) => world.bundle.scenes.values().collect(),
+            None => vec![&loaded.model],
+        };
+        let runtime_catalog = if let Some(world) = &world {
+            engine_runtime::session::WorldSession::new(world.bundle.clone(), 1)
+                .map_err(|error| CliError::new(&error.code, error.message, error.details))?
+                .active()
+                .catalog()
+        } else {
+            Simulation::new(loaded.model.clone(), 1)
+                .map_err(crate::runtime_error)?
+                .catalog()
+        };
         validate_export_runtime(application_build.as_ref(), &runtime_catalog)?;
         let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
         // Export a positive allowlist. Studio source and service adapters never
@@ -398,9 +433,20 @@ impl Project {
                 json!({"path":output}),
             ));
         }
-        self.validate_assets(&loaded.model)?;
-        let ids = referenced_assets(&loaded.model)?;
+        let mut ids = BTreeSet::new();
+        for scene in &scenes {
+            self.validate_assets(scene)?;
+            ids.extend(referenced_assets(scene)?);
+        }
+        let world_bytes = world
+            .as_ref()
+            .map(|world| serde_json::to_vec(&world.bundle))
+            .transpose()
+            .map_err(crate::serialization_error)?;
         let mut export_bytes = loaded.bytes.len();
+        if let Some(bytes) = &world_bytes {
+            account_export_bytes(&mut export_bytes, bytes.len())?;
+        }
         let mut assets = Vec::new();
         for id in &ids {
             let bytes = self.asset_bytes(id)?;
@@ -439,6 +485,14 @@ impl Project {
                 payloads.push(json!({"path":name,"sha256":digest(&bytes),"bytes":bytes.len()}));
             }
             atomic_write_new(&staging.join("scene.json"), &loaded.bytes)?;
+            if let Some(bytes) = &world_bytes {
+                atomic_write_new(&staging.join("world.json"), bytes)?;
+                payloads.push(json!({
+                    "path": "world.json",
+                    "sha256": digest(bytes),
+                    "bytes": bytes.len()
+                }));
+            }
             if !assets.is_empty() {
                 fs::create_dir(staging.join("assets")).map_err(|e| CliError::io(&staging, e))?;
             }
@@ -465,16 +519,16 @@ impl Project {
                 &staging.join("assets.index.json"),
                 &serde_json::to_vec_pretty(&asset_index).unwrap(),
             )?;
-            let component_types: BTreeSet<_> = loaded
-                .model
-                .entities
-                .values()
+            let component_types: BTreeSet<_> = scenes
+                .iter()
+                .flat_map(|scene| scene.entities.values())
                 .flat_map(|e| e.components.keys().cloned())
                 .collect();
-            let manifest = json!({
+            let mut manifest = json!({
                 "format_version": 1,
                 "engine_version": env!("CARGO_PKG_VERSION"),
                 "entry_scene": "scene.json",
+                "entry_kind": if world.is_some() { "world" } else { "scene" },
                 "entrypoint": "index.html",
                 "package_kind": "standalone_player",
                 "studio_included": false,
@@ -497,6 +551,12 @@ impl Project {
                     "provenance": build["provenance"],
                 }))
             });
+            if let Some(world) = &world {
+                manifest["entry_world"] = json!("world.json");
+                manifest["world_id"] = json!(world.bundle.root_scene);
+                manifest["world_revision"] = json!(world.world_revision);
+                manifest["world_scenes"] = wire_value(&world.observations)?;
+            }
             atomic_write_new(
                 &staging.join("export-manifest.json"),
                 &serde_json::to_vec_pretty(&manifest).map_err(crate::serialization_error)?,

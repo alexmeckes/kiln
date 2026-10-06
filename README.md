@@ -20,7 +20,7 @@ target/debug/engine test --project /tmp/my-game
 
 ## Play and debug the reference games
 
-`examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. `examples/action-game` is Signal Run, a third-person action game with capsule movement, ramps/stairs, jumping, combat, relay checkpoints and a character integration pipeline built on reusable rig, skinning and camera systems. All three compile as independent game projects using the same SDK.
+`examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. `examples/action-game` is Signal Run, a hub-and-missions third-person action game with persistent progression, capsule movement, ramps/stairs, jumping, combat, relay checkpoints and a character integration pipeline built on reusable rig, skinning and camera systems. All three compile as independent game projects using the same SDK.
 
 ```sh
 cargo engine build --project examples/tactics-game
@@ -29,7 +29,9 @@ cargo engine test --project examples/tactics-game
 node examples/tactics-game/tools/check_conformance.mjs
 ```
 
-The [debugger guide](docs/debugger.md) covers isolated sessions, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
+The [world guide](docs/worlds.md) covers scene graphs, persistent session resources, prepared transitions, campaign saves and multi-scene export. Agents use the existing guarded authoring operations, `engine_world` discovery and session scenarios to extend or repair campaigns.
+
+The [debugger guide](docs/debugger.md) covers isolated single-scene sessions, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
 
 ## Run the bundled Studio
 
@@ -98,6 +100,10 @@ python3 scripts/check-agent-workflow.py
 node scripts/check-editor-recovery.mjs
 node scripts/check-game-host.mjs
 node scripts/check-game-host-view.mjs
+node scripts/check-world-bindings.mjs
+node scripts/check-world-host.mjs
+# Campaign checks require a current Signal Run build and fresh world export; see docs/worlds.md.
+node examples/action-game/tools/check_campaign_conformance.mjs
 node scripts/check-character-authoring.mjs
 node scripts/check-player.mjs
 python3 scripts/check-project-workflow.py
@@ -120,7 +126,7 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `engine_features` | Prefabs, timeline/joint animation, authored animation machines, follow cameras, audio transport, UI, input maps and grid navigation |
 | `engine_physics` | Rapier bodies, capsule controllers, static mesh collision, camera obstruction, contacts, sensors, queries and complete checkpoints |
 | `game_arena` | The example game's movement, combat, pickups and progression |
-| `engine_runtime` | Application factory discovery, save envelopes and bundled compatibility façade |
+| `engine_runtime` | Application factories, scene sessions, candidate admission, campaign saves and bundled compatibility façade |
 | `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
 | `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
 

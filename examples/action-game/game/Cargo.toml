@@ -14,3 +14,6 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 bevy_ecs = { version = "=0.19.1", default-features = false, features = ["std"] }
 glam = "0.30"
 libm = "0.2"
+
+[dev-dependencies]
+engine_runtime = { path = "../../../crates/engine_runtime" }

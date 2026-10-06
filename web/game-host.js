@@ -24,6 +24,7 @@ export class GameHost {
     this.audioLoads = new Map();
     this.audioFailures = new Set();
     this.audioBytes = 0;
+    this.generation = 0;
     this.voices = new Map();
     this.audioContext = null;
     this.enabled = false;
@@ -103,6 +104,18 @@ export class GameHost {
     }
   }
   configure(scene) {
+    this.generation++;
+    const retainedAudio = new Set(
+      Object.values(scene.entities)
+        .map((entity) => entity.components['engine.audio_source@1']?.asset)
+        .filter(Boolean),
+    );
+    for (const [id, buffer] of this.audioBuffers) {
+      if (!retainedAudio.has(id)) {
+        this.audioBytes -= buffer.length * buffer.numberOfChannels * 4;
+        this.audioBuffers.delete(id);
+      }
+    }
     this.clearInput();
     this.stopVoices();
     this.lastTick = -1;
@@ -110,6 +123,19 @@ export class GameHost {
     this.mapsPresent = false;
     this.audioFailures.clear();
     this.syncInputMaps(scene);
+  }
+  // Bounded read-only device counters; no mutation bridge or simulation state.
+  deviceState() {
+    return {
+      generation: this.generation,
+      voices: this.voices.size,
+      audio_buffers: this.audioBuffers.size,
+      audio_bytes: this.audioBytes,
+      audio_loads: this.audioLoads.size,
+      held_keys: this.keys.size,
+      held_buttons: this.buttons.size,
+      queued_pulses: Object.keys(this.pulses).length,
+    };
   }
   syncInputMaps(scene) {
     this.keyboardCodes.clear();
@@ -191,6 +217,7 @@ export class GameHost {
     if (!this.audioContext) return null;
     if (this.audioLoads.has(id)) return this.audioLoads.get(id);
     if (this.audioFailures.has(id)) return null;
+    const generation = this.generation;
     const pending = (async () => {
       const response = await fetch(this.assetUrl(id));
       if (!response.ok) throw new Error(`Audio ${id.slice(0, 12)} failed to load`);
@@ -201,6 +228,7 @@ export class GameHost {
       const actual = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
       if (actual !== id)
         throw new Error(`Audio ${id.slice(0, 12)} failed its SHA256 integrity check`);
+      if (generation !== this.generation) return null;
       // Only PCM/float WAV is part of the asset contract. Bound allocation before decode.
       const estimate = wavDecodedBytes(bytes);
       if (estimate > 32 * 1024 * 1024) throw new Error('Decoded sound exceeds 32 MiB');
@@ -212,6 +240,10 @@ export class GameHost {
           actual = audio.length * audio.numberOfChannels * 4;
         if (actual > 32 * 1024 * 1024 || this.audioBytes - estimate + actual > 128 * 1024 * 1024)
           throw new Error('Decoded audio exceeds the cache budget');
+        if (generation !== this.generation) {
+          this.audioBytes -= estimate;
+          return null;
+        }
         this.audioBytes += actual - estimate;
         this.audioBuffers.set(id, audio);
         return audio;
@@ -224,10 +256,11 @@ export class GameHost {
     try {
       return await pending;
     } catch (error) {
+      if (generation !== this.generation) return null;
       this.audioFailures.add(id);
       throw error;
     } finally {
-      this.audioLoads.delete(id);
+      if (this.audioLoads.get(id) === pending) this.audioLoads.delete(id);
     }
   }
   stopVoice(id) {
@@ -245,6 +278,7 @@ export class GameHost {
     for (const id of [...this.voices.keys()]) this.stopVoice(id);
   }
   reset() {
+    this.generation++;
     this.clearInput();
     this.stopVoices();
     this.lastTick = -1;
@@ -566,6 +600,10 @@ export class SaveSlots {
       id: this.key(slot),
       slot,
       label: save.label,
+      format: save.format,
+      world_id: save.format === 'engine-session-save' ? save.world_id : undefined,
+      active_scene: save.format === 'engine-session-save' ? save.active_scene : undefined,
+      session_tick: save.format === 'engine-session-save' ? save.session_tick : undefined,
       tick: save.checkpoint.tick,
       build: save.checkpoint.catalog_hash,
       updated_at: new Date().toISOString(),

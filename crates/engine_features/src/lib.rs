@@ -9,6 +9,7 @@ pub mod input;
 pub mod prefab;
 pub mod rig;
 pub mod ui;
+pub mod world;
 pub use animation::*;
 pub use animation_machine::*;
 pub use audio::*;
@@ -21,6 +22,7 @@ pub use prefab::*;
 pub use rig::*;
 use serde_json::{Value, json};
 pub use ui::*;
+pub use world::*;
 pub const ANIMATION: &str = "engine.animation@1";
 pub const ANIMATION_STATE: &str = "engine.animation_state@1";
 pub const UI: &str = "engine.ui@1";
@@ -300,6 +302,7 @@ impl Plugin for FeaturesTypesPlugin {
         rig::register(builder)?;
         animation_machine::register(builder)?;
         camera::register(builder)?;
+        world::register(builder)?;
         builder.register_component::<AnimationClip>(
             ANIMATION,
             descriptor(ANIMATION),
