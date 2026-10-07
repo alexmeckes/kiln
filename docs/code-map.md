@@ -43,6 +43,8 @@ still include the vendored code.
 | Change dedicated 2D physics | `crates/engine_physics2d/src/{types,character,tiles,simulation,state,queries,validation}.rs` | Crate tests, `crates/engine_physics2d/examples/verify_physics2d.mjs`, Engine Lab physics scenario; see [2D contracts](physics2d.md) |
 | Change animation blend graphs | `crates/engine_features/src/animation_blend{,_eval}.rs` | `tests/animation_blend.rs`, `examples/verify_animation_blend.mjs`, Engine Lab animation scenario; see [blend contracts](animation-blending.md) |
 | Extract or consume root motion | `crates/engine_features/src/root_motion.rs`, `examples/engine-lab/game/src/lib.rs` | Root-motion tests, `examples/verify_root_motion.mjs`, Engine Lab complete replay and browser controls; see [root-motion contract](root-motion.md) |
+| Retarget imported clips | `crates/engine_assets/src/retarget.rs`, `crates/engine_cli/src/character_retarget.rs` | Pure mapping/math tests, character operation transport tests and exact native/Wasm comparison; see [retargeting](retargeting.md) |
+| Modify a two-bone pose | `crates/engine_features/src/ik.rs`, rig/blend samplers | IK boundary/control/checkpoint tests, native/Wasm comparison and Engine Lab character browser scene; see [IK](ik.md) |
 | Change PBR maps, alpha or local lights | `crates/engine_model/src/material.rs`, `crates/engine_assets/src/geometry.rs`, `crates/engine_web/src/renderer_{material,material_gpu,lighting}.rs` | Material/asset tests, shader tests, Wasm Clippy, both GPU backends; see [material contracts](materials-lighting.md) |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
 | Add or control jointed mechanisms | `crates/engine_physics/src/{joints,joints_backend}.rs` | `crates/engine_physics/tests/joints.rs`, `examples/physics-joints.scenario.json`, full native/Wasm physics conformance; see [joint contracts](physics-joints.md) |
@@ -66,7 +68,7 @@ still include the vendored code.
 
 The CLI command shapes live in [lib.rs](../crates/engine_cli/src/lib.rs); [MCP definitions](../crates/engine_cli/src/mcp.rs) publish request schemas. `engine schema` has no `--project`: run it from the directory containing the desired `engine.toml`. `engine inspect SCENE` also has no `--project`; file-oriented dispatch finds the nearest manifest above the resolved scene. `engine project --project ROOT` uses an explicit root. See [quickstart discovery](agent-quickstart.md#find-the-right-application).
 
-`engine_character` / `Project::character` inspects source skeletons/clips or prepares an entity fragment without a scene write. Persist the merged fragment with the destination's original guards through `engine_apply`; [the character guide](characters.md) gives the request sequence.
+`engine_character` / `Project::character` inspects source skeletons/clips, prepares an entity fragment or explicitly retargets source motion onto a target asset without a scene write. Persist the merged fragment with the destination's original guards through `engine_apply`; [the character guide](characters.md) gives the request sequence.
 
 Toolchain responsibilities:
 

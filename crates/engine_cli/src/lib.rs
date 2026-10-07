@@ -325,6 +325,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "assets.list",
                 "character.inspect",
                 "character.prepare",
+                "character.retarget",
                 "world.inspect",
                 "world.bundle",
                 "scenario.session",

@@ -7,6 +7,8 @@
 mod animation;
 mod geometry;
 mod parse;
+pub mod retarget;
+pub use retarget::*;
 mod textures;
 
 use serde::{Deserialize, Serialize};

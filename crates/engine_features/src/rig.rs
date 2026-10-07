@@ -177,7 +177,7 @@ pub fn validate_rig_state(state: &RigState) -> Result<(), String> {
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<Rig>(RIG, json!({
         "requires": ["engine.transform3d@1"],
-        "description": "Engine-native skeletal timeline: named descendant joints animate local transforms and may drive rigid parts or engine.skin palettes. GLB import prepares these same tracks through project character operations. Graph-owned rigs may opt into translation root motion through engine.root_motion@1; standalone playback has no extraction or IK. Untracked channels use joint rest poses. At most 32 rigs per scene, 128 joints per rig.",
+        "description": "Engine-native skeletal timeline: named descendant joints animate local transforms and may drive rigid parts or engine.skin palettes. GLB import prepares these same tracks through project character operations. Graph-owned rigs may opt into translation root motion through engine.root_motion@1; standalone playback has no root-motion extraction; engine.two_bone_ik@1 may modify either playback path. Untracked channels use joint rest poses. At most 32 rigs per scene, 128 joints per rig.",
         "fields": {
             "autoplay": {"type":"string_or_null","default":null},
             "clips": {
@@ -336,8 +336,7 @@ fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
             playing: rig.autoplay.is_some(),
             ..Default::default()
         };
-        world.insert(id, state)?;
-        sample_rig(world, id)?;
+        sample_rig_state(world, id, state)?;
     }
     Ok(())
 }
@@ -385,43 +384,85 @@ pub(crate) fn sample_clip_poses(
     }
     Ok(poses)
 }
-/// Evaluate a local pose without advancing time. Untracked channels use rest values.
-pub fn sample_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
-    if world.get::<crate::AnimationBlendGraph>(id).is_some() {
-        return Err("Rig playback is owned by its animation blend graph".into());
-    }
-    let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
+/// Reconstruct the unmodified animation pose, including an interrupted crossfade.
+/// IK sampling, validation and crossfade capture all share this immutable path.
+pub(crate) fn base_poses(
+    world: &EngineWorld,
+    id: &str,
+) -> Result<BTreeMap<String, Transform>, String> {
     let state = world
         .get::<RigState>(id)
-        .ok_or("Rig state has not been initialized")?
-        .clone();
+        .ok_or("Rig state has not been initialized")?;
+    base_poses_for_state(world, id, state)
+}
+fn base_poses_for_state(
+    world: &EngineWorld,
+    id: &str,
+    state: &RigState,
+) -> Result<BTreeMap<String, Transform>, String> {
+    let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
+    validate_rig(rig)?;
+    validate_rig_state(state)?;
     let joints = joints(world, id);
     let mut poses: BTreeMap<_, _> = joints
         .iter()
         .map(|(name, (_, rest))| (name.clone(), rest.clone()))
         .collect();
+    for pose in poses.values() {
+        validate_pose(pose)?;
+    }
     if let Some(name) = &state.clip {
         let clip = rig
             .clips
             .get(name)
             .ok_or("Rig state names an unknown clip")?;
+        if state.position_ticks > clip.duration_ticks {
+            return Err("Rig state exceeds clip duration".into());
+        }
         poses = sample_clip_poses(&poses, clip, state.position_ticks)?;
     }
-    for (name, mut pose) in poses {
-        if let Some(blend) = &state.blend {
-            let from = blend
-                .from_pose
-                .get(&name)
-                .ok_or("Crossfade source pose lacks a joint")?;
-            pose = blend_pose(
-                from,
-                &pose,
+    if let Some(blend) = &state.blend {
+        if poses.keys().ne(blend.from_pose.keys()) {
+            return Err("Crossfade source must contain every rig joint exactly".into());
+        }
+        for (name, pose) in &mut poses {
+            *pose = blend_pose(
+                &blend.from_pose[name],
+                pose,
                 blend.elapsed_ticks as f32 / blend.duration_ticks as f32,
             );
         }
-        *world
-            .get_mut::<Transform>(&joints[&name].0)
-            .ok_or("Joint transform is missing")? = pose;
+    }
+    Ok(poses)
+}
+/// Evaluate base animation and IK without advancing time. Untracked channels use rest.
+pub fn sample_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    let state = world
+        .get::<RigState>(id)
+        .ok_or("Rig state has not been initialized")?
+        .clone();
+    sample_rig_state(world, id, state)
+}
+/// Prepare candidate playback and modifier outputs before changing any of them.
+/// This also makes failed play/restart/seek requests leave the prior sample intact.
+fn sample_rig_state(world: &mut EngineWorld, id: &str, state: RigState) -> Result<(), String> {
+    if world.get::<crate::AnimationBlendGraph>(id).is_some() {
+        return Err("Rig playback is owned by its animation blend graph".into());
+    }
+    let joints = joints(world, id);
+    let mut poses = base_poses_for_state(world, id, &state)?;
+    let modifiers = crate::ik::prepare_sample(world, id, &mut poses)?;
+    for name in poses.keys() {
+        if world.get::<Transform>(&joints[name].0).is_none() {
+            return Err("Joint transform is missing".into());
+        }
+    }
+    world.insert(id, state)?;
+    for (modifier, state) in modifiers {
+        world.insert(&modifier, state)?;
+    }
+    for (name, pose) in poses {
+        *world.get_mut::<Transform>(&joints[&name].0).unwrap() = pose;
     }
     Ok(())
 }
@@ -468,30 +509,38 @@ fn start(
     let blend = if fade_ticks == 0 {
         None
     } else {
-        let from_pose = joints(world, id)
-            .into_iter()
-            .map(|(name, (id, _))| {
-                world
-                    .get::<Transform>(&id)
-                    .cloned()
-                    .map(|pose| (name, pose))
-                    .ok_or("Missing joint transform".to_owned())
-            })
-            .collect::<Result<_, _>>()?;
+        // Modifiers must not be baked into a crossfade and then applied again.
+        let from_pose = if crate::ik::owns_rig(world, id) {
+            base_poses(world, id)?
+        } else {
+            joints(world, id)
+                .into_iter()
+                .map(|(name, (id, _))| {
+                    world
+                        .get::<Transform>(&id)
+                        .cloned()
+                        .map(|pose| (name, pose))
+                        .ok_or("Missing joint transform".to_owned())
+                })
+                .collect::<Result<_, _>>()?
+        };
         Some(RigBlend {
             duration_ticks: fade_ticks,
             elapsed_ticks: 0,
             from_pose,
         })
     };
-    *world.get_mut::<RigState>(id).unwrap() = RigState {
-        clip: Some(clip.into()),
-        playing: true,
-        position_ticks: 0,
-        cycles: 0,
-        blend,
-    };
-    sample_rig(world, id)
+    sample_rig_state(
+        world,
+        id,
+        RigState {
+            clip: Some(clip.into()),
+            playing: true,
+            position_ticks: 0,
+            cycles: 0,
+            blend,
+        },
+    )
 }
 pub fn pause_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
@@ -514,14 +563,19 @@ pub fn seek_rig(world: &mut EngineWorld, id: &str, tick: u32) -> Result<(), Stri
         .clip
         .as_ref()
         .ok_or("Rig has no selected clip")?;
-    let clip = &world.get::<Rig>(id).unwrap().clips[name];
+    let clip = world
+        .get::<Rig>(id)
+        .unwrap()
+        .clips
+        .get(name)
+        .ok_or("Rig state names an unknown clip")?;
     if tick > clip.duration_ticks {
         return Err("Seek is outside the selected clip".into());
     }
-    let state = world.get_mut::<RigState>(id).unwrap();
+    let mut state = world.get::<RigState>(id).unwrap().clone();
     state.position_ticks = tick;
     state.blend = None;
-    sample_rig(world, id)
+    sample_rig_state(world, id, state)
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<Rig>() {
@@ -539,6 +593,10 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         }
         ensure_state(world, &id)?;
         let mut state = world.get::<RigState>(&id).unwrap().clone();
+        // Mutable game-system edits must fail before bounded clock arithmetic,
+        // including while paused; do not accidentally heal invalid fade state.
+        validate_rig_state(&state)?;
+        validate_rig(world.get::<Rig>(&id).ok_or("Rig state requires Rig")?)?;
         if !state.playing {
             continue;
         }
@@ -547,6 +605,10 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             .clips
             .get(state.clip.as_ref().ok_or("Playing rig has no clip")?)
             .ok_or("Unknown rig clip")?;
+        // Do not wrap or clamp a malformed live clock into a valid one.
+        if state.position_ticks > clip.duration_ticks {
+            return Err("Rig state exceeds clip duration".into());
+        }
         let previous = state.position_ticks;
         let next = previous.saturating_add(1);
         let looped = clip.looped && next >= clip.duration_ticks;
@@ -580,8 +642,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             })
             .map(|marker| marker.name.clone())
             .collect();
-        *world.get_mut::<RigState>(&id).unwrap() = state.clone();
-        sample_rig(world, &id)?;
+        sample_rig_state(world, &id, state.clone())?;
         for marker in markers {
             world.emit("rig.marker", &id, None, &marker);
         }
@@ -615,6 +676,18 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 return Err(
                     "Restored crossfade must include exactly this rig's joint names".into(),
                 );
+            }
+        }
+        if crate::ik::owns_rig(world, &id) {
+            let mut poses = base_poses(world, &id)?;
+            crate::ik::validate_sample(world, &id, &mut poses)?;
+            let joints = joints(world, &id);
+            for (name, pose) in poses {
+                if world.get::<Transform>(&joints[&name].0) != Some(&pose) {
+                    return Err(
+                        "Rig joint pose disagrees with base animation plus sampled IK".into(),
+                    );
+                }
             }
         }
     }

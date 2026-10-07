@@ -19,6 +19,13 @@ Use `docs/code-map.md` for entrypoints, state identities and the shortest releva
 
 `docs/characters.md` describes character inspect/prepare/apply. Preparation is read-only; persist its fragment through guarded scene operations. Keep imported source node indices, joint UUIDs and skin palette order distinct. Export carries a project's bounded `CREDITS.md` attribution file.
 
+`docs/retargeting.md` defines explicit local-rest transfer: inspect both assets,
+provide a node map and translation policy, then apply the returned target fragment
+with the destination's original guards. Retarget preparation requires a current
+compiled project and never rebuilds it. `docs/ik.md` defines two-bone pose modifiers;
+sampled targets are checkpoint state, and restore reconstructs animation plus IK.
+Keep the base pose separate from solved poses when changing playback or crossfades.
+
 `docs/physics2d.md` defines swept capsule motors and fixed tile collision. Motor
 inputs belong before `physics2d.step`; button edges belong in the game plugin.
 `docs/animation-blending.md` defines override/additive pose layers and

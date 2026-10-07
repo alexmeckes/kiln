@@ -1,0 +1,244 @@
+{
+  "path": "scenes/characters.scene.json",
+  "seed": 17,
+  "ticks": 30,
+  "actions": [
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    },
+    {
+      "actions": {
+        "lab.target_x": -0.2,
+        "lab.target_y": 0.25,
+        "lab.target_z": 0.2
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 30
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000702/components/engine.two_bone_ik_state@1/sampled_tick",
+      "op": "eq",
+      "value": 29
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000702/components/engine.two_bone_ik_state@1/error",
+      "op": "lt",
+      "value": 0.001
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000702/components/engine.two_bone_ik_state@1/clamped",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000702/components/engine.two_bone_ik_state@1/sampled/weight",
+      "op": "eq",
+      "value": 1
+    }
+  ]
+}

@@ -3,4 +3,4 @@ name = "Engine Lab"
 entry_scene = "scenes/main.scene.json"
 game_crate = "game"
 engine_path = "../.."
-tests = ["tests/physics.scenario.json", "tests/animation.scenario.json", "tests/movement.scenario.json"]
+tests = ["tests/physics.scenario.json", "tests/animation.scenario.json", "tests/movement.scenario.json", "tests/characters.scenario.json"]

@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+#[path = "character_retarget.rs"]
+mod retarget;
+pub use engine_assets::RetargetClipSelection as ClipSelection;
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CharacterRequest {
@@ -30,19 +34,25 @@ pub enum CharacterRequest {
         #[serde(default)]
         autoplay: Option<String>,
     },
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ClipSelection {
-    pub source: Option<String>,
-    #[serde(default)]
-    pub looped: bool,
+    Retarget {
+        source_asset_id: String,
+        target_asset_id: String,
+        root_id: String,
+        mapping: Vec<engine_assets::RetargetMapping>,
+        translation: engine_assets::TranslationPolicy,
+        clips: BTreeMap<String, ClipSelection>,
+        #[serde(default)]
+        parent: Option<String>,
+        #[serde(default)]
+        transform: Transform,
+        #[serde(default)]
+        autoplay: Option<String>,
+    },
 }
 
 pub fn request_schema() -> Value {
     let identity = json!({"type":"string","pattern":"^[a-f0-9]{64}$"});
-    json!({"oneOf":[
+    let mut schema = json!({"oneOf":[
         {"type":"object","additionalProperties":false,"required":["operation","asset_id"],"properties":{
             "operation":{"const":"inspect"},"asset_id":identity}},
         {"type":"object","additionalProperties":false,"required":["operation","asset_id","root_id"],"properties":{
@@ -53,7 +63,12 @@ pub fn request_schema() -> Value {
                     "source":{"type":["string","null"],"description":"Exact inspected source clip name, or null for an explicit rest pose"},"looped":{"type":"boolean","default":false}}}},
             "autoplay":{"type":["string","null"],"description":"Prepared clip alias to play at startup"}
         }}
-    ]})
+    ]});
+    schema["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .push(retarget::request_schema());
+    schema
 }
 
 fn invalid(message: impl Into<String>, details: Value) -> CliError {
@@ -98,13 +113,49 @@ impl Project {
     pub fn character(&self, request: CharacterRequest) -> Result<Value, CliError> {
         // Preparation checks component support in the selected application. Its
         // whole-scene gameplay rules run only when apply validates the merged scene.
-        if let Some(result) =
+        let observed = matches!(&request, CharacterRequest::Retarget { .. });
+        let dispatch = if observed {
+            crate::toolchain::dispatch_read_only(self.root(), "character", wire_value(&request)?)
+        } else {
             crate::toolchain::dispatch(self.root(), "character", wire_value(&request)?)
-        {
+        };
+        if let Some(result) = dispatch {
             return result;
         }
-        let _guard = self.authored_guard()?;
+        // Retarget preparation must not recover a pending durable write while
+        // reporting a read-only result. Legacy inspect/prepare keep their contract.
+        let _guard = if observed {
+            self.observation_guard()?
+        } else {
+            self.authored_guard()?
+        };
         match request {
+            CharacterRequest::Retarget {
+                source_asset_id,
+                target_asset_id,
+                root_id,
+                mapping,
+                translation,
+                clips,
+                parent,
+                transform,
+                autoplay,
+            } => retarget::prepare(
+                self,
+                retarget::Preparation {
+                    source_asset_id,
+                    target_asset_id,
+                    root_id,
+                    parent,
+                    transform,
+                    autoplay,
+                    request: engine_assets::RetargetRequest {
+                        mapping,
+                        translation,
+                        clips,
+                    },
+                },
+            ),
             CharacterRequest::Inspect { asset_id } => {
                 let asset = parse(self, &asset_id)?;
                 Ok(json!({"asset_id":asset_id,"summary":asset.inspect(),
@@ -190,43 +241,7 @@ fn prepare(
             Some(source) => {
                 let source_clip = asset.clips.iter().find(|clip| clip.name == source)
                     .ok_or_else(|| invalid("Selected source clip does not exist", json!({"clip":source,"available":asset.clips.iter().map(|c| &c.name).collect::<Vec<_>>()})))?;
-                let tracks = source_clip
-                    .tracks
-                    .iter()
-                    .map(|track| {
-                        let (property, width) = match track.property {
-                            TransformProperty::Translation => (AnimationProperty::Translation, 3),
-                            TransformProperty::Rotation => (AnimationProperty::Rotation, 4),
-                            TransformProperty::Scale => (AnimationProperty::Scale, 3),
-                        };
-                        // Only exact constant channels are reduced. Nonconstant samples
-                        // retain every fixed tick, including STEP/CUBICSPLINE results.
-                        let constant = track.samples.iter().all(|v| *v == track.samples[0]);
-                        let keys = track
-                            .samples
-                            .iter()
-                            .enumerate()
-                            .filter(|(tick, _)| {
-                                !constant || *tick == 0 || *tick + 1 == track.samples.len()
-                            })
-                            .map(|(tick, value)| Keyframe {
-                                tick: tick as u32,
-                                value: value[..width].to_vec(),
-                            })
-                            .collect();
-                        JointTrack {
-                            joint: format!("node_{}", track.node),
-                            property,
-                            keys,
-                        }
-                    })
-                    .collect();
-                RigClip {
-                    duration_ticks: source_clip.duration_ticks,
-                    looped: chosen.looped,
-                    tracks,
-                    markers: vec![],
-                }
+                baked_clip(source_clip, chosen.looped)
             }
             None => RigClip {
                 duration_ticks: 60,
@@ -256,6 +271,66 @@ fn prepare(
         clips.insert(name, clip);
     }
     let rig = Rig { clips, autoplay };
+    engine_features::validate_rig(&rig)
+        .map_err(|message| invalid(message, json!({"root_id":root_id})))?;
+    prepare_rig(asset, asset_id, root_id, parent, transform, rig)
+}
+
+fn baked_clip(source: &engine_assets::AnimationClip, looped: bool) -> RigClip {
+    RigClip {
+        duration_ticks: source.duration_ticks,
+        looped,
+        tracks: source
+            .tracks
+            .iter()
+            .map(|track| {
+                let (property, width) = match track.property {
+                    TransformProperty::Translation => (AnimationProperty::Translation, 3),
+                    TransformProperty::Rotation => (AnimationProperty::Rotation, 4),
+                    TransformProperty::Scale => (AnimationProperty::Scale, 3),
+                };
+                // Reduce only exact constant channels; retain every nonconstant 60Hz
+                // sample, including baked STEP/CUBICSPLINE and retargeted endpoints.
+                let constant = track.samples.iter().all(|v| *v == track.samples[0]);
+                let keys = track
+                    .samples
+                    .iter()
+                    .enumerate()
+                    .filter(|(tick, _)| !constant || *tick == 0 || *tick + 1 == track.samples.len())
+                    .map(|(tick, value)| Keyframe {
+                        tick: tick as u32,
+                        value: value[..width].to_vec(),
+                    })
+                    .collect();
+                JointTrack {
+                    joint: format!("node_{}", track.node),
+                    property,
+                    keys,
+                }
+            })
+            .collect(),
+        markers: vec![],
+    }
+}
+
+fn prepare_rig(
+    asset: &CharacterAsset,
+    asset_id: &str,
+    root_id: &str,
+    parent: Option<String>,
+    transform: Transform,
+    rig: Rig,
+) -> Result<BTreeMap<String, EntityDef>, CliError> {
+    node_id(root_id, 0)?;
+    if let Some(parent) = &parent {
+        node_id(parent, 0)?;
+        if parent == root_id {
+            return Err(invalid(
+                "Character root cannot parent itself",
+                json!({"root_id":root_id}),
+            ));
+        }
+    }
     engine_features::validate_rig(&rig)
         .map_err(|message| invalid(message, json!({"root_id":root_id})))?;
     let mut entities = BTreeMap::new();

@@ -11,7 +11,7 @@ pointers. The original file remains an immutable content-addressed asset.
 Import a source file inside the project with MCP `engine_asset_import` or Studio's
 asset import. Discover `engine_character` through MCP tools/list, or its request
 schema with `engine schema`. CLI uses `engine character --project ROOT --request
-request.json`; HTTP uses `POST /api/character`. Both delegate to `Project`.
+request.json`; HTTP uses `POST /api/character`. All three delegate to `Project`.
 
 Inspect the imported content ID:
 
@@ -60,6 +60,20 @@ Studio instantiates imported skins through the same preparation operation and
 guarded transaction. Source transforms are retained; use the root scale and an
 art-only child anchor to fit character height and feet without changing collision.
 
+## Explicit retarget preparation
+
+`operation:"retarget"` transfers selected source clips to an explicitly mapped
+target GLB and returns the same complete target fragment shape. It uses immutable
+source/target content IDs and source-node → target-node index pairs, with required
+translation policy and local rest-relative rotation/scale math. It preserves the
+target mesh, skin palette, inverse binds and rest hierarchy. It does not guess
+anatomy or compatible axes. See [retargeting](retargeting.md) for the exact request,
+bounds, diagnostics, provenance and guarded apply workflow.
+
+Retargeting requires a fresh selected application and refuses pending project
+recovery; it does not compile, select a profile or write authored source. Ordinary
+inspect/prepare retain their existing dispatch behavior.
+
 ## Runtime contracts
 
 `engine.mesh@1.node_index` selects one source node and keeps vertices local to that
@@ -101,9 +115,14 @@ second skeleton and three clips under `test-assets/characters`.
 Projects may provide a UTF-8 `CREDITS.md` (at most 64 KiB); export includes that
 explicit file and its payload hash so required asset attribution ships with the game.
 
-There is no retargeting, root-motion extraction, IK, morph animation or material
-extension support. Imported animation transforms are visual authority; physics
-continues to own the separate character capsule. Test both GPU backends and exact
+Retargeting is explicit local-rest preparation rather than automatic skeleton
+matching. [Root motion](root-motion.md) provides optional translation extraction
+for graph playback and a game-owned consumer; it does not automatically move a
+physics body. Explicit IK pose modifiers operate after animation; neither feature
+infers contact/anatomical constraints. Morph animation and glTF material extensions
+remain unsupported; [material maps and alpha](materials-lighting.md) use the
+implemented bounded material contract. Physics continues to own a separate
+character capsule. Test both GPU backends and exact
 native/Wasm saves when changing these contracts. See
-`docs/character-agent-evaluation.md` for the prespecified integration/repair tasks;
+[the character evaluation protocol](character-agent-evaluation.md) for the prespecified integration/repair tasks;
 a parser test or coordinator demonstration is not an agent completion-rate claim.

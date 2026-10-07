@@ -38,6 +38,7 @@ const sourcePaths = new Map([
   ['physics', resolve(project, 'scenes/main.scene.json')],
   ['animation', resolve(project, 'scenes/animation.scene.json')],
   ['movement', resolve(project, 'scenes/movement.scene.json')],
+  ['characters', resolve(project, 'scenes/characters.scene.json')],
 ]);
 const sources = new Map(
   await Promise.all([...sourcePaths].map(async ([name, path]) => [name, await readFile(path)])),
@@ -333,6 +334,123 @@ try {
             'held_jump_does_not_retrigger',
             'tile_wall_stops_capsule',
           );
+        } else if (scene === 'characters') {
+          const modifierId = Object.keys(initial.state.scene.entities).find(
+            (id) => initial.state.scene.entities[id].components['engine.two_bone_ik@1'],
+          );
+          assert.ok(modifierId, 'Character lab has an authored two-bone IK modifier');
+          const definition =
+            initial.state.scene.entities[modifierId].components['engine.two_bone_ik@1'];
+          const observation = (capture) =>
+            capture.state.scene.entities[modifierId].components['engine.two_bone_ik_state@1'];
+          const pose = (capture, id) =>
+            capture.state.scene.entities[id].components['engine.transform3d@1'];
+          const assertReachable = (capture) => {
+            const state = observation(capture);
+            assert.equal(state.sampled.enabled, true);
+            assert.equal(state.sampled.weight, 1);
+            // Systems sample at the current tick; Engine::step increments the
+            // completed snapshot only after they return. Startup samples tick0.
+            assert.equal(state.sampled_tick, Math.max(0, capture.state.tick - 1));
+            assert.equal(
+              state.sampled_tick,
+              capture.state.scene.entities[definition.rig].components[
+                'engine.animation_blend_state@1'
+              ].sampled_tick,
+            );
+            assert.equal(state.clamped, false);
+            assert.equal(state.singular, false);
+            assert.ok(Number.isFinite(state.error) && state.error < 0.001);
+          };
+          assertReachable(initial);
+          assert.equal(
+            initial.state.scene.entities[definition.rig].components['engine.rig@1'].autoplay,
+            null,
+            'Retargeted rig is owned by the graph, not legacy autoplay',
+          );
+          assert.ok(
+            initial.state.scene.entities[definition.rig].components[
+              'engine.animation_blend_graph@1'
+            ],
+          );
+          assert.ok(
+            Object.values(initial.state.scene.entities).filter(
+              (entity) => entity.components['engine.skin@1'],
+            ).length >= 2,
+            'Source and target must both use imported skin bindings',
+          );
+          run.checks.push('source_and_retarget_skinned_rigs', 'reachable_initial_ik_target');
+
+          await page.keyboard.down('ArrowUp');
+          const moved = await page.evaluate(() => window.lab.advance(24));
+          await page.keyboard.up('ArrowUp');
+          assert.ok(moved.mapped.every((input) => input.actions['lab.target_y'] === 1));
+          assert.ok(
+            pose(moved, definition.target).translation[1] >
+              pose(initial, definition.target).translation[1] + 0.49,
+            'Physical ArrowUp must move the target marker',
+          );
+          assertReachable(moved);
+          assert.notDeepEqual(observation(moved).tip_in_rig, observation(initial).tip_in_rig);
+          run.checks.push('physical_arrow_target_mapping', 'reachable_moved_target_tracks_wrist');
+          await retain(page, run, 'reachable-moved-target', moved);
+
+          await page.keyboard.down('Space');
+          const bypassed = await page.evaluate(() => window.lab.advance(12, null, 'lab.ik_bypass'));
+          await page.keyboard.up('Space');
+          assert.ok(bypassed.mapped.every((input) => input.actions['lab.ik_bypass'] === 1));
+          assert.equal(observation(bypassed).sampled.weight, 0);
+          const enabled = { state: bypassed.without_layer };
+          assertReachable(enabled);
+          assert.notDeepEqual(observation(bypassed).tip_in_rig, observation(enabled).tip_in_rig);
+          const solvedJoints = new Set([definition.root_joint, definition.middle_joint]);
+          for (const [id, entity] of Object.entries(bypassed.state.scene.entities)) {
+            if (!entity.components['engine.joint@1']) continue;
+            const actual = pose(bypassed, id);
+            const solved = pose(enabled, id);
+            assert.deepEqual(
+              actual.translation,
+              solved.translation,
+              'IK changed joint translation',
+            );
+            assert.deepEqual(actual.scale, solved.scale, 'IK changed joint scale');
+            if (solvedJoints.has(id)) {
+              assert.notDeepEqual(
+                actual.rotation,
+                solved.rotation,
+                'IK must change both bone rotations',
+              );
+            } else {
+              assert.deepEqual(
+                actual,
+                solved,
+                'IK changed a joint outside its two rotation outputs',
+              );
+            }
+          }
+          run.checks.push(
+            'physical_space_bypasses_ik_at_matching_animation_tick',
+            'ik_changes_only_two_local_rotations',
+          );
+          await retain(page, run, 'ik-bypassed', bypassed);
+
+          await page.keyboard.down('ArrowRight');
+          await page.keyboard.down('ArrowUp');
+          const clamped = await page.evaluate(() => window.lab.advance(12));
+          await page.keyboard.up('ArrowRight');
+          await page.keyboard.up('ArrowUp');
+          assert.ok(
+            clamped.mapped.every(
+              (input) => input.actions['lab.target_x'] === 1 && input.actions['lab.target_y'] === 1,
+            ),
+          );
+          assert.equal(observation(clamped).sampled.weight, 1);
+          assert.equal(observation(clamped).clamped, true);
+          assert.ok(
+            Number.isFinite(observation(clamped).error) && observation(clamped).error > 0.1,
+          );
+          run.checks.push('physical_unreachable_target_clamps_without_fault');
+          await retain(page, run, 'unreachable-target', clamped);
         } else {
           const id = Object.keys(initial.state.scene.entities).find(
             (id) => initial.state.scene.entities[id].components['engine.animation_blend_graph@1'],
@@ -420,7 +538,14 @@ try {
                 ? { 'lab.move': 0.3, 'lab.lift': 0.5 }
                 : scene === 'movement'
                   ? { 'lab.move': 0.5, 'lab.jump': 1 }
-                  : { 'lab.speed': 0.65, 'lab.upper': 0.7, 'lab.additive': 0.4 },
+                  : scene === 'characters'
+                    ? {
+                        'lab.target_x': 0.25,
+                        'lab.target_y': -0.15,
+                        'lab.target_z': 0.2,
+                        'lab.ik_bypass': 0.75,
+                      }
+                    : { 'lab.speed': 0.65, 'lab.upper': 0.7, 'lab.additive': 0.4 },
             ),
           scene,
         );

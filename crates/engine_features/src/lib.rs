@@ -6,6 +6,7 @@ pub mod animation_machine;
 pub mod audio;
 pub mod camera;
 pub mod grid;
+pub mod ik;
 pub mod input;
 pub mod prefab;
 pub mod rig;
@@ -23,6 +24,7 @@ pub use camera::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_model::{Diagnostic, Scene};
 pub use grid::*;
+pub use ik::*;
 pub use input::*;
 pub use prefab::*;
 pub use rig::*;
@@ -309,6 +311,7 @@ pub struct FeaturesTypesPlugin;
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         rig::register(builder)?;
+        ik::register(builder)?;
         animation_machine::register(builder)?;
         animation_blend::register(builder)?;
         root_motion::register(builder)?;
@@ -483,6 +486,8 @@ impl Plugin for FeaturesPlugin {
                 .writes(RIG_STATE)
                 .writes(ANIMATION_BLEND_STATE)
                 .writes(ROOT_MOTION_STATE)
+                .reads(TWO_BONE_IK)
+                .writes(TWO_BONE_IK_STATE)
                 .writes(FOLLOW_CAMERA_STATE),
             initialize,
         )?;
@@ -503,8 +508,11 @@ impl Plugin for FeaturesPlugin {
                 .before("features.rig")
                 .reads(ANIMATION_MACHINE)
                 .reads(ANIMATION_PARAMETERS)
+                .reads(TWO_BONE_IK)
                 .writes(ANIMATION_MACHINE_STATE)
-                .writes(RIG_STATE),
+                .writes(RIG_STATE)
+                .writes(TWO_BONE_IK_STATE)
+                .writes("engine.transform3d@1"),
             animation_machine::update,
         )?;
         builder.add_system(
@@ -516,6 +524,8 @@ impl Plugin for FeaturesPlugin {
                 .reads(RIG)
                 .reads(JOINT)
                 .reads(ROOT_MOTION)
+                .reads(TWO_BONE_IK)
+                .writes(TWO_BONE_IK_STATE)
                 .writes(ANIMATION_BLEND_STATE)
                 .writes(ROOT_MOTION_STATE)
                 .writes("engine.transform3d@1"),
@@ -527,6 +537,8 @@ impl Plugin for FeaturesPlugin {
                 .reads(RIG)
                 .reads(JOINT)
                 .writes(RIG_STATE)
+                .reads(TWO_BONE_IK)
+                .writes(TWO_BONE_IK_STATE)
                 .writes("engine.transform3d@1"),
             rig::update,
         )?;
@@ -572,6 +584,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     animation_machine::validate_world(world)?;
     animation_blend::validate_world(world)?;
     root_motion::validate_world(world)?;
+    ik::validate_world(world)?;
     camera::validate_world(world)?;
     audio::validate_world(world)?;
     ui::validate_actions(world)?;

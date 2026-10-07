@@ -542,12 +542,16 @@ fn commit_sample(
     validate_state(&state)?;
     let root_motion =
         crate::root_motion::prepare_sample(world, id, &state, previous, &mut evaluated.poses)?;
+    let modifiers = crate::ik::prepare_sample(world, id, &mut evaluated.poses)?;
     // Complete validation precedes writes. All target transforms are guaranteed
     // by Joint's required component and checked here for direct helper callers.
     for name in evaluated.poses.keys() {
         if world.get::<Transform>(&joints[name].0).is_none() {
             return Err("Blend joint has no Transform".into());
         }
+    }
+    for (modifier, output) in modifiers {
+        world.insert(&modifier, output)?;
     }
     world.insert(id, state)?;
     if let Some(output) = root_motion {
@@ -687,6 +691,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .collect();
         let mut evaluated = eval::evaluate(graph, rig, &rest, state)?;
         crate::root_motion::strip_pose(world, &id, &mut evaluated.poses)?;
+        crate::ik::validate_sample(world, &id, &mut evaluated.poses)?;
         if evaluated.weights != state.weights {
             return Err("Blend reported weights disagree with sampled parameters".into());
         }

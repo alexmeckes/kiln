@@ -18,6 +18,14 @@ struct LabInputState {
     jump_held: bool,
 }
 
+/// The lab maps logical input to a visible target around an authored home point.
+/// IK itself remains a reusable pose modifier in engine_features.
+#[derive(Component, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IkTarget {
+    origin: [f32; 3],
+}
+
 pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(engine_features::FeaturesPlugin)?;
@@ -29,6 +37,17 @@ pub fn build() -> Result<EngineBuilder, String> {
         |_| Ok(()),
     )?;
     builder.register_resource("lab.input_state@1", LabInputState::default(), |_| Ok(()))?;
+    builder.register_component::<IkTarget>(
+        "lab.ik_target@1",
+        json!({"requires":["engine.transform3d@1"], "fields":{"origin":{"type":"number_array","length":3,"minimum":-100,"maximum":100}}}),
+        |target| {
+            if target.origin.iter().all(|value| value.is_finite() && value.abs() <= 100.) {
+                Ok(())
+            } else {
+                Err("Lab IK target origin must be finite within +/-100".into())
+            }
+        },
+    )?;
     for (name, description, minimum) in [
         ("lab.move", "Push the gold capsule left or right", -1.),
         ("lab.lift", "Apply upward thrust to the gold capsule", 0.),
@@ -36,6 +55,10 @@ pub fn build() -> Result<EngineBuilder, String> {
         ("lab.upper", "Blend in the upper-body wave", 0.),
         ("lab.additive", "Add a chest lean over the current pose", 0.),
         ("lab.jump", "Jump the 2D character on a button press", 0.),
+        ("lab.target_x", "Move the IK target horizontally", -1.),
+        ("lab.target_y", "Move the IK target vertically", -1.),
+        ("lab.target_z", "Move the IK target in depth", -1.),
+        ("lab.ik_bypass", "Hold to compare the pose before IK", 0.),
     ] {
         builder.register_action(name, description, minimum, 1.)?;
     }
@@ -44,9 +67,12 @@ pub fn build() -> Result<EngineBuilder, String> {
             .before("physics2d.step")
             .before("features.animation_blend")
             .reads("lab.controlled_body@1")
+            .reads("lab.ik_target@1")
             .writes("engine.rigid_body2d@1")
             .writes("engine.character_motor2d@1")
             .writes("lab.input_state@1")
+            .writes("engine.transform3d@1")
+            .writes("engine.two_bone_ik@1")
             .writes("engine.animation_parameters@1"),
         controls,
     )?;
@@ -87,6 +113,20 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
     let jump_pressed = jump_held && !input.jump_held;
     input.jump_held = jump_held;
     for id in world.ids() {
+        if let Some(target) = world.get::<IkTarget>(&id) {
+            let [x, y, z] = target.origin;
+            world
+                .get_mut::<Transform>(&id)
+                .ok_or("Lab target needs Transform")?
+                .translation = [
+                x + context.input.action("lab.target_x"),
+                y + context.input.action("lab.target_y") * 0.5,
+                z + context.input.action("lab.target_z") * 0.75,
+            ];
+        }
+        if let Some(ik) = world.get_mut::<engine_features::TwoBoneIk>(&id) {
+            ik.weight = 1. - context.input.action("lab.ik_bypass");
+        }
         if world.get::<ControlledBody>(&id).is_some() {
             engine_physics2d::apply_impulse(
                 world,

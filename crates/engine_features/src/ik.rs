@@ -1,0 +1,629 @@
+//! Bounded analytic two-bone IK layered over a reconstructed animation pose.
+//! Sampled target inputs are checkpoint state; live targets may change afterward.
+use crate::{Joint, Rig};
+use engine_core::{Component, EngineBuilder, EngineWorld, MAX_TICK, Transform};
+use engine_model::{Diagnostic, ValidationContext};
+use glam::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const TWO_BONE_IK: &str = "engine.two_bone_ik@1";
+pub const TWO_BONE_IK_STATE: &str = "engine.two_bone_ik_state@1";
+const MAX_MODIFIERS: usize = 32;
+const MAX_PER_RIG: usize = 8;
+const MIN_LENGTH: f32 = 0.0001;
+fn one() -> f32 {
+    1.
+}
+fn enabled() -> bool {
+    true
+}
+
+/// UUID-addressed direct root→middle→tip chain. Only root/middle rotations change.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TwoBoneIk {
+    pub rig: String,
+    pub root_joint: String,
+    pub middle_joint: String,
+    pub tip_joint: String,
+    pub target: String,
+    pub pole: String,
+    #[serde(default = "one")]
+    pub weight: f32,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+/// Observation from the last sample. Replayed from base animation and these inputs
+/// during restore; no cached solved pose is trusted as a replacement for validation.
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TwoBoneIkState {
+    pub sampled: TwoBoneIk,
+    pub sampled_tick: u64,
+    pub target_in_rig: [f32; 3],
+    pub pole_in_rig: [f32; 3],
+    pub tip_in_rig: [f32; 3],
+    pub error: f32,
+    pub clamped: bool,
+    pub singular: bool,
+}
+fn valid_uuid(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|uuid| uuid.hyphenated().to_string() == id)
+}
+fn validate_definition(definition: &TwoBoneIk) -> Result<(), String> {
+    if [
+        &definition.rig,
+        &definition.root_joint,
+        &definition.middle_joint,
+        &definition.tip_joint,
+        &definition.target,
+        &definition.pole,
+    ]
+    .iter()
+    .any(|id| !valid_uuid(id))
+        || !definition.weight.is_finite()
+        || !(0. ..=1.).contains(&definition.weight)
+        || BTreeSet::from([
+            &definition.root_joint,
+            &definition.middle_joint,
+            &definition.tip_joint,
+        ])
+        .len()
+            != 3
+    {
+        return Err(
+            "Two-bone IK requires canonical UUID references, three distinct joints and weight 0..1"
+                .into(),
+        );
+    }
+    Ok(())
+}
+fn bounded_point(point: [f32; 3]) -> bool {
+    point.iter().all(|v| v.is_finite() && v.abs() <= 100000.)
+}
+fn validate_state(state: &TwoBoneIkState) -> Result<(), String> {
+    validate_definition(&state.sampled)?;
+    if state.sampled_tick > MAX_TICK
+        || !bounded_point(state.target_in_rig)
+        || !bounded_point(state.pole_in_rig)
+        || !bounded_point(state.tip_in_rig)
+        || !state.error.is_finite()
+        || !(0. ..=400000.).contains(&state.error)
+    {
+        return Err(
+            "IK observations require bounded finite rig-space points/error and sample tick".into(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+struct Node {
+    parent: Option<String>,
+    joint: Option<Joint>,
+    transform: Option<Transform>,
+    rig: bool,
+}
+type Nodes = BTreeMap<String, Node>;
+fn world_nodes(world: &EngineWorld) -> Nodes {
+    world
+        .ids()
+        .into_iter()
+        .map(|id| {
+            let node = Node {
+                parent: world.parent(&id).map(str::to_owned),
+                joint: world.get::<Joint>(&id).cloned(),
+                transform: world.get::<Transform>(&id).cloned(),
+                rig: world.get::<Rig>(&id).is_some(),
+            };
+            (id, node)
+        })
+        .collect()
+}
+fn ancestors<'a>(nodes: &'a Nodes, id: &'a str) -> Result<Vec<&'a str>, String> {
+    let mut current = Some(id);
+    let mut result = Vec::new();
+    let mut seen = BTreeSet::new();
+    while let Some(id) = current {
+        if !seen.insert(id) || result.len() > 256 {
+            return Err("IK hierarchy is cyclic or exceeds 256 ancestors".into());
+        }
+        result.push(id);
+        current = nodes
+            .get(id)
+            .ok_or("IK references a missing entity")?
+            .parent
+            .as_deref();
+    }
+    Ok(result)
+}
+fn uniform(pose: &Transform) -> Result<(), String> {
+    crate::rig::validate_pose(pose)?;
+    if pose.scale[0] != pose.scale[1] || pose.scale[0] != pose.scale[2] {
+        return Err(
+            "IK requires positive uniform scale on the sampled chain and its ancestors".into(),
+        );
+    }
+    Ok(())
+}
+fn validate_bindings(nodes: &Nodes, definitions: &[(String, TwoBoneIk)]) -> Result<(), String> {
+    if definitions.len() > MAX_MODIFIERS {
+        return Err("At most 32 IK modifiers per scene".into());
+    }
+    let mut per_rig: BTreeMap<&str, usize> = BTreeMap::new();
+    for (_, d) in definitions {
+        validate_definition(d)?;
+        let count = per_rig.entry(&d.rig).or_default();
+        *count += 1;
+        if *count > MAX_PER_RIG {
+            return Err("At most 8 IK modifiers per rig".into());
+        }
+        if !nodes.get(&d.rig).is_some_and(|n| n.rig) {
+            return Err("IK owner must reference a Rig".into());
+        }
+        for id in [&d.root_joint, &d.middle_joint, &d.tip_joint] {
+            if !nodes
+                .get(id)
+                .and_then(|n| n.joint.as_ref())
+                .is_some_and(|j| j.rig == d.rig)
+            {
+                return Err("IK chain joints must belong to the same referenced rig".into());
+            }
+        }
+        if nodes[&d.middle_joint].parent.as_deref() != Some(d.root_joint.as_str())
+            || nodes[&d.tip_joint].parent.as_deref() != Some(d.middle_joint.as_str())
+        {
+            return Err("IK requires direct root→middle→tip parent links".into());
+        }
+        let lineage = ancestors(nodes, &d.root_joint)?;
+        let rig_index = lineage
+            .iter()
+            .position(|id| *id == d.rig)
+            .ok_or("IK root must descend from its rig")?;
+        for ancestor in &lineage[..rig_index] {
+            let node = &nodes[*ancestor];
+            if !node.joint.as_ref().is_some_and(|j| j.rig == d.rig) {
+                return Err("IK chain ancestors inside the rig must be joints of that rig".into());
+            }
+        }
+        // Nested rigs driven by another rig's joint would make independent rig
+        // sampling order observable. Keep that authority outside this modifier.
+        for ancestor in &lineage[rig_index..] {
+            let node = &nodes[*ancestor];
+            if node.joint.is_some() {
+                return Err("IK rig owner/ancestors cannot themselves be animated joints".into());
+            }
+            if let Some(t) = &node.transform {
+                uniform(t)?;
+            }
+        }
+        for id in [&d.middle_joint, &d.tip_joint] {
+            if let Some(j) = &nodes[id].joint {
+                uniform(&j.rest)?;
+                if Vec3::from_array(j.rest.translation).length() < MIN_LENGTH {
+                    return Err("IK rest bones must have nonzero length >=0.0001".into());
+                }
+            }
+        }
+        for id in [&d.target, &d.pole] {
+            if nodes.get(id).and_then(|n| n.transform.as_ref()).is_none() {
+                return Err("IK target and pole require Transform".into());
+            }
+            let lineage = ancestors(nodes, id)?;
+            if lineage
+                .iter()
+                .any(|a| *a == d.rig || nodes[*a].joint.is_some())
+            {
+                return Err("IK target/pole must be outside its rig and all animated-joint hierarchies to avoid feedback".into());
+            }
+        }
+    }
+    for (index, (_, a)) in definitions.iter().enumerate() {
+        for (_, b) in &definitions[index + 1..] {
+            if a.rig == b.rig
+                && (ancestors(nodes, &a.root_joint)?.contains(&b.root_joint.as_str())
+                    || ancestors(nodes, &b.root_joint)?.contains(&a.root_joint.as_str()))
+            {
+                return Err("IK chains cannot overlap or move another chain's ancestors".into());
+            }
+        }
+    }
+    Ok(())
+}
+fn definitions(world: &EngineWorld) -> Result<Vec<(String, TwoBoneIk)>, String> {
+    let definitions: Vec<_> = world
+        .query::<TwoBoneIk>()
+        .into_iter()
+        .map(|id| {
+            let d = world.get::<TwoBoneIk>(&id).unwrap().clone();
+            (id, d)
+        })
+        .collect();
+    if !definitions.is_empty() {
+        validate_bindings(&world_nodes(world), &definitions)?;
+    }
+    Ok(definitions)
+}
+fn same_binding(a: &TwoBoneIk, b: &TwoBoneIk) -> bool {
+    a.rig == b.rig
+        && a.root_joint == b.root_joint
+        && a.middle_joint == b.middle_joint
+        && a.tip_joint == b.tip_joint
+        && a.target == b.target
+        && a.pole == b.pole
+}
+
+#[derive(Clone, Copy)]
+struct Pose {
+    position: Vec3,
+    rotation: Quat,
+    scale: f32,
+}
+fn joint_pose(
+    nodes: &Nodes,
+    poses: &BTreeMap<String, Transform>,
+    id: &str,
+    rig: &str,
+) -> Result<Pose, String> {
+    let mut chain = ancestors(nodes, id)?;
+    let end = chain
+        .iter()
+        .position(|id| *id == rig)
+        .ok_or("IK joint is outside rig")?;
+    chain.truncate(end);
+    let mut result = Pose {
+        position: Vec3::ZERO,
+        rotation: Quat::IDENTITY,
+        scale: 1.,
+    };
+    for id in chain.into_iter().rev() {
+        let joint = nodes[id]
+            .joint
+            .as_ref()
+            .ok_or("IK ancestor must be a joint")?;
+        let pose = poses
+            .get(&joint.name)
+            .ok_or("IK base pose is missing joint")?;
+        uniform(pose)?;
+        result.position += result.rotation * (Vec3::from_array(pose.translation) * result.scale);
+        result.rotation = (result.rotation * Quat::from_array(pose.rotation)).normalize();
+        result.scale *= pose.scale[0];
+        if !result.position.is_finite() || !result.scale.is_finite() || result.scale <= 0. {
+            return Err("IK composed chain transform is invalid".into());
+        }
+    }
+    Ok(result)
+}
+fn fallback_perpendicular(direction: Vec3) -> Vec3 {
+    let axis = if direction.x.abs() <= direction.y.abs() && direction.x.abs() <= direction.z.abs() {
+        Vec3::X
+    } else if direction.y.abs() <= direction.z.abs() {
+        Vec3::Y
+    } else {
+        Vec3::Z
+    };
+    (axis - direction * axis.dot(direction)).normalize()
+}
+fn rotation_between(from: Vec3, to: Vec3) -> Quat {
+    let a = from.normalize();
+    let b = to.normalize();
+    let dot = a.dot(b).clamp(-1., 1.);
+    let cross = a.cross(b);
+    // The usual [cross, 1+dot] formula loses the small angle when dot rounds
+    // to -1. Recover that information from cross length on the negative side.
+    if dot < 0. {
+        let length = cross.length();
+        if length == 0. {
+            let axis = fallback_perpendicular(a);
+            return Quat::from_xyzw(axis.x, axis.y, axis.z, 0.);
+        }
+        let sine_half = ((1. - dot) * 0.5).sqrt();
+        let vector = cross * (sine_half / length);
+        Quat::from_xyzw(vector.x, vector.y, vector.z, length / (2. * sine_half)).normalize()
+    } else {
+        Quat::from_xyzw(cross.x, cross.y, cross.z, 1. + dot).normalize()
+    }
+}
+
+fn solve(
+    nodes: &Nodes,
+    poses: &mut BTreeMap<String, Transform>,
+    mut state: TwoBoneIkState,
+) -> Result<TwoBoneIkState, String> {
+    let d = &state.sampled;
+    let root = joint_pose(nodes, poses, &d.root_joint, &d.rig)?;
+    let mid = joint_pose(nodes, poses, &d.middle_joint, &d.rig)?;
+    let tip = joint_pose(nodes, poses, &d.tip_joint, &d.rig)?;
+    let a = (mid.position - root.position).length();
+    let b = (tip.position - mid.position).length();
+    if !a.is_finite()
+        || !b.is_finite()
+        || a < MIN_LENGTH
+        || b < MIN_LENGTH
+        || a > 100000.
+        || b > 100000.
+    {
+        return Err("IK sampled bones require finite length 0.0001..100000 in rig space".into());
+    }
+    let target = Vec3::from_array(state.target_in_rig);
+    let delta = target - root.position;
+    let distance = delta.length();
+    let direction = if distance > MIN_LENGTH {
+        delta / distance
+    } else {
+        (tip.position - root.position)
+            .try_normalize()
+            .unwrap_or((mid.position - root.position) / a)
+    };
+    let pole = Vec3::from_array(state.pole_in_rig) - root.position;
+    let projected = pole - direction * pole.dot(direction);
+    let singular = distance <= MIN_LENGTH || projected.length_squared() < MIN_LENGTH * MIN_LENGTH;
+    let bend = if projected.length_squared() >= MIN_LENGTH * MIN_LENGTH {
+        projected.normalize()
+    } else {
+        let old = mid.position - root.position;
+        let bend = old - direction * old.dot(direction);
+        bend.try_normalize()
+            .filter(|_| bend.length_squared() >= MIN_LENGTH * MIN_LENGTH)
+            .unwrap_or_else(|| fallback_perpendicular(direction))
+    };
+    let minimum = (a - b).abs().max(MIN_LENGTH);
+    let maximum = a + b;
+    let reach = distance.clamp(minimum, maximum);
+    let along = ((a * a + reach * reach - b * b) / (2. * reach)).clamp(-a, a);
+    let height = (a * a - along * along).max(0.).sqrt();
+    let elbow = root.position + direction * along + bend * height;
+    let end = root.position + direction * reach;
+    let root_delta = rotation_between(mid.position - root.position, elbow - root.position);
+    let mid_delta = rotation_between(root_delta * (tip.position - mid.position), end - elbow);
+    let root_rotation = (root_delta * root.rotation).normalize();
+    let mid_rotation = (mid_delta * root_delta * mid.rotation).normalize();
+    let root_name = &nodes[&d.root_joint].joint.as_ref().unwrap().name;
+    let mid_name = &nodes[&d.middle_joint].joint.as_ref().unwrap().name;
+    let parent_rotation = if nodes[&d.root_joint].parent.as_deref() == Some(&d.rig) {
+        Quat::IDENTITY
+    } else {
+        joint_pose(
+            nodes,
+            poses,
+            nodes[&d.root_joint].parent.as_deref().unwrap(),
+            &d.rig,
+        )?
+        .rotation
+    };
+    let weight = if d.enabled { d.weight } else { 0. };
+    if weight > 0. {
+        for (name, rotation) in [
+            (
+                root_name,
+                (parent_rotation.inverse() * root_rotation).normalize(),
+            ),
+            (
+                mid_name,
+                (root_rotation.inverse() * mid_rotation).normalize(),
+            ),
+        ] {
+            let original = &poses[name];
+            let mut solved = original.clone();
+            solved.rotation = rotation.to_array();
+            let result = crate::rig::blend_pose(original, &solved, weight);
+            crate::rig::validate_pose(&result)?;
+            poses.insert(name.clone(), result);
+        }
+    }
+    let endpoint = joint_pose(nodes, poses, &d.tip_joint, &d.rig)?.position;
+    state.tip_in_rig = endpoint.to_array();
+    state.error = (target - endpoint).length();
+    state.clamped = distance < minimum || distance > maximum;
+    state.singular = singular;
+    validate_state(&state)?;
+    Ok(state)
+}
+fn sample_input(world: &EngineWorld, d: &TwoBoneIk) -> Result<TwoBoneIkState, String> {
+    let matrix = world.world_matrix(&d.rig)?;
+    if !matrix.is_finite() || matrix.determinant() <= 0. {
+        return Err("IK rig frame must be finite and invertible".into());
+    }
+    let inverse = matrix.inverse();
+    let point = |id: &str| -> Result<[f32; 3], String> {
+        Ok(inverse
+            .transform_point3(world.world_matrix(id)?.transform_point3(Vec3::ZERO))
+            .to_array())
+    };
+    let state = TwoBoneIkState {
+        sampled: d.clone(),
+        sampled_tick: world.tick(),
+        target_in_rig: point(&d.target)?,
+        pole_in_rig: point(&d.pole)?,
+        tip_in_rig: [0.; 3],
+        error: 0.,
+        clamped: false,
+        singular: false,
+    };
+    validate_state(&state)?;
+    Ok(state)
+}
+
+/// Prepare every modifier from the same immutable input world before committing.
+/// Pose map starts from animation each time; previous IK transforms never feed back.
+pub(crate) fn prepare_sample(
+    world: &EngineWorld,
+    rig: &str,
+    poses: &mut BTreeMap<String, Transform>,
+) -> Result<Vec<(String, TwoBoneIkState)>, String> {
+    let definitions = definitions(world)?;
+    let relevant: Vec<_> = definitions
+        .into_iter()
+        .filter(|(_, d)| d.rig == rig)
+        .collect();
+    if relevant.is_empty() {
+        return Ok(Vec::new());
+    }
+    let nodes = world_nodes(world);
+    let inputs = relevant
+        .into_iter()
+        .map(|(id, d)| Ok((id, sample_input(world, &d)?)))
+        .collect::<Result<Vec<_>, String>>()?;
+    inputs
+        .into_iter()
+        .map(|(id, state)| Ok((id, solve(&nodes, poses, state)?)))
+        .collect()
+}
+/// Replay sampled inputs. Missing state denotes a late-added, not-yet-sampled
+/// modifier; it must leave the existing base pose untouched until explicit sampling.
+pub(crate) fn validate_sample(
+    world: &EngineWorld,
+    rig: &str,
+    poses: &mut BTreeMap<String, Transform>,
+) -> Result<(), String> {
+    let definitions: Vec<_> = definitions(world)?
+        .into_iter()
+        .filter(|(_, d)| d.rig == rig)
+        .collect();
+    if definitions.is_empty() {
+        return Ok(());
+    }
+    let nodes = world_nodes(world);
+    for (id, d) in definitions {
+        let Some(state) = world.get::<TwoBoneIkState>(&id) else {
+            continue;
+        };
+        validate_state(state)?;
+        if !same_binding(&d, &state.sampled) || state.sampled_tick > world.tick() {
+            return Err("IK sampled binding/tick disagrees with authored modifier".into());
+        }
+        let expected = solve(&nodes, poses, state.clone())?;
+        if expected != *state {
+            return Err(
+                "IK observation disagrees with reconstructed animation pose and sampled inputs"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
+/// Resample base animation and IK from current targets/weights without advancing time.
+/// Normal paused animation preserves its prior sample until this helper is called.
+pub fn sample_two_bone_ik(world: &mut EngineWorld, rig: &str) -> Result<(), String> {
+    if world.get::<crate::AnimationBlendGraph>(rig).is_some() {
+        crate::sample_blend_graph(world, rig)
+    } else {
+        crate::sample_rig(world, rig)
+    }
+}
+pub(crate) fn owns_rig(world: &EngineWorld, rig: &str) -> bool {
+    world.query::<TwoBoneIk>().iter().any(|id| {
+        world
+            .get::<TwoBoneIk>(id)
+            .is_some_and(|definition| definition.rig == rig)
+    })
+}
+pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    definitions(world)?;
+    for id in world.query::<TwoBoneIkState>() {
+        let definition = world
+            .get::<TwoBoneIk>(&id)
+            .ok_or("IK output has no modifier definition")?;
+        if world.get::<crate::RigState>(&definition.rig).is_none()
+            && world
+                .get::<crate::AnimationBlendState>(&definition.rig)
+                .is_none()
+        {
+            return Err("IK output requires initialized base animation state".into());
+        }
+    }
+    Ok(())
+}
+fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    if !context
+        .scene()
+        .entities
+        .values()
+        .any(|entity| entity.components.contains_key(TWO_BONE_IK))
+    {
+        return Vec::new();
+    }
+    let result = (|| -> Result<(), String> {
+        let mut definitions = Vec::new();
+        let mut nodes = Nodes::new();
+        for (id, entity) in &context.scene().entities {
+            if let Some(d) = context.decode::<TwoBoneIk>(id, TWO_BONE_IK)? {
+                definitions.push((id.clone(), (*d).clone()));
+            }
+            nodes.insert(
+                id.clone(),
+                Node {
+                    parent: entity.parent.clone(),
+                    joint: context
+                        .decode::<Joint>(id, crate::JOINT)?
+                        .map(|j| (*j).clone()),
+                    transform: entity
+                        .components
+                        .get("engine.transform3d@1")
+                        .map(|v| serde_json::from_value(v.clone()).map_err(|e| e.to_string()))
+                        .transpose()?,
+                    rig: entity.components.contains_key(crate::RIG),
+                },
+            );
+        }
+        validate_bindings(&nodes, &definitions)
+    })();
+    result
+        .err()
+        .map(|message| vec![Diagnostic::new("two_bone_ik_mapping", "/entities", message)])
+        .unwrap_or_default()
+}
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<TwoBoneIk>(
+        TWO_BONE_IK,
+        definition_schema(),
+        validate_definition,
+    )?;
+    builder.register_component::<TwoBoneIkState>(
+        TWO_BONE_IK_STATE,
+        state_schema(),
+        validate_state,
+    )?;
+    let registry = builder.model_registry_mut();
+    registry.cache_component_decode::<TwoBoneIk>(TWO_BONE_IK)?;
+    registry.register_context_scene_validator("engine.two_bone_ik.scene@1", validate_scene)?;
+    Ok(())
+}
+fn definition_schema() -> serde_json::Value {
+    json!({
+        "entity_references": [
+            "/rig", "/root_joint", "/middle_joint", "/tip_joint", "/target", "/pole"
+        ],
+        "description": "Analytic two-bone rig modifier. Direct root-middle-tip joints; rotates root/middle only. Target and pole are external world-position entities sampled into rig space. Uniform positive scales; disjoint chains. At most 32 modifiers per scene and 8 per rig.",
+        "fields": {
+            "rig": {"type": "string", "format": "uuid"},
+            "root_joint": {"type": "string", "format": "uuid"},
+            "middle_joint": {"type": "string", "format": "uuid"},
+            "tip_joint": {"type": "string", "format": "uuid"},
+            "target": {"type": "string", "format": "uuid"},
+            "pole": {"type": "string", "format": "uuid"},
+            "weight": {"type": "number", "minimum": 0, "maximum": 1, "default": 1},
+            "enabled": {"type": "boolean", "default": true}
+        },
+        "control_policy": "Applied after base rig/blend sampling and root-motion stripping. Paused targets/weights remain pending until explicit sample. No orientation target, stretch, foot planting or full-body solving."
+    })
+}
+fn state_schema() -> serde_json::Value {
+    json!({
+        "scope": "runtime",
+        "requires": [TWO_BONE_IK],
+        "description": "Sampled modifier inputs and observations. Restore replays full base animation plus IK exactly; target/weight changes after sample are pending. Structural binding changes require resample.",
+        "fields": {
+            "sampled": "TwoBoneIk used for this sample",
+            "sampled_tick": {"type": "integer", "maximum": MAX_TICK},
+            "target_in_rig": "Sampled target point [x,y,z]",
+            "pole_in_rig": "Sampled pole point [x,y,z]",
+            "tip_in_rig": "Resolved tip point [x,y,z]",
+            "error": "Rig-space distance from resolved tip to requested target",
+            "clamped": "Target was outside geometric reach",
+            "singular": "Coincident target or collinear pole required deterministic fallback"
+        }
+    })
+}

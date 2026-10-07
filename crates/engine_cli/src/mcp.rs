@@ -351,7 +351,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_character",
-            "Inspect character skeletons, source clips, materials and diagnostics; prepare a deterministic authored entity fragment for guarded engine_apply. Read-only: preparation never overwrites a scene.",
+            "Inspect character skeletons, source clips, materials and diagnostics; prepare or explicitly retarget a deterministic authored entity fragment for guarded engine_apply. Read-only: preparation never overwrites a scene.",
             json!({"request":crate::character::request_schema()}),
             vec!["request"],
             true,

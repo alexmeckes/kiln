@@ -22,6 +22,7 @@ workflow = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(workflow)
 sys.path.insert(0, str(SDK / "scripts"))
 import material_lab_fixture
+import character_fixture
 
 
 def uid(n):
@@ -210,6 +211,73 @@ def add_legend(scene, title, instructions):
         })
 
 
+def characters_scene(client, assets):
+    """Prepare both rigs read-only; publish their merged fragment with scene guards."""
+    for asset in assets.values():
+        inspected = client.tool("engine_character", {"request":dict(operation="inspect", asset_id=asset)})
+        assert [node["index"] for node in inspected["nodes"]] == list(range(5))
+        assert inspected["skins"][0]["joints"] == list(character_fixture.SKIN_JOINTS)
+    source = client.tool("engine_character", {"request":dict(
+        operation="prepare", asset_id=assets["source"], root_id=uid(500),
+        transform=transform((-3, 0, 0)), clips=dict(reach=dict(source="reach", looped=True)), autoplay="reach",
+    )})
+    target = client.tool("engine_character", {"request":dict(
+        operation="retarget", source_asset_id=assets["source"], target_asset_id=assets["target"],
+        root_id=uid(600), transform=transform((2, 0, 0)),
+        mapping=[dict(source_node=n, target_node=n) for n in character_fixture.SKIN_JOINTS],
+        translation=dict(mode="rest"), clips=dict(reach=dict(source="reach", looped=True)),
+    )})
+    entities = {**source["entities"], **target["entities"]}
+    entities[uid(500)]["label"] = "Source motion / original proportions"
+    entities[uid(600)]["label"] = "Explicit retarget / longer arm + different rest rotations"
+    entities[uid(600)]["components"].update({
+        "engine.animation_parameters@1": dict(values={}),
+        "engine.animation_blend_graph@1": dict(root="reach", nodes=dict(reach=dict(kind="clip", clip="reach"))),
+    })
+    target_home = (3.35, 2.15, .35)
+    entities[uid(700)] = entity("Gold target / arrow keys + Q E", target_home, **{
+        "lab.ik_target@1": dict(origin=list(target_home)),
+    })
+    # A crosshair stays visible around a reached wrist; a small solid sphere
+    # disappears inside the hand exactly when the solver succeeds.
+    for index, (offset, size) in enumerate([
+        ((-.3, 0, .4), (.16, .025, .025)),
+        ((.3, 0, .4), (.16, .025, .025)),
+        ((0, -.3, .4), (.025, .16, .025)),
+        ((0, .3, .4), (.025, .16, .025)),
+    ]):
+        entities[uid(710+index)] = entity("Gold target crosshair", offset, size, parent=uid(700), **{
+            "engine.shape@1": dict(kind="box", color=[1, .65, .1]),
+            "engine.material@1": dict(color=[1, .65, .1], roughness=.3, metallic=.1),
+        })
+    entities[uid(701)] = entity("Cyan pole / elbow bend direction", (2.4, 2.5, 2), (.12, .12, .12), **{
+        "engine.shape@1": dict(kind="sphere", color=[.1, .8, 1]),
+    })
+    nodes = target["node_entities"]
+    entities[uid(702)] = dict(label="Right arm IK / hold Space to bypass", parent=None, components={
+        "engine.two_bone_ik@1": dict(rig=uid(600),
+            root_joint=nodes[str(character_fixture.ROOT_JOINT)],
+            middle_joint=nodes[str(character_fixture.MIDDLE_JOINT)],
+            tip_joint=nodes[str(character_fixture.TIP_JOINT)],
+            target=uid(700), pole=uid(701), weight=1, enabled=True),
+    })
+    entities[uid(750)] = entity("Character comparison camera", **{
+        "engine.follow_camera@1": dict(target=uid(751), offset=[0, 0, 0], distance=9, yaw=0, pitch=.12),
+        "engine.input_map@1": bindings([
+            ("ArrowLeft", "lab.target_x", -1), ("ArrowRight", "lab.target_x", 1),
+            ("ArrowDown", "lab.target_y", -1), ("ArrowUp", "lab.target_y", 1),
+            ("KeyQ", "lab.target_z", -1), ("KeyE", "lab.target_z", 1),
+            ("Space", "lab.ik_bypass", 1),
+        ]),
+    })
+    entities[uid(751)] = entity("Camera focus", (.3, 1.4, 0))
+    entities[uid(752)] = entity("Character stage", (.3, -.15, 0), (11, .2, 5), **{
+        "engine.shape@1": dict(kind="box", color=[.045, .07, .11]),
+        "engine.material@1": dict(color=[.045, .07, .11], roughness=.75, metallic=.1),
+    })
+    return dict(schema_version=1, id=uid(997), label="05 · Retargeting and two-bone IK", entities=entities)
+
+
 def publish():
     content = ROOT / "content"
     content.mkdir(exist_ok=True)
@@ -226,13 +294,18 @@ def publish():
             material_assets = {}
             for name, source in material_lab_fixture.generate_content(content / "materials").items():
                 material_assets[name] = client.tool("engine_asset_import", {"path":str(source.relative_to(ROOT))})["asset_id"]
+            character_assets = {}
+            for name, source in character_fixture.generate_content(content / "characters").items():
+                character_assets[name] = client.tool("engine_asset_import", {"path":str(source.relative_to(ROOT))})["asset_id"]
             observed = client.tool("engine_inspect", {"path":"scenes/main.scene.json"})
             schema = client.tool("engine_schema")
             scenes = {"scenes/main.scene.json":physics_scene(observed["document_id"], textures), "scenes/animation.scene.json":animation_scene(), "scenes/materials.scene.json":material_lab_fixture.make_scene(material_assets), "scenes/movement.scene.json":movement_scene(textures)}
+            scenes["scenes/characters.scene.json"] = characters_scene(client, character_assets)
             add_legend(scenes["scenes/main.scene.json"], "2D PHYSICS / PLAYGROUND", "Arrow keys to push · Space to lift · Gold capsule is yours")
             add_legend(scenes["scenes/animation.scene.json"], "ANIMATION / LOCOMOTION LAB", "Hold W to walk · R to run · Space to wave · E for additive lean")
             add_legend(scenes["scenes/materials.scene.json"], "3D / MATERIALS & LIGHT", "Back row: color · normal · metallic/roughness · emission")
             add_legend(scenes["scenes/movement.scene.json"], "2D / CHARACTER & TILES", "Arrow keys to walk · Press Space to jump · Tile geometry stops your capsule")
+            add_legend(scenes["scenes/characters.scene.json"], "CHARACTERS / RETARGET + IK", "Left: source · Right: retarget + IK · Arrows / Q E move target · Space bypasses IK")
             read_set = {}
             for path, scene in scenes.items():
                 if (ROOT/path).exists():

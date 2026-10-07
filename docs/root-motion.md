@@ -10,6 +10,10 @@ rotation, retarget skeletons, apply IK, move bodies automatically, or extract fr
 standalone Rig/AnimationMachine playback. Those owners are rejected during scene
 validation rather than silently producing incomplete motion.
 
+[Explicit retargeting](retargeting.md) prepares ordinary input clips before
+playback. The separate [two-bone IK modifier](ik.md) runs after root-motion
+extraction and visual-axis stripping, without changing the extracted delta.
+
 ## Authoring
 
 Put the component on the entity that owns both `engine.rig@1` and
