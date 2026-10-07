@@ -8,11 +8,16 @@ import io
 import json
 import math
 from pathlib import Path
+import sys
+import tomllib
 import struct
 import wave
 import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
+SDK = (ROOT / tomllib.loads((ROOT / "engine.toml").read_text())["engine_path"]).resolve()
+sys.path.insert(0, str(SDK / "scripts"))
+from example_ui_layout import compose
 SIZE = 32
 
 
@@ -446,7 +451,7 @@ def main():
         label="Lumen Tactics — the relay campaign",
         entities=entities,
     )
-    (ROOT / "scenes/main.scene.json").write_text(json.dumps(scene, indent=2) + "\n")
+    (ROOT / "scenes/main.scene.json").write_text(json.dumps(compose(scene, "tactics"), indent=2) + "\n")
     (ROOT / "content/assets.json").write_text(
         json.dumps(dict(texture=texture, sound=sound), indent=2) + "\n"
     )

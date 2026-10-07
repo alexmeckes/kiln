@@ -1,94 +1,124 @@
 {
-  "schema_version": 1,
-  "id": "10000000-0000-4000-8000-000000000999",
-  "label": "Kinetic Workshop \u2014 six deliveries",
   "entities": {
     "10000000-0000-4000-8000-000000000001": {
-      "label": "Workshop table",
-      "parent": null,
       "components": {
-        "engine.transform3d@1": {
-          "translation": [
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.038,
+            0.12,
+            0.15
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 1,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
             0,
-            -0.4,
+            0,
             0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.038,
+            0.12,
+            0.15
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
           ],
           "scale": [
             9,
             0.8,
             11
           ],
+          "translation": [
+            0,
+            -0.4,
+            0
+          ]
+        }
+      },
+      "label": "Workshop table",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.1,
+            0.3,
+            0.34
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 1,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.3,
+            0.34
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
           "rotation": [
             0,
             0,
             0,
             1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.038,
-            0.12,
-            0.15
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.038,
-            0.12,
-            0.15
           ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "fixed",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
+          "scale": [
+            0.2,
+            1,
+            11
           ],
-          "gravity_scale": 1
-        },
-        "engine.collider@1": {
-          "shape": "box",
-          "sensor": false
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000002": {
-      "label": "Left safety rail",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
           "translation": [
             -4.4,
             0.5,
             0
-          ],
-          "scale": [
-            0.2,
-            1,
-            11
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
           ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.1,
-            0.3,
-            0.34
-          ]
+        }
+      },
+      "label": "Left safety rail",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000003": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
         },
         "engine.material@1": {
           "color": [
@@ -96,56 +126,56 @@
             0.3,
             0.34
           ],
-          "roughness": 0.52,
-          "metallic": 0.15
+          "metallic": 0.15,
+          "roughness": 0.52
         },
         "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 1,
           "kind": "fixed",
           "mass": 1,
           "restitution": 0.18,
-          "friction": 0.04,
           "velocity": [
             0,
             0,
             0
-          ],
-          "gravity_scale": 1
+          ]
         },
-        "engine.collider@1": {
-          "shape": "box",
-          "sensor": false
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000003": {
-      "label": "Right safety rail",
-      "parent": null,
-      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.3,
+            0.34
+          ],
+          "kind": "box"
+        },
         "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.2,
+            1,
+            11
+          ],
           "translation": [
             4.4,
             0.5,
             0
-          ],
-          "scale": [
-            0.2,
-            1,
-            11
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
           ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.1,
-            0.3,
-            0.34
-          ]
+        }
+      },
+      "label": "Right safety rail",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000004": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
         },
         "engine.material@1": {
           "color": [
@@ -153,417 +183,101 @@
             0.3,
             0.34
           ],
-          "roughness": 0.52,
-          "metallic": 0.15
+          "metallic": 0.15,
+          "roughness": 0.52
         },
         "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 1,
           "kind": "fixed",
           "mass": 1,
           "restitution": 0.18,
-          "friction": 0.04,
           "velocity": [
             0,
             0,
             0
-          ],
-          "gravity_scale": 1
+          ]
         },
-        "engine.collider@1": {
-          "shape": "box",
-          "sensor": false
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000004": {
-      "label": "End bumper",
-      "parent": null,
-      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.3,
+            0.34
+          ],
+          "kind": "box"
+        },
         "engine.transform3d@1": {
-          "translation": [
+          "rotation": [
             0,
-            0.5,
-            5.4
+            0,
+            0,
+            1
           ],
           "scale": [
             9,
             1,
             0.2
           ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.1,
-            0.3,
-            0.34
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.1,
-            0.3,
-            0.34
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "fixed",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
-          ],
-          "gravity_scale": 1
-        },
-        "engine.collider@1": {
-          "shape": "box",
-          "sensor": false
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000020": {
-      "label": "Delivery lane 1",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            -2,
-            0.018,
-            0.2
-          ],
-          "scale": [
-            0.075,
-            0.03,
-            7.1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.14,
-            0.35,
-            0.39
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.14,
-            0.35,
-            0.39
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000030": {
-      "label": "Gate base 1",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            -2,
-            0.06,
-            3.1
-          ],
-          "scale": [
-            1.5,
-            0.12,
-            0.65
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.2,
-            0.42,
-            0.44
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.2,
-            0.42,
-            0.44
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000021": {
-      "label": "Delivery lane 2",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
           "translation": [
             0,
-            0.018,
-            0.2
-          ],
-          "scale": [
-            0.075,
-            0.03,
-            7.1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
+            0.5,
+            5.4
           ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.14,
-            0.35,
-            0.39
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.14,
-            0.35,
-            0.39
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
         }
-      }
-    },
-    "10000000-0000-4000-8000-000000000031": {
-      "label": "Gate base 2",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            0,
-            0.06,
-            3.1
-          ],
-          "scale": [
-            1.5,
-            0.12,
-            0.65
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.2,
-            0.42,
-            0.44
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.2,
-            0.42,
-            0.44
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000022": {
-      "label": "Delivery lane 3",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            2,
-            0.018,
-            0.2
-          ],
-          "scale": [
-            0.075,
-            0.03,
-            7.1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.14,
-            0.35,
-            0.39
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.14,
-            0.35,
-            0.39
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000032": {
-      "label": "Gate base 3",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            2,
-            0.06,
-            3.1
-          ],
-          "scale": [
-            1.5,
-            0.12,
-            0.65
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.2,
-            0.42,
-            0.44
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.2,
-            0.42,
-            0.44
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
+      },
+      "label": "End bumper",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000010": {
-      "label": "Aim carriage \u2022 A/D or left stick",
-      "parent": null,
       "components": {
+        "engine.material@1": {
+          "color": [
+            0.96,
+            0.49,
+            0.09
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.96,
+            0.49,
+            0.09
+          ],
+          "kind": "box"
+        },
         "engine.transform3d@1": {
-          "translation": [
+          "rotation": [
             0,
-            0.15,
-            -4.2
+            0,
+            0,
+            1
           ],
           "scale": [
             0.95,
             0.3,
             1
           ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.96,
-            0.49,
-            0.09
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.96,
-            0.49,
-            0.09
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000011": {
-      "label": "Active delivery gate",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
           "translation": [
             0,
             0.15,
-            3.1
-          ],
-          "scale": [
-            1.55,
-            0.14,
-            0.75
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
+            -4.2
           ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            1,
-            0.62,
-            0.08
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            1,
-            0.62,
-            0.08
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
+        }
+      },
+      "label": "Aim carriage • A/D or left stick",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000011": {
+      "components": {
         "engine.animation@1": {
+          "autoplay": true,
           "duration_ticks": 90,
           "looped": true,
-          "autoplay": true,
+          "markers": [],
           "tracks": [
             {
-              "property": "color",
               "keys": [
                 {
                   "tick": 0,
@@ -589,365 +303,616 @@
                     0.08
                   ]
                 }
-              ]
+              ],
+              "property": "color"
             }
+          ]
+        },
+        "engine.material@1": {
+          "color": [
+            1,
+            0.62,
+            0.08
           ],
-          "markers": []
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            0.62,
+            0.08
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.55,
+            0.14,
+            0.75
+          ],
+          "translation": [
+            0,
+            0.15,
+            3.1
+          ]
         }
-      }
+      },
+      "label": "Active delivery gate",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000012": {
-      "label": "Spatial delivery chime",
-      "parent": null,
       "components": {
+        "engine.audio_source@1": {
+          "asset": "7103fe135e54878c268c6e6488179d7a9a309d44dd1ef5a2f6c39eeedad2bb47",
+          "autoplay": false,
+          "duration_ticks": 45,
+          "gain": 2.5,
+          "looped": false,
+          "spatial": true
+        },
         "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
           "translation": [
             0,
             1,
             3.1
+          ]
+        }
+      },
+      "label": "Spatial delivery chime",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000020": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.14,
+            0.35,
+            0.39
           ],
-          "scale": [
-            1,
-            1,
-            1
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.14,
+            0.35,
+            0.39
           ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
           "rotation": [
             0,
             0,
             0,
             1
+          ],
+          "scale": [
+            0.075,
+            0.03,
+            7.1
+          ],
+          "translation": [
+            -2,
+            0.018,
+            0.2
           ]
-        },
-        "engine.audio_source@1": {
-          "asset": "7103fe135e54878c268c6e6488179d7a9a309d44dd1ef5a2f6c39eeedad2bb47",
-          "gain": 2.5,
-          "spatial": true,
-          "looped": false,
-          "autoplay": false,
-          "duration_ticks": 45
         }
-      }
+      },
+      "label": "Delivery lane 1",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000021": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.14,
+            0.35,
+            0.39
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.14,
+            0.35,
+            0.39
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.075,
+            0.03,
+            7.1
+          ],
+          "translation": [
+            0,
+            0.018,
+            0.2
+          ]
+        }
+      },
+      "label": "Delivery lane 2",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000022": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.14,
+            0.35,
+            0.39
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.14,
+            0.35,
+            0.39
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.075,
+            0.03,
+            7.1
+          ],
+          "translation": [
+            2,
+            0.018,
+            0.2
+          ]
+        }
+      },
+      "label": "Delivery lane 3",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000030": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.42,
+            0.44
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.2,
+            0.42,
+            0.44
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.5,
+            0.12,
+            0.65
+          ],
+          "translation": [
+            -2,
+            0.06,
+            3.1
+          ]
+        }
+      },
+      "label": "Gate base 1",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000031": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.42,
+            0.44
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.2,
+            0.42,
+            0.44
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.5,
+            0.12,
+            0.65
+          ],
+          "translation": [
+            0,
+            0.06,
+            3.1
+          ]
+        }
+      },
+      "label": "Gate base 2",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000032": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.42,
+            0.44
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.2,
+            0.42,
+            0.44
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.5,
+            0.12,
+            0.65
+          ],
+          "translation": [
+            2,
+            0.06,
+            3.1
+          ]
+        }
+      },
+      "label": "Gate base 3",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000040": {
-      "label": "Workbench steel leg",
-      "parent": null,
       "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            -3.7,
-            -1.8,
-            -4.5
-          ],
-          "scale": [
-            0.5,
-            2.2,
-            0.5
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.08,
-            0.13,
-            0.14
-          ]
-        },
         "engine.material@1": {
           "color": [
             0.08,
             0.13,
             0.14
           ],
-          "roughness": 0.52,
-          "metallic": 0.15
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.08,
+            0.13,
+            0.14
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.5,
+            2.2,
+            0.5
+          ],
+          "translation": [
+            -3.7,
+            -1.8,
+            -4.5
+          ]
         }
-      }
+      },
+      "label": "Workbench steel leg",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000041": {
-      "label": "Workbench steel leg",
-      "parent": null,
       "components": {
+        "engine.material@1": {
+          "color": [
+            0.08,
+            0.13,
+            0.14
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.08,
+            0.13,
+            0.14
+          ],
+          "kind": "box"
+        },
         "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.5,
+            2.2,
+            0.5
+          ],
           "translation": [
             -3.7,
             -1.8,
             4.5
-          ],
-          "scale": [
-            0.5,
-            2.2,
-            0.5
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
           ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.08,
-            0.13,
-            0.14
-          ]
-        },
+        }
+      },
+      "label": "Workbench steel leg",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000042": {
+      "components": {
         "engine.material@1": {
           "color": [
             0.08,
             0.13,
             0.14
           ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000042": {
-      "label": "Workbench steel leg",
-      "parent": null,
-      "components": {
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.08,
+            0.13,
+            0.14
+          ],
+          "kind": "box"
+        },
         "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.5,
+            2.2,
+            0.5
+          ],
           "translation": [
             3.7,
             -1.8,
             -4.5
-          ],
-          "scale": [
-            0.5,
-            2.2,
-            0.5
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
           ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.08,
-            0.13,
-            0.14
-          ]
-        },
+        }
+      },
+      "label": "Workbench steel leg",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000043": {
+      "components": {
         "engine.material@1": {
           "color": [
             0.08,
             0.13,
             0.14
           ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000043": {
-      "label": "Workbench steel leg",
-      "parent": null,
-      "components": {
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.08,
+            0.13,
+            0.14
+          ],
+          "kind": "box"
+        },
         "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.5,
+            2.2,
+            0.5
+          ],
           "translation": [
             3.7,
             -1.8,
             4.5
-          ],
-          "scale": [
-            0.5,
-            2.2,
-            0.5
-          ],
+          ]
+        }
+      },
+      "label": "Workbench steel leg",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000050": {
+      "components": {
+        "engine.mesh@1": {
+          "asset": "775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79"
+        },
+        "engine.transform3d@1": {
           "rotation": [
             0,
             0,
             0,
             1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.08,
-            0.13,
-            0.14
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.08,
-            0.13,
-            0.14
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000050": {
-      "label": "Textured calibration blocks \u2022 embedded GLB materials",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            -6.6,
-            0.1,
-            1.8
           ],
           "scale": [
             0.7,
             0.7,
             0.7
           ],
+          "translation": [
+            -6.6,
+            0.1,
+            1.8
+          ]
+        }
+      },
+      "label": "Textured calibration blocks • embedded GLB materials",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000051": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.06,
+            0.12,
+            0.14
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.06,
+            0.12,
+            0.14
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
           "rotation": [
             0,
             0,
             0,
             1
-          ]
-        },
-        "engine.mesh@1": {
-          "asset": "775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79"
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000051": {
-      "label": "Calibration plinth",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            -6.6,
-            -0.1,
-            1.8
           ],
           "scale": [
             4.8,
             0.2,
             2.3
           ],
+          "translation": [
+            -6.6,
+            -0.1,
+            1.8
+          ]
+        }
+      },
+      "label": "Calibration plinth",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000052": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "color_texture": "3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134",
+          "metallic": 0,
+          "roughness": 0.72
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
           "rotation": [
             0,
             0,
             0,
             1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.06,
-            0.12,
-            0.14
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.06,
-            0.12,
-            0.14
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000052": {
-      "label": "PNG material \u2022 sampling orientation",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            6,
-            1.2,
-            1.6
           ],
           "scale": [
             2,
             2.4,
             0.25
           ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            1,
-            1,
-            1
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            1,
-            1,
-            1
-          ],
-          "roughness": 0.72,
-          "metallic": 0,
-          "color_texture": "3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134"
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000053": {
-      "label": "Animated workshop beacon",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
           "translation": [
             6,
-            2.8,
+            1.2,
             1.6
-          ],
-          "scale": [
-            0.6,
-            0.6,
-            0.6
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
           ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.04,
-            0.64,
-            0.65
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.04,
-            0.64,
-            0.65
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
+        }
+      },
+      "label": "PNG material • sampling orientation",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000053": {
+      "components": {
         "engine.animation@1": {
+          "autoplay": true,
           "duration_ticks": 240,
           "looped": true,
-          "autoplay": true,
+          "markers": [
+            {
+              "name": "beacon_half_turn",
+              "tick": 120
+            }
+          ],
           "tracks": [
             {
-              "property": "rotation",
               "keys": [
                 {
                   "tick": 0,
@@ -994,1190 +959,1583 @@
                     -1
                   ]
                 }
-              ]
-            }
-          ],
-          "markers": [
-            {
-              "tick": 120,
-              "name": "beacon_half_turn"
+              ],
+              "property": "rotation"
             }
           ]
+        },
+        "engine.material@1": {
+          "color": [
+            0.04,
+            0.64,
+            0.65
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.04,
+            0.64,
+            0.65
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.6,
+            0.6,
+            0.6
+          ],
+          "translation": [
+            6,
+            2.8,
+            1.6
+          ]
         }
-      }
+      },
+      "label": "Animated workshop beacon",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000054": {
-      "label": "Backdrop platform",
-      "parent": null,
       "components": {
+        "engine.material@1": {
+          "color": [
+            0.022,
+            0.046,
+            0.06
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.shape@1": {
+          "color": [
+            0.022,
+            0.046,
+            0.06
+          ],
+          "kind": "box"
+        },
         "engine.transform3d@1": {
-          "translation": [
+          "rotation": [
             0,
-            -3,
-            0
+            0,
+            0,
+            1
           ],
           "scale": [
             22,
             0.3,
             17
           ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "box",
-          "color": [
-            0.022,
-            0.046,
-            0.06
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.022,
-            0.046,
-            0.06
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000200": {
-      "label": "Delivery marble",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            -3.5,
-            1,
-            -5
-          ],
-          "scale": [
-            1,
-            1,
-            1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.prefab_instance@1": {
-          "template_id": "10000000-0000-4000-8000-000000000900",
-          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1",
-          "instance_id": "10000000-0000-4000-8000-000000000200",
-          "source": "prefabs/marble.prefab.json",
-          "entity_map": {
-            "10000000-0000-4000-8000-000000000901": "5fc56883-c23a-8f22-bde9-6cbeff656170"
-          },
-          "overrides": [
-            {
-              "op": "set_property",
-              "entity": "10000000-0000-4000-8000-000000000901",
-              "component": "workshop.marble@1",
-              "path": "/slot",
-              "value": 0
-            }
-          ]
-        }
-      }
-    },
-    "5fc56883-c23a-8f22-bde9-6cbeff656170": {
-      "label": "Reusable delivery marble",
-      "parent": "10000000-0000-4000-8000-000000000200",
-      "components": {
-        "engine.transform3d@1": {
           "translation": [
             0,
-            0,
+            -3,
             0
-          ],
-          "scale": [
-            0.7,
-            0.7,
-            0.7
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "sphere",
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "dynamic",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
-          ],
-          "gravity_scale": 0
-        },
-        "engine.collider@1": {
-          "shape": "sphere",
-          "sensor": false
-        },
-        "workshop.marble@1": {
-          "slot": 0,
-          "live": false,
-          "fired_tick": 0
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000201": {
-      "label": "Delivery marble",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            -2.5,
-            1,
-            -5
-          ],
-          "scale": [
-            1,
-            1,
-            1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.prefab_instance@1": {
-          "template_id": "10000000-0000-4000-8000-000000000900",
-          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1",
-          "instance_id": "10000000-0000-4000-8000-000000000201",
-          "source": "prefabs/marble.prefab.json",
-          "entity_map": {
-            "10000000-0000-4000-8000-000000000901": "a79d23fb-b135-8063-8f2f-de174a8070e4"
-          },
-          "overrides": [
-            {
-              "op": "set_property",
-              "entity": "10000000-0000-4000-8000-000000000901",
-              "component": "workshop.marble@1",
-              "path": "/slot",
-              "value": 1
-            }
           ]
         }
-      }
-    },
-    "a79d23fb-b135-8063-8f2f-de174a8070e4": {
-      "label": "Reusable delivery marble",
-      "parent": "10000000-0000-4000-8000-000000000201",
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            0,
-            0,
-            0
-          ],
-          "scale": [
-            0.7,
-            0.7,
-            0.7
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "sphere",
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "dynamic",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
-          ],
-          "gravity_scale": 0
-        },
-        "engine.collider@1": {
-          "shape": "sphere",
-          "sensor": false
-        },
-        "workshop.marble@1": {
-          "slot": 1,
-          "live": false,
-          "fired_tick": 0
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000202": {
-      "label": "Delivery marble",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            -1.5,
-            1,
-            -5
-          ],
-          "scale": [
-            1,
-            1,
-            1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.prefab_instance@1": {
-          "template_id": "10000000-0000-4000-8000-000000000900",
-          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1",
-          "instance_id": "10000000-0000-4000-8000-000000000202",
-          "source": "prefabs/marble.prefab.json",
-          "entity_map": {
-            "10000000-0000-4000-8000-000000000901": "7e4f9ddf-65ca-8889-9cd9-30b5ae31835f"
-          },
-          "overrides": [
-            {
-              "op": "set_property",
-              "entity": "10000000-0000-4000-8000-000000000901",
-              "component": "workshop.marble@1",
-              "path": "/slot",
-              "value": 2
-            }
-          ]
-        }
-      }
-    },
-    "7e4f9ddf-65ca-8889-9cd9-30b5ae31835f": {
-      "label": "Reusable delivery marble",
-      "parent": "10000000-0000-4000-8000-000000000202",
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            0,
-            0,
-            0
-          ],
-          "scale": [
-            0.7,
-            0.7,
-            0.7
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "sphere",
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "dynamic",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
-          ],
-          "gravity_scale": 0
-        },
-        "engine.collider@1": {
-          "shape": "sphere",
-          "sensor": false
-        },
-        "workshop.marble@1": {
-          "slot": 2,
-          "live": false,
-          "fired_tick": 0
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000203": {
-      "label": "Delivery marble",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            -0.5,
-            1,
-            -5
-          ],
-          "scale": [
-            1,
-            1,
-            1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.prefab_instance@1": {
-          "template_id": "10000000-0000-4000-8000-000000000900",
-          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1",
-          "instance_id": "10000000-0000-4000-8000-000000000203",
-          "source": "prefabs/marble.prefab.json",
-          "entity_map": {
-            "10000000-0000-4000-8000-000000000901": "1877ae3e-9988-81b0-b928-729c8d73e395"
-          },
-          "overrides": [
-            {
-              "op": "set_property",
-              "entity": "10000000-0000-4000-8000-000000000901",
-              "component": "workshop.marble@1",
-              "path": "/slot",
-              "value": 3
-            }
-          ]
-        }
-      }
-    },
-    "1877ae3e-9988-81b0-b928-729c8d73e395": {
-      "label": "Reusable delivery marble",
-      "parent": "10000000-0000-4000-8000-000000000203",
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            0,
-            0,
-            0
-          ],
-          "scale": [
-            0.7,
-            0.7,
-            0.7
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "sphere",
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "dynamic",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
-          ],
-          "gravity_scale": 0
-        },
-        "engine.collider@1": {
-          "shape": "sphere",
-          "sensor": false
-        },
-        "workshop.marble@1": {
-          "slot": 3,
-          "live": false,
-          "fired_tick": 0
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000204": {
-      "label": "Delivery marble",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            0.5,
-            1,
-            -5
-          ],
-          "scale": [
-            1,
-            1,
-            1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.prefab_instance@1": {
-          "template_id": "10000000-0000-4000-8000-000000000900",
-          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1",
-          "instance_id": "10000000-0000-4000-8000-000000000204",
-          "source": "prefabs/marble.prefab.json",
-          "entity_map": {
-            "10000000-0000-4000-8000-000000000901": "ad4ee020-b2be-8eb1-b3d9-ae66b5403b18"
-          },
-          "overrides": [
-            {
-              "op": "set_property",
-              "entity": "10000000-0000-4000-8000-000000000901",
-              "component": "workshop.marble@1",
-              "path": "/slot",
-              "value": 4
-            }
-          ]
-        }
-      }
-    },
-    "ad4ee020-b2be-8eb1-b3d9-ae66b5403b18": {
-      "label": "Reusable delivery marble",
-      "parent": "10000000-0000-4000-8000-000000000204",
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            0,
-            0,
-            0
-          ],
-          "scale": [
-            0.7,
-            0.7,
-            0.7
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "sphere",
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "dynamic",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
-          ],
-          "gravity_scale": 0
-        },
-        "engine.collider@1": {
-          "shape": "sphere",
-          "sensor": false
-        },
-        "workshop.marble@1": {
-          "slot": 4,
-          "live": false,
-          "fired_tick": 0
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000205": {
-      "label": "Delivery marble",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            1.5,
-            1,
-            -5
-          ],
-          "scale": [
-            1,
-            1,
-            1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.prefab_instance@1": {
-          "template_id": "10000000-0000-4000-8000-000000000900",
-          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1",
-          "instance_id": "10000000-0000-4000-8000-000000000205",
-          "source": "prefabs/marble.prefab.json",
-          "entity_map": {
-            "10000000-0000-4000-8000-000000000901": "57cde19b-2f9c-80d5-ac49-43e028bd2681"
-          },
-          "overrides": [
-            {
-              "op": "set_property",
-              "entity": "10000000-0000-4000-8000-000000000901",
-              "component": "workshop.marble@1",
-              "path": "/slot",
-              "value": 5
-            }
-          ]
-        }
-      }
-    },
-    "57cde19b-2f9c-80d5-ac49-43e028bd2681": {
-      "label": "Reusable delivery marble",
-      "parent": "10000000-0000-4000-8000-000000000205",
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            0,
-            0,
-            0
-          ],
-          "scale": [
-            0.7,
-            0.7,
-            0.7
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "sphere",
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "dynamic",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
-          ],
-          "gravity_scale": 0
-        },
-        "engine.collider@1": {
-          "shape": "sphere",
-          "sensor": false
-        },
-        "workshop.marble@1": {
-          "slot": 5,
-          "live": false,
-          "fired_tick": 0
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000206": {
-      "label": "Delivery marble",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            2.5,
-            1,
-            -5
-          ],
-          "scale": [
-            1,
-            1,
-            1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.prefab_instance@1": {
-          "template_id": "10000000-0000-4000-8000-000000000900",
-          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1",
-          "instance_id": "10000000-0000-4000-8000-000000000206",
-          "source": "prefabs/marble.prefab.json",
-          "entity_map": {
-            "10000000-0000-4000-8000-000000000901": "a14c549d-33e1-8e4c-9e1a-27c87daa459f"
-          },
-          "overrides": [
-            {
-              "op": "set_property",
-              "entity": "10000000-0000-4000-8000-000000000901",
-              "component": "workshop.marble@1",
-              "path": "/slot",
-              "value": 6
-            }
-          ]
-        }
-      }
-    },
-    "a14c549d-33e1-8e4c-9e1a-27c87daa459f": {
-      "label": "Reusable delivery marble",
-      "parent": "10000000-0000-4000-8000-000000000206",
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            0,
-            0,
-            0
-          ],
-          "scale": [
-            0.7,
-            0.7,
-            0.7
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "sphere",
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "dynamic",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
-          ],
-          "gravity_scale": 0
-        },
-        "engine.collider@1": {
-          "shape": "sphere",
-          "sensor": false
-        },
-        "workshop.marble@1": {
-          "slot": 6,
-          "live": false,
-          "fired_tick": 0
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000207": {
-      "label": "Delivery marble",
-      "parent": null,
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            3.5,
-            1,
-            -5
-          ],
-          "scale": [
-            1,
-            1,
-            1
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.prefab_instance@1": {
-          "template_id": "10000000-0000-4000-8000-000000000900",
-          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1",
-          "instance_id": "10000000-0000-4000-8000-000000000207",
-          "source": "prefabs/marble.prefab.json",
-          "entity_map": {
-            "10000000-0000-4000-8000-000000000901": "42a523ae-dc3d-8959-9674-7cad6825ca9d"
-          },
-          "overrides": [
-            {
-              "op": "set_property",
-              "entity": "10000000-0000-4000-8000-000000000901",
-              "component": "workshop.marble@1",
-              "path": "/slot",
-              "value": 7
-            }
-          ]
-        }
-      }
-    },
-    "42a523ae-dc3d-8959-9674-7cad6825ca9d": {
-      "label": "Reusable delivery marble",
-      "parent": "10000000-0000-4000-8000-000000000207",
-      "components": {
-        "engine.transform3d@1": {
-          "translation": [
-            0,
-            0,
-            0
-          ],
-          "scale": [
-            0.7,
-            0.7,
-            0.7
-          ],
-          "rotation": [
-            0,
-            0,
-            0,
-            1
-          ]
-        },
-        "engine.shape@1": {
-          "kind": "sphere",
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ]
-        },
-        "engine.material@1": {
-          "color": [
-            0.95,
-            0.42,
-            0.08
-          ],
-          "roughness": 0.52,
-          "metallic": 0.15
-        },
-        "engine.rigid_body@1": {
-          "kind": "dynamic",
-          "mass": 1,
-          "restitution": 0.18,
-          "friction": 0.04,
-          "velocity": [
-            0,
-            0,
-            0
-          ],
-          "gravity_scale": 0
-        },
-        "engine.collider@1": {
-          "shape": "sphere",
-          "sensor": false
-        },
-        "workshop.marble@1": {
-          "slot": 7,
-          "live": false,
-          "fired_tick": 0
-        }
-      }
+      },
+      "label": "Backdrop platform",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000090": {
-      "label": "Keyboard and gamepad bindings",
-      "parent": null,
       "components": {
         "engine.input_map@1": {
           "bindings": [
             {
-              "kind": "keyboard",
+              "action": "aim",
               "code": "KeyA",
-              "action": "aim",
+              "kind": "keyboard",
               "value": -1
             },
             {
-              "kind": "keyboard",
+              "action": "aim",
               "code": "ArrowLeft",
-              "action": "aim",
+              "kind": "keyboard",
               "value": -1
             },
             {
-              "kind": "keyboard",
+              "action": "aim",
               "code": "KeyD",
-              "action": "aim",
+              "kind": "keyboard",
               "value": 1
             },
             {
-              "kind": "keyboard",
+              "action": "aim",
               "code": "ArrowRight",
-              "action": "aim",
+              "kind": "keyboard",
               "value": 1
             },
             {
-              "kind": "keyboard",
+              "action": "launch",
               "code": "Space",
-              "action": "launch",
-              "value": 1
-            },
-            {
               "kind": "keyboard",
-              "code": "Enter",
-              "action": "launch",
               "value": 1
             },
             {
-              "kind": "gamepad_axis",
-              "gamepad": 0,
-              "axis": 0,
+              "action": "launch",
+              "code": "Enter",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
               "action": "aim",
+              "axis": 0,
               "deadzone": 0.18,
+              "gamepad": 0,
+              "kind": "gamepad_axis",
               "scale": 1
             },
             {
-              "kind": "gamepad_button",
-              "gamepad": 0,
+              "action": "launch",
               "button": 0,
-              "action": "launch"
+              "gamepad": 0,
+              "kind": "gamepad_button"
             }
           ]
         }
-      }
+      },
+      "label": "Keyboard and gamepad bindings",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000100": {
-      "label": "Game title",
-      "parent": null,
       "components": {
         "engine.ui@1": {
-          "kind": "text",
-          "text": "KINETIC / WORKSHOP",
-          "rect": [
-            20,
-            20,
-            285,
-            40
-          ],
           "anchor": "top_left",
-          "color": [
-            0.87,
-            0.96,
-            0.95,
-            1
-          ],
           "background": [
             0.015,
             0.045,
             0.055,
             0.93
           ],
-          "font_size": 21,
+          "color": [
+            0.87,
+            0.96,
+            0.95,
+            1
+          ],
+          "fit_viewport": false,
+          "font_size": 22,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            285,
+            36
+          ],
+          "text": "KINETIC / WORKSHOP",
           "visible": true,
           "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 36
+          },
+          "order": 0,
+          "parent": "10000000-0000-4000-8000-000000008000",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
         }
-      }
+      },
+      "label": "Game title",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000101": {
-      "label": "Rules",
-      "parent": null,
       "components": {
         "engine.ui@1": {
-          "kind": "text",
-          "text": "Aim at amber. Deliver six marbles.",
-          "rect": [
-            20,
-            62,
-            285,
-            34
-          ],
           "anchor": "top_left",
-          "color": [
-            0.87,
-            0.96,
-            0.95,
-            1
-          ],
           "background": [
             0.015,
             0.045,
             0.055,
             0.93
           ],
+          "color": [
+            0.87,
+            0.96,
+            0.95,
+            1
+          ],
+          "fit_viewport": false,
           "font_size": 13,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            285,
+            36
+          ],
+          "text": "Aim at amber. Deliver six marbles.",
           "visible": true,
           "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 36
+          },
+          "order": 1,
+          "parent": "10000000-0000-4000-8000-000000008000",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
         }
-      }
+      },
+      "label": "Rules",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000102": {
-      "label": "Score binding",
-      "parent": null,
       "components": {
         "engine.ui@1": {
-          "kind": "text",
-          "text": "",
-          "rect": [
-            20,
-            108,
-            285,
-            42
-          ],
           "anchor": "top_left",
+          "background": [
+            0.015,
+            0.045,
+            0.055,
+            0.93
+          ],
+          "binding": {
+            "format": "DELIVERIES  {value} / 6",
+            "pointer": "/score",
+            "resource": "workshop.state@1"
+          },
           "color": [
             1,
             0.69,
             0.22,
             1
           ],
-          "background": [
-            0.015,
-            0.045,
-            0.055,
-            0.93
+          "fit_viewport": false,
+          "font_size": 13,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            285,
+            38
           ],
-          "font_size": 21,
+          "text": "",
           "visible": true,
-          "z_index": 1,
-          "binding": {
-            "resource": "workshop.state@1",
-            "pointer": "/score",
-            "format": "DELIVERIES  {value} / 6"
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 38
+          },
+          "order": 2,
+          "parent": "10000000-0000-4000-8000-000000008000",
+          "width": {
+            "kind": "fill",
+            "value": 1
           }
         }
-      }
+      },
+      "label": "Score binding",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000103": {
-      "label": "Shot binding",
-      "parent": null,
       "components": {
         "engine.ui@1": {
-          "kind": "text",
-          "text": "",
-          "rect": [
-            20,
-            151,
-            285,
-            30
-          ],
           "anchor": "top_left",
-          "color": [
-            0.87,
-            0.96,
-            0.95,
-            1
-          ],
           "background": [
             0.015,
             0.045,
             0.055,
             0.93
           ],
-          "font_size": 13,
-          "visible": true,
-          "z_index": 1,
           "binding": {
-            "resource": "workshop.state@1",
+            "format": "MARBLES LAUNCHED  {value}",
             "pointer": "/shots",
-            "format": "MARBLES LAUNCHED  {value}"
+            "resource": "workshop.state@1"
+          },
+          "color": [
+            0.87,
+            0.96,
+            0.95,
+            1
+          ],
+          "fit_viewport": false,
+          "font_size": 13,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            285,
+            26
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 26
+          },
+          "order": 3,
+          "parent": "10000000-0000-4000-8000-000000008000",
+          "width": {
+            "kind": "fill",
+            "value": 1
           }
         }
-      }
+      },
+      "label": "Shot binding",
+      "parent": null
     },
     "10000000-0000-4000-8000-000000000104": {
-      "label": "Delivery feedback",
-      "parent": null,
       "components": {
         "engine.ui@1": {
-          "kind": "text",
-          "text": "",
-          "rect": [
-            20,
-            24,
-            430,
-            58
-          ],
-          "anchor": "bottom_left",
-          "color": [
-            0.87,
-            0.96,
-            0.95,
-            1
-          ],
+          "anchor": "top_left",
           "background": [
             0.015,
             0.045,
             0.055,
             0.93
           ],
-          "font_size": 14,
-          "visible": true,
-          "z_index": 1,
           "binding": {
-            "resource": "workshop.state@1",
+            "format": "{value}",
             "pointer": "/status",
-            "format": "{value}"
-          }
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000105": {
-      "label": "Launch action",
-      "parent": null,
-      "components": {
-        "engine.ui@1": {
-          "kind": "button",
-          "text": "LAUNCH  /  SPACE",
-          "rect": [
-            20,
-            20,
-            220,
-            48
-          ],
-          "anchor": "bottom_right",
+            "resource": "workshop.state@1"
+          },
           "color": [
-            0.03,
-            0.07,
-            0.08,
+            0.87,
+            0.96,
+            0.95,
             1
           ],
+          "fit_viewport": false,
+          "font_size": 13,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            430,
+            40
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 40
+          },
+          "order": 0,
+          "parent": "10000000-0000-4000-8000-000000008001",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        }
+      },
+      "label": "Delivery feedback",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000105": {
+      "components": {
+        "engine.ui@1": {
+          "action": "launch",
+          "anchor": "top_left",
           "background": [
             1,
             0.64,
             0.13,
             1
           ],
-          "font_size": 15,
-          "visible": true,
-          "z_index": 1,
-          "action": "launch"
-        }
-      }
-    },
-    "10000000-0000-4000-8000-000000000106": {
-      "label": "Controls legend",
-      "parent": null,
-      "components": {
-        "engine.ui@1": {
-          "kind": "text",
-          "text": "A / D or \u2190 / \u2192 aim  \u00b7  Space launch  \u00b7  Gamepad: left stick + A",
-          "rect": [
-            20,
-            73,
-            480,
-            32
-          ],
-          "anchor": "bottom_left",
           "color": [
-            0.87,
-            0.96,
-            0.95,
+            0.03,
+            0.07,
+            0.08,
             1
           ],
+          "fit_viewport": false,
+          "font_size": 13,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            220,
+            44
+          ],
+          "text": "LAUNCH  /  SPACE",
+          "visible": true,
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 1,
+          "parent": "10000000-0000-4000-8000-000000008002",
+          "width": {
+            "kind": "fill",
+            "value": 2
+          }
+        }
+      },
+      "label": "Launch action",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000106": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
           "background": [
             0.015,
             0.045,
             0.055,
             0.93
           ],
-          "font_size": 12,
+          "color": [
+            0.87,
+            0.96,
+            0.95,
+            1
+          ],
+          "fit_viewport": false,
+          "font_size": 13,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            480,
+            38
+          ],
+          "text": "A / D or ← / → aim  ·  Space launch  ·  Gamepad: left stick + A",
           "visible": true,
           "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 38
+          },
+          "order": 4,
+          "parent": "10000000-0000-4000-8000-000000008000",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
         }
-      }
+      },
+      "label": "Controls legend",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000200": {
+      "components": {
+        "engine.prefab_instance@1": {
+          "entity_map": {
+            "10000000-0000-4000-8000-000000000901": "5fc56883-c23a-8f22-bde9-6cbeff656170"
+          },
+          "instance_id": "10000000-0000-4000-8000-000000000200",
+          "overrides": [
+            {
+              "component": "workshop.marble@1",
+              "entity": "10000000-0000-4000-8000-000000000901",
+              "op": "set_property",
+              "path": "/slot",
+              "value": 0
+            }
+          ],
+          "source": "prefabs/marble.prefab.json",
+          "template_id": "10000000-0000-4000-8000-000000000900",
+          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -3.5,
+            1,
+            -5
+          ]
+        }
+      },
+      "label": "Delivery marble",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000201": {
+      "components": {
+        "engine.prefab_instance@1": {
+          "entity_map": {
+            "10000000-0000-4000-8000-000000000901": "a79d23fb-b135-8063-8f2f-de174a8070e4"
+          },
+          "instance_id": "10000000-0000-4000-8000-000000000201",
+          "overrides": [
+            {
+              "component": "workshop.marble@1",
+              "entity": "10000000-0000-4000-8000-000000000901",
+              "op": "set_property",
+              "path": "/slot",
+              "value": 1
+            }
+          ],
+          "source": "prefabs/marble.prefab.json",
+          "template_id": "10000000-0000-4000-8000-000000000900",
+          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -2.5,
+            1,
+            -5
+          ]
+        }
+      },
+      "label": "Delivery marble",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000202": {
+      "components": {
+        "engine.prefab_instance@1": {
+          "entity_map": {
+            "10000000-0000-4000-8000-000000000901": "7e4f9ddf-65ca-8889-9cd9-30b5ae31835f"
+          },
+          "instance_id": "10000000-0000-4000-8000-000000000202",
+          "overrides": [
+            {
+              "component": "workshop.marble@1",
+              "entity": "10000000-0000-4000-8000-000000000901",
+              "op": "set_property",
+              "path": "/slot",
+              "value": 2
+            }
+          ],
+          "source": "prefabs/marble.prefab.json",
+          "template_id": "10000000-0000-4000-8000-000000000900",
+          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -1.5,
+            1,
+            -5
+          ]
+        }
+      },
+      "label": "Delivery marble",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000203": {
+      "components": {
+        "engine.prefab_instance@1": {
+          "entity_map": {
+            "10000000-0000-4000-8000-000000000901": "1877ae3e-9988-81b0-b928-729c8d73e395"
+          },
+          "instance_id": "10000000-0000-4000-8000-000000000203",
+          "overrides": [
+            {
+              "component": "workshop.marble@1",
+              "entity": "10000000-0000-4000-8000-000000000901",
+              "op": "set_property",
+              "path": "/slot",
+              "value": 3
+            }
+          ],
+          "source": "prefabs/marble.prefab.json",
+          "template_id": "10000000-0000-4000-8000-000000000900",
+          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -0.5,
+            1,
+            -5
+          ]
+        }
+      },
+      "label": "Delivery marble",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000204": {
+      "components": {
+        "engine.prefab_instance@1": {
+          "entity_map": {
+            "10000000-0000-4000-8000-000000000901": "ad4ee020-b2be-8eb1-b3d9-ae66b5403b18"
+          },
+          "instance_id": "10000000-0000-4000-8000-000000000204",
+          "overrides": [
+            {
+              "component": "workshop.marble@1",
+              "entity": "10000000-0000-4000-8000-000000000901",
+              "op": "set_property",
+              "path": "/slot",
+              "value": 4
+            }
+          ],
+          "source": "prefabs/marble.prefab.json",
+          "template_id": "10000000-0000-4000-8000-000000000900",
+          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0.5,
+            1,
+            -5
+          ]
+        }
+      },
+      "label": "Delivery marble",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000205": {
+      "components": {
+        "engine.prefab_instance@1": {
+          "entity_map": {
+            "10000000-0000-4000-8000-000000000901": "57cde19b-2f9c-80d5-ac49-43e028bd2681"
+          },
+          "instance_id": "10000000-0000-4000-8000-000000000205",
+          "overrides": [
+            {
+              "component": "workshop.marble@1",
+              "entity": "10000000-0000-4000-8000-000000000901",
+              "op": "set_property",
+              "path": "/slot",
+              "value": 5
+            }
+          ],
+          "source": "prefabs/marble.prefab.json",
+          "template_id": "10000000-0000-4000-8000-000000000900",
+          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            1.5,
+            1,
+            -5
+          ]
+        }
+      },
+      "label": "Delivery marble",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000206": {
+      "components": {
+        "engine.prefab_instance@1": {
+          "entity_map": {
+            "10000000-0000-4000-8000-000000000901": "a14c549d-33e1-8e4c-9e1a-27c87daa459f"
+          },
+          "instance_id": "10000000-0000-4000-8000-000000000206",
+          "overrides": [
+            {
+              "component": "workshop.marble@1",
+              "entity": "10000000-0000-4000-8000-000000000901",
+              "op": "set_property",
+              "path": "/slot",
+              "value": 6
+            }
+          ],
+          "source": "prefabs/marble.prefab.json",
+          "template_id": "10000000-0000-4000-8000-000000000900",
+          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            2.5,
+            1,
+            -5
+          ]
+        }
+      },
+      "label": "Delivery marble",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000000207": {
+      "components": {
+        "engine.prefab_instance@1": {
+          "entity_map": {
+            "10000000-0000-4000-8000-000000000901": "42a523ae-dc3d-8959-9674-7cad6825ca9d"
+          },
+          "instance_id": "10000000-0000-4000-8000-000000000207",
+          "overrides": [
+            {
+              "component": "workshop.marble@1",
+              "entity": "10000000-0000-4000-8000-000000000901",
+              "op": "set_property",
+              "path": "/slot",
+              "value": 7
+            }
+          ],
+          "source": "prefabs/marble.prefab.json",
+          "template_id": "10000000-0000-4000-8000-000000000900",
+          "template_revision": "009355e7d5a1fa7e4a148d11564181ba33347cd2cb7f978ab4d0e9ac830982a1"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            3.5,
+            1,
+            -5
+          ]
+        }
+      },
+      "label": "Delivery marble",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000008000": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "panel",
+          "rect": [
+            0,
+            0,
+            320,
+            226
+          ],
+          "visible": true,
+          "z_index": 0
+        },
+        "engine.ui_layout@1": {
+          "align": "stretch",
+          "direction": "column",
+          "gap": 6,
+          "height": {
+            "kind": "percent",
+            "value": 44
+          },
+          "max_size": [
+            470,
+            226
+          ],
+          "overflow": "scroll",
+          "padding": [
+            12,
+            12,
+            12,
+            12
+          ],
+          "parent": null,
+          "width": {
+            "kind": "percent",
+            "value": 100
+          }
+        }
+      },
+      "label": "Workshop status column",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000008001": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "panel",
+          "rect": [
+            0,
+            0,
+            320,
+            114
+          ],
+          "visible": true,
+          "z_index": 0
+        },
+        "engine.ui_layout@1": {
+          "align": "stretch",
+          "direction": "column",
+          "gap": 6,
+          "height": {
+            "kind": "px",
+            "value": 114
+          },
+          "max_size": [
+            560,
+            32768
+          ],
+          "overflow": "visible",
+          "padding": [
+            12,
+            12,
+            12,
+            12
+          ],
+          "parent": null,
+          "width": {
+            "kind": "percent",
+            "value": 100
+          }
+        }
+      },
+      "label": "Workshop actions and feedback",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000008002": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "color": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "panel",
+          "rect": [
+            0,
+            0,
+            320,
+            44
+          ],
+          "visible": true,
+          "z_index": 0
+        },
+        "engine.ui_layout@1": {
+          "align": "stretch",
+          "direction": "row",
+          "gap": 8,
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "max_size": [
+            8192,
+            32768
+          ],
+          "order": 1,
+          "overflow": "visible",
+          "padding": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "parent": "10000000-0000-4000-8000-000000008001",
+          "width": {
+            "kind": "percent",
+            "value": 100
+          }
+        }
+      },
+      "label": "Workshop action row",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000008100": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.04,
+            0.22,
+            0.27,
+            0.94
+          ],
+          "color": [
+            0.91,
+            0.99,
+            1,
+            1
+          ],
+          "fit_viewport": false,
+          "font_size": 12,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            72,
+            44
+          ],
+          "text": "Aim −",
+          "z_index": 1000
+        },
+        "engine.ui_control@1": {
+          "action": "aim",
+          "kind": "hold",
+          "value": -1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 0,
+          "parent": "10000000-0000-4000-8000-000000008002",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        }
+      },
+      "label": "Aim −",
+      "parent": null
+    },
+    "10000000-0000-4000-8000-000000008101": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.04,
+            0.22,
+            0.27,
+            0.94
+          ],
+          "color": [
+            0.91,
+            0.99,
+            1,
+            1
+          ],
+          "fit_viewport": false,
+          "font_size": 12,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            72,
+            44
+          ],
+          "text": "Aim +",
+          "z_index": 1000
+        },
+        "engine.ui_control@1": {
+          "action": "aim",
+          "kind": "hold",
+          "value": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 2,
+          "parent": "10000000-0000-4000-8000-000000008002",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        }
+      },
+      "label": "Aim +",
+      "parent": null
+    },
+    "1877ae3e-9988-81b0-b928-729c8d73e395": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "sphere"
+        },
+        "engine.material@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 0,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "workshop.marble@1": {
+          "fired_tick": 0,
+          "live": false,
+          "slot": 3
+        }
+      },
+      "label": "Reusable delivery marble",
+      "parent": "10000000-0000-4000-8000-000000000203"
+    },
+    "42a523ae-dc3d-8959-9674-7cad6825ca9d": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "sphere"
+        },
+        "engine.material@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 0,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "workshop.marble@1": {
+          "fired_tick": 0,
+          "live": false,
+          "slot": 7
+        }
+      },
+      "label": "Reusable delivery marble",
+      "parent": "10000000-0000-4000-8000-000000000207"
+    },
+    "57cde19b-2f9c-80d5-ac49-43e028bd2681": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "sphere"
+        },
+        "engine.material@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 0,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "workshop.marble@1": {
+          "fired_tick": 0,
+          "live": false,
+          "slot": 5
+        }
+      },
+      "label": "Reusable delivery marble",
+      "parent": "10000000-0000-4000-8000-000000000205"
+    },
+    "5fc56883-c23a-8f22-bde9-6cbeff656170": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "sphere"
+        },
+        "engine.material@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 0,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "workshop.marble@1": {
+          "fired_tick": 0,
+          "live": false,
+          "slot": 0
+        }
+      },
+      "label": "Reusable delivery marble",
+      "parent": "10000000-0000-4000-8000-000000000200"
+    },
+    "7e4f9ddf-65ca-8889-9cd9-30b5ae31835f": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "sphere"
+        },
+        "engine.material@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 0,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "workshop.marble@1": {
+          "fired_tick": 0,
+          "live": false,
+          "slot": 2
+        }
+      },
+      "label": "Reusable delivery marble",
+      "parent": "10000000-0000-4000-8000-000000000202"
+    },
+    "a14c549d-33e1-8e4c-9e1a-27c87daa459f": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "sphere"
+        },
+        "engine.material@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 0,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "workshop.marble@1": {
+          "fired_tick": 0,
+          "live": false,
+          "slot": 6
+        }
+      },
+      "label": "Reusable delivery marble",
+      "parent": "10000000-0000-4000-8000-000000000206"
+    },
+    "a79d23fb-b135-8063-8f2f-de174a8070e4": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "sphere"
+        },
+        "engine.material@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 0,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "workshop.marble@1": {
+          "fired_tick": 0,
+          "live": false,
+          "slot": 1
+        }
+      },
+      "label": "Reusable delivery marble",
+      "parent": "10000000-0000-4000-8000-000000000201"
+    },
+    "ad4ee020-b2be-8eb1-b3d9-ae66b5403b18": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "sphere"
+        },
+        "engine.material@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "metallic": 0.15,
+          "roughness": 0.52
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.04,
+          "gravity_scale": 0,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0.18,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.42,
+            0.08
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        },
+        "workshop.marble@1": {
+          "fired_tick": 0,
+          "live": false,
+          "slot": 4
+        }
+      },
+      "label": "Reusable delivery marble",
+      "parent": "10000000-0000-4000-8000-000000000204"
     }
-  }
+  },
+  "id": "10000000-0000-4000-8000-000000000999",
+  "label": "Kinetic Workshop — six deliveries",
+  "schema_version": 1
 }

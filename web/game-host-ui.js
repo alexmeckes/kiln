@@ -1,0 +1,577 @@
+// DOM/device adapter for Rust's resolved UI. This module never resolves authored
+// layout or maps controls to game actions; those operations belong to Wasm.
+const UI = 'engine.ui@1';
+const LAYOUT = 'engine.ui_layout@1';
+const CONTROL = 'engine.ui_control@1';
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const consume = (event) => {
+  event.preventDefault?.();
+  event.stopPropagation?.();
+};
+const rgba = (color) =>
+  `rgba(${color
+    .slice(0, 3)
+    .map((v) => Math.round(clamp(v, 0, 1) * 255))
+    .join(',')},${clamp(color[3], 0, 1)})`;
+const emptyReport = () => ({ viewport: [1, 1], elements: {}, focus_order: [], diagnostics: [] });
+
+export class GameHostUi {
+  constructor(layer, { pulse, unlock, onError }) {
+    this.layer = layer;
+    this.pulse = pulse;
+    this.unlock = unlock;
+    this.onError = onError;
+    this.nodes = new Map();
+    this.controlSignatures = new Map();
+    this.pointers = new Map();
+    this.pending = new Map();
+    this.keyHolds = new Map();
+    this.scroll = {};
+    this.report = emptyReport();
+    this.scene = null;
+    this.simulation = null;
+    this.enabled = false;
+    this.focused = null;
+    this.navigationScroll = null;
+    this.padNavigation = new Map();
+    this.suppressClick = new Set();
+    this.rejectedControls = 0;
+  }
+  setEnabled(enabled) {
+    if (this.enabled && !enabled) this.clearInput();
+    this.enabled = enabled;
+  }
+  clearInput() {
+    // Remove ownership before releasePointerCapture: lostcapture can dispatch
+    // synchronously, and it must never cancel a different/new owner.
+    const pointers = [...this.pointers];
+    this.pointers.clear();
+    this.pending.clear();
+    this.keyHolds.clear();
+    this.padNavigation.clear();
+    this.suppressClick.clear();
+    this.focus(null);
+    this.navigationScroll = null;
+    for (const [pointer, owner] of pointers) {
+      this.resetStick(owner.entity);
+      try {
+        this.nodes.get(owner.entity)?.releasePointerCapture?.(pointer);
+      } catch {}
+    }
+  }
+  reset() {
+    this.clearInput();
+    for (const node of this.nodes.values()) node.remove();
+    this.nodes.clear();
+    this.controlSignatures.clear();
+    this.scroll = {};
+    this.report = emptyReport();
+    this.scene = null;
+    this.simulation = null;
+    this.rejectedControls = 0;
+  }
+  state() {
+    return {
+      ...structuredClone(this.report),
+      focused: this.focused,
+      active_pointers: this.pointers.size,
+      pending_controls: this.pending.size,
+      rejected_controls: this.rejectedControls,
+    };
+  }
+  render(scene, simulation) {
+    if (this.scene && this.scene.id !== scene.id) this.reset();
+    this.scene = scene;
+    this.simulation = simulation;
+    this.scroll = Object.fromEntries(
+      Object.entries(this.scroll).filter(
+        ([id]) => scene.entities[id]?.components[LAYOUT]?.overflow === 'scroll',
+      ),
+    );
+    const hasUi = Object.values(scene.entities).some((entity) => entity.components[UI]);
+    if (hasUi && !simulation?.ui_layout)
+      throw new Error('This runtime does not provide the Rust UI layout capability');
+    this.report = hasUi
+      ? JSON.parse(
+          simulation.ui_layout(
+            JSON.stringify({
+              viewport: [
+                clamp(this.layer.clientWidth || 1, 1, 32768),
+                clamp(this.layer.clientHeight || 1, 1, 32768),
+              ],
+              scroll: this.scroll,
+            }),
+          ),
+        )
+      : emptyReport();
+    const alive = new Set();
+    for (const [id, resolved] of Object.entries(this.report.elements)) {
+      const entity = scene.entities[id],
+        ui = entity?.components[UI];
+      if (!ui) continue;
+      alive.add(id);
+      const control = entity.components[CONTROL];
+      const signature = control ? JSON.stringify(control) : null;
+      if (this.controlSignatures.has(id) && this.controlSignatures.get(id) !== signature)
+        this.cancelEntity(id);
+      this.controlSignatures.set(id, signature);
+      const tag = ui.kind === 'button' || control ? 'BUTTON' : 'DIV';
+      let node = this.nodes.get(id);
+      if (node && node.tagName !== tag) {
+        this.cancelEntity(id);
+        node.remove();
+        this.nodes.delete(id);
+        node = null;
+      }
+      if (!node) {
+        node = this.createNode(id, tag);
+        this.nodes.set(id, node);
+        this.layer.append(node);
+      }
+      const state = entity.components['engine.ui_state@1'];
+      node.className = `game-ui-element game-ui-${ui.kind}${control ? ` game-ui-control game-ui-${control.kind}` : ''}`;
+      node.hidden = !resolved.visible;
+      node.textContent = state?.text ?? ui.text;
+      node.dataset.action = ui.action || '';
+      node.dataset.control = control?.kind || '';
+      node.dataset.focused = String(this.focused === id);
+      node.tabIndex = this.enabled && this.report.focus_order.includes(id) ? 0 : -1;
+      if (tag === 'BUTTON') {
+        node.type = 'button';
+        node.disabled = !this.enabled || !resolved.interactive;
+      }
+      const [x, y, w, h] = resolved.rect,
+        [cx, cy, cw, ch] = resolved.clip;
+      Object.assign(node.style, {
+        left: `${x}px`,
+        top: `${y}px`,
+        width: `${w}px`,
+        height: `${h}px`,
+        right: 'auto',
+        bottom: 'auto',
+        transform: '',
+        // Rust supplies both rectangles. CSS only applies that clipping result.
+        clipPath: `inset(${Math.max(0, cy - y)}px ${Math.max(0, x + w - cx - cw)}px ${Math.max(0, y + h - cy - ch)}px ${Math.max(0, cx - x)}px)`,
+        color: rgba(ui.color),
+        background: rgba(ui.background),
+        fontSize: `${ui.font_size}px`,
+        zIndex: String(resolved.z_index),
+        pointerEvents:
+          this.enabled && resolved.visible && (resolved.interactive || this.scrollTarget(id))
+            ? 'auto'
+            : 'none',
+      });
+      if (entity.components[LAYOUT]?.overflow === 'scroll') this.scroll[id] = [...resolved.scroll];
+      if (!resolved.visible || (!resolved.interactive && !this.scrollTarget(id)))
+        this.cancelEntity(id, true);
+    }
+    for (const [id, node] of this.nodes)
+      if (!alive.has(id)) {
+        this.cancelEntity(id);
+        node.remove();
+        this.nodes.delete(id);
+        this.controlSignatures.delete(id);
+        delete this.scroll[id];
+      }
+    if (this.focused && !this.report.focus_order.includes(this.focused)) this.focus(null);
+  }
+  createNode(id, tag) {
+    const node = document.createElement(tag);
+    node.dataset.entityId = id;
+    // Detached DOM nodes may still receive queued click/capture events. Bind the
+    // listener to this exact node, not just a UUID reused by a later scene.
+    const listen = (type, handler, options) =>
+      node.addEventListener(
+        type,
+        (event) => {
+          if (this.nodes.get(id) !== node) {
+            consume(event);
+            return;
+          }
+          handler(event);
+        },
+        options,
+      );
+    listen('focus', () => {
+      if (this.enabled) this.focus(id, false);
+    });
+    listen('blur', () => {
+      if (this.focused === id) this.focus(null, false);
+      for (const [key, owner] of this.keyHolds)
+        if (owner.entity === id) {
+          this.keyHolds.delete(key);
+          this.pending.delete(key);
+        }
+    });
+    listen('click', (event) => {
+      consume(event);
+      if (this.suppressClick.delete(id)) return;
+      if (!this.scene?.entities[id]?.components[CONTROL]) this.activate(id);
+    });
+    listen('pointerdown', (event) => this.pointerDown(id, event));
+    listen('pointermove', (event) => this.pointerMove(event));
+    listen('pointerup', (event) => this.pointerEnd(event, false));
+    listen('pointercancel', (event) => this.pointerEnd(event, true));
+    listen('lostpointercapture', (event) => this.pointerEnd(event, true));
+    listen(
+      'wheel',
+      (event) => {
+        consume(event);
+        if (!this.enabled) return;
+        const target = this.scrollTarget(id);
+        if (!target) return;
+        const unit =
+          event.deltaMode === 1
+            ? 16
+            : event.deltaMode === 2
+              ? this.report.elements[target].rect[3]
+              : 1;
+        this.scrollBy(target, event.deltaX * unit || 0, event.deltaY * unit || 0);
+      },
+      { passive: false },
+    );
+    return node;
+  }
+  // UI ancestry is authored explicitly, independently of the scene transform tree.
+  scrollTarget(id) {
+    const seen = new Set();
+    while (id && !seen.has(id)) {
+      seen.add(id);
+      const element = this.report.elements[id];
+      const layout = this.scene?.entities[id]?.components[LAYOUT];
+      if (element?.scrollable || (layout?.overflow === 'scroll' && element)) return id;
+      id = layout?.parent;
+    }
+    return null;
+  }
+  scrollBy(id, dx, dy) {
+    const current = this.report.elements[id]?.scroll || [0, 0];
+    this.scroll[id] = [clamp(current[0] + dx, -1e6, 1e6), clamp(current[1] + dy, -1e6, 1e6)];
+    // Re-resolve immediately so subsequent events see Rust-clamped offsets.
+    try {
+      this.render(this.scene, this.simulation);
+    } catch (error) {
+      this.onError(error);
+    }
+  }
+  pointerDown(id, event) {
+    consume(event);
+    if (!this.enabled || this.pointers.size >= 10 || this.pointers.has(event.pointerId)) return;
+    const resolved = this.report.elements[id];
+    if (!resolved?.visible) return;
+    const control = this.scene.entities[id].components[CONTROL];
+    if (event.button !== undefined && event.button !== 0) return;
+    if (
+      control?.kind === 'stick' &&
+      [...this.pointers.values()].some((owner) => owner.entity === id)
+    )
+      return;
+    if (control && !this.admitControl(id, control.kind === 'hold' ? event.pointerId : null)) return;
+    this.suppressClick.delete(id);
+    const owner = {
+      entity: id,
+      control: control?.kind,
+      value: [0, 0],
+      scroll: control ? null : this.scrollTarget(id),
+      point: [event.clientX, event.clientY],
+      moved: 0,
+    };
+    this.pointers.set(event.pointerId, owner);
+    if (control?.kind === 'hold') {
+      owner.value = [1, 0];
+      this.pending.set(event.pointerId, { entity: id, value: [1, 0] });
+    } else if (control?.kind === 'stick') this.stick(owner, event);
+    this.focus(id);
+    try {
+      this.nodes.get(id)?.setPointerCapture?.(event.pointerId);
+    } catch (error) {
+      this.pointers.delete(event.pointerId);
+      this.pending.delete(event.pointerId);
+      this.resetStick(id);
+      this.onError(error);
+      return;
+    }
+    this.unlock();
+  }
+  stick(owner, event) {
+    const rect = this.report.elements[owner.entity]?.rect;
+    const layer = this.layer.getBoundingClientRect?.() || { left: 0, top: 0 };
+    if (!rect) return;
+    const [x, y, w, h] = rect;
+    owner.value = [
+      clamp((event.clientX - layer.left - x - w / 2) / (w / 2), -1, 1),
+      clamp(-(event.clientY - layer.top - y - h / 2) / (h / 2), -1, 1),
+    ];
+    // Only device normalization here; radial deadzone and action mapping are Rust.
+    if (!owner.value.every(Number.isFinite)) owner.value = [0, 0];
+    this.nodes.get(owner.entity)?.style.setProperty?.('--stick-x', String(owner.value[0]));
+    this.nodes.get(owner.entity)?.style.setProperty?.('--stick-y', String(-owner.value[1]));
+  }
+  pointerMove(event) {
+    consume(event);
+    const owner = this.pointers.get(event.pointerId);
+    if (!owner || !this.enabled) return;
+    if (owner.control === 'stick') this.stick(owner, event);
+    else if (owner.scroll) {
+      const dx = owner.point[0] - event.clientX,
+        dy = owner.point[1] - event.clientY;
+      owner.point = [event.clientX, event.clientY];
+      owner.moved += Math.abs(dx) + Math.abs(dy);
+      if (owner.moved > 6) {
+        this.suppressClick.add(owner.entity);
+        this.scrollBy(owner.scroll, dx, dy);
+      }
+    }
+  }
+  pointerEnd(event, canceled) {
+    consume(event);
+    const owner = this.pointers.get(event.pointerId);
+    if (!owner) return;
+    this.pointers.delete(event.pointerId);
+    if (canceled) this.pending.delete(event.pointerId);
+    const node = this.nodes.get(owner.entity);
+    this.resetStick(owner.entity);
+    try {
+      node?.releasePointerCapture?.(event.pointerId);
+    } catch {}
+  }
+  resetStick(id) {
+    const node = this.nodes.get(id);
+    node?.style.setProperty?.('--stick-x', '0');
+    node?.style.setProperty?.('--stick-y', '0');
+  }
+  cancelEntity(id, preserveScroll = false) {
+    for (const [pointer, owner] of this.pointers)
+      if (owner.entity === id) {
+        if (preserveScroll && owner.scroll && this.report.elements[owner.scroll]?.visible) continue;
+        this.pointers.delete(pointer);
+        this.pending.delete(pointer);
+        this.resetStick(id);
+        try {
+          this.nodes.get(id)?.releasePointerCapture?.(pointer);
+        } catch {}
+      }
+    for (const [pointer, owner] of this.pending)
+      if (owner.entity === id) this.pending.delete(pointer);
+    for (const [key, owner] of this.keyHolds) if (owner.entity === id) this.keyHolds.delete(key);
+    if (this.focused === id) this.focus(null);
+  }
+  admitControl(id, pendingKey = null) {
+    const active = new Set(
+      [...this.pointers.values(), ...this.keyHolds.values(), ...this.pending.values()]
+        .filter((owner) => this.scene?.entities[owner.entity]?.components[CONTROL])
+        .map((owner) => owner.entity),
+    );
+    const pendingRoom =
+      pendingKey === null || this.pending.has(pendingKey) || this.pending.size < 10;
+    if ((active.has(id) || active.size < 10) && pendingRoom) return true;
+    this.rejectedControls = Math.min(Number.MAX_SAFE_INTEGER, this.rejectedControls + 1);
+    return false;
+  }
+  controls() {
+    const values = new Map();
+    // Multiple fingers on one hold retain that control until the last release.
+    // For a stick the first captured pointer owns the value until it releases.
+    for (const owner of [
+      ...this.pointers.values(),
+      ...this.keyHolds.values(),
+      ...this.pending.values(),
+    ]) {
+      if (!this.scene?.entities[owner.entity]?.components[CONTROL]) continue;
+      if (!values.has(owner.entity))
+        values.set(owner.entity, { entity: owner.entity, value: [...owner.value] });
+    }
+    this.pending.clear();
+    return { controls: [...values.values()] };
+  }
+  leaveFocus() {
+    this.focus(null);
+    this.navigationScroll = null;
+    for (const key of this.keyHolds.keys()) this.pending.delete(key);
+    this.keyHolds.clear();
+  }
+  focus(id, moveDom = true) {
+    if (id && !this.report.focus_order.includes(id)) return;
+    const previous = this.focused;
+    this.focused = id;
+    if (id) this.navigationScroll = this.scrollTarget(id);
+    if (previous) {
+      const node = this.nodes.get(previous);
+      if (node) node.dataset.focused = 'false';
+    }
+    const node = this.nodes.get(id);
+    if (node) {
+      node.dataset.focused = 'true';
+      if (moveDom && document.activeElement !== node) node.focus?.({ preventScroll: true });
+    } else if (moveDom && this.nodes.get(previous) === document.activeElement)
+      this.nodes.get(previous)?.blur?.();
+  }
+  navigate(direction) {
+    const order = this.report.focus_order;
+    if (!order.length) return false;
+    let next = order[0];
+    if (this.focused) {
+      if (direction === 'next' || direction === 'previous') {
+        next =
+          order[
+            (order.indexOf(this.focused) + (direction === 'next' ? 1 : order.length - 1)) %
+              order.length
+          ];
+      } else {
+        const current = this.report.elements[this.focused].rect;
+        const axis = direction === 'left' || direction === 'right' ? 0 : 1;
+        const sign = direction === 'left' || direction === 'up' ? -1 : 1;
+        let best = Infinity;
+        next = this.focused;
+        for (const id of order) {
+          const rect = this.report.elements[id].rect;
+          const dx = rect[0] + rect[2] / 2 - current[0] - current[2] / 2;
+          const dy = rect[1] + rect[3] / 2 - current[1] - current[3] / 2;
+          const primary = [dx, dy][axis] * sign;
+          const cross = Math.abs([dy, dx][axis]);
+          if (primary > 0 && primary + cross * 2 < best) {
+            best = primary + cross * 2;
+            next = id;
+          }
+        }
+      }
+    }
+    this.focus(next);
+    return true;
+  }
+  activate(id) {
+    if (!this.enabled || !this.report.elements[id]?.interactive) return;
+    const ui = this.scene.entities[id]?.components[UI];
+    if (ui?.action) this.pulse(ui.action);
+    this.unlock();
+  }
+  press(key) {
+    if (!this.focused) return;
+    const control = this.scene.entities[this.focused]?.components[CONTROL];
+    if (control?.kind === 'hold') {
+      if (!this.admitControl(this.focused, key)) return;
+      const owner = { entity: this.focused, value: [1, 0] };
+      this.keyHolds.set(key, owner);
+      this.pending.set(key, owner);
+    } else if (!control) this.activate(this.focused);
+  }
+  capturesKey(code) {
+    return (
+      this.enabled &&
+      (code === 'Tab'
+        ? this.report.focus_order.length > 0
+        : (this.focused || this.navigationScroll) &&
+          [
+            'ArrowLeft',
+            'ArrowRight',
+            'ArrowUp',
+            'ArrowDown',
+            'Space',
+            'Enter',
+            'Escape',
+            'PageUp',
+            'PageDown',
+            'Home',
+            'End',
+          ].includes(code))
+    );
+  }
+  keyDown(event) {
+    if (!this.enabled) return false;
+    if (event.code === 'Escape' && (this.focused || this.navigationScroll)) {
+      this.leaveFocus();
+      consume(event);
+      return true;
+    }
+    if (['PageUp', 'PageDown', 'Home', 'End'].includes(event.code)) {
+      const target = this.focused ? this.scrollTarget(this.focused) : this.navigationScroll;
+      const resolved = this.report.elements[target];
+      if (!target || !resolved?.visible) return false;
+      const delta =
+        event.code === 'Home'
+          ? -1e6
+          : event.code === 'End'
+            ? 1e6
+            : resolved.rect[3] * (event.code === 'PageUp' ? -1 : 1);
+      this.scrollBy(target, 0, delta);
+      if (!this.focused)
+        this.focus(this.report.focus_order.find((id) => this.scrollTarget(id) === target) || null);
+      consume(event);
+      return true;
+    }
+    if (!this.report.focus_order.length) return false;
+    if (event.code === 'Tab') {
+      this.navigate(event.shiftKey ? 'previous' : 'next');
+      consume(event);
+      return true;
+    }
+    if (!this.focused) return false;
+    const direction = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' }[
+      event.code
+    ];
+    if (direction) this.navigate(direction);
+    else if (event.code === 'Enter' || event.code === 'Space') {
+      if (!event.repeat) this.press(event.code);
+    } else if (event.code === 'Escape') {
+      this.leaveFocus();
+    } else return false;
+    consume(event);
+    return true;
+  }
+  keyUp(event) {
+    const held = this.keyHolds.delete(event.code);
+    if (held || (this.focused && ['Enter', 'Space'].includes(event.code))) {
+      consume(event);
+      return true;
+    }
+    return false;
+  }
+  gamepads(pads, now = performance.now(), unbound = () => true) {
+    if (!this.enabled || (!this.report.focus_order.length && !this.navigationScroll)) return;
+    const present = new Set();
+    pads.forEach((pad, index) => {
+      // View/Select enters/leaves UI navigation only when not authored as a game
+      // binding. Dpad/A keep their normal gameplay meaning outside UI focus.
+      const toggle = `pad:${index}:8`;
+      present.add(toggle);
+      if (pad.buttons[8] > 0.5 && unbound(index, 8)) {
+        if (!this.padNavigation.has(toggle)) {
+          if (this.focused || this.navigationScroll) this.leaveFocus();
+          else this.navigate('next');
+          this.padNavigation.set(toggle, { next: Infinity });
+        }
+        pad.buttons[8] = 0;
+      } else this.padNavigation.delete(toggle);
+      for (const [button, direction] of [
+        [12, 'up'],
+        [13, 'down'],
+        [14, 'left'],
+        [15, 'right'],
+        [0, 'activate'],
+      ]) {
+        const key = `pad:${index}:${button}`;
+        present.add(key);
+        const down = pad.buttons[button] > 0.5;
+        const previous = this.padNavigation.get(key);
+        if (down && this.focused) {
+          if (!previous || (direction !== 'activate' && now >= previous.next)) {
+            if (direction === 'activate') this.press(key);
+            else this.navigate(direction);
+            this.padNavigation.set(key, { next: now + (previous ? 120 : 400) });
+          }
+          // Consumed navigation must not also become a gameplay button.
+          pad.buttons[button] = 0;
+        } else {
+          this.padNavigation.delete(key);
+          this.keyHolds.delete(key);
+        }
+      }
+    });
+    for (const key of this.padNavigation.keys())
+      if (!present.has(key)) {
+        this.padNavigation.delete(key);
+        this.keyHolds.delete(key);
+        this.pending.delete(key);
+      }
+  }
+}

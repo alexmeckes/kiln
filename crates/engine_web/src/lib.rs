@@ -266,6 +266,30 @@ impl WasmSimulation {
         serde_json::to_string(&value).map_err(error)
     }
 
+    /// Resolve current live UI without changing the simulation or checkpoint.
+    pub fn ui_layout(&self, request_json: &str) -> Result<String, JsValue> {
+        if request_json.len() > 64 * 1024 {
+            return Err(error("UI query exceeds 64 KiB"));
+        }
+        let request: engine_features::UiLayoutRequest =
+            serde_json::from_str(request_json).map_err(error)?;
+        let scene = engine_features::ui_scene(self.simulation().engine().world()).map_err(error)?;
+        let report = engine_features::resolve_ui_layout(&scene, &request).map_err(error)?;
+        serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
+    }
+
+    /// Map captured virtual controls with the native Rust deadzone/action rules.
+    pub fn map_ui_input(&self, sample_json: &str) -> Result<String, JsValue> {
+        if sample_json.len() > 4096 {
+            return Err(error("UI sample exceeds 4 KiB"));
+        }
+        let sample: engine_features::UiInputSample =
+            serde_json::from_str(sample_json).map_err(error)?;
+        let scene = engine_features::ui_scene(self.simulation().engine().world()).map_err(error)?;
+        let input = engine_features::map_ui_input(&scene, &sample).map_err(error)?;
+        serde_json::to_string(&serde_json::to_value(input).map_err(error)?).map_err(error)
+    }
+
     /// Physical device input is mapped by the same Rust contract tested natively.
     pub fn map_input(&self, sample_json: &str) -> Result<String, JsValue> {
         if sample_json.len() > 64 * 1024 {

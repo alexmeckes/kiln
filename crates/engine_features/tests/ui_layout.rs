@@ -1,0 +1,582 @@
+use engine_core::EngineBuilder;
+use engine_features::*;
+use engine_model::{EntityDef, Scene};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+fn id(index: usize) -> String {
+    format!("81000000-0000-4000-8000-{index:012x}")
+}
+
+fn scene() -> Scene {
+    Scene {
+        schema_version: 1,
+        id: id(0),
+        label: "UI layout fixture".into(),
+        entities: BTreeMap::new(),
+    }
+}
+
+fn add(scene: &mut Scene, index: usize, rect: [f32; 4], layout: Option<Value>) {
+    let mut components = BTreeMap::from([(
+        UI.into(),
+        serde_json::to_value(UiElement {
+            kind: UiKind::Panel,
+            rect,
+            ..Default::default()
+        })
+        .unwrap(),
+    )]);
+    if let Some(layout) = layout {
+        components.insert(UI_LAYOUT.into(), layout);
+    }
+    scene.entities.insert(
+        id(index),
+        EntityDef {
+            label: format!("UI {index}"),
+            parent: None,
+            components,
+        },
+    );
+}
+
+fn component<'a>(scene: &'a mut Scene, index: usize, name: &str) -> &'a mut Value {
+    scene
+        .entities
+        .get_mut(&id(index))
+        .unwrap()
+        .components
+        .get_mut(name)
+        .unwrap()
+}
+
+fn resolve(scene: &Scene, viewport: [f32; 2]) -> UiLayoutReport {
+    resolve_ui_layout(
+        scene,
+        &UiLayoutRequest {
+            viewport,
+            scroll: BTreeMap::new(),
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn legacy_anchors_and_fitting_are_exact_and_query_is_immutable() {
+    let mut scene = scene();
+    for (index, anchor) in [
+        UiAnchor::TopLeft,
+        UiAnchor::TopRight,
+        UiAnchor::BottomLeft,
+        UiAnchor::BottomRight,
+        UiAnchor::Center,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for fit in [false, true] {
+            let number = index * 2 + usize::from(fit) + 1;
+            add(&mut scene, number, [37., 13., 500., 80.], None);
+            component(&mut scene, number, UI)["anchor"] = serde_json::to_value(anchor).unwrap();
+            component(&mut scene, number, UI)["fit_viewport"] = json!(fit);
+        }
+    }
+    let before = scene.clone();
+    for viewport in [[800., 600.], [320., 120.], [1., 1.]] {
+        let report = resolve(&scene, viewport);
+        for (id, entity) in &scene.entities {
+            let element: UiElement = serde_json::from_value(entity.components[UI].clone()).unwrap();
+            assert_eq!(
+                report.elements[id].rect,
+                layout_ui(&element, viewport).unwrap()
+            );
+        }
+    }
+    assert_eq!(scene, before);
+}
+
+#[test]
+fn row_percent_weighted_fill_and_uuid_order_resize_deterministically() {
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [0., 0., 300., 100.],
+        Some(
+            json!({"direction":"row", "width":{"kind":"percent","value":100},"padding":[10,10,10,10],"gap":10,"align":"stretch"}),
+        ),
+    );
+    // Insert in reverse UUID order: presentation order must remain explicit.
+    add(
+        &mut scene,
+        4,
+        [0., 0., 1., 1.],
+        Some(json!({"parent":id(1),"width":{"kind":"fill","value":3}})),
+    );
+    add(
+        &mut scene,
+        3,
+        [0., 0., 1., 1.],
+        Some(json!({"parent":id(1),"width":{"kind":"fill","value":1}})),
+    );
+    add(
+        &mut scene,
+        2,
+        [0., 0., 1., 1.],
+        Some(json!({"parent":id(1),"width":{"kind":"percent","value":20}})),
+    );
+    let report = resolve(&scene, [320., 300.]);
+    assert_eq!(report.elements[&id(2)].rect, [10., 10., 60., 80.]);
+    assert_eq!(report.elements[&id(3)].rect, [80., 10., 55., 80.]);
+    assert_eq!(report.elements[&id(4)].rect, [145., 10., 165., 80.]);
+    let wide = resolve(&scene, [520., 300.]);
+    assert_eq!(wide.elements[&id(4)].rect, [225., 10., 285., 80.]);
+    component(&mut scene, 4, UI_LAYOUT)["order"] = json!(-1);
+    assert_eq!(resolve(&scene, [320., 300.]).elements[&id(4)].rect[0], 10.);
+}
+
+#[test]
+fn mixed_min_max_constraints_reallocate_without_false_overflow() {
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [0., 0., 100., 40.],
+        Some(json!({"direction":"row"})),
+    );
+    for index in [2, 3] {
+        add(
+            &mut scene,
+            index,
+            [0., 0., 1., 40.],
+            Some(json!({"parent":id(1),"width":{"kind":"fill","value":1}})),
+        );
+    }
+    for (first_min, first_max, second_min, second_max, expected) in [
+        (0., 40., 80., 100., [20., 80.]),
+        (80., 100., 0., 10., [90., 10.]),
+        (60., 100., 60., 100., [60., 60.]),
+        (0., 30., 0., 30., [30., 30.]),
+    ] {
+        component(&mut scene, 2, UI_LAYOUT)["min_size"] = json!([first_min, 0]);
+        component(&mut scene, 2, UI_LAYOUT)["max_size"] = json!([first_max, 100]);
+        component(&mut scene, 3, UI_LAYOUT)["min_size"] = json!([second_min, 0]);
+        component(&mut scene, 3, UI_LAYOUT)["max_size"] = json!([second_max, 100]);
+        let report = resolve(&scene, [200., 100.]);
+        assert_eq!(
+            [
+                report.elements[&id(2)].rect[2],
+                report.elements[&id(3)].rect[2]
+            ],
+            expected
+        );
+        assert_eq!(
+            report
+                .diagnostics
+                .iter()
+                .any(|d| d.entity == id(1) && d.code == "ui_overflow"),
+            expected.iter().sum::<f32>() > 100.
+        );
+    }
+}
+
+#[test]
+fn column_justify_cross_alignment_and_nested_overlay_use_padded_space() {
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [10., 10., 200., 200.],
+        Some(
+            json!({"direction":"column","padding":[10,20,10,20],"justify":"space_between","align":"end"}),
+        ),
+    );
+    add(
+        &mut scene,
+        2,
+        [0., 0., 40., 30.],
+        Some(json!({"parent":id(1)})),
+    );
+    add(
+        &mut scene,
+        3,
+        [0., 0., 60., 50.],
+        Some(json!({"parent":id(1)})),
+    );
+    add(
+        &mut scene,
+        4,
+        [5., 7., 20., 20.],
+        Some(json!({"parent":id(3)})),
+    );
+    component(&mut scene, 4, UI)["anchor"] = json!("bottom_right");
+    let report = resolve(&scene, [400., 300.]);
+    assert_eq!(report.elements[&id(2)].rect, [150., 20., 40., 30.]);
+    assert_eq!(report.elements[&id(3)].rect, [130., 150., 60., 50.]);
+    assert_eq!(report.elements[&id(4)].rect, [165., 173., 20., 20.]);
+}
+
+#[test]
+fn scrolling_clamps_offsets_and_intersects_every_ancestor_clip() {
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [10., 10., 120., 100.],
+        Some(json!({"direction":"column","padding":[10,10,10,10],"overflow":"scroll"})),
+    );
+    for index in 2..=4 {
+        add(
+            &mut scene,
+            index,
+            [0., 0., 100., 60.],
+            Some(json!({"parent":id(1)})),
+        );
+        component(&mut scene, index, UI)["kind"] = json!("button");
+        component(&mut scene, index, UI)["action"] = json!("select");
+    }
+    let request = UiLayoutRequest {
+        viewport: [300., 200.],
+        scroll: BTreeMap::from([(id(1), [999., 999.])]),
+    };
+    let report = resolve_ui_layout(&scene, &request).unwrap();
+    let panel = &report.elements[&id(1)];
+    assert_eq!(panel.content_size, [100., 180.]);
+    assert!(panel.scrollable);
+    assert_eq!(panel.scroll_max, [0., 100.]);
+    assert_eq!(panel.scroll, [0., 100.]);
+    assert!(!report.elements[&id(2)].visible);
+    assert_eq!(report.elements[&id(3)].rect, [20., -20., 100., 60.]);
+    assert_eq!(report.elements[&id(3)].clip, [20., 20., 100., 20.]);
+    assert_eq!(report.elements[&id(4)].clip, [20., 40., 100., 60.]);
+    assert_eq!(report.focus_order, vec![id(3), id(4)]);
+    let negative = resolve_ui_layout(
+        &scene,
+        &UiLayoutRequest {
+            scroll: BTreeMap::from([(id(1), [-10., -20.])]),
+            ..request
+        },
+    )
+    .unwrap();
+    assert_eq!(negative.elements[&id(1)].scroll, [0., 0.]);
+}
+
+#[test]
+fn visibility_and_focus_follow_ui_tree_not_transform_parent_or_stick() {
+    let mut scene = scene();
+    add(&mut scene, 1, [0., 0., 200., 100.], None);
+    add(
+        &mut scene,
+        2,
+        [0., 0., 50., 40.],
+        Some(json!({"parent":id(1),"order":2})),
+    );
+    add(
+        &mut scene,
+        3,
+        [60., 0., 50., 40.],
+        Some(json!({"parent":id(1),"order":1})),
+    );
+    scene
+        .entities
+        .get_mut(&id(2))
+        .unwrap()
+        .components
+        .insert(UI_CONTROL.into(), json!({"kind":"hold","action":"jump"}));
+    scene.entities.get_mut(&id(3)).unwrap().components.insert(
+        UI_CONTROL.into(),
+        json!({"kind":"stick","x_action":"x","y_action":"y"}),
+    );
+    assert_eq!(resolve(&scene, [300., 200.]).focus_order, vec![id(2)]);
+    scene
+        .entities
+        .get_mut(&id(1))
+        .unwrap()
+        .components
+        .insert(UI_STATE.into(), json!({"text":"","visible":false}));
+    let hidden = resolve(&scene, [300., 200.]);
+    assert!(hidden.focus_order.is_empty());
+    assert!(
+        hidden
+            .elements
+            .values()
+            .all(|element| !element.visible && !element.interactive)
+    );
+    // Live state is authoritative and can show an authored hidden element.
+    component(&mut scene, 1, UI)["visible"] = json!(false);
+    component(&mut scene, 1, UI_STATE)["visible"] = json!(true);
+    assert_eq!(resolve(&scene, [300., 200.]).focus_order, vec![id(2)]);
+}
+
+#[test]
+fn visible_overflow_child_can_appear_outside_offscreen_parent() {
+    let mut scene = scene();
+    add(&mut scene, 1, [-100., 0., 50., 50.], Some(json!({})));
+    add(
+        &mut scene,
+        2,
+        [110., 0., 50., 50.],
+        Some(json!({"parent":id(1)})),
+    );
+    let report = resolve(&scene, [200., 100.]);
+    assert!(!report.elements[&id(1)].visible);
+    assert!(report.elements[&id(2)].visible);
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|d| d.entity == id(1) && d.code == "ui_overflow")
+    );
+    component(&mut scene, 1, UI_LAYOUT)["overflow"] = json!("clip");
+    assert!(!resolve(&scene, [200., 100.]).elements[&id(2)].visible);
+}
+
+#[test]
+fn zero_inner_space_and_negative_content_are_safe_and_diagnosed() {
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [0., 0., 10., 10.],
+        Some(json!({"padding":[20,20,20,20],"overflow":"clip"})),
+    );
+    add(
+        &mut scene,
+        2,
+        [0., 0., 100., 100.],
+        Some(json!({"parent":id(1)})),
+    );
+    component(&mut scene, 2, UI)["fit_viewport"] = json!(true);
+    let report = resolve(&scene, [100., 100.]);
+    assert_eq!(report.elements[&id(2)].rect, [20., 20., 0., 0.]);
+    assert!(!report.elements[&id(2)].visible);
+    assert!(report.diagnostics.iter().any(|d| d.code == "ui_overflow"));
+    component(&mut scene, 1, UI_LAYOUT)["padding"] = json!([0, 0, 0, 0]);
+    component(&mut scene, 2, UI)["fit_viewport"] = json!(false);
+    component(&mut scene, 2, UI)["rect"] = json!([-20, -20, 10, 10]);
+    assert!(
+        resolve(&scene, [100., 100.])
+            .diagnostics
+            .iter()
+            .any(|d| d.entity == id(1) && d.code == "ui_overflow")
+    );
+}
+
+#[test]
+fn malformed_tree_bounds_controls_and_scroll_requests_fail_before_layout() {
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [0., 0., 100., 100.],
+        Some(json!({"parent":id(2)})),
+    );
+    assert!(
+        resolve_ui_layout(
+            &scene,
+            &UiLayoutRequest {
+                viewport: [100., 100.],
+                scroll: BTreeMap::new()
+            }
+        )
+        .unwrap_err()
+        .contains("missing")
+    );
+    add(
+        &mut scene,
+        2,
+        [0., 0., 100., 100.],
+        Some(json!({"parent":id(1)})),
+    );
+    assert!(
+        resolve_ui_layout(
+            &scene,
+            &UiLayoutRequest {
+                viewport: [100., 100.],
+                scroll: BTreeMap::new()
+            }
+        )
+        .unwrap_err()
+        .contains("cycle")
+    );
+    scene.entities.remove(&id(2));
+    component(&mut scene, 1, UI_LAYOUT)["parent"] = Value::Null;
+    for request in [
+        UiLayoutRequest {
+            viewport: [f32::NAN, 100.],
+            scroll: BTreeMap::new(),
+        },
+        UiLayoutRequest {
+            viewport: [100., 100.],
+            scroll: BTreeMap::from([(id(1), [0., 0.])]),
+        },
+    ] {
+        assert!(resolve_ui_layout(&scene, &request).is_err());
+    }
+    scene
+        .entities
+        .get_mut(&id(1))
+        .unwrap()
+        .components
+        .insert(UI_CONTROL.into(), json!({"kind":"hold","action":"jump"}));
+    component(&mut scene, 1, UI)["kind"] = json!("button");
+    component(&mut scene, 1, UI)["action"] = json!("jump");
+    assert!(
+        resolve_ui_layout(
+            &scene,
+            &UiLayoutRequest {
+                viewport: [100., 100.],
+                scroll: BTreeMap::new()
+            }
+        )
+        .is_err()
+    );
+    scene
+        .entities
+        .get_mut(&id(1))
+        .unwrap()
+        .components
+        .remove(UI);
+    assert!(
+        resolve_ui_layout(
+            &scene,
+            &UiLayoutRequest {
+                viewport: [100., 100.],
+                scroll: BTreeMap::new()
+            }
+        )
+        .unwrap_err()
+        .contains("requires")
+    );
+    assert!(
+        validate_ui_layout(&UiLayout {
+            width: Some(UiLength {
+                kind: UiLengthKind::Fill,
+                value: 0.
+            }),
+            ..Default::default()
+        })
+        .is_err()
+    );
+    assert!(serde_json::from_value::<UiLayout>(json!({"maxwidth":100})).is_err());
+}
+
+#[test]
+fn ancestry_limit_and_registered_scene_validation_are_enforced() {
+    let mut scene = scene();
+    for index in 1..=32 {
+        add(
+            &mut scene,
+            index,
+            [0., 0., 100., 100.],
+            Some(json!({"parent":if index==1 {Value::Null} else {json!(id(index-1))}})),
+        );
+    }
+    resolve(&scene, [100., 100.]);
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesTypesPlugin).unwrap();
+    assert!(builder.build(scene.clone(), 1).is_ok());
+    add(
+        &mut scene,
+        33,
+        [0., 0., 100., 100.],
+        Some(json!({"parent":id(32)})),
+    );
+    assert!(
+        resolve_ui_layout(
+            &scene,
+            &UiLayoutRequest {
+                viewport: [100., 100.],
+                scroll: BTreeMap::new()
+            }
+        )
+        .unwrap_err()
+        .contains("32")
+    );
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesTypesPlugin).unwrap();
+    assert!(builder.build(scene, 1).is_err());
+}
+
+#[test]
+fn diagnostic_and_element_counts_are_bounded() {
+    let mut scene = scene();
+    for index in 1..=256 {
+        add(&mut scene, index, [0., 0., 20., 20.], None);
+        component(&mut scene, index, UI)["kind"] = json!("button");
+        component(&mut scene, index, UI)["action"] = json!("select");
+    }
+    let report = resolve(&scene, [100., 100.]);
+    assert_eq!(report.elements.len(), 256);
+    assert_eq!(report.diagnostics.len(), 256);
+    assert_eq!(
+        report.diagnostics.last().unwrap().code,
+        "ui_diagnostics_truncated"
+    );
+    add(&mut scene, 257, [0., 0., 20., 20.], None);
+    assert!(
+        resolve_ui_layout(
+            &scene,
+            &UiLayoutRequest {
+                viewport: [100., 100.],
+                scroll: BTreeMap::new()
+            }
+        )
+        .unwrap_err()
+        .contains("256")
+    );
+}
+
+#[test]
+fn fractional_geometry_survives_json_transport_without_rounding() {
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [0., 0., 100., 40.],
+        Some(json!({"width":{"kind":"percent","value":33.3}})),
+    );
+    let expected = resolve(&scene, [317., 121.]);
+    let transported: UiLayoutReport =
+        serde_json::from_str(&serde_json::to_string(&expected).unwrap()).unwrap();
+    assert_eq!(expected, transported);
+    assert_eq!(
+        expected.elements[&id(1)].rect[2].to_bits(),
+        (317_f32 * (33.3_f32 / 100.)).to_bits()
+    );
+}
+
+#[test]
+fn contained_fractional_spans_preserve_bits_without_false_clipping() {
+    let mut scene = scene();
+    add(
+        &mut scene,
+        1,
+        [12., 62., 280., 220.],
+        Some(json!({"width":{"kind":"percent","value":55},"height":{"kind":"percent","value":45}})),
+    );
+    let report = resolve(&scene, [320., 568.]);
+    let list = &report.elements[&id(1)];
+    assert_eq!(list.rect, [12., 62., 176., 568_f32 * 0.45_f32]);
+    assert_eq!(list.clip, list.rect);
+    assert!(
+        !report
+            .diagnostics
+            .iter()
+            .any(|item| item.code == "ui_clipped")
+    );
+
+    // Clip only X. The unchanged Y span must still retain its original bits;
+    // a full-rectangle containment shortcut alone would not protect this case.
+    component(&mut scene, 1, UI_LAYOUT)["width"] = json!({"kind":"px","value":400});
+    let report = resolve(&scene, [320., 568.]);
+    let list = &report.elements[&id(1)];
+    assert_eq!(list.clip[2], 308.);
+    assert_eq!(list.clip[3].to_bits(), list.rect[3].to_bits());
+    assert!(
+        report
+            .diagnostics
+            .iter()
+            .any(|item| item.code == "ui_clipped")
+    );
+}

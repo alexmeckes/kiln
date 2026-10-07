@@ -2,8 +2,8 @@
 //! remain separate; browser UI/audio/input never need to copy a rig's clip data.
 use engine_core::{Engine, GameEvent, RenderEntity};
 use engine_features::{
-    AUDIO_SOURCE, AUDIO_STATE, AudioSource, AudioState, INPUT_MAP, InputMap, UI, UI_STATE,
-    UiElement, UiState,
+    AUDIO_SOURCE, AUDIO_STATE, AudioSource, AudioState, INPUT_MAP, InputMap, UI, UI_CONTROL,
+    UI_LAYOUT, UI_STATE, UiControl, UiElement, UiLayout, UiState,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -35,6 +35,8 @@ pub(crate) fn observe(engine: &Engine) -> Result<GameHostState<'_>, String> {
         insert(&mut components, INPUT_MAP, world.get::<InputMap>(&id))?;
         insert(&mut components, UI, world.get::<UiElement>(&id))?;
         insert(&mut components, UI_STATE, world.get::<UiState>(&id))?;
+        insert(&mut components, UI_LAYOUT, world.get::<UiLayout>(&id))?;
+        insert(&mut components, UI_CONTROL, world.get::<UiControl>(&id))?;
         insert(&mut components, AUDIO_SOURCE, world.get::<AudioSource>(&id))?;
         insert(&mut components, AUDIO_STATE, world.get::<AudioState>(&id))?;
         if !components.is_empty() {

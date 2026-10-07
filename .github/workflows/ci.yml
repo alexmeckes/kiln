@@ -73,12 +73,17 @@ jobs:
       - run: python3 scripts/check-agent-workflow.py
       - run: node scripts/check-conformance.mjs
       - run: node scripts/check-physics-conformance.mjs
-      - name: Install browser for jointed-mechanism rendering check
+      - run: node scripts/check-ui-conformance.mjs
+      - name: Install browser for rendering and UI checks
         run: npx playwright install --with-deps chromium
       - name: Jointed mechanisms in the browser
         run: >-
           node scripts/check-physics-joints-browser.mjs
           --output test-results/physics-joints-browser --backend webgl --software
+      - name: Responsive UI, focus, scrolling and simultaneous touch
+        run: >-
+          node scripts/check-ui-browser.mjs
+          --output test-results/ui-browser --backend webgl --software
       - run: node crates/engine_core/examples/verify_motion.mjs
       - run: node crates/engine_features/examples/verify_features.mjs
       - run: node crates/engine_features/examples/verify_rig_camera.mjs

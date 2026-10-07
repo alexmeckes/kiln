@@ -34,6 +34,8 @@ still include the vendored code.
 | Change interpolation or browser timing | `crates/engine_web/src/{presentation,profile}.rs`, `web/player-runtime.js` | Web presentation/shader tests, host clock tests, `scripts/check-browser-profiler.mjs`, both GPU backends |
 | Change performance evidence summaries | `scripts/performance-campaign-summary.py`, `scripts/performance-campaign-acceptance.mjs` | `python3 scripts/check-performance-campaign-summary.py`, `node scripts/check-performance-campaign-acceptance.mjs`; preserve raw reports and recorded gate scope |
 | Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `crates/engine_features/tests/features.rs`, `crates/engine_features/examples/verify_features.mjs` |
+| Change responsive UI or virtual controls | `crates/engine_features/src/{ui_layout,ui_control}.rs`, `web/game-host-ui.js` | Layout/control Rust tests, `scripts/check-ui-conformance.mjs`, `scripts/check-game-host-ui.mjs`, real browser touch/focus/scroll checks; see [UI contracts](ui.md) |
+| Inspect UI through agent tools | `crates/engine_cli/src/ui.rs`, `WasmSimulation::ui_layout` | Project/CLI/HTTP/MCP parity test in `project_service.rs`; native/Wasm UI conformance |
 | Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `crates/engine_features/tests/prefabs.rs`; persistence tests if source writes change |
 | Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `crates/engine_cli/tests/project_service.rs` |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |

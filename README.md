@@ -74,6 +74,18 @@ conventions and inspectable constraint state. Open
 `cargo engine scenario --project . --request examples/physics-joints.scenario.json`
 to check its behavior through the agent interface.
 
+The [responsive UI guide](docs/ui.md) covers shared Rust row/column/overlay layout,
+scrolling, keyboard/gamepad focus and simultaneous virtual sticks/hold buttons.
+Agents inspect rectangles, clipping, focus order and overlap diagnostics with
+`engine ui-layout --project ROOT --request REQUEST.json`, MCP `engine_ui_layout`,
+or HTTP `/api/ui-layout`. A minimal request is
+`{"scene":"scenes/main.scene.json","viewport":[390,844]}`. Authored queries do not
+execute startup, rebuild applications or recover pending writes; an independent
+project needs a fresh explicitly built application. `WasmSimulation.ui_layout`
+observes the current live UI. Layout
+and device ownership are presentation state, while resulting logical actions
+use the normal fixed-tick simulation and replay contracts.
+
 ## Import and animate characters
 
 The [character guide](docs/characters.md) covers public `engine character` inspect/prepare operations, stable node identities and guarded scene application. One shared Rust parser validates GLB nodes, skin palettes, inverse binds, materials and LINEAR/STEP/CUBICSPLINE clips. Clips are sampled at 60 Hz; WebGPU and WebGL2 render four weighted influences per vertex, with at most 64 joints per skin. Studio prepares a complete character fragment and commits it in one revision-checked transaction.
@@ -103,6 +115,7 @@ cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --lo
 cargo build -p engine_cli --locked
 node scripts/check-conformance.mjs
 node scripts/check-physics-conformance.mjs
+node scripts/check-ui-conformance.mjs
 node scripts/check-character-assets.mjs
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs
@@ -145,4 +158,4 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
 | `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
 
-This is an engine under active development. Its 3D profile includes capsule controllers, motorized jointed mechanisms, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Animation blend trees, retargeting, responsive UI layout, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.
+This is an engine under active development. Its 3D profile includes capsule controllers, motorized jointed mechanisms, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Animation blend trees, retargeting, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.

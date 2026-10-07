@@ -69,6 +69,9 @@ class FakeHost {
   deviceState() {
     return {};
   }
+  uiState() {
+    return { elements: {}, focus_order: [] };
+  }
   update(_snapshot, { running, playing }) {
     this.enabled = running && playing;
     counts.updates++;
@@ -215,6 +218,7 @@ assert.deepEqual(Object.keys(context.window.enginePlayer).sort(), [
   'resetProfile',
   'setProfiling',
   'snapshot',
+  'uiState',
 ]);
 
 // Pause/Resume must change input admission before any later requestAnimationFrame.

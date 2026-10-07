@@ -1,3 +1,5 @@
+import { GameHostUi } from './game-host-ui.js';
+
 // Browser devices, UI and local storage adapt the engine's serialized contracts.
 // Simulation decisions, input mapping and playback clocks remain in Rust.
 export class GameHost {
@@ -19,7 +21,12 @@ export class GameHost {
     this.delta = [0, 0];
     this.wheel = 0;
     this.pulses = {};
-    this.nodes = new Map();
+    this.ui = new GameHostUi(layer, {
+      pulse: (action, value) => this.pulse(action, value),
+      unlock: () => this.unlockAudio().catch(this.onError),
+      onError,
+    });
+    this.nodes = this.ui.nodes;
     this.audioBuffers = new Map();
     this.audioLoads = new Map();
     this.audioFailures = new Set();
@@ -32,6 +39,7 @@ export class GameHost {
     this.masterGain = null;
     this.lastTick = -1;
     this.keyboardCodes = new Set();
+    this.gamepadButtons = new Set();
     this.mapsPresent = false;
     this.audioStarted = false;
     const editing = (event) =>
@@ -39,14 +47,23 @@ export class GameHost {
       event.target?.isContentEditable;
     window.addEventListener('keydown', (event) => {
       if (!this.enabled || editing(event)) return;
+      if (this.ui.keyDown(event)) {
+        this.keys.delete(event.code);
+        this.keysPressed.delete(event.code);
+        return;
+      }
       this.keys.add(event.code);
       if (!event.repeat) this.keysPressed.add(event.code);
       if (!event.repeat) this.unlockAudio().catch(onError);
       if (this.keyboardCodes.has(event.code)) event.preventDefault();
     });
-    window.addEventListener('keyup', (event) => this.keys.delete(event.code));
+    window.addEventListener('keyup', (event) => {
+      this.ui.keyUp(event);
+      this.keys.delete(event.code);
+    });
     canvas.addEventListener('pointerdown', (event) => {
-      if (this.enabled) {
+      if (this.enabled && !event.defaultPrevented) {
+        this.ui.leaveFocus();
         this.updatePointer(event);
         this.buttons.add(event.button);
         this.pointerButtons.add(event.button);
@@ -55,15 +72,18 @@ export class GameHost {
         this.unlockAudio().catch(onError);
       }
     });
-    window.addEventListener('pointerup', (event) => this.buttons.delete(event.button));
-    window.addEventListener('pointercancel', () => {
+    window.addEventListener('pointerup', (event) => {
+      if (!event.defaultPrevented) this.buttons.delete(event.button);
+    });
+    window.addEventListener('pointercancel', (event) => {
+      if (event.defaultPrevented) return;
       this.buttons.clear();
       this.pointerButtons.clear();
       this.pointer = null;
     });
     canvas.addEventListener('lostpointercapture', () => this.buttons.clear());
     canvas.addEventListener('pointermove', (event) => {
-      if (this.enabled) {
+      if (this.enabled && !event.defaultPrevented) {
         this.updatePointer(event);
         this.delta[0] = clamp(this.delta[0] + (event.movementX || 0), -10000, 10000);
         this.delta[1] = clamp(this.delta[1] + (event.movementY || 0), -10000, 10000);
@@ -83,6 +103,18 @@ export class GameHost {
         this.stopVoices();
       }
     });
+  }
+  get enabled() {
+    return this._enabled;
+  }
+  set enabled(value) {
+    const enabled = Boolean(value);
+    if (this._enabled && !enabled) this.clearInput();
+    this._enabled = enabled;
+    this.ui.setEnabled(enabled);
+  }
+  uiState() {
+    return this.ui.state();
   }
   updatePointer(event) {
     const rect = this.canvas.getBoundingClientRect?.();
@@ -105,6 +137,7 @@ export class GameHost {
   }
   configure(scene) {
     this.generation++;
+    this.ui.reset();
     const retainedAudio = new Set(
       Object.values(scene.entities)
         .map((entity) => entity.components['engine.audio_source@1']?.asset)
@@ -135,20 +168,26 @@ export class GameHost {
       held_keys: this.keys.size,
       held_buttons: this.buttons.size,
       queued_pulses: Object.keys(this.pulses).length,
+      ui_pointers: this.ui.pointers.size,
     };
   }
   syncInputMaps(scene) {
     this.keyboardCodes.clear();
+    this.gamepadButtons.clear();
     this.mapsPresent = false;
     for (const entity of Object.values(scene.entities)) {
       const map = entity.components['engine.input_map@1'];
       if (map) {
         this.mapsPresent = true;
-        for (const b of map.bindings) if (b.kind === 'keyboard') this.keyboardCodes.add(b.code);
+        for (const b of map.bindings) {
+          if (b.kind === 'keyboard') this.keyboardCodes.add(b.code);
+          if (b.kind === 'gamepad_button') this.gamepadButtons.add(`${b.gamepad}:${b.button}`);
+        }
       }
     }
   }
   clearInput() {
+    this.ui.clearInput();
     this.keys.clear();
     this.keysPressed.clear();
     this.buttons.clear();
@@ -176,9 +215,16 @@ export class GameHost {
             }
           : { buttons: [], axes: [] },
       );
+    this.ui.gamepads(
+      pads,
+      performance.now(),
+      (pad, button) => !this.gamepadButtons.has(`${pad}:${button}`),
+    );
     const sample = {
       // Preserve a complete press/release between fixed ticks for one sample.
-      keys: [...new Set([...this.keys, ...this.keysPressed])],
+      keys: [...new Set([...this.keys, ...this.keysPressed])].filter(
+        (code) => !this.ui.capturesKey(code),
+      ),
       mouse_buttons: [...new Set([...this.buttons, ...this.pointerButtons])],
       pointer_world: this.pointer,
       mouse_delta: [...this.delta],
@@ -192,9 +238,18 @@ export class GameHost {
     return sample;
   }
   input(simulation, fallback = { actions: {} }) {
+    const sample = this.sample();
     const result = this.mapsPresent
-      ? JSON.parse(simulation.map_input(JSON.stringify(this.sample())))
-      : fallback;
+      ? JSON.parse(simulation.map_input(JSON.stringify(sample)))
+      : { actions: { ...fallback.actions } };
+    const controls = this.ui.controls();
+    if (controls.controls.length) {
+      if (!simulation.map_ui_input)
+        throw new Error('This runtime does not provide UI control mapping');
+      const mapped = JSON.parse(simulation.map_ui_input(JSON.stringify(controls)));
+      for (const [action, value] of Object.entries(mapped.actions))
+        result.actions[action] = clamp((result.actions[action] || 0) + value, -1, 1);
+    }
     for (const [action, value] of Object.entries(this.pulses))
       result.actions[action] = clamp((result.actions[action] || 0) + value, -1, 1);
     this.pulses = {};
@@ -282,10 +337,9 @@ export class GameHost {
     this.clearInput();
     this.stopVoices();
     this.lastTick = -1;
-    this.nodes.forEach((node) => node.remove());
-    this.nodes.clear();
+    this.ui.reset();
   }
-  update(snapshot, { running = false, playing = false, camera = null } = {}) {
+  update(snapshot, { simulation, running = false, playing = false, camera = null } = {}) {
     this.enabled = playing && running;
     if (!playing) {
       this.layer.hidden = true;
@@ -294,7 +348,7 @@ export class GameHost {
     }
     this.layer.hidden = false;
     this.syncInputMaps(snapshot.scene);
-    this.renderUi(snapshot.scene);
+    this.renderUi(snapshot.scene, simulation);
     if (snapshot.tick < this.lastTick) this.stopVoices();
     this.lastTick = snapshot.tick;
     if (
@@ -382,96 +436,17 @@ export class GameHost {
     }
     for (const id of [...this.voices.keys()]) if (!alive.has(id)) this.stopVoice(id);
   }
-  renderUi(scene) {
-    const alive = new Set();
-    for (const [id, entity] of Object.entries(scene.entities)) {
-      const ui = entity.components['engine.ui@1'];
-      if (!ui) continue;
-      alive.add(id);
-      const runtime = entity.components['engine.ui_state@1'];
-      let node = this.nodes.get(id);
-      const tag = ui.kind === 'button' ? 'BUTTON' : 'DIV';
-      if (node && node.tagName !== tag) {
-        node.remove();
-        this.nodes.delete(id);
-        node = null;
-      }
-      if (!node) {
-        node = document.createElement(tag);
-        node.className = `game-ui-element game-ui-${ui.kind}`;
-        node.dataset.entityId = id;
-        node.addEventListener('click', () => {
-          if (this.enabled && node.dataset.action) this.pulse(node.dataset.action);
-          this.unlockAudio().catch(this.onError);
-        });
-        this.nodes.set(id, node);
-        this.layer.append(node);
-      }
-      node.hidden = !(runtime?.visible ?? ui.visible);
-      node.textContent = runtime?.text ?? ui.text;
-      node.dataset.action = ui.action || '';
-      if (ui.kind === 'button') node.disabled = !this.enabled;
-      const [x, y, w, h] = ui.rect;
-      const style = node.style;
-      style.width = `${w}px`;
-      style.height = `${h}px`;
-      style.color = rgba(ui.color);
-      style.background = rgba(ui.background);
-      style.fontSize = `${ui.font_size}px`;
-      style.zIndex = String(ui.z_index);
-      style.left = 'auto';
-      style.top = 'auto';
-      style.right = 'auto';
-      style.bottom = 'auto';
-      style.transform = '';
-      if (ui.fit_viewport) {
-        const rect = fittedUiRect(ui, this.layer.clientWidth, this.layer.clientHeight);
-        style.left = `${rect[0]}px`;
-        style.top = `${rect[1]}px`;
-        style.width = `${rect[2]}px`;
-        style.height = `${rect[3]}px`;
-      } else if (ui.anchor === 'center') {
-        style.left = `calc(50% + ${x}px)`;
-        style.top = `calc(50% + ${y}px)`;
-        style.transform = 'translate(-50%,-50%)';
-      } else {
-        style[ui.anchor.endsWith('right') ? 'right' : 'left'] = `${x}px`;
-        style[ui.anchor.startsWith('bottom') ? 'bottom' : 'top'] = `${y}px`;
-      }
-    }
-    for (const [id, node] of this.nodes)
-      if (!alive.has(id)) {
-        node.remove();
-        this.nodes.delete(id);
-      }
+  renderUi(scene, simulation) {
+    this.ui.render(scene, simulation);
   }
 }
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-const rgba = (color) =>
-  `rgba(${color
-    .slice(0, 3)
-    .map((n) => Math.round(clamp(n, 0, 1) * 255))
-    .join(',')},${clamp(color[3], 0, 1)})`;
 function setAudioPosition(target, position, time) {
   if (target.positionX) {
     [target.positionX, target.positionY, target.positionZ].forEach((param, i) =>
       param.setValueAtTime(position[i], time),
     );
   } else target.setPosition?.(...position);
-}
-
-// Same pixel-layout contract as engine_features::layout_ui. Viewport fitting
-// changes presentation only; simulation still decides UI text, visibility and actions.
-export function fittedUiRect(ui, width, height) {
-  width = Math.max(1, width || 1);
-  height = Math.max(1, height || 1);
-  const [x, y, authoredW, authoredH] = ui.rect;
-  const centered = ui.anchor === 'center';
-  const w = Math.max(1, Math.min(authoredW, width - (centered ? 0 : 2 * Math.max(0, x))));
-  const h = Math.max(1, Math.min(authoredH, height - (centered ? 0 : 2 * Math.max(0, y))));
-  const left = centered ? (width - w) / 2 + x : ui.anchor.endsWith('right') ? width - x - w : x;
-  const top = centered ? (height - h) / 2 + y : ui.anchor.startsWith('bottom') ? height - y - h : y;
-  return [clamp(left, 0, width - w), clamp(top, 0, height - h), w, h];
 }
 
 export function cameraListener(camera) {

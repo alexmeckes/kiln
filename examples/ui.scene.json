@@ -1,0 +1,650 @@
+{
+  "entities": {
+    "41000000-0000-4000-8000-000000000001": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "text",
+          "rect": [
+            0,
+            0,
+            320,
+            48
+          ],
+          "text": "UI LAB / responsive controls",
+          "visible": true,
+          "z_index": 1
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 48
+          },
+          "width": {
+            "kind": "percent",
+            "value": 100
+          }
+        }
+      },
+      "label": "UI LAB / responsive controls",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000010": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "panel",
+          "rect": [
+            12,
+            62,
+            280,
+            220
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 10
+        },
+        "engine.ui_layout@1": {
+          "align": "stretch",
+          "direction": "column",
+          "gap": 8,
+          "height": {
+            "kind": "percent",
+            "value": 45
+          },
+          "max_size": [
+            320,
+            280
+          ],
+          "overflow": "scroll",
+          "padding": [
+            8,
+            8,
+            8,
+            8
+          ],
+          "width": {
+            "kind": "percent",
+            "value": 55
+          }
+        }
+      },
+      "label": "UI container",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000020": {
+      "components": {
+        "engine.ui@1": {
+          "action": "dash",
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            200,
+            44
+          ],
+          "text": "Command 1 / DASH",
+          "visible": true,
+          "z_index": 20
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 0,
+          "parent": "41000000-0000-4000-8000-000000000010"
+        }
+      },
+      "label": "Command 1 / DASH",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000021": {
+      "components": {
+        "engine.ui@1": {
+          "action": "dash",
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            200,
+            44
+          ],
+          "text": "Command 2 / DASH",
+          "visible": true,
+          "z_index": 21
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 1,
+          "parent": "41000000-0000-4000-8000-000000000010"
+        }
+      },
+      "label": "Command 2 / DASH",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000022": {
+      "components": {
+        "engine.ui@1": {
+          "action": "dash",
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            200,
+            44
+          ],
+          "text": "Command 3 / DASH",
+          "visible": true,
+          "z_index": 22
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 2,
+          "parent": "41000000-0000-4000-8000-000000000010"
+        }
+      },
+      "label": "Command 3 / DASH",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000023": {
+      "components": {
+        "engine.ui@1": {
+          "action": "dash",
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            200,
+            44
+          ],
+          "text": "Command 4 / DASH",
+          "visible": true,
+          "z_index": 23
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 3,
+          "parent": "41000000-0000-4000-8000-000000000010"
+        }
+      },
+      "label": "Command 4 / DASH",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000024": {
+      "components": {
+        "engine.ui@1": {
+          "action": "dash",
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            200,
+            44
+          ],
+          "text": "Command 5 / DASH",
+          "visible": true,
+          "z_index": 24
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 4,
+          "parent": "41000000-0000-4000-8000-000000000010"
+        }
+      },
+      "label": "Command 5 / DASH",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000025": {
+      "components": {
+        "engine.ui@1": {
+          "action": "dash",
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            200,
+            44
+          ],
+          "text": "Command 6 / DASH",
+          "visible": true,
+          "z_index": 25
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 5,
+          "parent": "41000000-0000-4000-8000-000000000010"
+        }
+      },
+      "label": "Command 6 / DASH",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000026": {
+      "components": {
+        "engine.ui@1": {
+          "action": "dash",
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            200,
+            44
+          ],
+          "text": "Command 7 / DASH",
+          "visible": true,
+          "z_index": 26
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 6,
+          "parent": "41000000-0000-4000-8000-000000000010"
+        }
+      },
+      "label": "Command 7 / DASH",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000027": {
+      "components": {
+        "engine.ui@1": {
+          "action": "dash",
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            200,
+            44
+          ],
+          "text": "Command 8 / DASH",
+          "visible": true,
+          "z_index": 27
+        },
+        "engine.ui_layout@1": {
+          "height": {
+            "kind": "px",
+            "value": 44
+          },
+          "order": 7,
+          "parent": "41000000-0000-4000-8000-000000000010"
+        }
+      },
+      "label": "Command 8 / DASH",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000040": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "bottom_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "panel",
+          "rect": [
+            0,
+            0,
+            320,
+            124
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 40
+        },
+        "engine.ui_layout@1": {
+          "align": "stretch",
+          "direction": "row",
+          "gap": 12,
+          "padding": [
+            8,
+            8,
+            8,
+            8
+          ],
+          "width": {
+            "kind": "percent",
+            "value": 100
+          }
+        }
+      },
+      "label": "UI container",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000041": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            104,
+            108
+          ],
+          "text": "MOVE",
+          "visible": true,
+          "z_index": 41
+        },
+        "engine.ui_control@1": {
+          "deadzone": 0.15,
+          "kind": "stick",
+          "x_action": "move_x",
+          "y_action": "move_z",
+          "y_scale": -1
+        },
+        "engine.ui_layout@1": {
+          "parent": "41000000-0000-4000-8000-000000000040",
+          "width": {
+            "kind": "px",
+            "value": 104
+          }
+        }
+      },
+      "label": "MOVE",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000042": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            0,
+            0,
+            120,
+            108
+          ],
+          "text": "HOLD / DASH",
+          "visible": true,
+          "z_index": 42
+        },
+        "engine.ui_control@1": {
+          "action": "dash",
+          "kind": "hold",
+          "value": 1
+        },
+        "engine.ui_layout@1": {
+          "parent": "41000000-0000-4000-8000-000000000040",
+          "width": {
+            "kind": "fill",
+            "value": 1
+          }
+        }
+      },
+      "label": "HOLD / DASH",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000050": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_right",
+          "background": [
+            0.035,
+            0.14,
+            0.2,
+            0.95
+          ],
+          "color": [
+            0.9,
+            0.98,
+            1,
+            1
+          ],
+          "font_size": 14,
+          "kind": "text",
+          "rect": [
+            12,
+            62,
+            280,
+            130
+          ],
+          "text": "Scroll the commands.\nTab or gamepad selects.\nTwo fingers: move + dash.",
+          "visible": true,
+          "z_index": 50
+        },
+        "engine.ui_layout@1": {
+          "max_size": [
+            420,
+            130
+          ],
+          "width": {
+            "kind": "percent",
+            "value": 35
+          }
+        }
+      },
+      "label": "Scroll the commands.",
+      "parent": null
+    },
+    "41000000-0000-4000-8000-000000000100": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.7,
+            0.65
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2,
+            2,
+            2
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "UI lab marker",
+      "parent": null
+    }
+  },
+  "id": "41000000-0000-4000-8000-000000000000",
+  "label": "Responsive UI laboratory",
+  "schema_version": 1
+}

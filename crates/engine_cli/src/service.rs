@@ -230,6 +230,9 @@ impl ProjectService {
                 Ok(Reply::Json(self.project.character(read_json(request)?)?))
             }
             ("POST", "/api/world") => Ok(Reply::Json(self.project.world(read_json(request)?)?)),
+            ("POST", "/api/ui-layout") => {
+                Ok(Reply::Json(self.project.ui_layout(read_json(request)?)?))
+            }
             ("POST", "/api/apply") => {
                 let body: ApplyBody = read_json(request)?;
                 Ok(Reply::Json(self.project.apply(&body.path, body.request)?))

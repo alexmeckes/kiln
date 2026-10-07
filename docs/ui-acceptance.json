@@ -1,0 +1,587 @@
+{
+  "format": "responsive-ui-acceptance-v1",
+  "recorded_at": "2026-10-07T06:55:59.219267+00:00",
+  "scope": "Rust layout and virtual controls; native read-only observation; shared browser host; guarded HUD migrations in Workshop, Lumen Tactics, and the three-scene Signal Run campaign.",
+  "acceptance": {
+    "final_lab_passed": true,
+    "final_actual_application_functional_and_content_integrity_passed": true,
+    "final_actual_application_raw_transport_clean": true,
+    "final_actual_application_verified_delivery_aborts": 0,
+    "prior_failures_retained": true
+  },
+  "identities": {
+    "laboratory_scene": {
+      "path": "examples/ui.scene.json",
+      "sha256": "620be38384a09fee95e3d0d0d1bccc854401284f00c29ac1650b66d354da38c0"
+    },
+    "laboratory_wasm_sha256": "59bd730c8ad62b6343a636e7ed19321bedb7fce148854e132872eb07ae49b4b3",
+    "actual_application_dev_build_id": "13121e51a5749508c99c46d5254b87eec5cbc0a0017f88da95fe3313882ae966",
+    "actual_application_dev_source_hash": "6edacdf4bc0392d9dd8db1ad03ac28932e346b9d19144f096bd3625332086b24",
+    "release_build_id": "cf92e87de6f93b08f2dace60f37e296815f2755f95acc8638f31a9676cb2d4c3",
+    "release_source_hash": "55c7a190adbe21ade2cb9d59c1dfcf201456050d3ff4641bf2010e7d367c5099",
+    "world_revision": "6976936750a6854157c0a68406e9267b5b32b1aca812a5378e3f789f7e3a1376",
+    "final_export_verification": {
+      "path": ".engine/scratch/responsive-ui/export-verification-ready.json",
+      "sha256": "589ee1e8de58e8dba0d70e23a02d27de4cc5899b26b94524985d7176f4a18b91"
+    }
+  },
+  "root_verification": {
+    "earlier_complete_suite": {
+      "tests": 352,
+      "suites": 51,
+      "passed": true,
+      "evidence": [
+        {
+          "path": ".engine/scratch/responsive-ui/workspace-tests.log",
+          "sha256": "acbf18710c0e7b8d25b96688154f42809979fd2142c13e3bd1d7655c42fc8baf"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/clippy-native.log",
+          "sha256": "a6a850979d309113ea40a236bb9c22c66b108a622b80a7f7508eec5747956169"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/format.log",
+          "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/host-tests.log",
+          "sha256": "717398da71af804bd59d976aaa5d188c9d7c1c1d40fd108a87d07affbb8ef3c1"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/player-tests.log",
+          "sha256": "87d0294ce1abb5b6f1351e728f26e0d5cb7d284e80a9d6a816b2ad1a15585f1f"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/legacy-conformance.log",
+          "sha256": "b0c8c3036f8ea278727670e3caa92d16af1d2d51ce1b00e79350db0b9a5b29bc"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/host-view.log",
+          "sha256": "68b0e85848092afe8dde271e428e223f59172371e8872698a0c4e005efd5347d"
+        }
+      ],
+      "scope": "Complete suite before the final rectangle-containment and Studio-only utility-row corrections."
+    },
+    "final_affected_checks": {
+      "passed": true,
+      "evidence": [
+        {
+          "path": ".engine/scratch/responsive-ui/host-tests-final.log",
+          "sha256": "717398da71af804bd59d976aaa5d188c9d7c1c1d40fd108a87d07affbb8ef3c1"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/player-tests-final.log",
+          "sha256": "87d0294ce1abb5b6f1351e728f26e0d5cb7d284e80a9d6a816b2ad1a15585f1f"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/format-final.log",
+          "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/clippy-wasm-final.log",
+          "sha256": "5c6981f88b3590d900a7ad5f5a2f79235ff46d90c1daf93d5356bd0f7abf681a"
+        },
+        {
+          "path": ".engine/scratch/responsive-ui/conformance-final.log",
+          "sha256": "d0cad8cb22abaaf7fe712f908ef2720430583e73fbc8eb98609fe5676bf9c68c"
+        }
+      ],
+      "layout_regression": {
+        "path": ".engine/scratch/responsive-ui/containment-regression-evidence.json",
+        "sha256": "b97f6b146645fd01d85badeab14c70070608ccaf889b50cd929949e0c8c08e96"
+      },
+      "layout_tests": 13,
+      "exact_native_wasm_ui_cases": 48,
+      "scope": "Containment regression red/green, strict feature/Wasm lint, exact native/Wasm layout/input observation, and final browser host/player/format checks. No whole-suite rerun is implied."
+    }
+  },
+  "laboratory_browser": {
+    "evidence": {
+      "path": "test-results/ui-browser-lab-05/report.json",
+      "sha256": "b008b66d8da51f85b250a9439f121975b80200b56d1cb7f53688125a55312e6f"
+    },
+    "passed": true,
+    "scope": "Real shared host/renderer: resolved geometry, keyboard focus, wheel scroll, two simultaneous CDP touch contacts, cancellation and mocked standard-gamepad navigation. Queries/input sampling do not advance simulation. No physical-device or performance claim.",
+    "browser": "154.0.8037.98",
+    "runs": [
+      {
+        "backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "passed": true,
+        "checks": [
+          "Three viewport reports and DOM rectangles match; complete simulation unchanged",
+          "Tab/Enter focus activation and End/Home/wheel Rust-clamped scrolling",
+          "Unclaimed gamepad View enters UI focus and A activates focused command",
+          "Two captured touch owners: stick+hold, independent release, cancel and one-sample short tap"
+        ],
+        "captures": 5,
+        "request_failures": 0
+      },
+      {
+        "backend": "webgl",
+        "actual_backend": "Gl",
+        "passed": true,
+        "checks": [
+          "Three viewport reports and DOM rectangles match; complete simulation unchanged",
+          "Tab/Enter focus activation and End/Home/wheel Rust-clamped scrolling",
+          "Unclaimed gamepad View enters UI focus and A activates focused command",
+          "Two captured touch owners: stick+hold, independent release, cancel and one-sample short tap"
+        ],
+        "captures": 5,
+        "request_failures": 0
+      }
+    ],
+    "technical_review": {
+      "path": "test-results/ui-browser-lab-05/technical-visual-review.json",
+      "sha256": "4f4300f3ff442f264a848155e32bea174307ead8adacdbb45c626da4a6462668"
+    },
+    "viewports": [
+      [1280, 800],
+      [320, 568],
+      [740, 390]
+    ],
+    "reported_adapters": {
+      "webgpu": "",
+      "webgl": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)"
+    }
+  },
+  "actual_applications": {
+    "evidence": {
+      "path": "test-results/ui-actual-apps-03/report.json",
+      "sha256": "2515e00942b8a165096f0ccf84bf10d35dd66d33b851f2ce5697441506fd8daf"
+    },
+    "harness": {
+      "path": "test-results/ui-actual-apps-03/harness.mjs",
+      "sha256": "24a6d31d5efb7d56839521e35b78813277087d871fb9f9028bb82cbb982d07e3"
+    },
+    "observer": {
+      "path": "scripts/browser-stream-evidence.mjs",
+      "sha256": "4f12a3af76af7a6892c7dd7623d88f09eae7de65536077f37405065396a72840"
+    },
+    "technical_review": {
+      "path": "test-results/ui-actual-apps-03/assistant-technical-review-01.json",
+      "sha256": "2c62c01afe2fb00ca720bb2a3c8fe31008e82a2954b0e0247d735fea1271ac9e"
+    },
+    "scope": "Actual Studio hub/District/Yard on both backends at 1280\u00d7800; standalone player at 320\u00d7568 and 740\u00d7390 on both backends. Physical UI activation, synthesized two-contact stick+jump, full save/restart/load equality. No scripted completion of the campaign in this browser smoke.",
+    "runs": [
+      {
+        "name": "studio-webgpu-hub-1280x800",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 1,
+        "travel_hit_test_points": 0,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      },
+      {
+        "name": "studio-webgpu-main-1280x800",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 1,
+        "travel_hit_test_points": 18,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      },
+      {
+        "name": "studio-webgpu-relay-yard-1280x800",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 1,
+        "travel_hit_test_points": 18,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      },
+      {
+        "name": "player-webgpu-hub-320x568",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 2,
+        "travel_hit_test_points": 0,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      },
+      {
+        "name": "player-webgpu-hub-740x390",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 2,
+        "travel_hit_test_points": 0,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      },
+      {
+        "name": "studio-webgl-hub-1280x800",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 1,
+        "travel_hit_test_points": 0,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      },
+      {
+        "name": "studio-webgl-main-1280x800",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 1,
+        "travel_hit_test_points": 18,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      },
+      {
+        "name": "studio-webgl-relay-yard-1280x800",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 1,
+        "travel_hit_test_points": 18,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      },
+      {
+        "name": "player-webgl-hub-320x568",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 2,
+        "travel_hit_test_points": 0,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      },
+      {
+        "name": "player-webgl-hub-740x390",
+        "passed": true,
+        "functional_checks_passed": true,
+        "captures": 2,
+        "travel_hit_test_points": 0,
+        "raw_transport_clean": true,
+        "verified_delivery_aborts": 0,
+        "unexplained_request_failures": 0
+      }
+    ],
+    "transport_policy": "Page/console errors and unexplained/partial/mismatched request delivery fail. Only exact request-bound status 200, EOF, byte count and SHA plus successful application consumption can classify an ERR_ABORTED as delivered. Raw CDP/Playwright events remain retained and transport cleanliness stays false."
+  },
+  "migrated_game_regressions": [
+    {
+      "name": "workshop-game",
+      "earlier_unit_and_gameplay_regressions": {
+        "path": "examples/workshop-game/.engine/scratch/responsive-ui/report.json",
+        "sha256": "d8107df1bfb52095872ee5e66cf7517185c0ce183b4ffb9a578eb168245867fd"
+      },
+      "earlier_build_id": "e23ec28186d2c9c6e68a7fb923d375277e87c2355bfec58fa3e6c69fd84aa459",
+      "earlier_game_unit_tests_passed": 4,
+      "final_build_and_exact_gameplay_replay": {
+        "path": "examples/workshop-game/.engine/scratch/responsive-ui/final-03/report.json",
+        "sha256": "5be3882bf96279316e96b75c0bcf26c6ff5ad39b770b9e32af98f24a13a3ead9"
+      },
+      "build_id": "79db11b4dc8acd2ce2d1cfed33450acc956c8df9a5d1c4ac00188a9a2696c7c7",
+      "source_hash": "6d9dafc62a2db5169586682d6e91af6d1ccdb7c523254352bbb98c0cfcb38a4e",
+      "passed": true,
+      "publication_unchanged": true,
+      "limits": "The original unit suite was not rerun after the isolated rectangle-containment and Studio toolbar fixes; complete gameplay/save native-Wasm replay was rerun on the final matched pair."
+    },
+    {
+      "name": "tactics-game",
+      "earlier_unit_and_gameplay_regressions": {
+        "path": "examples/tactics-game/.engine/scratch/responsive-ui/report.json",
+        "sha256": "0182ac0b8c51db0c2bab7d3c184765d1a8343317ff3047ff165edbb47612f8ec"
+      },
+      "earlier_build_id": "ff371c36503fb4fd6be85aaa0b7457617361a8c7a13f3a10722039d3ff45f17d",
+      "earlier_game_unit_tests_passed": 8,
+      "final_build_and_exact_gameplay_replay": {
+        "path": "examples/tactics-game/.engine/scratch/responsive-ui/final-03/report.json",
+        "sha256": "4bf7e7d321ecaf92d88e0e121d813c822268edb750a698c429a4c4a0b0a79ee6"
+      },
+      "build_id": "9834f030517d71fc62a07ff0885511096c7d18c276a79af6ab31aaa465968d66",
+      "source_hash": "10982b3fd5f0cff02586023e20946bba8f150a3682564ad2253919983325dc9e",
+      "passed": true,
+      "publication_unchanged": true,
+      "limits": "The original unit suite was not rerun after the isolated rectangle-containment and Studio toolbar fixes; complete gameplay/save native-Wasm replay was rerun on the final matched pair."
+    },
+    {
+      "name": "action-game",
+      "earlier_unit_and_gameplay_regressions": {
+        "path": "examples/action-game/.engine/scratch/responsive-ui/report.json",
+        "sha256": "7a4f74a87fb81be8221faf0e16127dbff0f683146e77b9d1b4facbb9276fabbd"
+      },
+      "earlier_build_id": "e7139eb944d25fc5e56a1aac639b5ac9924f47c1c717f6db34acc7f527af347a",
+      "earlier_game_unit_tests_passed": 18,
+      "final_build_and_exact_gameplay_replay": {
+        "path": "examples/action-game/.engine/scratch/responsive-ui/final-03/report.json",
+        "sha256": "d5ce56274037f135c3406bc9a7eecd9400c4ab95c5ca910a1b3de5acc932384f"
+      },
+      "build_id": "13121e51a5749508c99c46d5254b87eec5cbc0a0017f88da95fe3313882ae966",
+      "source_hash": "6edacdf4bc0392d9dd8db1ad03ac28932e346b9d19144f096bd3625332086b24",
+      "passed": true,
+      "publication_unchanged": true,
+      "limits": "The original unit suite was not rerun after the isolated rectangle-containment and Studio toolbar fixes; complete gameplay/save native-Wasm replay was rerun on the final matched pair."
+    }
+  ],
+  "authored_migrations": {
+    "lab_guarded_transaction": {
+      "path": ".engine/scratch/responsive-ui/8c024ea4-0b56-444e-8df3-40c86e3d9193.receipt.json",
+      "sha256": "19cbc5fc2541e8bfdead55d8fc5565f8d380a3a8a15537e1ec9ca47f57e961d4"
+    },
+    "guarded_transactions": [
+      {
+        "path": ".engine/scratch/responsive-ui/workshop-migration.json",
+        "sha256": "abcfea40528cc560023d04bc1358d485b71005c58990bbd4ef2b13256f13e38c"
+      },
+      {
+        "path": ".engine/scratch/responsive-ui/tactics-migration.json",
+        "sha256": "485365734d4140ea23add60866abd3420e107242c8252ce62c4ff178c72bbcee"
+      },
+      {
+        "path": ".engine/scratch/responsive-ui/signal-migration.json",
+        "sha256": "440a6129b13db8dad0fb771ef71c2b6e8f7b083dc03e44bd24d27634bb3f8ffb"
+      },
+      {
+        "path": ".engine/scratch/responsive-ui/signal-order-correction.json",
+        "sha256": "97c138cda3ab27409b69ae7da7b8c60f66c146afb05540f034c68101b43fd706"
+      }
+    ],
+    "scene_diff_audit": {
+      "path": ".engine/scratch/responsive-ui/scene-diff-audit.json",
+      "sha256": "03791d4c3ad558cdc44830a2e6ea981f2de5bea0f8e160f231448d125c1316c1"
+    },
+    "earlier_fifteen_authored_layout_queries": {
+      "path": ".engine/scratch/responsive-ui/migrated-layout-observations.json",
+      "sha256": "b43b5964960b42bfcf67ff04c0ccfc39ae6425f023ffed0d89d1d675a61bb86b"
+    },
+    "layout_query_scope": "Five scenes at three viewports had no small-target or interactive-overlap diagnostics. These queries predate the exact-contained-rectangle diagnostic fix and cannot detect Studio utility DOM occlusion.",
+    "static_host_captures": [
+      {
+        "evidence": {
+          "path": "test-results/ui-workshop-02/report.json",
+          "sha256": "12c18c8b423fd229a82e98b2ba61a8f2ea0074b54ed07202a3717decf240c2f8"
+        },
+        "passed": true,
+        "scope": "Real shared host/renderer at three viewports; authored sample UI geometry and captures, without gameplay completion or device-control claims.",
+        "browser": "154.0.8037.98",
+        "runs": [
+          {
+            "backend": "webgpu",
+            "actual_backend": "BrowserWebGpu",
+            "passed": true,
+            "checks": [
+              "Three viewport reports and DOM rectangles match; complete simulation unchanged"
+            ],
+            "captures": 3,
+            "request_failures": 0
+          },
+          {
+            "backend": "webgl",
+            "actual_backend": "Gl",
+            "passed": true,
+            "checks": [
+              "Three viewport reports and DOM rectangles match; complete simulation unchanged"
+            ],
+            "captures": 3,
+            "request_failures": 0
+          }
+        ]
+      },
+      {
+        "evidence": {
+          "path": "test-results/ui-tactics-02/report.json",
+          "sha256": "c8459d2714e73267e0414a432d388518c47903f215339423cd1ed112b583623c"
+        },
+        "passed": true,
+        "scope": "Real shared host/renderer at three viewports; authored sample UI geometry and captures, without gameplay completion or device-control claims.",
+        "browser": "154.0.8037.98",
+        "runs": [
+          {
+            "backend": "webgpu",
+            "actual_backend": "BrowserWebGpu",
+            "passed": true,
+            "checks": [
+              "Three viewport reports and DOM rectangles match; complete simulation unchanged"
+            ],
+            "captures": 3,
+            "request_failures": 0
+          },
+          {
+            "backend": "webgl",
+            "actual_backend": "Gl",
+            "passed": true,
+            "checks": [
+              "Three viewport reports and DOM rectangles match; complete simulation unchanged"
+            ],
+            "captures": 3,
+            "request_failures": 0
+          }
+        ]
+      },
+      {
+        "evidence": {
+          "path": "test-results/ui-signal-hub-01/report.json",
+          "sha256": "b4792581f28cefba14d69373d099b0c5ab30580953977711ba920bf0bf6c2d82"
+        },
+        "passed": true,
+        "scope": "Real shared host/renderer at three viewports; authored sample UI geometry and captures, without gameplay completion or device-control claims.",
+        "browser": "154.0.8037.98",
+        "runs": [
+          {
+            "backend": "webgpu",
+            "actual_backend": "BrowserWebGpu",
+            "passed": true,
+            "checks": [
+              "Three viewport reports and DOM rectangles match; complete simulation unchanged"
+            ],
+            "captures": 3,
+            "request_failures": 0
+          },
+          {
+            "backend": "webgl",
+            "actual_backend": "Gl",
+            "passed": true,
+            "checks": [
+              "Three viewport reports and DOM rectangles match; complete simulation unchanged"
+            ],
+            "captures": 3,
+            "request_failures": 0
+          }
+        ]
+      },
+      {
+        "evidence": {
+          "path": "test-results/ui-signal-relay-yard-01/report.json",
+          "sha256": "de02ee033c9b685537a2599d2cff6d5d7bf1542fc6319098494e31a6f0284afa"
+        },
+        "passed": true,
+        "scope": "Real shared host/renderer at three viewports; authored sample UI geometry and captures, without gameplay completion or device-control claims.",
+        "browser": "154.0.8037.98",
+        "runs": [
+          {
+            "backend": "webgpu",
+            "actual_backend": "BrowserWebGpu",
+            "passed": true,
+            "checks": [
+              "Three viewport reports and DOM rectangles match; complete simulation unchanged"
+            ],
+            "captures": 3,
+            "request_failures": 0
+          },
+          {
+            "backend": "webgl",
+            "actual_backend": "Gl",
+            "passed": true,
+            "checks": [
+              "Three viewport reports and DOM rectangles match; complete simulation unchanged"
+            ],
+            "captures": 3,
+            "request_failures": 0
+          }
+        ]
+      }
+    ]
+  },
+  "preserved_prior_outcomes": {
+    "actual_application_strict_gate": {
+      "evidence": {
+        "path": "test-results/ui-actual-apps-01/report.json",
+        "sha256": "d32b6f12b7c99126c8be9b4b633f9bb821f9feb702a04c5765bc4f956a530b56"
+      },
+      "passed": false,
+      "description": "All ten functional contexts completed; seven strict passes and three unclassified ERR_ABORTED outcomes. No request-bound reader observer was installed. Images also exposed the Studio utility-overlay occlusion subsequently corrected in normal layout.",
+      "failed_runs": [
+        {
+          "name": "studio-webgl-hub-1280x800",
+          "request_failures": [
+            {
+              "url": "http://127.0.0.1:4180/assets/b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9",
+              "error": {
+                "errorText": "net::ERR_ABORTED"
+              }
+            }
+          ]
+        },
+        {
+          "name": "player-webgl-hub-320x568",
+          "request_failures": [
+            {
+              "url": "http://127.0.0.1:53229/world.json",
+              "error": {
+                "errorText": "net::ERR_ABORTED"
+              }
+            }
+          ]
+        },
+        {
+          "name": "player-webgl-hub-740x390",
+          "request_failures": [
+            {
+              "url": "http://127.0.0.1:53229/world.json",
+              "error": {
+                "errorText": "net::ERR_ABORTED"
+              }
+            }
+          ]
+        }
+      ],
+      "retention": "Original report remains unchanged; later verified runs do not erase this outcome."
+    },
+    "actual_application_review": {
+      "path": "test-results/ui-actual-apps-01/assistant-technical-review-01.json",
+      "sha256": "3ca4b3dc691b7aad6ff1b7a2b4523ce924bccd4a5f186c7e14e94ca7e14f47c1"
+    },
+    "static_district_strict_gate": {
+      "evidence": {
+        "path": "test-results/ui-signal-main-01/report.json",
+        "sha256": "e7b7ad7f86843cd21328bd493d3f8a5557aba77ed21654e75c9f4774225e23bd"
+      },
+      "passed": false,
+      "description": "WebGPU passed; WebGL retained an unclassified character-asset ERR_ABORTED. All static layout observations/captures completed.",
+      "failed_runs": [
+        {
+          "name": "webgl",
+          "request_failures": [
+            {
+              "url": "http://127.0.0.1:52525/assets/b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9",
+              "error": {
+                "errorText": "net::ERR_ABORTED"
+              }
+            }
+          ]
+        }
+      ],
+      "retention": "Original report remains unchanged; later verified runs do not erase this outcome."
+    },
+    "initial_touch_harness_failures": [
+      {
+        "path": "test-results/ui-browser-lab-01/report.json",
+        "sha256": "1eef55e4a791c960cd252828b3616a0190dabfd215a158783d2648dbc1c747f1"
+      },
+      {
+        "path": "test-results/ui-browser-lab-02/report.json",
+        "sha256": "ed55925b2d50b8b4a28078e7d2f625ec5ca7efe7f2d66ae67da14d56f44e0369"
+      }
+    ],
+    "touch_harness_correction": "The initial CDP touchEnd call named the contact meant to remain down. Correcting the released-contact ID made independent owner release observable; original failures are retained.",
+    "intermediate_actual_app_harness_failure": {
+      "path": "test-results/ui-actual-apps-02/report.json",
+      "sha256": "9ff926b5cd60ff41f3804f4f71b850e1f99f17949c1dad6d96c511a59c2fec6c"
+    },
+    "intermediate_harness_pin": {
+      "path": "test-results/ui-actual-apps-02/harness.mjs",
+      "sha256": "2176d09a6e712d3cb7dabeb5075066db6a43ec73d28a31badfec78a786ef1ec9"
+    },
+    "intermediate_harness_explanation": "Six of ten contexts passed. Four mission hit-test checks selected offscreen Studio entity-list rows because the selector was not scoped to #game-ui; the distinct 03 run corrects that selector on the same final application builds."
+  },
+  "limits": [
+    "Synthesized CDP contacts and a mocked standard gamepad establish browser routing, not physical touchscreen/gamepad compatibility or mobile GPU performance.",
+    "The laboratory queries/input samples preserve complete simulation state. Actual-app touch checks deliberately advance gameplay and compare complete saved/restored sessions.",
+    "Assistant screenshot review is technical; no human artistic/enjoyment or accessibility certification is claimed.",
+    "Short-landscape Tactics keeps its HUD readable but leaves a small board because authored camera insets reserve HUD space; comfortable direct cell targeting on physical mobile remains unverified.",
+    "Intentional scroll containers retain clipped/offscreen entries. There is no automatic responsive breakpoint, wrapping-row, text measurement or rich-text system.",
+    "Studio uses a normal utility row outside the viewport; authored UI diagnostics cover its own layout tree, not arbitrary unrelated DOM overlays.",
+    "Exact save compatibility remains build-bound. Native authored UI observation does not run startup; live observations include active bindings.",
+    "Evidence paths are retained local ignored artifacts; portable claims and their hashes are recorded here. No hardware performance claim is made."
+  ]
+}

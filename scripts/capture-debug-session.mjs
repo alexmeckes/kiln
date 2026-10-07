@@ -86,7 +86,7 @@ window.captureReady=(async()=>{
   configureGameCamera(renderer,simulation);
   if(bundle.camera)renderer.set_camera(JSON.stringify(bundle.camera));
   const host=new GameHost(canvas,document.getElementById('ui'));host.audioEnabled=false;
-  host.configure(restored.active?.scene || restored.scene);host.update(JSON.parse(simulation.host_state_json()),{running:false,playing:true,camera:JSON.parse(renderer.camera_json())});
+  host.configure(restored.active?.scene || restored.scene);host.update(JSON.parse(simulation.host_state_json()),{simulation,running:false,playing:true,camera:JSON.parse(renderer.camera_json())});
   renderer.draw(simulation);
   await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
   const after=JSON.parse(simulation.state_json());

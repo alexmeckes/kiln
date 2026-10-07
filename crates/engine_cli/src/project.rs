@@ -648,6 +648,7 @@ fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
         ("player.css", "player.css"),
         ("player-runtime.js", "player-runtime.js"),
         ("game-host.js", "game-host.js"),
+        ("game-host-ui.js", "game-host-ui.js"),
         ("package.json", "package.json"),
         ("pkg/engine_web.js", "pkg/engine_web.js"),
         ("pkg/engine_web_bg.wasm", "pkg/engine_web_bg.wasm"),

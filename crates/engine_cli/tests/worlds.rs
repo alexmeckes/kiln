@@ -107,6 +107,7 @@ impl Fixture {
             "player.css",
             "player-runtime.js",
             "game-host.js",
+            "game-host-ui.js",
             "package.json",
             "pkg/engine_web.js",
             "pkg/engine_web_bg.wasm",

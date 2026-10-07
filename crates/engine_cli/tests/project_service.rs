@@ -15,6 +15,88 @@ const PARENT: &str = "de000000-0000-4000-8000-000000000001";
 const CHILD: &str = "de000000-0000-4000-8000-000000000002";
 
 #[test]
+fn ui_layout_transports_observe_the_same_guarded_authored_scene_without_writes() {
+    let fixture = Fixture::new();
+    fixture
+        .apply(fixture.request(
+            "responsive-ui",
+            vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{
+                "label":"Responsive panel","parent":null,"components":{
+                    "engine.ui@1":{"kind":"panel","rect":[0,0,100,80],"anchor":"center"},
+                    "engine.ui_layout@1":{"width":{"kind":"percent","value":50}}
+                }
+            }})],
+        ))
+        .unwrap();
+    let before = fixture.inspected();
+    let request = json!({"scene":"scenes/test.scene.json","viewport":[400,300]});
+    let expected = fixture
+        .project
+        .ui_layout(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(
+        expected["layout"]["elements"][PARENT]["rect"],
+        json!([100.0, 110.0, 200.0, 80.0])
+    );
+    assert_eq!(expected["scope"], "authored_ui_without_startup");
+    let server = HttpServer::new(&fixture);
+    let (status, bytes) = server.request(
+        "POST",
+        "/api/ui-layout",
+        "application/json",
+        &serde_json::to_vec(&request).unwrap(),
+        "",
+    );
+    assert_eq!(status, 200);
+    let http: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(http["result"], expected);
+    let path = fixture.root.join("ui-query.json");
+    fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["ui-layout", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(cli["result"], expected);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let reply=mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_ui_layout","arguments":{"request":request}}})).unwrap();
+    assert_eq!(reply["result"]["structuredContent"]["result"], expected);
+    assert_eq!(fixture.inspected(), before);
+    assert!(
+        fixture
+            .project
+            .ui_layout(
+                serde_json::from_value(
+                    json!({"scene":"../outside.scene.json","viewport":[400,300]})
+                )
+                .unwrap()
+            )
+            .is_err()
+    );
+    assert!(
+        fixture
+            .project
+            .ui_layout(
+                serde_json::from_value(
+                    json!({"scene":"scenes/test.scene.json","viewport":[0,300]})
+                )
+                .unwrap()
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn character_http_and_cli_share_the_project_inspection_result() {
     let fixture = Fixture::new();
     let asset = fixture
@@ -153,6 +235,7 @@ impl Fixture {
             "player.css",
             "player-runtime.js",
             "game-host.js",
+            "game-host-ui.js",
             "pkg/engine_web.js",
         ] {
             fs::write(web.join(file), "/* runtime fixture */").unwrap();

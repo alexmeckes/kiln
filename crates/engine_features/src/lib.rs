@@ -9,6 +9,8 @@ pub mod input;
 pub mod prefab;
 pub mod rig;
 pub mod ui;
+pub mod ui_control;
+pub mod ui_layout;
 pub mod world;
 pub use animation::*;
 pub use animation_machine::*;
@@ -22,6 +24,8 @@ pub use prefab::*;
 pub use rig::*;
 use serde_json::{Value, json};
 pub use ui::*;
+pub use ui_control::*;
+pub use ui_layout::*;
 pub use world::*;
 pub const ANIMATION: &str = "engine.animation@1";
 pub const ANIMATION_STATE: &str = "engine.animation_state@1";
@@ -315,6 +319,8 @@ impl Plugin for FeaturesTypesPlugin {
         )?;
         builder.register_component::<UiElement>(UI, descriptor(UI), validate_ui)?;
         builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
+        ui_layout::register(builder)?;
+        ui_control::register(builder)?;
         builder.register_component::<AudioSource>(
             AUDIO_SOURCE,
             descriptor(AUDIO_SOURCE),
@@ -528,6 +534,7 @@ impl Plugin for FeaturesPlugin {
 }
 fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     ui::validate_actions(world)?;
+    ui_control::validate_actions(world)?;
     animation::initialize(world, context)?;
     rig::initialize(world, context)?;
     animation_machine::initialize(world)?;
@@ -541,5 +548,6 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     animation_machine::validate_world(world)?;
     camera::validate_world(world)?;
     audio::validate_world(world)?;
-    ui::validate_actions(world)
+    ui::validate_actions(world)?;
+    ui_control::validate_actions(world)
 }

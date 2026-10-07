@@ -94,6 +94,7 @@ function updateHost() {
   snapshot = JSON.parse(simulation.game_host_state_json());
   tick = snapshot.tick;
   host.update(snapshot, {
+    simulation,
     running: running && !loadingAssets && !operationBusy,
     playing: true,
     camera: JSON.parse(renderer.camera_json()),
@@ -195,6 +196,7 @@ function installSimulation({ candidate, restored }) {
     host.reset();
     host.configure(restored.scene);
     host.update(restored, {
+      simulation: candidate,
       running: false,
       playing: true,
       camera: JSON.parse(renderer.camera_json()),
@@ -384,6 +386,7 @@ function draw(now) {
     frame.camera_ms = performance.now() - cameraStart;
     const hostStart = performance.now();
     host.update(snapshot, {
+      simulation,
       running: running && !loadingAssets,
       playing: true,
       camera: JSON.parse(renderer.camera_json()),
@@ -503,6 +506,7 @@ new ResizeObserver(() => {
   // legacy evidence remains available only with ?measure=1.
   window.enginePlayer = Object.freeze({
     ready,
+    uiState: () => host.uiState(),
     progress: () => ({
       frames,
       tick: simulation?.current_tick?.() ?? tick,

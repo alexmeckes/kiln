@@ -140,3 +140,35 @@ canvas:focus-visible {
     width: 5rem;
   }
 }
+
+.game-ui-element {
+  box-sizing: border-box;
+  touch-action: none;
+}
+.game-ui-element[hidden] {
+  display: none;
+}
+.game-ui-element[data-focused='true'],
+.game-ui-element:focus-visible {
+  outline: 2px solid #a9e6ff;
+  outline-offset: -3px;
+}
+.game-ui-control {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.game-ui-stick {
+  border-radius: 50%;
+}
+.game-ui-stick::after {
+  content: '';
+  position: absolute;
+  width: 30%;
+  height: 30%;
+  left: calc(35% + var(--stick-x, 0) * 30%);
+  top: calc(35% + var(--stick-y, 0) * 30%);
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.5;
+  pointer-events: none;
+}

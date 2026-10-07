@@ -1,0 +1,765 @@
+//! Shared CSS-pixel layout. This is a presentation query over immutable UI data:
+//! no font measurement, simulation step, resource write, or browser dependency.
+use crate::{UI, UI_CONTROL, UI_STATE, UiControl, UiElement, UiKind, UiState, layout_ui};
+use engine_core::{Component, EngineBuilder};
+use engine_model::{Diagnostic, Scene};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const UI_LAYOUT: &str = "engine.ui_layout@1";
+pub const MAX_UI_ELEMENTS: usize = 256;
+pub const MAX_UI_DEPTH: usize = 32;
+pub const MAX_UI_DIAGNOSTICS: usize = 256;
+const MAX_SIZE: f32 = 32768.;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLengthKind {
+    Px,
+    Percent,
+    Fill,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UiLength {
+    pub kind: UiLengthKind,
+    pub value: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDirection {
+    #[default]
+    Overlay,
+    Row,
+    Column,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiJustify {
+    #[default]
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiOverflow {
+    #[default]
+    Visible,
+    Clip,
+    Scroll,
+}
+
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiLayout {
+    pub parent: Option<String>,
+    pub order: i32,
+    pub direction: UiDirection,
+    pub width: Option<UiLength>,
+    pub height: Option<UiLength>,
+    pub min_size: [f32; 2],
+    pub max_size: [f32; 2],
+    pub padding: [f32; 4],
+    pub gap: f32,
+    pub align: UiAlign,
+    pub justify: UiJustify,
+    pub overflow: UiOverflow,
+}
+impl Default for UiLayout {
+    fn default() -> Self {
+        Self {
+            parent: None,
+            order: 0,
+            direction: UiDirection::Overlay,
+            width: None,
+            height: None,
+            min_size: [0.; 2],
+            max_size: [MAX_SIZE; 2],
+            padding: [0.; 4],
+            gap: 0.,
+            align: UiAlign::Start,
+            justify: UiJustify::Start,
+            overflow: UiOverflow::Visible,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UiLayoutRequest {
+    pub viewport: [f32; 2],
+    #[serde(default)]
+    pub scroll: BTreeMap<String, [f32; 2]>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UiResolvedElement {
+    pub rect: [f32; 4],
+    /// Actual painted/hittable part of this element, intersected with viewport
+    /// and ancestor clips. Children may extend beyond it for visible overflow.
+    pub clip: [f32; 4],
+    /// Scrollable inner content extent, excluding padding; at least inner size.
+    pub content_size: [f32; 2],
+    pub scroll: [f32; 2],
+    /// Authored scroll container, even when its content currently fits.
+    pub scrollable: bool,
+    pub scroll_max: [f32; 2],
+    pub visible: bool,
+    pub interactive: bool,
+    pub z_index: i32,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UiLayoutDiagnostic {
+    pub code: String,
+    pub entity: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub related: Option<String>,
+    pub message: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UiLayoutReport {
+    pub viewport: [f32; 2],
+    pub elements: BTreeMap<String, UiResolvedElement>,
+    pub focus_order: Vec<String>,
+    pub diagnostics: Vec<UiLayoutDiagnostic>,
+}
+
+fn bounded(value: f32, min: f32, max: f32) -> bool {
+    value.is_finite() && (min..=max).contains(&value)
+}
+pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
+    for length in [layout.width, layout.height].into_iter().flatten() {
+        let (min, max) = match length.kind {
+            UiLengthKind::Px => (0., MAX_SIZE),
+            UiLengthKind::Percent => (0., 100.),
+            UiLengthKind::Fill => (0.0001, 1000000.),
+        };
+        if !bounded(length.value, min, max) {
+            return Err("UI length is outside its finite px/percent/fill bounds".into());
+        }
+    }
+    for axis in 0..2 {
+        if !bounded(layout.min_size[axis], 0., MAX_SIZE)
+            || !bounded(layout.max_size[axis], layout.min_size[axis], MAX_SIZE)
+        {
+            return Err("UI min/max sizes must be finite, ordered, and within [0,32768]".into());
+        }
+    }
+    if !layout.padding.iter().all(|v| bounded(*v, 0., MAX_SIZE))
+        || !bounded(layout.gap, 0., MAX_SIZE)
+    {
+        return Err("UI padding/gap must be finite within [0,32768]".into());
+    }
+    if let Some(parent) = &layout.parent
+        && !(parent.len() == 36
+            && parent.bytes().enumerate().all(|(i, c)| {
+                if [8, 13, 18, 23].contains(&i) {
+                    c == b'-'
+                } else {
+                    c.is_ascii_digit() || (b'a'..=b'f').contains(&c)
+                }
+            }))
+    {
+        return Err("UI parent must be a lowercase hyphenated UUID".into());
+    }
+    Ok(())
+}
+
+struct Node {
+    ui: UiElement,
+    layout: UiLayout,
+    has_layout: bool,
+    visible: bool,
+    control: Option<UiControl>,
+    children: Vec<String>,
+}
+struct Tree {
+    nodes: BTreeMap<String, Node>,
+    roots: Vec<String>,
+}
+impl Tree {
+    fn read(scene: &Scene) -> Result<Self, String> {
+        let mut nodes = BTreeMap::new();
+        for (id, entity) in &scene.entities {
+            let Some(value) = entity.components.get(UI) else {
+                if entity.components.contains_key(UI_LAYOUT)
+                    || entity.components.contains_key(UI_CONTROL)
+                {
+                    return Err(format!("UI layout/control {id} requires {UI}"));
+                }
+                continue;
+            };
+            if nodes.len() == MAX_UI_ELEMENTS {
+                return Err("UI tree exceeds256 elements".into());
+            }
+            let ui: UiElement = serde_json::from_value(value.clone())
+                .map_err(|e| format!("UI element {id}: {e}"))?;
+            crate::validate_ui(&ui).map_err(|e| format!("UI element {id}: {e}"))?;
+            let layout: Option<UiLayout> = entity
+                .components
+                .get(UI_LAYOUT)
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| format!("UI layout {id}: {e}"))?;
+            let has_layout = layout.is_some();
+            let layout = layout.unwrap_or_default();
+            validate_ui_layout(&layout).map_err(|e| format!("UI layout {id}: {e}"))?;
+            let state: Option<UiState> = entity
+                .components
+                .get(UI_STATE)
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| format!("UI state {id}: {e}"))?;
+            if let Some(state) = &state {
+                crate::validate_ui_state(state)?;
+            }
+            let visible = state.map_or(ui.visible, |state| state.visible);
+            let control: Option<UiControl> = entity
+                .components
+                .get(UI_CONTROL)
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| format!("UI control {id}: {e}"))?;
+            if let Some(control) = &control {
+                crate::validate_ui_control(control)?;
+                if ui.action.is_some() {
+                    return Err(format!(
+                        "UI control {id} cannot also declare a click action"
+                    ));
+                }
+            }
+            nodes.insert(
+                id.clone(),
+                Node {
+                    ui,
+                    layout,
+                    has_layout,
+                    visible,
+                    control,
+                    children: Vec::new(),
+                },
+            );
+        }
+        for id in nodes.keys() {
+            let mut visited = BTreeSet::new();
+            let mut next = Some(id.as_str());
+            while let Some(current) = next {
+                if !visited.insert(current) {
+                    return Err(format!("UI parent cycle at {current}"));
+                }
+                if visited.len() > MAX_UI_DEPTH {
+                    return Err(format!("UI ancestry for {id} exceeds32 levels"));
+                }
+                let node = nodes.get(current).ok_or_else(|| {
+                    format!(
+                        "UI parent {current} referenced by {id} is missing or has no UI element"
+                    )
+                })?;
+                next = node.layout.parent.as_deref();
+            }
+        }
+        let edges = nodes
+            .iter()
+            .map(|(id, node)| (id.clone(), node.layout.parent.clone()))
+            .collect::<Vec<_>>();
+        let mut roots = Vec::new();
+        for (id, parent) in edges {
+            if let Some(parent) = parent {
+                nodes.get_mut(&parent).unwrap().children.push(id);
+            } else {
+                roots.push(id);
+            }
+        }
+        let order = nodes
+            .iter()
+            .map(|(id, node)| (id.clone(), node.layout.order))
+            .collect::<BTreeMap<_, _>>();
+        roots.sort_by_key(|id| (order[id], id.clone()));
+        for node in nodes.values_mut() {
+            node.children.sort_by_key(|id| (order[id], id.clone()));
+        }
+        Ok(Self { nodes, roots })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Geometry {
+    rect: [f32; 4],
+    inner: [f32; 4],
+    content_size: [f32; 2],
+    overflows: bool,
+}
+fn inner_rect(rect: [f32; 4], padding: [f32; 4]) -> [f32; 4] {
+    let [top, right, bottom, left] = padding;
+    [
+        rect[0] + left,
+        rect[1] + top,
+        (rect[2] - left - right).max(0.),
+        (rect[3] - top - bottom).max(0.),
+    ]
+}
+fn dimension(node: &Node, axis: usize, available: f32, stretch: bool) -> f32 {
+    let length = [node.layout.width, node.layout.height][axis];
+    let value = match length {
+        Some(UiLength {
+            kind: UiLengthKind::Px,
+            value,
+        }) => value,
+        Some(UiLength {
+            kind: UiLengthKind::Percent,
+            value,
+        }) => available * (value / 100.),
+        Some(UiLength {
+            kind: UiLengthKind::Fill,
+            ..
+        }) => available,
+        None if stretch => available,
+        None => node.ui.rect[axis + 2],
+    };
+    value.clamp(node.layout.min_size[axis], node.layout.max_size[axis])
+}
+
+/// Weighted allocation with min/max freezing. Fixed/percentage children never
+/// shrink implicitly; unsatisfied minimums produce honest overflow diagnostics.
+fn flow_sizes(tree: &Tree, children: &[String], axis: usize, available: f32, gap: f32) -> Vec<f32> {
+    let mut sizes = vec![0.; children.len()];
+    let mut free = Vec::new();
+    let mut remaining = available - gap * children.len().saturating_sub(1) as f32;
+    for (index, id) in children.iter().enumerate() {
+        let node = &tree.nodes[id];
+        if let Some(UiLength {
+            kind: UiLengthKind::Fill,
+            value,
+        }) = [node.layout.width, node.layout.height][axis]
+        {
+            free.push((index, value));
+        } else {
+            sizes[index] = dimension(node, axis, available, false);
+            remaining -= sizes[index];
+        }
+    }
+    while !free.is_empty() {
+        let total_weight: f32 = free.iter().map(|(_, weight)| *weight).sum();
+        let allocations = free
+            .iter()
+            .map(|(index, weight)| {
+                let proposed = remaining.max(0.) * (*weight / total_weight);
+                let node = &tree.nodes[&children[*index]];
+                let clamped =
+                    proposed.clamp(node.layout.min_size[axis], node.layout.max_size[axis]);
+                (*index, proposed, clamped)
+            })
+            .collect::<Vec<_>>();
+        let clamped_total: f32 = allocations.iter().map(|(_, _, clamped)| *clamped).sum();
+        // Freeze only constraints that move the total toward the available
+        // size. Freezing lower and upper violations together can manufacture
+        // overflow even when a feasible allocation exists (max40 + min80 in100).
+        let freeze_minimums = clamped_total > remaining;
+        let mut frozen = BTreeSet::new();
+        for (index, proposed, clamped) in &allocations {
+            if (freeze_minimums && clamped > proposed) || (!freeze_minimums && clamped < proposed) {
+                sizes[*index] = *clamped;
+                remaining -= *clamped;
+                frozen.insert(*index);
+            }
+        }
+        if frozen.is_empty() {
+            for (index, _, clamped) in allocations {
+                sizes[index] = clamped;
+            }
+            break;
+        }
+        free.retain(|(index, _)| !frozen.contains(index));
+    }
+    sizes
+}
+
+fn child_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4])> {
+    if node.layout.direction == UiDirection::Overlay {
+        return node
+            .children
+            .iter()
+            .map(|id| {
+                let child = &tree.nodes[id];
+                let size = [
+                    dimension(child, 0, inner[2], false),
+                    dimension(child, 1, inner[3], false),
+                ];
+                let mut rect = crate::ui::anchored_rect(&child.ui, [inner[2], inner[3]], size);
+                rect[0] += inner[0];
+                rect[1] += inner[1];
+                (id.clone(), rect)
+            })
+            .collect();
+    }
+    let axis = usize::from(node.layout.direction == UiDirection::Column);
+    let cross = 1 - axis;
+    let sizes = flow_sizes(tree, &node.children, axis, inner[axis + 2], node.layout.gap);
+    let used = sizes.iter().sum::<f32>() + node.layout.gap * sizes.len().saturating_sub(1) as f32;
+    let spare = (inner[axis + 2] - used).max(0.);
+    let mut cursor = match node.layout.justify {
+        UiJustify::Center => spare / 2.,
+        UiJustify::End => spare,
+        _ => 0.,
+    };
+    let gap = node.layout.gap
+        + if node.layout.justify == UiJustify::SpaceBetween && sizes.len() > 1 {
+            spare / (sizes.len() - 1) as f32
+        } else {
+            0.
+        };
+    node.children
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let child = &tree.nodes[id];
+            let cross_size = dimension(
+                child,
+                cross,
+                inner[cross + 2],
+                node.layout.align == UiAlign::Stretch,
+            );
+            let cross_offset = match node.layout.align {
+                UiAlign::Center => (inner[cross + 2] - cross_size) / 2.,
+                UiAlign::End => inner[cross + 2] - cross_size,
+                _ => 0.,
+            };
+            let mut rect = [0.; 4];
+            rect[axis] = inner[axis] + cursor + child.ui.rect[axis];
+            rect[cross] = inner[cross] + cross_offset + child.ui.rect[cross];
+            rect[axis + 2] = sizes[index];
+            rect[cross + 2] = cross_size;
+            cursor += sizes[index] + gap;
+            (id.clone(), rect)
+        })
+        .collect()
+}
+
+fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let left = a[0].min(b[0]);
+    let top = a[1].min(b[1]);
+    [
+        left,
+        top,
+        (a[0] + a[2]).max(b[0] + b[2]) - left,
+        (a[1] + a[3]).max(b[1] + b[3]) - top,
+    ]
+}
+fn geometry(
+    tree: &Tree,
+    id: &str,
+    rect: [f32; 4],
+    output: &mut BTreeMap<String, Geometry>,
+) -> [f32; 4] {
+    let node = &tree.nodes[id];
+    let inner = inner_rect(rect, node.layout.padding);
+    let mut extent = inner;
+    for (child, rect) in child_rects(tree, node, inner) {
+        extent = union(extent, geometry(tree, &child, rect, output));
+    }
+    let content_size = [
+        (extent[0] + extent[2] - inner[0]).max(inner[2]),
+        (extent[1] + extent[3] - inner[1]).max(inner[3]),
+    ];
+    let overflows = extent[0] < inner[0]
+        || extent[1] < inner[1]
+        || extent[0] + extent[2] > inner[0] + inner[2]
+        || extent[1] + extent[3] > inner[1] + inner[3]
+        || node.layout.padding[1] + node.layout.padding[3] > rect[2]
+        || node.layout.padding[0] + node.layout.padding[2] > rect[3];
+    output.insert(
+        id.into(),
+        Geometry {
+            rect,
+            inner,
+            content_size,
+            overflows,
+        },
+    );
+    if node.layout.overflow == UiOverflow::Visible {
+        union(rect, extent)
+    } else {
+        rect
+    }
+}
+fn intersection(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    let (x, width) = intersect_span(a[0], a[2], b[0], b[2]);
+    let (y, height) = intersect_span(a[1], a[3], b[1], b[3]);
+    [x, y, width, height]
+}
+
+fn intersect_span(a: f32, a_size: f32, b: f32, b_size: f32) -> (f32, f32) {
+    // A contained span is unchanged. Reconstructing its size with f32
+    // (start + size) - start can lose an ULP and invent a clipped diagnostic.
+    // Widen boundary arithmetic so partial intersections do not first round
+    // each endpoint; results still use the shared f32 presentation contract.
+    let a_end = f64::from(a) + f64::from(a_size);
+    let b_end = f64::from(b) + f64::from(b_size);
+    if a >= b && a_end <= b_end {
+        return (a, a_size);
+    }
+    if b >= a && b_end <= a_end {
+        return (b, b_size);
+    }
+    let start = a.max(b);
+    (start, (a_end.min(b_end) - f64::from(start)).max(0.) as f32)
+}
+fn translated(mut rect: [f32; 4], offset: [f32; 2]) -> [f32; 4] {
+    rect[0] -= offset[0];
+    rect[1] -= offset[1];
+    rect
+}
+
+struct Resolver<'a> {
+    tree: &'a Tree,
+    geometry: &'a BTreeMap<String, Geometry>,
+    request: &'a UiLayoutRequest,
+    report: UiLayoutReport,
+}
+impl Resolver<'_> {
+    fn diagnostic(&mut self, code: &str, entity: &str, related: Option<&str>, message: &str) {
+        if self.report.diagnostics.len() < MAX_UI_DIAGNOSTICS - 1 {
+            self.report.diagnostics.push(UiLayoutDiagnostic {
+                code: code.into(),
+                entity: entity.into(),
+                related: related.map(str::to_owned),
+                message: message.into(),
+            });
+        } else if self.report.diagnostics.len() == MAX_UI_DIAGNOSTICS - 1 {
+            self.report.diagnostics.push(UiLayoutDiagnostic {
+                code: "ui_diagnostics_truncated".into(),
+                entity: entity.into(),
+                related: None,
+                message: "Further layout diagnostics omitted at256 entries".into(),
+            });
+        }
+    }
+    fn resolve(
+        &mut self,
+        id: &str,
+        offset: [f32; 2],
+        ancestor_clip: [f32; 4],
+        ancestor_visible: bool,
+    ) {
+        let tree = self.tree;
+        let node = &tree.nodes[id];
+        let geometry = self.geometry[id];
+        let rect = translated(geometry.rect, offset);
+        let inner = translated(geometry.inner, offset);
+        let clip = intersection(rect, ancestor_clip);
+        let visible = ancestor_visible && node.visible && clip[2] > 0. && clip[3] > 0.;
+        let actionable = node.ui.kind == UiKind::Button && node.ui.action.is_some();
+        let interactive = visible && (actionable || node.control.is_some());
+        let focusable =
+            interactive && (actionable || matches!(&node.control, Some(UiControl::Hold { .. })));
+        let wanted = self.request.scroll.get(id).copied().unwrap_or([0.; 2]);
+        let scrollable = node.layout.overflow == UiOverflow::Scroll;
+        let scroll_max = if scrollable {
+            [
+                (geometry.content_size[0] - inner[2]).max(0.),
+                (geometry.content_size[1] - inner[3]).max(0.),
+            ]
+        } else {
+            [0.; 2]
+        };
+        let scroll = if scrollable {
+            [
+                wanted[0].clamp(0., scroll_max[0]),
+                wanted[1].clamp(0., scroll_max[1]),
+            ]
+        } else {
+            [0.; 2]
+        };
+        self.report.elements.insert(
+            id.into(),
+            UiResolvedElement {
+                rect,
+                clip,
+                content_size: geometry.content_size,
+                scroll,
+                scrollable,
+                scroll_max,
+                visible,
+                interactive,
+                z_index: node.ui.z_index,
+            },
+        );
+        if focusable {
+            self.report.focus_order.push(id.into());
+        }
+        if geometry.overflows {
+            self.diagnostic(
+                "ui_overflow",
+                id,
+                None,
+                "Children exceed the inner content area",
+            );
+        }
+        if ancestor_visible && node.visible && (clip[2] < rect[2] || clip[3] < rect[3]) {
+            self.diagnostic(
+                "ui_clipped",
+                id,
+                None,
+                "Element is partially or fully clipped by viewport or ancestor",
+            );
+        }
+        if interactive && (clip[2] < 44. || clip[3] < 32.) {
+            self.diagnostic(
+                "ui_small_hit_target",
+                id,
+                None,
+                "Visible interactive target is smaller than44 by32 CSS pixels",
+            );
+        }
+        let child_clip = if node.layout.overflow == UiOverflow::Visible {
+            ancestor_clip
+        } else {
+            intersection(ancestor_clip, inner)
+        };
+        // Visibility and clipping are separate: a visible-overflow child can be
+        // on-screen while its parent's own rectangle lies outside the viewport.
+        let child_visible = ancestor_visible && node.visible;
+        let child_offset = [offset[0] + scroll[0], offset[1] + scroll[1]];
+        for child in &node.children {
+            self.resolve(child, child_offset, child_clip, child_visible);
+        }
+    }
+}
+
+pub fn resolve_ui_layout(
+    scene: &Scene,
+    request: &UiLayoutRequest,
+) -> Result<UiLayoutReport, String> {
+    if !request.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
+        || request.scroll.len() > MAX_UI_ELEMENTS
+    {
+        return Err(
+            "UI layout requires viewport dimensions in [1,32768] and at most256 scroll requests"
+                .into(),
+        );
+    }
+    let tree = Tree::read(scene)?;
+    for (id, scroll) in &request.scroll {
+        if tree
+            .nodes
+            .get(id)
+            .is_none_or(|node| node.layout.overflow != UiOverflow::Scroll)
+            || scroll
+                .iter()
+                .any(|v| !bounded(*v, -1000000000., 1000000000.))
+        {
+            return Err(format!(
+                "UI scroll request {id} requires a scroll container and finite bounded offsets"
+            ));
+        }
+    }
+    let mut boxes = BTreeMap::new();
+    for id in &tree.roots {
+        let node = &tree.nodes[id];
+        let rect = if node.has_layout {
+            crate::ui::anchored_rect(
+                &node.ui,
+                request.viewport,
+                [
+                    dimension(node, 0, request.viewport[0], false),
+                    dimension(node, 1, request.viewport[1], false),
+                ],
+            )
+        } else {
+            layout_ui(&node.ui, request.viewport)?
+        };
+        geometry(&tree, id, rect, &mut boxes);
+    }
+    let mut resolver = Resolver {
+        tree: &tree,
+        geometry: &boxes,
+        request,
+        report: UiLayoutReport {
+            viewport: request.viewport,
+            elements: BTreeMap::new(),
+            focus_order: Vec::new(),
+            diagnostics: Vec::new(),
+        },
+    };
+    for id in &tree.roots {
+        resolver.resolve(
+            id,
+            [0.; 2],
+            [0., 0., request.viewport[0], request.viewport[1]],
+            true,
+        );
+    }
+    let active = resolver
+        .report
+        .elements
+        .iter()
+        .filter(|(_, element)| element.interactive)
+        .map(|(id, element)| (id.clone(), element.clip))
+        .collect::<Vec<_>>();
+    for (index, (a, a_rect)) in active.iter().enumerate() {
+        for (b, b_rect) in &active[index + 1..] {
+            let overlap = intersection(*a_rect, *b_rect);
+            if overlap[2] > 0. && overlap[3] > 0. {
+                resolver.diagnostic(
+                    "ui_interactive_overlap",
+                    a,
+                    Some(b),
+                    "Visible interactive rectangles overlap; check z-order and hit routing",
+                );
+            }
+        }
+    }
+    Ok(resolver.report)
+}
+
+fn length_schema() -> serde_json::Value {
+    json!({"type":"object_or_null","default":null,"fields":{
+        "kind":{"type":"string","enum":["px","percent","fill"]},
+        "value":{"type":"number","description":"px0..32768, percent0..100, fill weight0.0001..1000000"}
+    }})
+}
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<UiLayout>(UI_LAYOUT,json!({
+        "requires":[UI],"entity_references":["/parent"],
+        "description":"Presentation-only CSS-pixel tree. Roots use UI anchor/offsets; overlay children anchor inside padded parent. Row/column use stable(order,UUID) flow and rect x/y relative offsets. No intrinsic text measurement. Hidden elements retain layout space.",
+        "limits":{"elements":MAX_UI_ELEMENTS,"depth":MAX_UI_DEPTH,"diagnostics":MAX_UI_DIAGNOSTICS},
+        "fields":{
+            "parent":{"type":"string_or_null","format":"uuid","default":null},
+            "order":{"type":"integer","default":0},
+            "direction":{"type":"string","enum":["overlay","row","column"],"default":"overlay"},
+            "width":length_schema(),"height":length_schema(),
+            "min_size":{"type":"number_array","length":2,"minimum":0,"maximum":32768,"default":[0,0]},
+            "max_size":{"type":"number_array","length":2,"minimum":0,"maximum":32768,"default":[32768,32768]},
+            "padding":{"type":"number_array","length":4,"minimum":0,"maximum":32768,"default":[0,0,0,0]},
+            "gap":{"type":"number","minimum":0,"maximum":32768,"default":0},
+            "align":{"type":"string","enum":["start","center","end","stretch"],"default":"start"},
+            "justify":{"type":"string","enum":["start","center","end","space_between"],"default":"start"},
+            "overflow":{"type":"string","enum":["visible","clip","scroll"],"default":"visible"}
+        }
+    }),validate_ui_layout)?;
+    builder
+        .model_registry_mut()
+        .register_scene_validator("engine.ui_layout.scene@1", |scene| {
+            match Tree::read(scene) {
+                Ok(_) => Vec::new(),
+                Err(message) => vec![Diagnostic::new("ui_layout_tree", "/entities", message)],
+            }
+        })?;
+    Ok(())
+}

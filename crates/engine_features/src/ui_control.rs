@@ -1,0 +1,267 @@
+//! Authored virtual controls map bounded device samples to logical actions.
+//! Pointer ownership stays with the browser; deadzones and action semantics are
+//! shared by native tools and Wasm. These observations never mutate game state.
+use engine_core::{Component, EngineBuilder, EngineWorld, InputState};
+use engine_model::{EntityDef, Scene};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::{UI, UI_LAYOUT, UI_STATE, UiElement, UiLayout, UiState};
+
+pub const UI_CONTROL: &str = "engine.ui_control@1";
+
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum UiControl {
+    Hold {
+        action: String,
+        #[serde(default = "unit")]
+        value: f32,
+    },
+    Stick {
+        x_action: String,
+        y_action: String,
+        #[serde(default = "unit")]
+        x_scale: f32,
+        #[serde(default = "unit")]
+        y_scale: f32,
+        #[serde(default = "default_deadzone")]
+        deadzone: f32,
+    },
+}
+
+fn unit() -> f32 {
+    1.0
+}
+fn default_deadzone() -> f32 {
+    0.15
+}
+
+impl UiControl {
+    pub fn actions(&self) -> Vec<&str> {
+        match self {
+            Self::Hold { action, .. } => vec![action],
+            Self::Stick {
+                x_action, y_action, ..
+            } => vec![x_action, y_action],
+        }
+    }
+}
+
+pub fn validate_ui_control(control: &UiControl) -> Result<(), String> {
+    if control
+        .actions()
+        .iter()
+        .any(|name| name.is_empty() || name.len() > 96 || name.chars().any(char::is_control))
+    {
+        return Err("UI controls require bounded nonempty action names".into());
+    }
+    match control {
+        UiControl::Hold { value, .. } if !value.is_finite() || !(-1.0..=1.0).contains(value) => Err("UI hold value must be finite within [-1,1]".into()),
+        UiControl::Stick { x_action, y_action, x_scale, y_scale, deadzone } if x_action == y_action || !deadzone.is_finite() || !(0.0..=0.95).contains(deadzone) || [x_scale, y_scale].iter().any(|scale| !scale.is_finite() || !(-1.0..=1.0).contains(*scale)) => Err("UI stick requires distinct actions, scales within [-1,1] and a deadzone within [0,0.95]".into()),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<UiControl>(UI_CONTROL, json!({
+        "requires":[UI],
+        "description":"Virtual hold button or two-axis stick. Samples are device-owned; Rust applies radial deadzone and merges logical actions. Stick axes are right/up. At most ten simultaneous samples; hidden UI is inactive.",
+        "fields":{"kind":{"enum":["hold","stick"]},"variants":{
+            "hold":{"action":"registered logical action","value":{"type":"number","minimum":-1,"maximum":1,"default":1}},
+            "stick":{"x_action":"registered right action","y_action":"registered up action","x_scale":{"type":"number","minimum":-1,"maximum":1,"default":1},"y_scale":{"type":"number","minimum":-1,"maximum":1,"default":1},"deadzone":{"type":"number","minimum":0,"maximum":0.95,"default":0.15}}
+        }}
+    }), validate_ui_control)?;
+    Ok(())
+}
+
+pub(crate) fn validate_actions(world: &EngineWorld) -> Result<(), String> {
+    for id in world.query::<UiControl>() {
+        for action in world.get::<UiControl>(&id).unwrap().actions() {
+            if !world.has_action(action) {
+                return Err(format!(
+                    "UI control {id} references unregistered action {action}"
+                ));
+            }
+        }
+        if world
+            .get::<UiElement>(&id)
+            .is_some_and(|ui| ui.action.is_some())
+        {
+            return Err(format!(
+                "UI control {id} cannot also declare a click action"
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiInputSample {
+    pub controls: Vec<UiControlSample>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UiControlSample {
+    pub entity: String,
+    /// Hold uses [pressure,0]; stick uses [right,up].
+    pub value: [f32; 2],
+}
+
+/// Map a sample against current UI data. No browser coordinates or layout math
+/// enter the simulation; only the returned named actions may be submitted.
+pub fn map_ui_input(scene: &Scene, sample: &UiInputSample) -> Result<InputState, String> {
+    if sample.controls.len() > 10 {
+        return Err("At most ten virtual controls may be sampled at once".into());
+    }
+    let mut seen = BTreeSet::new();
+    let mut actions = BTreeMap::<String, f32>::new();
+    for sampled in &sample.controls {
+        if !seen.insert(&sampled.entity)
+            || sampled
+                .value
+                .iter()
+                .any(|value| !value.is_finite() || !(-1.0..=1.0).contains(value))
+        {
+            return Err("UI input has duplicate entities or values outside [-1,1]".into());
+        }
+        let entity = scene
+            .entities
+            .get(&sampled.entity)
+            .ok_or("UI input entity is absent")?;
+        let control: UiControl = serde_json::from_value(
+            entity
+                .components
+                .get(UI_CONTROL)
+                .ok_or("UI input entity has no control")?
+                .clone(),
+        )
+        .map_err(|e| e.to_string())?;
+        validate_ui_control(&control)?;
+        let visible = visible_in_tree(scene, &sampled.entity)?;
+        match control {
+            UiControl::Hold { action, value } => {
+                if sampled.value[0] < 0.0 || sampled.value[1] != 0.0 {
+                    return Err(
+                        "Hold samples require [pressure,0] with pressure within [0,1]".into(),
+                    );
+                }
+                *actions.entry(action).or_default() += if visible {
+                    value * sampled.value[0]
+                } else {
+                    0.0
+                };
+            }
+            UiControl::Stick {
+                x_action,
+                y_action,
+                x_scale,
+                y_scale,
+                deadzone,
+            } => {
+                let [x, y] = sampled.value;
+                let length = (x * x + y * y).sqrt();
+                let scale = if !visible || length <= deadzone {
+                    0.0
+                } else {
+                    (length.min(1.0) - deadzone) / ((1.0 - deadzone) * length)
+                };
+                *actions.entry(x_action).or_default() += x * scale * x_scale;
+                *actions.entry(y_action).or_default() += y * scale * y_scale;
+            }
+        }
+    }
+    for value in actions.values_mut() {
+        *value = value.clamp(-1.0, 1.0);
+    }
+    let input = InputState { actions };
+    input.validate()?;
+    Ok(input)
+}
+
+fn visible_in_tree(scene: &Scene, id: &str) -> Result<bool, String> {
+    let mut current = Some(id.to_owned());
+    let mut visited = BTreeSet::new();
+    while let Some(id) = current {
+        if visited.len() >= 32 || !visited.insert(id.clone()) {
+            return Err("UI ancestry is cyclic or exceeds 32 levels".into());
+        }
+        let entity = scene.entities.get(&id).ok_or("UI ancestor is absent")?;
+        let ui: UiElement = serde_json::from_value(
+            entity
+                .components
+                .get(UI)
+                .ok_or("UI control ancestry requires UI elements")?
+                .clone(),
+        )
+        .map_err(|e| e.to_string())?;
+        let state: Option<UiState> = entity
+            .components
+            .get(UI_STATE)
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        if !state.map_or(ui.visible, |state| state.visible) {
+            return Ok(false);
+        }
+        let layout: Option<UiLayout> = entity
+            .components
+            .get(UI_LAYOUT)
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        current = layout.and_then(|layout| layout.parent);
+    }
+    Ok(true)
+}
+
+/// A bounded projection for UI queries, retaining current resolved visibility
+/// while avoiding unrelated animation/physics payloads. Not an authored scene.
+pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
+    let mut entities = BTreeMap::new();
+    for id in world.query::<UiElement>() {
+        let mut components = BTreeMap::new();
+        components.insert(
+            UI.into(),
+            serde_json::to_value(world.get::<UiElement>(&id).unwrap())
+                .map_err(|e| e.to_string())?,
+        );
+        if let Some(layout) = world.get::<UiLayout>(&id) {
+            components.insert(
+                UI_LAYOUT.into(),
+                serde_json::to_value(layout).map_err(|e| e.to_string())?,
+            );
+        }
+        if let Some(state) = world.get::<UiState>(&id) {
+            components.insert(
+                UI_STATE.into(),
+                serde_json::to_value(state).map_err(|e| e.to_string())?,
+            );
+        }
+        if let Some(control) = world.get::<UiControl>(&id) {
+            components.insert(
+                UI_CONTROL.into(),
+                serde_json::to_value(control).map_err(|e| e.to_string())?,
+            );
+        }
+        entities.insert(
+            id.clone(),
+            EntityDef {
+                label: world.label(&id).unwrap_or_default().into(),
+                parent: None,
+                components,
+            },
+        );
+    }
+    Ok(Scene {
+        schema_version: 1,
+        id: world.scene_id().into(),
+        label: "UI device projection".into(),
+        entities,
+    })
+}

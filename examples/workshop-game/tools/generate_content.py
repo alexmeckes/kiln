@@ -10,13 +10,17 @@ import io
 import json
 import math
 from pathlib import Path
+import sys
+import tomllib
 import shutil
 import struct
 import uuid
 import wave
 
 ROOT = Path(__file__).resolve().parents[1]
-SDK = ROOT.parent.parent
+SDK = (ROOT / tomllib.loads((ROOT / "engine.toml").read_text())["engine_path"]).resolve()
+sys.path.insert(0, str(SDK / "scripts"))
+from example_ui_layout import compose
 PNG = '3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134'
 GLB = '775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79'
 
@@ -168,7 +172,7 @@ def main():
     ui(105, 'Launch action', 'LAUNCH  /  SPACE', [20, 20, 220, 48], anchor='bottom_right', kind='button', action='launch', color=[0.03, 0.07, 0.08, 1], background=[1, 0.64, 0.13, 1], font_size=15)
     ui(106, 'Controls legend', 'A / D or ← / → aim  ·  Space launch  ·  Gamepad: left stick + A', [20, 73, 480, 32], anchor='bottom_left', font_size=12)
     scene = dict(schema_version=1, id=uid(999), label='Kinetic Workshop — six deliveries', entities=entities)
-    save('scenes/main.scene.json', scene)
+    save('scenes/main.scene.json', compose(scene, 'workshop'))
     def scenario(name, ticks, actions, assertions):
         save(f'tests/{name}.scenario.json', dict(path='scenes/main.scene.json', ticks=ticks, seed=17, actions=actions, assertions=assertions))
     def assertion(path, op, value):

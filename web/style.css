@@ -1327,12 +1327,15 @@ body.play-mode .viewport-bottom #interaction-hint {
   border-radius: 5px;
 }
 .game-utility {
-  position: absolute;
-  top: 40px;
-  right: 16px;
+  /* Host controls reserve their own space so authored UI owns the full viewport. */
   display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 5px;
-  z-index: 6;
+  padding: 5px 8px;
+  background: #111419;
+  border-bottom: 1px solid var(--border);
 }
 .game-utility button {
   background: #151c29d9;
@@ -1395,9 +1398,6 @@ body.play-mode .viewport-bottom #interaction-hint {
   flex: 1;
   font-size: 12px;
 }
-.play-mode .game-utility {
-  top: 14px;
-}
 .play-mode .game-ui {
   inset: 0;
 }
@@ -1452,4 +1452,34 @@ body.play-mode .viewport-bottom #interaction-hint {
 }
 #canvas {
   touch-action: none;
+}
+
+/* Resolved UI positions/clips come from Rust. Focus decoration stays inside the
+   clipped rectangle, including small controls along a scroll viewport edge. */
+.game-ui-element[data-focused='true'],
+.game-ui-element:focus-visible {
+  outline: 2px solid #a9e6ff;
+  outline-offset: -3px;
+}
+.game-ui-element {
+  touch-action: none;
+}
+.game-ui-control {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.game-ui-stick {
+  border-radius: 50%;
+}
+.game-ui-stick::after {
+  content: '';
+  position: absolute;
+  width: 30%;
+  height: 30%;
+  left: calc(35% + var(--stick-x, 0) * 30%);
+  top: calc(35% + var(--stick-y, 0) * 30%);
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.5;
+  pointer-events: none;
 }

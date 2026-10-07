@@ -11,7 +11,7 @@ from pathlib import Path
 import tempfile
 import uuid
 
-from author_scene import ROOT, entity, uid, workflow
+from author_scene import ROOT, compose, entity, uid, workflow
 
 SETTINGS = "signal.campaign@1"
 EDGES = {name: f"31000000-0000-4000-8000-{number:012d}" for name, number in [
@@ -175,6 +175,7 @@ def main():
             scenes = {PATHS[0]: build_main(source), PATHS[1]: build_hub(source, scene_ids[PATHS[1]], scene_ids), PATHS[2]: build_yard(source, scene_ids[PATHS[2]])}
             receipts = []
             for path, scene in scenes.items():
+                scene = compose(scene, "signal")
                 current = observed[path]
                 request = {"protocol_version": "1.0", "request_id": str(uuid.uuid4()), "method": "project.apply", "params": {
                     "documents": {current["document_id"]: current["document_revision"]},

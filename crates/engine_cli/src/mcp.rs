@@ -173,6 +173,10 @@ impl McpAdapter {
                 })
         };
         match name {
+            "engine_ui_layout" => self.project.ui_layout(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_transact" => self.project.transaction(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -349,6 +353,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_character",
             "Inspect character skeletons, source clips, materials and diagnostics; prepare a deterministic authored entity fragment for guarded engine_apply. Read-only: preparation never overwrites a scene.",
             json!({"request":crate::character::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_ui_layout",
+            "Resolve authored UI at a viewport without executing startup: rectangles, clipping, scroll limits, focus order and bounded diagnostics. Optionally map virtual-control samples; does not write scenes or advance simulation.",
+            json!({"request":crate::ui::request_schema()}),
             vec!["request"],
             true,
         ),

@@ -9,6 +9,8 @@ import io
 import json
 import math
 from pathlib import Path
+import sys
+import tomllib
 import struct
 import tempfile
 import uuid
@@ -16,7 +18,9 @@ import wave
 from character_content import install_character
 
 ROOT = Path(__file__).resolve().parents[1]
-SDK = ROOT.parent.parent
+SDK = (ROOT / tomllib.loads((ROOT / "engine.toml").read_text())["engine_path"]).resolve()
+sys.path.insert(0, str(SDK / "scripts"))
+from example_ui_layout import compose
 spec = importlib.util.spec_from_file_location("agent_workflow", SDK / "scripts/check-agent-workflow.py")
 workflow = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(workflow)
@@ -205,7 +209,7 @@ def make_scene(scene_id, sound, ramp):
     ui(3,"Mission status",[20,64,640,44],field="status",anchor="bottom_left",background=(0.025,0.06,0.09,0.85))
     ui(4,"Controls",[20,32,720,24],"WASD move  ·  SPACE jump  ·  SHIFT sprint  ·  F pulse  ·  C relay  ·  Q/E orbit",anchor="bottom_left",font=12)
     ui(5,"Restart",[20,18,90,32],"Restart / R",anchor="top_right",background=(0.15,0.2,0.27,0.9),action="restart",font=12)
-    return dict(schema_version=1,id=scene_id,label="Signal Run · restore the relay district",entities=entities)
+    return compose(dict(schema_version=1,id=scene_id,label="Signal Run · restore the relay district",entities=entities), "signal")
 
 
 def main():

@@ -70,6 +70,7 @@ const document = `<!doctype html>
     const draw = () => {
       configureGameCamera(renderer, sim);
       host.update(JSON.parse(sim.game_host_state_json()), {
+        simulation: sim,
         running: false,
         playing: true,
         camera: JSON.parse(renderer.camera_json()),

@@ -1276,6 +1276,7 @@ function installGame(candidate, running) {
     gameHost.reset();
     gameHost.configure(observed.scene);
     gameHost.update(observed, {
+      simulation: candidate,
       running: false,
       playing: true,
       camera: JSON.parse(state.renderer.camera_json()),
@@ -1494,6 +1495,7 @@ function syncState(frame = null) {
   if (frame) frame.host_query_ms += performance.now() - queryStarted;
   const hostStarted = performance.now();
   gameHost.update(state.hostSnapshot, {
+    simulation: live(),
     running: state.running && !state.transitionLoading && !state.runtimeLoading,
     playing: state.playing,
     camera: JSON.parse(state.renderer.camera_json()),
@@ -2302,6 +2304,7 @@ if (!playMode)
   window.engineStudio = {
     ready,
     progress: studioProgress,
+    uiState: () => gameHost.uiState(),
     profile: studioProfile,
     setProfiling: (enabled) => {
       profiler.setEnabled(enabled);

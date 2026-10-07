@@ -11,6 +11,7 @@ pub mod service;
 pub mod store;
 pub mod toolchain;
 pub mod transaction;
+pub mod ui;
 pub mod world;
 
 use clap::{Parser, Subcommand};
@@ -35,6 +36,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Resolve authored UI rectangles, clipping, focus and input diagnostics.
+    UiLayout {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Apply, undo, inspect or recover one guarded group of authored scene edits.
     Transact {
         #[arg(long, default_value = ".")]
@@ -252,6 +260,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project::Project::open(&project)?.debug(request)
         }
         Command::DebugWorker => debug::worker::run_stdio(),
+        Command::UiLayout { project, request } => {
+            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|e| CliError::new("invalid_ui_request", e.to_string(), json!({})))?;
+            project::Project::open(&project)?.ui_layout(request)
+        }
         Command::Schema => Ok(json!({
             "validation_catalog": catalog_revision(),
             "schema": engine_runtime::application_registry().map_err(runtime_error)?.catalog(),
@@ -262,6 +275,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "debug_schema": debug::schema::request_schema(),
             "character_schema": character::request_schema(),
             "world_schema": world::request_schema(),
+            "ui_layout_schema": ui::request_schema(),
             "transaction_schema": transaction::request_schema(),
             "runtime_catalog": engine_runtime::application_catalog().map_err(runtime_error)?,
         })),
@@ -297,6 +311,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "project",
                 "check",
                 "inspect",
+                "ui_layout",
                 "simulate",
                 "project.apply",
                 "project.undo",

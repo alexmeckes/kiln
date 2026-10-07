@@ -1,6 +1,6 @@
 // Real host module against device/DOM mocks; GPU and IndexedDB need browser acceptance.
 import assert from 'node:assert/strict';
-import { GameHost, cameraListener, wavDecodedBytes, fittedUiRect } from '../web/game-host.js';
+import { GameHost, cameraListener, wavDecodedBytes } from '../web/game-host.js';
 class Surface {
   constructor(tag = 'DIV') {
     this.tagName = tag;
@@ -196,7 +196,30 @@ const snapshot = {
     },
   },
 };
+const uiSimulation = {
+  ui_layout: (request) => {
+    const { viewport, scroll } = JSON.parse(request);
+    assert.deepEqual(scroll, {}, 'Non-scrolling elements never receive scroll requests');
+    return JSON.stringify({
+      viewport,
+      elements: {
+        ui: {
+          rect: [19, 27, 111, 33],
+          clip: [19, 27, 111, 33],
+          content_size: [111, 33],
+          scroll: [0, 0],
+          visible: true,
+          interactive: true,
+          z_index: 9,
+        },
+      },
+      focus_order: ['ui'],
+      diagnostics: [],
+    });
+  },
+};
 host.update(snapshot, {
+  simulation: uiSimulation,
   playing: true,
   running: true,
   camera: { target: [0, 0, 0], yaw: 0, pitch: 0, distance: 10 },
@@ -205,24 +228,30 @@ assert.deepEqual(host.audioContext.starts, [1]);
 assert.equal(host.voices.get('sound').panner.positionX.value, 4);
 assert.equal(host.audioContext.listener.positionZ.value, 10);
 assert.equal(host.nodes.get('ui').textContent, 'Resolved: 42');
-host.update(snapshot, { playing: true, running: true });
+assert.equal(
+  host.nodes.get('ui').style.left,
+  '19px',
+  'DOM uses Rust resolved coordinates, not authored rect',
+);
+assert.equal(host.nodes.get('ui').style.width, '111px');
+host.update(snapshot, { simulation: uiSimulation, playing: true, running: true });
 assert.equal(host.audioContext.starts.length, 1, 'Unchanged generation must not retrigger sound');
 snapshot.scene.entities.sound.components['engine.audio_state@1'].generation = 1;
 snapshot.scene.entities.sound.components['engine.audio_state@1'].position_ticks = 0;
-host.update(snapshot, { playing: true, running: true });
+host.update(snapshot, { simulation: uiSimulation, playing: true, running: true });
 assert.deepEqual(host.audioContext.starts, [1, 0]);
 assert.equal(host.audioContext.stops, 1);
-host.update(snapshot, { playing: true, running: false });
+host.update(snapshot, { simulation: uiSimulation, playing: true, running: false });
 assert.equal(host.voices.size, 0);
 assert.equal(host.nodes.get('ui').disabled, true);
 host.nodes.get('ui').emit('click');
 assert.deepEqual(host.pulses, {});
-host.update({ ...snapshot, scene }, { playing: true, running: false });
+host.update({ ...snapshot, scene }, { simulation: uiSimulation, playing: true, running: false });
 assert.equal(host.mapsPresent, true, 'A runtime-spawned input map must become active');
 assert(host.keyboardCodes.has('KeyE'));
-host.update(snapshot, { playing: true, running: false });
+host.update(snapshot, { simulation: uiSimulation, playing: true, running: false });
 assert.equal(host.mapsPresent, false, 'Removed runtime input maps must stop intercepting keys');
-host.update(snapshot, { playing: false });
+host.update(snapshot, { simulation: uiSimulation, playing: false });
 assert.equal(layer.hidden, true);
 assert.equal(errors.length, 0);
 console.log(
@@ -256,15 +285,7 @@ const tap = host.sample();
 assert.deepEqual(tap.pointer_world, [5, 4]);
 assert.deepEqual(tap.mouse_buttons, [0]);
 assert.deepEqual(host.sample().mouse_buttons, []);
-assert.deepEqual(
-  fittedUiRect({ anchor: 'top_left', rect: [12, 10, 600, 40] }, 320, 480),
-  [12, 10, 296, 40],
-);
-assert.deepEqual(
-  fittedUiRect({ anchor: 'center', rect: [999, 999, 600, 600] }, 320, 480),
-  [0, 0, 320, 480],
-);
-console.log('Pointer/touch sampling and responsive UI bounds passed');
+console.log('Pointer/touch sampling passed');
 
 globalThis.fetch = async () => new Response(wav);
 await assert.rejects(host.loadAudio('c'.repeat(64)), /SHA256 integrity check/);
@@ -306,3 +327,5 @@ assert.equal(asyncHost.audioBuffers.size, 0);
 console.log(
   'Scene replacement invalidates pending audio decode and releases unreachable cached sounds',
 );
+
+await import('./check-game-host-ui.mjs');

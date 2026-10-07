@@ -147,15 +147,27 @@ pub fn layout_ui(element: &UiElement, viewport: [f32; 2]) -> Result<[f32; 4], St
     {
         return Err("Invalid UI viewport".into());
     }
-    let [x, y, mut w, mut h] = element.rect;
+    Ok(anchored_rect(
+        element,
+        viewport,
+        [element.rect[2], element.rect[3]],
+    ))
+}
+/// Apply legacy anchoring/fitting to an already resolved size. Responsive sizes
+/// may include zero; ordinary layout_ui still validates its authored rectangle.
+pub(crate) fn anchored_rect(element: &UiElement, viewport: [f32; 2], size: [f32; 2]) -> [f32; 4] {
+    let [x, y, _, _] = element.rect;
+    let [mut w, mut h] = size;
     if element.fit_viewport {
         let margins = if element.anchor == UiAnchor::Center {
             [0., 0.]
         } else {
             [2. * x.max(0.), 2. * y.max(0.)]
         };
-        w = w.min((viewport[0] - margins[0]).max(1.));
-        h = h.min((viewport[1] - margins[1]).max(1.));
+        // Padded responsive containers can have zero inner space. Keep legacy
+        // fitting exact for ordinary viewports while allowing a collapsed box.
+        w = w.min((viewport[0] - margins[0]).max(1.).min(viewport[0]));
+        h = h.min((viewport[1] - margins[1]).max(1.).min(viewport[1]));
     }
     let [x, y] = match element.anchor {
         UiAnchor::TopLeft => [x, y],
@@ -165,14 +177,14 @@ pub fn layout_ui(element: &UiElement, viewport: [f32; 2]) -> Result<[f32; 4], St
         UiAnchor::Center => [(viewport[0] - w) / 2. + x, (viewport[1] - h) / 2. + y],
     };
     if element.fit_viewport {
-        return Ok([
+        return [
             x.clamp(0., viewport[0] - w),
             y.clamp(0., viewport[1] - h),
             w,
             h,
-        ]);
+        ];
     }
-    Ok([x, y, w, h])
+    [x, y, w, h]
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<UiElement>() {

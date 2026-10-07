@@ -89,6 +89,11 @@
             ><button id="grid-button" class="active" title="Toggle grid">▦</button>
           </div>
         </div>
+        <div class="game-utility" role="group" aria-label="Game audio and saves">
+          <button id="sound-button">Enable sound</button
+          ><button id="save-game-button" disabled>Save game</button
+          ><button id="load-game-button" disabled>Load game</button>
+        </div>
         <div class="viewport" id="viewport">
           <canvas
             id="canvas"
@@ -96,11 +101,6 @@
             aria-label="3D scene viewport. Right drag to orbit, middle drag to pan, scroll to zoom."
           ></canvas>
           <div id="game-ui" class="game-ui" hidden></div>
-          <div class="game-utility">
-            <button id="sound-button">Enable sound</button
-            ><button id="save-game-button" disabled>Save game</button
-            ><button id="load-game-button" disabled>Load game</button>
-          </div>
           <div class="viewport-top">
             <span id="view-label">SCENE VIEW</span><span id="renderer-label">INITIALIZING</span>
           </div>
