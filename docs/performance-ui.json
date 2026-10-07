@@ -52,18 +52,9 @@
       "performance-browser.mjs": "b92e4f866332646f05390cde12009394cc3aeaa6500cf3d30d6aa30b18423969"
     },
     "viewports": [
-      [
-        1920,
-        1080
-      ],
-      [
-        320,
-        568
-      ],
-      [
-        740,
-        390
-      ]
+      [1920, 1080],
+      [320, 568],
+      [740, 390]
     ],
     "passed": true,
     "aggregate": {
