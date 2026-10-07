@@ -8,7 +8,7 @@ The physics directories below contain upstream Apache-2.0 source, not engine-aut
 Source was copied from the exact crates.io packages. Each directory retains its
 upstream README, original manifest, Cargo VCS provenance and Apache-2.0 LICENSE.
 Upstream tests, examples, benches and their manifest entries/dev dependencies are
-omitted. The only runtime semantic change is the patch below. Rust source is also
+omitted. Runtime semantic changes are limited to the angle patches below. Rust source is also
 normalized with the repository's pinned Rust 1.98.1 formatter; those formatting
 changes do not alter behavior. Rapier's manifest
 points directly to the adjacent Parry package; engine_physics points directly to
@@ -28,7 +28,7 @@ same normalized formatting as engine source.
    and dev-dependencies; do not modify runtime algorithms during that cleanup.
 3. Point Rapier's Parry dependency to the adjacent package and engine_physics to
    Rapier. Retain `serde-serialize` and `enhanced-determinism`, and reapply the narrow
-   `VectorExt::angle` patch if the new upstream version still needs it.
+   angle patches below if the new upstream version still needs them.
 4. Run `cargo fmt --all` using the root `rust-toolchain.toml`, then verify
    `cargo fmt --all -- --check`. Compare semantic changes against the upstream
    sources separately from this reproducible formatting-only normalization.
@@ -54,6 +54,26 @@ Remove this fork when an upstream release fixes deterministic `VectorExt::angle`
 Regression: `examples/physics-mesh.scene.json` and
 `scripts/check-physics-conformance.mjs` compare complete native/Wasm snapshots and
 backend checkpoints at tick 0 and after mesh contact, plus save continuation.
+
+## Deterministic joint-limit patch
+
+`rapier3d-0.36.0/src/dynamics/solver/joint_constraint/joint_constraint_helper.rs`,
+`AngularLimitParams::new` explicitly calls `simba::scalar::ComplexField::sin_cos`
+under `enhanced-determinism`. As with the mesh-angle case, the inherent `f32`
+method under `std` bypasses `libm_force`. This changes the angular limit row's
+recentered coordinate and can change solver impulses and checkpoint bytes.
+
+An optimized native probe for the exact `f32` input `0x3f115ca7` (approximately
+`0.56782`) produced cosine bits `0x3f57d3c9` from the platform function and
+`0x3f57d3ca` from Simba's pinned libm path. In 3D, joint limits `[0, 2.27128]`
+exercise this half-center angle. Removing only this patch from the native build
+changes the conformance fixture's backend checkpoint at tick 1; the patched
+native/Wasm pair agrees exactly. The formula, allowed limits and serialization
+remain unchanged; no quantization or relaxed comparison is introduced. The
+fixture starts just outside its asymmetric limit with a velocity motor pressing
+against the stop, so it exercises an active solver constraint.
+Remove the patch when an upstream release routes this call through deterministic
+math and passes the complete joint checkpoint regression.
 
 ## Package checksums
 

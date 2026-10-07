@@ -1,6 +1,6 @@
 # Rust Web Game Engine
 
-A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics, batched 2D sprites/tilemaps, grid navigation, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, imported skinned characters, authored animation state machines, game UI, mapped input, audio, saves, structured tests, and isolated runtime debugging. Its CLI, MCP server, and browser editor share the same guarded project operations.
+A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics with motorized joints, batched 2D sprites/tilemaps, grid navigation, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, imported skinned characters, authored animation state machines, game UI, mapped input, audio, saves, structured tests, and isolated runtime debugging. Its CLI, MCP server, and browser editor share the same guarded project operations.
 
 **Engine Studio** opens the Physics Workshop: 53 entities, 37 rigid bodies, imported GLB columns, materials, shadows, a collapsing stack, rolling spheres, and dominoes. The arena is a separate gameplay plugin. An independent motion plugin demonstrates adding new Rust components, resources, systems, and actions without changing the kernel.
 
@@ -67,6 +67,13 @@ The MCP server speaks newline-delimited JSON-RPC on stdio. Tools discover schema
 
 [Agent quickstart](docs/agent-quickstart.md) describes the operation contracts. [The executable agent workflow](scripts/check-agent-workflow.py) creates a scene through a real MCP connection, authors physics bodies, verifies behavior, exercises conflicts and undo, imports a mesh, and checks an exported build.
 
+The [jointed-mechanism guide](docs/physics-joints.md) covers fixed connections,
+hinges, sliders and ball joints, including motor control, limits, coordinate
+conventions and inspectable constraint state. Open
+`?scene=examples/physics-joints.scene.json` for the mechanism lab, or run
+`cargo engine scenario --project . --request examples/physics-joints.scenario.json`
+to check its behavior through the agent interface.
+
 ## Import and animate characters
 
 The [character guide](docs/characters.md) covers public `engine character` inspect/prepare operations, stable node identities and guarded scene application. One shared Rust parser validates GLB nodes, skin palettes, inverse binds, materials and LINEAR/STEP/CUBICSPLINE clips. Clips are sampled at 60 Hz; WebGPU and WebGL2 render four weighted influences per vertex, with at most 64 joints per skin. Studio prepares a complete character fragment and commits it in one revision-checked transaction.
@@ -132,10 +139,10 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `engine_model` | Versioned scenes, UUID identity, component registry and validation |
 | `engine_core` | Generic ECS interface, plugins, ordered systems, actions, hierarchy, snapshots and checkpoints |
 | `engine_features` | Prefabs, timeline/joint animation, authored animation machines, follow cameras, audio transport, UI, input maps and grid navigation |
-| `engine_physics` | Rapier bodies, capsule controllers, static mesh collision, camera obstruction, contacts, sensors, queries and complete checkpoints |
+| `engine_physics` | Rapier bodies, motorized joints, capsule controllers, static mesh collision, camera obstruction, contacts, sensors, queries and complete checkpoints |
 | `game_arena` | The example game's movement, combat, pickups and progression |
 | `engine_runtime` | Application factories, scene sessions, candidate admission, campaign saves and bundled compatibility façade |
 | `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
 | `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
 
-This is an engine under active development. Its 3D profile includes capsule controllers, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Animation blend trees, retargeting, physics joints, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.
+This is an engine under active development. Its 3D profile includes capsule controllers, motorized jointed mechanisms, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Animation blend trees, retargeting, responsive UI layout, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.

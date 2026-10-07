@@ -1,0 +1,97 @@
+{
+  "path": "examples/physics-joints.scene.json",
+  "ticks": 600,
+  "seed": 17,
+  "assertions": [
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 600
+    },
+    {
+      "path": "/fault",
+      "op": "eq",
+      "value": null
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000012/components/engine.physics_joint_state@1/position",
+      "op": "gte",
+      "value": 0.9
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000012/components/engine.physics_joint_state@1/position",
+      "op": "lte",
+      "value": 1.15
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000022/components/engine.physics_joint_state@1/position",
+      "op": "gte",
+      "value": 2.75
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000022/components/engine.physics_joint_state@1/position",
+      "op": "lte",
+      "value": 3.1
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000012/components/engine.physics_joint_state@1/enabled",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000022/components/engine.physics_joint_state@1/enabled",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000032/components/engine.physics_joint_state@1/enabled",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000042/components/engine.physics_joint_state@1/enabled",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000012/components/engine.physics_joint_state@1/anchor_error",
+      "op": "lte",
+      "value": 0.08
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000032/components/engine.physics_joint_state@1/anchor_error",
+      "op": "lte",
+      "value": 0.08
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000042/components/engine.physics_joint_state@1/anchor_error",
+      "op": "lte",
+      "value": 0.08
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000040/components/engine.transform3d@1/translation/1",
+      "op": "gte",
+      "value": 0.4
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000040/components/engine.transform3d@1/translation/1",
+      "op": "lte",
+      "value": 0.6
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000041/components/engine.transform3d@1/translation/1",
+      "op": "gte",
+      "value": 0.4
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000041/components/engine.transform3d@1/translation/1",
+      "op": "lte",
+      "value": 0.6
+    },
+    {
+      "path": "/scene/entities/a8200000-0000-4000-8000-000000000022/components/engine.physics_joint_state@1/anchor_error",
+      "op": "lte",
+      "value": 0.08
+    }
+  ]
+}

@@ -59,9 +59,15 @@ impl AngularLimitParams<Real> {
 
         let center = (min + max) * 0.5;
         #[cfg(feature = "dim2")]
-        let (sin, cos) = center.sin_cos();
+        let angle = center;
         #[cfg(feature = "dim3")]
-        let (sin, cos) = (center * 0.5).sin_cos();
+        let angle = center * 0.5;
+        // Under std, the inherent float method bypasses Simba's libm_force.
+        // Limit rows must use the same trigonometry on native and Wasm.
+        #[cfg(feature = "enhanced-determinism")]
+        let (sin, cos) = simba::scalar::ComplexField::sin_cos(angle);
+        #[cfg(not(feature = "enhanced-determinism"))]
+        let (sin, cos) = angle.sin_cos();
 
         Self {
             center: [cos, sin],

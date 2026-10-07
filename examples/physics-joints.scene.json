@@ -1,0 +1,922 @@
+{
+  "entities": {
+    "a8200000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.7,
+          "gravity_scale": 1,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.18,
+            0.22,
+            0.28
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            21,
+            0.6,
+            16
+          ],
+          "translation": [
+            0,
+            -0.3,
+            0
+          ]
+        }
+      },
+      "label": "Workshop floor",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000003": {
+      "components": {
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            2.1,
+            0
+          ]
+        }
+      },
+      "label": "Workshop camera target",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000004": {
+      "components": {
+        "engine.follow_camera@1": {
+          "distance": 27,
+          "follow_factor": 1,
+          "fov_y": 0.85,
+          "offset": [
+            0,
+            0,
+            0
+          ],
+          "pitch": 0.69,
+          "target": "a8200000-0000-4000-8000-000000000003",
+          "yaw": 0.12
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Workshop overview",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000010": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.7,
+          "gravity_scale": 1,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.32,
+            0.4,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.3,
+            3.6,
+            0.3
+          ],
+          "translation": [
+            -7,
+            1.8,
+            -4
+          ]
+        }
+      },
+      "label": "Amber hinge post",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000011": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.7,
+          "gravity_scale": 1,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.48,
+            0.12
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            3,
+            0.25
+          ],
+          "translation": [
+            -5.5,
+            1.8,
+            -4
+          ]
+        }
+      },
+      "label": "Amber motor door",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000012": {
+      "components": {
+        "engine.physics_joint@1": {
+          "body_a": "a8200000-0000-4000-8000-000000000010",
+          "body_b": "a8200000-0000-4000-8000-000000000011",
+          "contacts_enabled": false,
+          "enabled": true,
+          "kind": "revolute",
+          "limits": [
+            -1.2,
+            1.2
+          ],
+          "local_frame_a": {
+            "rotation": [
+              0,
+              0,
+              0.7071067811865476,
+              0.7071067811865476
+            ],
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          "local_frame_b": {
+            "rotation": [
+              0,
+              0,
+              0.7071067811865476,
+              0.7071067811865476
+            ],
+            "translation": [
+              -1.5,
+              0,
+              0
+            ]
+          },
+          "motor": {
+            "damping": 24,
+            "max_force": 180,
+            "stiffness": 120,
+            "target_position": 1.05,
+            "target_velocity": 0
+          }
+        }
+      },
+      "label": "Door hinge / position motor",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000020": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.7,
+          "gravity_scale": 1,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.32,
+            0.4,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3.4,
+            0.3,
+            3
+          ],
+          "translation": [
+            5,
+            0.15,
+            -4
+          ]
+        }
+      },
+      "label": "Teal lift base",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000021": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.7,
+          "gravity_scale": 1,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.08,
+            0.72,
+            0.67
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2.6,
+            0.25,
+            2.4
+          ],
+          "translation": [
+            5,
+            0.8,
+            -4
+          ]
+        }
+      },
+      "label": "Teal motor lift",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000022": {
+      "components": {
+        "engine.physics_joint@1": {
+          "body_a": "a8200000-0000-4000-8000-000000000020",
+          "body_b": "a8200000-0000-4000-8000-000000000021",
+          "contacts_enabled": false,
+          "enabled": true,
+          "kind": "prismatic",
+          "limits": [
+            0,
+            3.5
+          ],
+          "local_frame_a": {
+            "rotation": [
+              0,
+              0,
+              0.7071067811865476,
+              0.7071067811865476
+            ],
+            "translation": [
+              0,
+              0.65,
+              0
+            ]
+          },
+          "local_frame_b": {
+            "rotation": [
+              0,
+              0,
+              0.7071067811865476,
+              0.7071067811865476
+            ],
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          "motor": {
+            "damping": 24,
+            "max_force": 200,
+            "stiffness": 120,
+            "target_position": 3,
+            "target_velocity": 0
+          }
+        }
+      },
+      "label": "Lift slider / position motor",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000030": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.7,
+          "gravity_scale": 1,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.32,
+            0.4,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.5,
+            0.5,
+            0.5
+          ],
+          "translation": [
+            -5,
+            5.4,
+            4
+          ]
+        }
+      },
+      "label": "Blue tether anchor",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000031": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "sphere"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.7,
+          "gravity_scale": 1,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            3,
+            0,
+            0.5
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.48,
+            0.98
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.9,
+            0.9,
+            0.9
+          ],
+          "translation": [
+            -5,
+            2.4,
+            4
+          ]
+        }
+      },
+      "label": "Blue swinging ball",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000032": {
+      "components": {
+        "engine.physics_joint@1": {
+          "body_a": "a8200000-0000-4000-8000-000000000030",
+          "body_b": "a8200000-0000-4000-8000-000000000031",
+          "contacts_enabled": false,
+          "enabled": true,
+          "kind": "spherical",
+          "limits": null,
+          "local_frame_a": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "translation": [
+              0,
+              0,
+              0
+            ]
+          },
+          "local_frame_b": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "translation": [
+              0,
+              3,
+              0
+            ]
+          },
+          "motor": null
+        }
+      },
+      "label": "Ball spherical tether",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000033": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.48,
+            0.98
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.06111111111111111,
+            3.333333333333333,
+            0.06111111111111111
+          ],
+          "translation": [
+            0,
+            1.6666666666666665,
+            0
+          ]
+        }
+      },
+      "label": "Blue tether visual",
+      "parent": "a8200000-0000-4000-8000-000000000031"
+    },
+    "a8200000-0000-4000-8000-000000000040": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.7,
+          "gravity_scale": 1,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            2,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.7,
+            0.3,
+            0.91
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            4,
+            3.3,
+            4
+          ]
+        }
+      },
+      "label": "Purple fixed assembly left",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000041": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.7,
+          "gravity_scale": 1,
+          "kind": "dynamic",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            -0.5,
+            0,
+            0.8
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.7,
+            0.3,
+            0.91
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            6,
+            3.3,
+            4
+          ]
+        }
+      },
+      "label": "Purple fixed assembly right",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000042": {
+      "components": {
+        "engine.physics_joint@1": {
+          "body_a": "a8200000-0000-4000-8000-000000000040",
+          "body_b": "a8200000-0000-4000-8000-000000000041",
+          "contacts_enabled": false,
+          "enabled": true,
+          "kind": "fixed",
+          "limits": null,
+          "local_frame_a": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "translation": [
+              1,
+              0,
+              0
+            ]
+          },
+          "local_frame_b": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "translation": [
+              -1,
+              0,
+              0
+            ]
+          },
+          "motor": null
+        }
+      },
+      "label": "Falling fixed assembly",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000043": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.7,
+            0.3,
+            0.91
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2,
+            0.22,
+            0.22
+          ],
+          "translation": [
+            1,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Purple fixed beam visual",
+      "parent": "a8200000-0000-4000-8000-000000000040"
+    },
+    "a8200000-0000-4000-8000-000000000050": {
+      "components": {
+        "engine.ui@1": {
+          "color": [
+            0.95,
+            0.97,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 27,
+          "kind": "text",
+          "rect": [
+            24,
+            24,
+            280,
+            38
+          ],
+          "text": "JOINT LAB"
+        }
+      },
+      "label": "JOINT LAB",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000051": {
+      "components": {
+        "engine.ui@1": {
+          "color": [
+            0.95,
+            0.97,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 15,
+          "kind": "text",
+          "rect": [
+            24,
+            70,
+            520,
+            52
+          ],
+          "text": "AMBER  motor hinge     TEAL  motor lift\nBLUE  spherical tether     PURPLE  fixed assembly"
+        }
+      },
+      "label": "AMBER  motor hinge     TEAL  motor lift",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000100": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.32,
+            0.4,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.16,
+            5,
+            0.16
+          ],
+          "translation": [
+            3.4,
+            2.5,
+            -4
+          ]
+        }
+      },
+      "label": "Station guide",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000101": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.32,
+            0.4,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.16,
+            5,
+            0.16
+          ],
+          "translation": [
+            6.6,
+            2.5,
+            -4
+          ]
+        }
+      },
+      "label": "Station guide",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000102": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.32,
+            0.4,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            5,
+            0.18,
+            0.25
+          ],
+          "translation": [
+            -5,
+            5.7,
+            4
+          ]
+        }
+      },
+      "label": "Station guide",
+      "parent": null
+    },
+    "a8200000-0000-4000-8000-000000000103": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.32,
+            0.4,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.18,
+            5.6,
+            0.25
+          ],
+          "translation": [
+            -7.5,
+            2.8,
+            4
+          ]
+        }
+      },
+      "label": "Station guide",
+      "parent": null
+    }
+  },
+  "id": "a8200000-0000-4000-8000-000000000001",
+  "label": "Physics Joint Lab",
+  "schema_version": 1
+}

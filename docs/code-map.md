@@ -3,8 +3,8 @@
 Start with [AGENTS.md](../AGENTS.md), this map and [implementation status](implementation-status.md). Use the [agent quickstart](agent-quickstart.md) for exact CLI/MCP commands. The [design document](design.md) describes the larger direction; implementation status describes what callers can rely on today.
 
 Engine-owned physics code lives in `crates/engine_physics/src`. The sibling `crates/vendor/` directory
-contains pinned, licensed upstream Rapier/Parry sources with a narrow deterministic
-mesh-angle patch. Start with the [vendor provenance note](../crates/vendor/README.md) before changing that code;
+contains pinned, licensed upstream Rapier/Parry sources with narrow deterministic
+mesh-angle and joint-limit patches. Start with the [vendor provenance note](../crates/vendor/README.md) before changing that code;
 ordinary game or controller changes belong in the engine or game modules above it.
 Default ripgrep searches exclude that upstream copy; use `rg --no-ignore PATTERN
 crates/vendor` when investigating the dependency itself. Builds and source identity
@@ -37,6 +37,7 @@ still include the vendored code.
 | Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `crates/engine_features/tests/prefabs.rs`; persistence tests if source writes change |
 | Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `crates/engine_cli/tests/project_service.rs` |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
+| Add or control jointed mechanisms | `crates/engine_physics/src/{joints,joints_backend}.rs` | `crates/engine_physics/tests/joints.rs`, `examples/physics-joints.scenario.json`, full native/Wasm physics conformance; see [joint contracts](physics-joints.md) |
 | Change capsule locomotion or static mesh collision | `crates/engine_physics/src/{character,geometry}.rs` | `crates/engine_physics/tests/character.rs`, Signal Run traversal/checkpoint comparison |
 | Change joint rigs or follow cameras | `crates/engine_features/src/{rig,camera}.rs` | `crates/engine_features/tests/rig_camera.rs`, `crates/engine_features/examples/verify_rig_camera.mjs`, Signal Run browser play |
 | Import or author weighted characters | `crates/engine_assets/src`, `crates/engine_cli/src/character.rs`, `crates/engine_core/src/skin.rs` | `crates/engine_assets/tests`, `crates/engine_cli/tests/characters.rs`, `crates/engine_assets/examples/verify_characters.mjs` and both GPU backends; see [characters](characters.md) |

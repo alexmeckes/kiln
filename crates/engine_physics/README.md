@@ -4,6 +4,16 @@ Install `PhysicsPlugin` in the application builder. `PhysicsTypesPlugin` registe
 same authored types and cross-component validation without running a simulation.
 The application catalog exposes the schemas and bounds.
 
+## Jointed mechanisms
+
+`engine.physics_joint@1` connects two rigid-body UUIDs with a fixed, revolute,
+prismatic or spherical constraint. Hinges and sliders support limits and bounded
+force-based motors. `engine.physics_joint_state@1` exposes their position, velocity
+and positional constraint error to game systems, agents and scenario assertions.
+The [joint guide](../../docs/physics-joints.md) defines body-local meter frames,
+motor units, lifecycle, prefab references and checkpoint validation. The runnable
+`examples/physics-joints.scene.json` lab demonstrates all four types.
+
 ## Capsule characters
 
 A character entity needs these components:

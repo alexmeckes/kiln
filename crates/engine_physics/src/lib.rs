@@ -13,10 +13,16 @@ use std::collections::{BTreeMap, BTreeSet};
 mod camera;
 mod character;
 mod geometry;
+mod joints;
+mod joints_backend;
 mod queries;
 pub use camera::PhysicsCameraPlugin;
 pub use character::{CHARACTER_CONTROLLER, CHARACTER_MOTOR, CharacterController, CharacterMotor};
 pub use geometry::{TRIMESH_COLLIDER, TriMeshCollider};
+pub use joints::{
+    JOINT_STATE, JointFrame, JointKind, JointMotor, JointState, MAX_PHYSICS_JOINTS, PHYSICS_JOINT,
+    PhysicsJoint,
+};
 pub use queries::{SphereHit, sphere_cast};
 
 pub const RIGID_BODY: &str = "engine.rigid_body@1";
@@ -24,8 +30,7 @@ pub const COLLIDER: &str = "engine.collider@1";
 pub const PHYSICS_STATE: &str = "engine.physics.state@1";
 pub const PHYSICS_SETTINGS: &str = "engine.physics.settings@1";
 const MAX_BODIES: usize = 2048;
-const BACKEND: &str =
-    "rapier3d-0.36.0-f32-enhanced-determinism-postcard5-deterministic-mesh-angles";
+const BACKEND: &str = "rapier3d-0.36.0-f32-enhanced-determinism-postcard6-impulse-joints";
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -87,6 +92,7 @@ struct PhysicsState {
     #[serde(with = "world_bytes")]
     world: PhysicsWorld,
     links: BTreeMap<String, BodyLink>,
+    joints: BTreeMap<String, joints_backend::JointLink>,
     contacts: BTreeSet<(String, String)>,
     sensors: BTreeSet<(String, String)>,
 }
@@ -96,6 +102,7 @@ impl Default for PhysicsState {
             backend: BACKEND.into(),
             world: PhysicsWorld::default(),
             links: BTreeMap::new(),
+            joints: BTreeMap::new(),
             contacts: BTreeSet::new(),
             sensors: BTreeSet::new(),
         }
@@ -109,6 +116,7 @@ impl Clone for PhysicsState {
             backend: self.backend.clone(),
             world: postcard::from_bytes(&bytes).expect("valid internal Rapier bytes"),
             links: self.links.clone(),
+            joints: self.joints.clone(),
             contacts: self.contacts.clone(),
             sensors: self.sensors.clone(),
         }
@@ -247,6 +255,7 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             return Err("Physics checkpoint contains an invalid contact pair".into());
         }
     }
+    joints_backend::validate_backend(value)?;
     Ok(())
 }
 
@@ -310,6 +319,7 @@ impl Plugin for PhysicsTypesPlugin {
         )?;
         geometry::register(builder)?;
         character::register(builder)?;
+        joints::register(builder)?;
         builder.model_registry_mut().register_scene_validator("engine.physics.scene@1",|scene|{
             let mut diagnostics=Vec::new();
             let count=scene.entities.values().filter(|e|e.components.contains_key(RIGID_BODY)).count();
@@ -355,6 +365,8 @@ impl Plugin for PhysicsPlugin {
                 .reads(TRIMESH_COLLIDER)
                 .reads(CHARACTER_CONTROLLER)
                 .reads(CHARACTER_MOTOR)
+                .reads(PHYSICS_JOINT)
+                .writes(JOINT_STATE)
                 .writes(PHYSICS_STATE),
             initialize,
         )?;
@@ -364,6 +376,8 @@ impl Plugin for PhysicsPlugin {
                 .reads(COLLIDER)
                 .reads(TRIMESH_COLLIDER)
                 .reads(CHARACTER_CONTROLLER)
+                .reads(PHYSICS_JOINT)
+                .writes(JOINT_STATE)
                 .writes(CHARACTER_MOTOR)
                 .writes(RIGID_BODY)
                 .writes("engine.transform3d@1")
@@ -377,6 +391,7 @@ impl Plugin for PhysicsPlugin {
 fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
     geometry::validate_world(world)?;
     character::validate_world(world)?;
+    joints_backend::validate_restored(world)?;
     let physics = world
         .resource::<PhysicsState>()
         .ok_or("Missing physics state")?;
@@ -514,6 +529,7 @@ fn pose_near(a: &Transform, b: &Transform) -> bool {
 fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     geometry::validate_world(world)?;
     character::validate_world(world)?;
+    joints::validate_world(world)?;
     let mut desired = Vec::new();
     for id in world.query::<RigidBody>() {
         let local = world
@@ -573,9 +589,21 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || link.character != character
         });
         if rebuild {
-            if let Some(old) = physics.links.remove(&id) {
+            let angular_velocity = if let Some(old) = physics.links.remove(&id) {
+                // Material/mass/shape edits replace the Rapier allocation, not
+                // the body's motion. Preserve angular velocity for dynamic to
+                // dynamic replacement, just as the component carries linvel.
+                // A change of authority starts with zero angular velocity.
+                let velocity = if old.config.kind == "dynamic" && config.kind == "dynamic" {
+                    physics.world.bodies[old.body].angvel()
+                } else {
+                    Vector::ZERO
+                };
                 physics.world.remove_body(old.body);
-            }
+                velocity
+            } else {
+                Vector::ZERO
+            };
             let body = match config.kind.as_str() {
                 "fixed" => RigidBodyBuilder::fixed(),
                 "kinematic" => RigidBodyBuilder::kinematic_position_based(),
@@ -583,6 +611,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             }
             .pose(pose(&transform))
             .linvel(Vector::from_array(config.velocity))
+            .angvel(angular_velocity)
             .gravity_scale(config.gravity_scale)
             .ccd_enabled(true);
             let mut shape = geometry::build_shape(&collider, &transform, mesh.as_ref())?;
@@ -635,10 +664,11 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             link.parent_matrix = parent;
         }
     }
-    Ok(())
+    joints_backend::reconcile(world)
 }
 fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    reconcile(world)
+    reconcile(world)?;
+    joints_backend::publish_status(world)
 }
 fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     reconcile(world)?;
@@ -706,6 +736,7 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         world.insert(&id, transform)?;
         world.insert(&id, config)?;
     }
+    joints_backend::publish_status(world)?;
     for (kind, (a, b)) in events {
         world.emit(kind, &a, Some(&b), kind);
     }
