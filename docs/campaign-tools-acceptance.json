@@ -83,6 +83,33 @@
     "agent_public_workflow": {
       "path": "test-results/campaign-tools/agent-workflow.log",
       "sha256": "824e7ca308cbf1982ed78ff5d7c5188eaf569b3c1289b9f84c9c1fcce216e165"
+    },
+    "generated_project_workflow": {
+      "passed": true,
+      "checks": 7,
+      "seconds": 1433.22,
+      "evidence": {
+        "path": "test-results/campaign-tools/project-workflow.log",
+        "sha256": "0c1f183fd41f7c1cd043eff4d3cfe70d14a0d66d3451f0407c5423b3ad158879"
+      },
+      "scope": "Independent project/native-Wasm registry, cache isolation, compiler failure retention, checkpoint invalidation, export recovery and live supervisor reload"
+    },
+    "final_workspace_ci": {
+      "commit": "8f7c0cc9dde0f4b09301b78199f775da03d612af",
+      "run": "https://github.com/alexmeckes/game-engine/actions/runs/37571194257",
+      "job_id": 112629993236,
+      "job_passed": true,
+      "workspace": {
+        "passed": 313,
+        "failed": 0,
+        "ignored": 0,
+        "suites": 47
+      },
+      "evidence": {
+        "path": "test-results/campaign-tools/ci-8f7c0cc-sdk.log",
+        "sha256": "9025ae68e77e89421799f6e5d46355aef65fc78e793ef6e687556b820f37348c"
+      },
+      "scope": "Completed SDK job, including final workspace tests, native/Wasm Clippy, host tests, debugger faults and independent project/cache isolation; action-game job is recorded separately."
     }
   },
   "native_wasm": {
@@ -212,5 +239,41 @@
     "Trusted Rust callbacks run in disposable debugger children; arbitrary escaped descendants are not sandboxed.",
     "Campaign captures establish state/render parity at retained cuts, not full physical-input traversal.",
     "These tests do not establish agent task completion rate, human enjoyment or mobile readiness."
-  ]
+  ],
+  "final_ci": {
+    "run": "https://github.com/alexmeckes/game-engine/actions/runs/37571194257",
+    "commit": "8f7c0cc9dde0f4b09301b78199f775da03d612af",
+    "passed": true,
+    "jobs": [
+      {
+        "name": "games (workshop-game)",
+        "conclusion": "success",
+        "started_at": "2026-10-07T04:23:12Z",
+        "completed_at": "2026-10-07T04:45:14Z"
+      },
+      {
+        "name": "games (action-game)",
+        "conclusion": "success",
+        "started_at": "2026-10-07T04:23:12Z",
+        "completed_at": "2026-10-07T05:15:18Z"
+      },
+      {
+        "name": "sdk",
+        "conclusion": "success",
+        "started_at": "2026-10-07T04:23:13Z",
+        "completed_at": "2026-10-07T05:02:32Z"
+      },
+      {
+        "name": "games (tactics-game)",
+        "conclusion": "success",
+        "started_at": "2026-10-07T04:23:12Z",
+        "completed_at": "2026-10-07T04:52:33Z"
+      }
+    ],
+    "evidence": {
+      "path": "test-results/campaign-tools/ci-8f7c0cc-jobs.json",
+      "sha256": "1dd0c916b1007e267b821c8b9026ee2c0c87e55cc100dff7e4ebc8bd9dd72f78"
+    },
+    "scope": "All SDK and three game jobs, including both action-game debugger capture steps. Subsequent commit changes documentation/results only."
+  }
 }

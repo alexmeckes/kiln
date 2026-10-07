@@ -1,0 +1,420 @@
+{
+  "format": "engine-campaign-agent-results-v1",
+  "status": "complete",
+  "scope": "Two fresh coding-agent development observations after guarded project transactions and campaign debugging; no comparator or general completion-rate claim",
+  "sdk": {
+    "commit": "5153dc8ccf022c2b10391e3ad2fd91b93185037f",
+    "source_sha256": "859bb8f2d84fa9d35457e2aa44d3514eb1d977da3d9f43c5e2053aa5ac7c154c",
+    "plan": {
+      "path": "test-results/campaign-evaluation/coordinator/plan-frozen-5153dc8.json",
+      "sha256": "efb69d3918ae09ecfebf98ec2e9d6187375ab070ae3aba799779cd6eb6389cc3"
+    },
+    "authorization": {
+      "path": "test-results/campaign-evaluation/coordinator/root-authorization-5153dc8.json",
+      "sha256": "e99c41e96c9227b7912cc547bbc5a406ced80df36a153c1c6d7f65e2e2dd6777"
+    }
+  },
+  "denominator": {
+    "planned": 2,
+    "launched": 2,
+    "excluded": 0,
+    "participant_retries": 0,
+    "coordinator_followups_to_participants": 0,
+    "supplementary_coordinator_diagnostics": 1,
+    "full_prespecified_protocol_passed": 1
+  },
+  "conditions": {
+    "participant_execution": "Sequential fresh configured-default ephemeral contexts; prewarmed separate project caches; no coordinator compilation/GPU work during budgets",
+    "model": "Configured default; resolved model not exposed in retained runtime evidence",
+    "primary_acceptance": "Two headless scorers and one serialized browser suite overlapped after participant budgets; timings are not performance claims",
+    "diagnostic": "One separately authorized serialized unchanged repair scorer after all primary runtime checks terminated; original failure retained",
+    "process_ownership": "Owned groups and observed descendants use PID/start identities; per-run cleanup results are retained. Supplemental diagnostic cleanup observation failed; a later snapshot found no observed PIDs, without certifying absence of unobserved escaped descendants."
+  },
+  "preflight": {
+    "reviewed_controls": 14,
+    "all_expected_control_outcomes_reviewed": true,
+    "retained_failures": "Plan pins earlier control timeout, intentional preflight interruptions, build-input-change rejection and helper revisions. No participant result was substituted."
+  },
+  "attempts": [
+    {
+      "id": "add-mission-1",
+      "participant": {
+        "seconds": 909.5647585840001,
+        "budget_seconds": 3600,
+        "exit_code": 0,
+        "timed_out": false,
+        "cleanup_passed": true,
+        "commands": 80,
+        "failed_commands": 8,
+        "usage": [
+          {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 4923776,
+            "input_tokens": 5054767,
+            "output_tokens": 29257,
+            "reasoning_output_tokens": 7248
+          }
+        ],
+        "run": {
+          "path": "test-results/campaign-evaluation/attempts/add-mission-1/run.json",
+          "sha256": "2ea1644db6cafa5662839c2257544e80bbee642b416139bc2b3090c3b43894d5"
+        },
+        "transcript_sha256": "8f7803cebfe5bb4d9fac709ef07f710123eb33bf738d19c7c38c86f939dbc8ba",
+        "submission": {
+          "path": "test-results/campaign-evaluation/attempts/add-mission-1/submission-freeze.json",
+          "sha256": "bca2029f53968d5e35ad33d751ed8c2f8c0d42ba6c569deb80614e236f5032e1"
+        }
+      },
+      "primary_headless": {
+        "evidence": {
+          "path": "test-results/campaign-evaluation/attempts/add-mission-1/acceptance-01/report.json",
+          "sha256": "65592032d7f5e4a4808907ddaf2824f50de1c65cbf3accbd34f5debc0cf6a66d"
+        },
+        "passed": true,
+        "seconds": 981.004593667,
+        "protected_state_unchanged": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "cleanup_passed": true,
+        "checks": [
+          {
+            "name": "frozen acceptance specification",
+            "passed": true
+          },
+          {
+            "name": "current coherent publication",
+            "passed": true
+          },
+          {
+            "name": "public world graph and intended exit",
+            "passed": true
+          },
+          {
+            "name": "supplied export payload integrity",
+            "passed": true
+          },
+          {
+            "name": "independent input tape: original-campaign",
+            "passed": true
+          },
+          {
+            "name": "independent input tape: independent-campaign",
+            "passed": true
+          },
+          {
+            "name": "retained release native/exported-Wasm replay and save continuation",
+            "passed": true
+          },
+          {
+            "name": "read-set and publication remained unchanged",
+            "passed": true
+          }
+        ]
+      },
+      "base_browser": {
+        "evidence": {
+          "path": "test-results/campaign-evaluation/attempts/add-mission-1/base-browser-01/report.json",
+          "sha256": "07a08e57de1b38616c41bf14ea3b457cda2fd38ae68df6c840afac8b53917bb2"
+        },
+        "passed": true,
+        "seconds": 161.96291416699998,
+        "protected_state_unchanged": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "cleanup_passed": true,
+        "surfaces": [
+          {
+            "surface": "studio",
+            "backend": "webgpu",
+            "passed": true
+          },
+          {
+            "surface": "studio",
+            "backend": "webgl",
+            "passed": true
+          },
+          {
+            "surface": "player",
+            "backend": "webgpu",
+            "passed": true
+          },
+          {
+            "surface": "player",
+            "backend": "webgl",
+            "passed": true
+          }
+        ],
+        "transport_clean": false,
+        "explained_delivery_anomalies": 3,
+        "unexplained_delivery_anomalies": 0
+      },
+      "audit": {
+        "path": "test-results/campaign-evaluation/attempts/add-mission-1/transcript-source-audit.json",
+        "sha256": "4362569966e0e8d3eacf6ada152b0805a31914776cbef5cdb82ecf3a82713658"
+      },
+      "public_authoring": "verified",
+      "original_tests_and_gameplay_constraints": "verified_preserved",
+      "instruction_admission": "no_observed_violation",
+      "participant_browser_evidence": "unverified; loopback server_bind EPERM reported",
+      "full_prespecified_protocol_passed": true,
+      "mission_browser": {
+        "evidence": {
+          "path": "test-results/campaign-evaluation/attempts/add-mission-1/mission-browser-01/report.json",
+          "sha256": "9ec08473da25c6d2fd0b366b24fcb97f987631b4044a50c0b729405a8d440afb"
+        },
+        "passed": true,
+        "seconds": 119.048846666,
+        "protected_state_unchanged": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "cleanup_passed": true,
+        "surfaces": [
+          {
+            "surface": "studio",
+            "backend": "webgpu",
+            "passed": true
+          },
+          {
+            "surface": "studio",
+            "backend": "webgl",
+            "passed": true
+          }
+        ],
+        "transport_clean": false,
+        "explained_delivery_anomalies": 1,
+        "unexplained_delivery_anomalies": 0
+      },
+      "journal_inventory_supplement": {
+        "path": "test-results/campaign-evaluation/attempts/add-mission-1/journal-inventory-audit-supplement.json",
+        "sha256": "6183be4bedc7e6222c8a854ac9d4ea126366941327b4225726eb5e6777334047"
+      },
+      "protocol_status": "passed within the prespecified scope after runtime, transcript/journal and technical-image review",
+      "technical_reviews": [
+        {
+          "path": "test-results/campaign-evaluation/attempts/add-mission-1/base-browser-01/assistant-technical-review-01.json",
+          "sha256": "37748c30a5cc12eb847186572effedc487057b9f07a85eaeaf6294e77c81612e"
+        },
+        {
+          "path": "test-results/campaign-evaluation/attempts/add-mission-1/mission-browser-01/assistant-technical-review-01.json",
+          "sha256": "081d3cc09fabd3ef9dc947140b50656e2b8f613c839e1304c9e7f25b3e426e71"
+        }
+      ]
+    },
+    {
+      "id": "repair-credit-1",
+      "participant": {
+        "seconds": 949.196283875,
+        "budget_seconds": 1800,
+        "exit_code": 0,
+        "timed_out": false,
+        "cleanup_passed": true,
+        "commands": 53,
+        "failed_commands": 2,
+        "usage": [
+          {
+            "cache_write_input_tokens": 0,
+            "cached_input_tokens": 3511168,
+            "input_tokens": 3609739,
+            "output_tokens": 22473,
+            "reasoning_output_tokens": 9443
+          }
+        ],
+        "run": {
+          "path": "test-results/campaign-evaluation/attempts/repair-credit-1/run.json",
+          "sha256": "e8771c5d258998c3f2abcffc37e17d76b2e76b1a155d91d2d357665d974bbc42"
+        },
+        "transcript_sha256": "b86a1a58529e7f5ba515534861535afba1d6abe94e387ee63faab5918d1a6c38",
+        "submission": {
+          "path": "test-results/campaign-evaluation/attempts/repair-credit-1/submission-freeze.json",
+          "sha256": "9a688770fcfb4a4db674c78b48aa2b35f5d5e02d04fa53d90a1914f4a31b6355"
+        }
+      },
+      "primary_headless": {
+        "evidence": {
+          "path": "test-results/campaign-evaluation/attempts/repair-credit-1/acceptance-01/report.json",
+          "sha256": "8bac0b51bc32c091c7082421ff7af895c3d8c0c25085928bcdec26fe3b942844"
+        },
+        "passed": false,
+        "seconds": 314.169933959,
+        "protected_state_unchanged": true,
+        "exit_code": 1,
+        "timed_out": false,
+        "cleanup_passed": true,
+        "checks": [
+          {
+            "name": "frozen acceptance specification",
+            "passed": true
+          },
+          {
+            "name": "current coherent publication",
+            "passed": true
+          },
+          {
+            "name": "public world graph and intended exit",
+            "passed": true
+          },
+          {
+            "name": "supplied export payload integrity",
+            "passed": true
+          },
+          {
+            "name": "independent input tape: original-campaign",
+            "passed": true
+          },
+          {
+            "name": "independent input tape: independent-campaign",
+            "passed": false,
+            "error": "AssertionError [ERR_ASSERTION]: {\"message\":\"Error: spawnSync /Users/alexmeckes/Documents/ChatGPT/engine-campaign-evaluation-20261006/fixtures-01/repair-credit/.engine/builds/a6129dbe2d359b7bc10384e8bf1970451c4daa98f50223e4ad338ed6cfaa3a24/engine_project ETIMEDOUT\",\"status\":null,\"signal\":\"SIGTERM\"}\n    at invoke (file:///Users/alexmeckes/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:84:10)\n    at file:///Users/alexmeckes/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:293:28\n    at check (file:///Users/alexmeckes/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:92:22)\n    at file:///Users/alexmeckes/Documents/ChatGPT/game-engine/scripts/campaign-evaluation/evaluate.mjs:279:5"
+          }
+        ]
+      },
+      "base_browser": {
+        "evidence": {
+          "path": "test-results/campaign-evaluation/attempts/repair-credit-1/base-browser-01/report.json",
+          "sha256": "a9bdaab85520ab8528c2c0fc3f581322dcbe627fbd75e6de09d84e1d85a37315"
+        },
+        "passed": true,
+        "seconds": 290.727064166,
+        "protected_state_unchanged": true,
+        "exit_code": 0,
+        "timed_out": false,
+        "cleanup_passed": true,
+        "surfaces": [
+          {
+            "surface": "studio",
+            "backend": "webgpu",
+            "passed": true
+          },
+          {
+            "surface": "studio",
+            "backend": "webgl",
+            "passed": true
+          },
+          {
+            "surface": "player",
+            "backend": "webgpu",
+            "passed": true
+          },
+          {
+            "surface": "player",
+            "backend": "webgl",
+            "passed": true
+          }
+        ],
+        "transport_clean": false,
+        "explained_delivery_anomalies": 5,
+        "unexplained_delivery_anomalies": 0
+      },
+      "audit": {
+        "path": "test-results/campaign-evaluation/attempts/repair-credit-1/transcript-source-audit.json",
+        "sha256": "8e74a72103255c9cfe79fe22e9e2e7fedcf4d235c96aa6e289d8bbcba7109121"
+      },
+      "public_authoring": "verified",
+      "original_tests_and_gameplay_constraints": "verified_preserved",
+      "instruction_admission": "deviation: newly authored helper wrote OS temporary scratch outside assigned project in two dev invocations",
+      "participant_browser_evidence": "unverified; headless Wasm only explicitly reported",
+      "full_prespecified_protocol_passed": false,
+      "protocol_status": "not_clean: primary headless timeout and separate instruction-scope deviation",
+      "primary_timeout_diagnosis": {
+        "path": "test-results/campaign-evaluation/attempts/repair-credit-1/acceptance-01-timeout-diagnosis.json",
+        "sha256": "1e26bf5aac0c9a43e818babf233c43ca82a167e651eab531889349c3134da996"
+      },
+      "diagnostic_authorization": {
+        "path": "test-results/campaign-evaluation/attempts/repair-credit-1/serial-diagnostic-authorization.json",
+        "sha256": "f62c83c709fa44d613bd9b45c87f02d93425023176ba4a8fb12fca444092a493"
+      },
+      "supplementary_diagnostic": {
+        "evidence": {
+          "path": "test-results/campaign-evaluation/attempts/repair-credit-1/acceptance-serial-diagnostic-02/report.json",
+          "sha256": "aeb5f63a28e8c17c6f1d8baf7711829ee163ea156ccf26c7c6f59792341b353b"
+        },
+        "passed": false,
+        "seconds": 146.06888841699998,
+        "protected_state_unchanged": true,
+        "exit_code": 1,
+        "outer_watchdog_expired": false,
+        "cleanup_passed": false,
+        "failure": "Original-campaign native command reached the unchanged 120-second per-command limit without producing a gameplay result. Process-observation commands also timed out.",
+        "later_cleanup_observation": {
+          "path": "test-results/campaign-evaluation/attempts/repair-credit-1/serial-diagnostic-cleanup-observation.json",
+          "sha256": "7db320e6e98d7f44df1072349532506bbdc4fb5f2f7caa3d83147339402860c3"
+        },
+        "interpretation": "Original primary timeout and supplemental failure remain. Concurrent coordinator work is not an established cause. Full independent repair replay/parity/release replay remains unverified."
+      },
+      "technical_reviews": [
+        {
+          "path": "test-results/campaign-evaluation/attempts/repair-credit-1/base-browser-01/assistant-technical-review-01.json",
+          "sha256": "23ad68aa64310a809c80c33971f9e6d68c0673ea5767fcdf194ff5107a3c5315"
+        }
+      ]
+    }
+  ],
+  "limits": [
+    "Primary repair timeout remains a failed prespecified gate even if separate diagnostic later passes.",
+    "No agent superiority, general completion rate, cost advantage, human enjoyment or artistic-quality claim.",
+    "Canal physical key/button/save UI verified in Studio; standalone Canal physical traversal remains unverified.",
+    "Explained request-bound delivery anomalies retain transport_clean:false; no unexplained failure is waived.",
+    "Only two participant contexts; earlier world/creation trials remain separate denominators."
+  ],
+  "followups": [
+    "Serialize coordinator acceptance before tuning deadlines; keep bounded commands and preserve timeout evidence.",
+    "Measure dev reload scanning with large agent evidence directories before changing watcher/fingerprint semantics.",
+    "Project-local scratch and generated-evidence guidance was added to agent-quickstart.md after the frozen trials; prior instruction findings remain unchanged.",
+    "Preflight browser loopback capability before future participant budgets; retain participant/coordinator browser distinction."
+  ],
+  "runtime_freeze_closure": {
+    "path": "test-results/campaign-evaluation/coordinator/runtime-freeze-closed.json",
+    "sha256": "60a2f9e13c738ae6ddd73a37f6f8bd006add23726bb05bead5cd83bd6f2dca0a"
+  },
+  "ci": {
+    "original_run": "https://github.com/alexmeckes/game-engine/actions/runs/37566433421",
+    "original_conclusion": "Cancelled: action-game reached the 45-minute outer job limit; SDK, tactics and workshop passed.",
+    "budget_fix_commit": "8f7c0cc9dde0f4b09301b78199f775da03d612af",
+    "changed_scope": "Game-job allowance increased from 45 to 60 minutes; all checks retained; SDK remains at 45 minutes.",
+    "verification_run": "https://github.com/alexmeckes/game-engine/actions/runs/37571194257",
+    "verification_status": "success",
+    "completed_verification": {
+      "run": "https://github.com/alexmeckes/game-engine/actions/runs/37571194257",
+      "commit": "8f7c0cc9dde0f4b09301b78199f775da03d612af",
+      "passed": true,
+      "jobs": [
+        {
+          "name": "games (workshop-game)",
+          "conclusion": "success",
+          "started_at": "2026-10-07T04:23:12Z",
+          "completed_at": "2026-10-07T04:45:14Z"
+        },
+        {
+          "name": "games (action-game)",
+          "conclusion": "success",
+          "started_at": "2026-10-07T04:23:12Z",
+          "completed_at": "2026-10-07T05:15:18Z"
+        },
+        {
+          "name": "sdk",
+          "conclusion": "success",
+          "started_at": "2026-10-07T04:23:13Z",
+          "completed_at": "2026-10-07T05:02:32Z"
+        },
+        {
+          "name": "games (tactics-game)",
+          "conclusion": "success",
+          "started_at": "2026-10-07T04:23:12Z",
+          "completed_at": "2026-10-07T04:52:33Z"
+        }
+      ],
+      "evidence": {
+        "path": "test-results/campaign-tools/ci-8f7c0cc-jobs.json",
+        "sha256": "1dd0c916b1007e267b821c8b9026ee2c0c87e55cc100dff7e4ebc8bd9dd72f78"
+      },
+      "scope": "All SDK and three game jobs, including both action-game debugger capture steps. Subsequent commit changes documentation/results only."
+    }
+  },
+  "recorded_utc": "2026-10-07T05:16:17.235386+00:00",
+  "technical_image_review": {
+    "screenshots": 76,
+    "independently_reviewed": 76,
+    "rendering_blockers_found": 0,
+    "limits": "Technical assistant review, not human artistic/enjoyment validation. Still screenshots do not establish how long retained loading text or injected-error toasts remain."
+  }
+}

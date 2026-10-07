@@ -17,6 +17,8 @@ These are exact CLI shapes; `schema` and `inspect` do **not** accept `--project`
 
 Discovery does not change authored scenes, but manifest project operations can compile missing or stale applications. `build-status` alone recomputes freshness without compiling or selecting a build. See [build effects below](#independent-projects-and-builds) before using discovery as a cheap polling loop.
 
+Keep temporary request JSON in `.engine/scratch/` inside the game project, and generated logs or evidence in `.engine/evidence/`. These output directories are excluded from build and content scans; large reports in ordinary directories add work to Studio reload polling. Keep game source, reusable helpers, authored scenes and regression tests in their normal project directories so they remain discoverable.
+
 ## Connect and prove the complete workflow
 
 ```sh
