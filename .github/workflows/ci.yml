@@ -93,7 +93,9 @@ jobs:
 
   games:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # Cold action-game builds plus both campaign/debugger browser passes exceed
+    # 45 minutes on hosted runners. Keep enough time for every verification step.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
