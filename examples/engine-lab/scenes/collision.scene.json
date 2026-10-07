@@ -1,0 +1,5599 @@
+{
+  "entities": {
+    "88000000-0000-4000-8000-000000000100": {
+      "components": {
+        "engine.animation_blend_graph@1": {
+          "nodes": {
+            "back": {
+              "clip": "back",
+              "kind": "clip"
+            },
+            "direction": {
+              "kind": "blend_2d",
+              "parameters": [
+                "strafe",
+                "forward"
+              ],
+              "samples": [
+                {
+                  "node": "idle",
+                  "position": [
+                    0,
+                    0
+                  ]
+                },
+                {
+                  "node": "right",
+                  "position": [
+                    1,
+                    0
+                  ]
+                },
+                {
+                  "node": "forward",
+                  "position": [
+                    0,
+                    1
+                  ]
+                },
+                {
+                  "node": "left",
+                  "position": [
+                    -1,
+                    0
+                  ]
+                },
+                {
+                  "node": "back",
+                  "position": [
+                    0,
+                    -1
+                  ]
+                }
+              ],
+              "triangles": [
+                [
+                  0,
+                  1,
+                  2
+                ],
+                [
+                  0,
+                  2,
+                  3
+                ],
+                [
+                  0,
+                  3,
+                  4
+                ],
+                [
+                  0,
+                  4,
+                  1
+                ]
+              ]
+            },
+            "forward": {
+              "clip": "forward",
+              "kind": "clip"
+            },
+            "idle": {
+              "clip": "idle",
+              "kind": "clip"
+            },
+            "left": {
+              "clip": "left",
+              "kind": "clip"
+            },
+            "output": {
+              "base": "direction",
+              "kind": "layer",
+              "mask": [
+                "hip"
+              ],
+              "mode": "additive",
+              "overlay": "turning",
+              "weight": {
+                "kind": "constant",
+                "value": 1
+              }
+            },
+            "right": {
+              "clip": "right",
+              "kind": "clip"
+            },
+            "turn_idle": {
+              "clip": "turn_idle",
+              "kind": "clip"
+            },
+            "turn_left": {
+              "clip": "turn_left",
+              "kind": "clip"
+            },
+            "turn_right": {
+              "clip": "turn_right",
+              "kind": "clip"
+            },
+            "turning": {
+              "kind": "blend_1d",
+              "parameter": "turn",
+              "samples": [
+                {
+                  "node": "turn_right",
+                  "position": -1
+                },
+                {
+                  "node": "turn_idle",
+                  "position": 0
+                },
+                {
+                  "node": "turn_left",
+                  "position": 1
+                }
+              ]
+            }
+          },
+          "root": "output"
+        },
+        "engine.animation_parameters@1": {
+          "values": {
+            "forward": 0,
+            "strafe": 0,
+            "turn": 0
+          }
+        },
+        "engine.input_map@1": {
+          "bindings": [
+            {
+              "action": "lab.strafe",
+              "code": "KeyA",
+              "kind": "keyboard",
+              "value": -1
+            },
+            {
+              "action": "lab.strafe",
+              "code": "KeyD",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.forward",
+              "code": "KeyW",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.forward",
+              "code": "KeyS",
+              "kind": "keyboard",
+              "value": -1
+            },
+            {
+              "action": "lab.turn",
+              "code": "KeyQ",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.turn",
+              "code": "KeyE",
+              "kind": "keyboard",
+              "value": -1
+            },
+            {
+              "action": "lab.jump",
+              "code": "Space",
+              "kind": "keyboard",
+              "value": 1
+            }
+          ]
+        },
+        "engine.rig@1": {
+          "clips": {
+            "back": {
+              "duration_ticks": 60,
+              "looped": true,
+              "tracks": [
+                {
+                  "joint": "left_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        -0.14943813247359922,
+                        0,
+                        0,
+                        0.9887710779360422
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0.14943813247359922,
+                        0,
+                        0,
+                        0.9887710779360422
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0.14943813247359922,
+                        0,
+                        0,
+                        0.9887710779360422
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        -0.14943813247359922,
+                        0,
+                        0,
+                        0.9887710779360422
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "left_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0.14943813247359922,
+                        0,
+                        0,
+                        0.9887710779360422
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        -0.14943813247359922,
+                        0,
+                        0,
+                        0.9887710779360422
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        -0.14943813247359922,
+                        0,
+                        0,
+                        0.9887710779360422
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0.14943813247359922,
+                        0,
+                        0,
+                        0.9887710779360422
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "hip",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        1.845,
+                        0.75
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        1.8,
+                        1.5
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        1.845,
+                        2.25
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        1.8,
+                        3
+                      ]
+                    }
+                  ],
+                  "property": "translation"
+                }
+              ]
+            },
+            "forward": {
+              "duration_ticks": 60,
+              "looped": true,
+              "tracks": [
+                {
+                  "joint": "left_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0.22310636213174545,
+                        0,
+                        0,
+                        0.9747941070689433
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        -0.22310636213174545,
+                        0,
+                        0,
+                        0.9747941070689433
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        -0.22310636213174545,
+                        0,
+                        0,
+                        0.9747941070689433
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0.22310636213174545,
+                        0,
+                        0,
+                        0.9747941070689433
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "left_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        -0.22310636213174545,
+                        0,
+                        0,
+                        0.9747941070689433
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0.22310636213174545,
+                        0,
+                        0,
+                        0.9747941070689433
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0.22310636213174545,
+                        0,
+                        0,
+                        0.9747941070689433
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        -0.22310636213174545,
+                        0,
+                        0,
+                        0.9747941070689433
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "hip",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        1.8675000000000002,
+                        -0.75
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        1.8,
+                        -1.5
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        1.8675000000000002,
+                        -2.25
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        1.8,
+                        -3
+                      ]
+                    }
+                  ],
+                  "property": "translation"
+                }
+              ]
+            },
+            "idle": {
+              "duration_ticks": 60,
+              "looped": true,
+              "tracks": [
+                {
+                  "joint": "left_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "left_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "hip",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        1.8,
+                        0
+                      ]
+                    }
+                  ],
+                  "property": "translation"
+                }
+              ]
+            },
+            "left": {
+              "duration_ticks": 60,
+              "looped": true,
+              "tracks": [
+                {
+                  "joint": "left_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        -0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        -0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "left_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        -0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        -0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "hip",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        -0.75,
+                        1.8525,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        -1.5,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        -2.25,
+                        1.8525,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        -3,
+                        1.8,
+                        0
+                      ]
+                    }
+                  ],
+                  "property": "translation"
+                }
+              ]
+            },
+            "right": {
+              "duration_ticks": 60,
+              "looped": true,
+              "tracks": [
+                {
+                  "joint": "left_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        -0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_leg",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        -0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "left_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        -0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "right_arm",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0,
+                        0,
+                        -0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                },
+                {
+                  "joint": "hip",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 15,
+                      "value": [
+                        0.75,
+                        1.8525,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        1.5,
+                        1.8,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 45,
+                      "value": [
+                        2.25,
+                        1.8525,
+                        0
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        3,
+                        1.8,
+                        0
+                      ]
+                    }
+                  ],
+                  "property": "translation"
+                }
+              ]
+            },
+            "turn_idle": {
+              "duration_ticks": 120,
+              "looped": true,
+              "tracks": [
+                {
+                  "joint": "hip",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 90,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 120,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                }
+              ]
+            },
+            "turn_left": {
+              "duration_ticks": 120,
+              "looped": true,
+              "tracks": [
+                {
+                  "joint": "hip",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0.19509032201612822,
+                        0,
+                        0.9807852804032304
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0.3826834323650897,
+                        0,
+                        0.9238795325112867
+                      ]
+                    },
+                    {
+                      "tick": 90,
+                      "value": [
+                        0,
+                        0.5555702330196022,
+                        0,
+                        0.8314696123025452
+                      ]
+                    },
+                    {
+                      "tick": 120,
+                      "value": [
+                        0,
+                        0.7071067811865475,
+                        0,
+                        0.7071067811865477
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                }
+              ]
+            },
+            "turn_right": {
+              "duration_ticks": 120,
+              "looped": true,
+              "tracks": [
+                {
+                  "joint": "hip",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0,
+                        1
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        -0.19509032201612822,
+                        0,
+                        0.9807852804032304
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        -0.3826834323650897,
+                        0,
+                        0.9238795325112867
+                      ]
+                    },
+                    {
+                      "tick": 90,
+                      "value": [
+                        0,
+                        -0.5555702330196022,
+                        0,
+                        0.8314696123025452
+                      ]
+                    },
+                    {
+                      "tick": 120,
+                      "value": [
+                        0,
+                        -0.7071067811865475,
+                        0,
+                        0.7071067811865477
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                }
+              ]
+            }
+          }
+        },
+        "engine.root_motion@1": {
+          "axes": [
+            true,
+            false,
+            true
+          ],
+          "source_joint": "88000000-0000-4000-8000-000000000101",
+          "yaw": true
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.8333333333333334,
+            0.2777777777777778,
+            0.8333333333333334
+          ],
+          "translation": [
+            0,
+            -0.5486111111111112,
+            0
+          ]
+        },
+        "lab.directional_actor@1": {}
+      },
+      "label": "Directional character / WASD and Q E",
+      "parent": "88000000-0000-4000-8000-000000000860"
+    },
+    "88000000-0000-4000-8000-000000000101": {
+      "components": {
+        "engine.joint@1": {
+          "name": "hip",
+          "rest": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ],
+            "translation": [
+              0,
+              1.8,
+              0
+            ]
+          },
+          "rig": "88000000-0000-4000-8000-000000000100"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            1.8,
+            0
+          ]
+        }
+      },
+      "label": "hip",
+      "parent": "88000000-0000-4000-8000-000000000100"
+    },
+    "88000000-0000-4000-8000-000000000102": {
+      "components": {
+        "engine.joint@1": {
+          "name": "chest",
+          "rest": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ],
+            "translation": [
+              0,
+              0.65,
+              0
+            ]
+          },
+          "rig": "88000000-0000-4000-8000-000000000100"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0.65,
+            0
+          ]
+        }
+      },
+      "label": "chest",
+      "parent": "88000000-0000-4000-8000-000000000101"
+    },
+    "88000000-0000-4000-8000-000000000103": {
+      "components": {
+        "engine.joint@1": {
+          "name": "head",
+          "rest": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ],
+            "translation": [
+              0,
+              0.75,
+              0
+            ]
+          },
+          "rig": "88000000-0000-4000-8000-000000000100"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0.75,
+            0
+          ]
+        }
+      },
+      "label": "head",
+      "parent": "88000000-0000-4000-8000-000000000102"
+    },
+    "88000000-0000-4000-8000-000000000104": {
+      "components": {
+        "engine.joint@1": {
+          "name": "left_arm",
+          "rest": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ],
+            "translation": [
+              -0.7,
+              0.3,
+              0
+            ]
+          },
+          "rig": "88000000-0000-4000-8000-000000000100"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -0.7,
+            0.3,
+            0
+          ]
+        }
+      },
+      "label": "left_arm",
+      "parent": "88000000-0000-4000-8000-000000000102"
+    },
+    "88000000-0000-4000-8000-000000000105": {
+      "components": {
+        "engine.joint@1": {
+          "name": "right_arm",
+          "rest": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ],
+            "translation": [
+              0.7,
+              0.3,
+              0
+            ]
+          },
+          "rig": "88000000-0000-4000-8000-000000000100"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0.7,
+            0.3,
+            0
+          ]
+        }
+      },
+      "label": "right_arm",
+      "parent": "88000000-0000-4000-8000-000000000102"
+    },
+    "88000000-0000-4000-8000-000000000106": {
+      "components": {
+        "engine.joint@1": {
+          "name": "left_leg",
+          "rest": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ],
+            "translation": [
+              -0.35,
+              -0.3,
+              0
+            ]
+          },
+          "rig": "88000000-0000-4000-8000-000000000100"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -0.35,
+            -0.3,
+            0
+          ]
+        }
+      },
+      "label": "left_leg",
+      "parent": "88000000-0000-4000-8000-000000000101"
+    },
+    "88000000-0000-4000-8000-000000000107": {
+      "components": {
+        "engine.joint@1": {
+          "name": "right_leg",
+          "rest": {
+            "rotation": [
+              0,
+              0,
+              0,
+              1
+            ],
+            "scale": [
+              1,
+              1,
+              1
+            ],
+            "translation": [
+              0.35,
+              -0.3,
+              0
+            ]
+          },
+          "rig": "88000000-0000-4000-8000-000000000100"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0.35,
+            -0.3,
+            0
+          ]
+        }
+      },
+      "label": "right_leg",
+      "parent": "88000000-0000-4000-8000-000000000101"
+    },
+    "88000000-0000-4000-8000-000000000201": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "metallic": 0.3,
+          "roughness": 0.4
+        },
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.95,
+            0.55,
+            0.6
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "hip mesh",
+      "parent": "88000000-0000-4000-8000-000000000101"
+    },
+    "88000000-0000-4000-8000-000000000202": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "metallic": 0.3,
+          "roughness": 0.4
+        },
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.95,
+            0.55,
+            0.6
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "chest mesh",
+      "parent": "88000000-0000-4000-8000-000000000102"
+    },
+    "88000000-0000-4000-8000-000000000203": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            1,
+            0.65,
+            0.15
+          ],
+          "metallic": 0.3,
+          "roughness": 0.4
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            0.65,
+            0.15
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.6,
+            0.65,
+            0.6
+          ],
+          "translation": [
+            0,
+            0.15,
+            0
+          ]
+        }
+      },
+      "label": "head mesh",
+      "parent": "88000000-0000-4000-8000-000000000103"
+    },
+    "88000000-0000-4000-8000-000000000204": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "metallic": 0.3,
+          "roughness": 0.4
+        },
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.3,
+            1.15,
+            0.4
+          ],
+          "translation": [
+            0,
+            -0.55,
+            0
+          ]
+        }
+      },
+      "label": "left_arm mesh",
+      "parent": "88000000-0000-4000-8000-000000000104"
+    },
+    "88000000-0000-4000-8000-000000000205": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "metallic": 0.3,
+          "roughness": 0.4
+        },
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.3,
+            1.15,
+            0.4
+          ],
+          "translation": [
+            0,
+            -0.55,
+            0
+          ]
+        }
+      },
+      "label": "right_arm mesh",
+      "parent": "88000000-0000-4000-8000-000000000105"
+    },
+    "88000000-0000-4000-8000-000000000206": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "metallic": 0.3,
+          "roughness": 0.4
+        },
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.35,
+            1.35,
+            0.45
+          ],
+          "translation": [
+            0,
+            -0.65,
+            0
+          ]
+        }
+      },
+      "label": "left_leg mesh",
+      "parent": "88000000-0000-4000-8000-000000000106"
+    },
+    "88000000-0000-4000-8000-000000000207": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "metallic": 0.3,
+          "roughness": 0.4
+        },
+        "engine.shape@1": {
+          "color": [
+            0.1,
+            0.65,
+            0.8
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.35,
+            1.35,
+            0.45
+          ],
+          "translation": [
+            0,
+            -0.65,
+            0
+          ]
+        }
+      },
+      "label": "right_leg mesh",
+      "parent": "88000000-0000-4000-8000-000000000107"
+    },
+    "88000000-0000-4000-8000-000000000250": {
+      "components": {
+        "engine.follow_camera@1": {
+          "distance": 13,
+          "offset": [
+            0,
+            0.3,
+            0
+          ],
+          "pitch": 0.5,
+          "target": "88000000-0000-4000-8000-000000000860",
+          "yaw": 0.35
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Follow camera",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000801": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.2,
+            0.3,
+            0.4
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            0.55,
+            0.25
+          ],
+          "translation": [
+            0,
+            0.43,
+            0
+          ]
+        }
+      },
+      "label": "Neck",
+      "parent": "88000000-0000-4000-8000-000000000102"
+    },
+    "88000000-0000-4000-8000-000000000802": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.2,
+            0.3,
+            0.4
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            0.22,
+            0.42
+          ],
+          "translation": [
+            0,
+            0.32,
+            0
+          ]
+        }
+      },
+      "label": "Waist",
+      "parent": "88000000-0000-4000-8000-000000000101"
+    },
+    "88000000-0000-4000-8000-000000000803": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            1,
+            0.9,
+            0.6
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.42,
+            0.14,
+            0.09
+          ],
+          "translation": [
+            0,
+            0.2,
+            -0.33
+          ]
+        }
+      },
+      "label": "Forward visor",
+      "parent": "88000000-0000-4000-8000-000000000103"
+    },
+    "88000000-0000-4000-8000-000000000804": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            1,
+            0.7,
+            0.1
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.09,
+            0.035,
+            0.55
+          ],
+          "translation": [
+            0,
+            0.1,
+            -0.8
+          ]
+        }
+      },
+      "label": "Forward direction marker",
+      "parent": "88000000-0000-4000-8000-000000000100"
+    },
+    "88000000-0000-4000-8000-000000000850": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.045,
+            0.07,
+            0.1
+          ],
+          "metallic": 0,
+          "roughness": 0.85
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.045,
+            0.07,
+            0.1
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            80,
+            1,
+            80
+          ],
+          "translation": [
+            0,
+            -0.5,
+            0
+          ]
+        }
+      },
+      "label": "Course floor",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000860": {
+      "components": {
+        "engine.character_controller@1": {
+          "ground_snap": 0.15,
+          "max_speed": 6,
+          "step_height": 0.3
+        },
+        "engine.character_motion@1": {},
+        "engine.character_motor@1": {},
+        "engine.character_root_motion@1": {
+          "rig": "88000000-0000-4000-8000-000000000100"
+        },
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "capsule"
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "kinematic",
+          "mass": 70,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.2,
+            3.6,
+            1.2
+          ],
+          "translation": [
+            0,
+            2,
+            0
+          ]
+        }
+      },
+      "label": "Swept capsule / animation displacement",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000861": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.4,
+            0.58
+          ],
+          "metallic": 0,
+          "roughness": 0.85
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.4,
+            0.58
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            8,
+            4,
+            0.3
+          ],
+          "translation": [
+            0,
+            2,
+            -4
+          ]
+        }
+      },
+      "label": "Wall / stop and slide",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000862": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.8,
+            0.5,
+            0.18
+          ],
+          "metallic": 0,
+          "roughness": 0.85
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.8,
+            0.5,
+            0.18
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            0.25,
+            1
+          ],
+          "translation": [
+            6,
+            0.125,
+            -5.5
+          ]
+        }
+      },
+      "label": "Stair lane / 0.25 metre rise",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000863": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.8,
+            0.5,
+            0.18
+          ],
+          "metallic": 0,
+          "roughness": 0.85
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.8,
+            0.5,
+            0.18
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            0.5,
+            1
+          ],
+          "translation": [
+            6,
+            0.25,
+            -6.5
+          ]
+        }
+      },
+      "label": "Stair lane / 0.25 metre rise",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000864": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.8,
+            0.5,
+            0.18
+          ],
+          "metallic": 0,
+          "roughness": 0.85
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.8,
+            0.5,
+            0.18
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            0.75,
+            1
+          ],
+          "translation": [
+            6,
+            0.375,
+            -7.5
+          ]
+        }
+      },
+      "label": "Stair lane / 0.25 metre rise",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000865": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.8,
+            0.5,
+            0.18
+          ],
+          "metallic": 0,
+          "roughness": 0.85
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.8,
+            0.5,
+            0.18
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            1,
+            3
+          ],
+          "translation": [
+            6,
+            0.5,
+            -9.5
+          ]
+        }
+      },
+      "label": "Landing / one metre drop",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001000": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -40,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001001": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -40
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001002": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -38,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001003": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -38
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001004": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -36,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001005": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -36
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001006": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -34,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001007": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -34
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001008": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -32,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001009": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -32
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001010": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -30,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001011": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -30
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001012": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -28,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001013": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -28
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001014": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -26,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001015": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -26
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001016": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -24,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001017": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -24
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001018": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -22,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001019": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -22
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001020": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -20,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001021": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -20
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001022": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -18,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001023": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -18
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001024": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -16,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001025": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -16
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001026": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -14,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001027": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -14
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001028": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -12,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001029": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -12
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001030": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -10,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001031": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -10
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001032": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -8,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001033": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -8
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001034": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -6,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001035": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -6
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001036": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -4,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001037": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -4
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001038": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            -2,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001039": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            -2
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001040": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            0,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001041": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001042": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            2,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001043": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            2
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001044": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            4,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001045": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            4
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001046": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            6,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001047": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            6
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001048": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            8,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001049": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            8
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001050": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            10,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001051": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            10
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001052": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            12,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001053": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            12
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001054": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            14,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001055": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            14
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001056": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            16,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001057": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            16
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001058": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            18,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001059": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            18
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001060": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            20,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001061": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            20
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001062": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            22,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001063": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            22
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001064": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            24,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001065": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            24
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001066": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            26,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001067": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            26
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001068": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            28,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001069": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            28
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001070": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            30,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001071": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            30
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001072": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            32,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001073": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            32
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001074": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            34,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001075": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            34
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001076": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            36,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001077": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            36
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001078": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            38,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001079": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            38
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001080": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.025,
+            0.015,
+            100
+          ],
+          "translation": [
+            40,
+            0.012,
+            0
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000001081": {
+      "components": {
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.26,
+            0.33
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            100,
+            0.015,
+            0.025
+          ],
+          "translation": [
+            0,
+            0.012,
+            40
+          ]
+        }
+      },
+      "label": "World-space grid / 2 metre spacing",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000009001": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.85
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 22,
+          "rect": [
+            20,
+            18,
+            620,
+            34
+          ],
+          "text": "CHARACTER / COLLISION COURSE"
+        }
+      },
+      "label": "Lab instructions",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000009002": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.85
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            20,
+            56,
+            620,
+            34
+          ],
+          "text": "W A S D travel · Q E turn · Space jumps · Slide around the wall, climb the gold stairs, walk off the landing"
+        }
+      },
+      "label": "Lab instructions",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000009003": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.85
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/motion",
+            "resource": "lab.collision_readout@1"
+          },
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            20,
+            60,
+            1150,
+            34
+          ],
+          "text": ""
+        }
+      },
+      "label": "Live locomotion observation",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000009004": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.85
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/support",
+            "resource": "lab.collision_readout@1"
+          },
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            20,
+            20,
+            1150,
+            34
+          ],
+          "text": ""
+        }
+      },
+      "label": "Live locomotion observation",
+      "parent": null
+    }
+  },
+  "id": "88000000-0000-4000-8000-000000000995",
+  "label": "07 · Animation-driven collision course",
+  "schema_version": 1
+}

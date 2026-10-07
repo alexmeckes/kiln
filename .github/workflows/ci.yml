@@ -89,6 +89,8 @@ jobs:
       - run: node crates/engine_features/examples/verify_rig_camera.mjs
       - run: node crates/engine_features/examples/verify_animation_blend.mjs
       - run: node crates/engine_features/examples/verify_root_motion.mjs
+      - run: node crates/engine_physics/examples/verify_character_motion.mjs
+      - run: node crates/engine_physics/examples/verify_root_motion_character.mjs
       - run: node crates/engine_features/examples/verify_ik.mjs
       - run: node crates/engine_assets/examples/verify_retarget.mjs
       - run: node crates/engine_physics2d/examples/verify_physics2d.mjs

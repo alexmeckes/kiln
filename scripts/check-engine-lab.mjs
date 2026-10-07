@@ -55,6 +55,18 @@ const workloads = {
     expected: { 'lab.forward': 1, 'lab.strafe': 1, 'lab.turn': 1 },
   },
 };
+for (const phase of ['wall', 'slide', 'stairs', 'course']) {
+  workloads[`collision-${phase}`] = {
+    continuation: (tick) => ({
+      'lab.strafe': -0.4,
+      'lab.forward': 0.7,
+      'lab.turn': 0.2,
+      'lab.jump': tick === 0 ? 1 : 0,
+    }),
+    keys: ['KeyW', 'KeyD', 'KeyQ', 'Space'],
+    expected: { 'lab.forward': 1, 'lab.strafe': 1, 'lab.turn': 1, 'lab.jump': 1 },
+  };
+}
 const reports = [];
 for (const [name, workload] of Object.entries(workloads)) {
   const requestPath = resolve(project, `tests/${name}.scenario.json`);

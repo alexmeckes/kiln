@@ -1,0 +1,1762 @@
+{
+  "format": "engine-collision-locomotion-acceptance-v1",
+  "date": "2026-10-07",
+  "scope": "Reusable per-tick planar displacement/yaw capsule control and optional graph-root-motion bridge; agent-readable intent, physics receipts, consistent save history and a playable collision course.",
+  "build_id": "4e5dc160bc0e9f170147d50492e2853f4dc42fafbcdb123e96d6f441144986a3",
+  "source_hash": "ae4e3bdf075c739755583951fdaad5a0d279bace4cfa069a5a644259b825601f",
+  "profile": "dev",
+  "publication": {
+    "native": "9d19e424e6d9f3209cde2ff65a131d58b3e80da1363bfdc019d763aedb5b50db",
+    "wasm": "6243d6b05010e5ab3760d9af3b6b630796496930552598ed7f61534e89abe0fb",
+    "bindings": "3bff6326c08f0ad6e57bf83b932e644f1346f431e9e33bd2146fa1ca1e95a357"
+  },
+  "scenes": {
+    "physics": "73394a9ac7aa2b4da15b38dcb0ffedb4ef177cc9f271b2da7f23a2cdf240e668",
+    "animation": "4e5d9b9a04589a46a1e16bbd29103ea71826811806bcbd728c23b85028bee9f7",
+    "movement": "05495c885697a2bfd6ad5b2d9bce5757cfdb31d9f6957bba2913962744df8245",
+    "characters": "664a807fdbc435949bca46f71813447b61fda7a58e269f1063cac327f2132994",
+    "locomotion": "10fba16498e895427ade668851877e5d81cff5688cbc62cd7ddabe1a16dd6d3e",
+    "collision": "ec8677e7a6504ba14f665c83204863272aa5aa944f3920ea893600c58851b1c5"
+  },
+  "authored_transaction": {
+    "status": "committed",
+    "request_id": "f1433e21-0311-4f09-af81-12a6799b53c5",
+    "transaction_id": "7e120601-6bc6-47bf-bbfd-c29fa708f319",
+    "validation_catalog": "c9c24c53ae98539e5bf78d3f7963fc7c8ed2ca6c771777dfcb27e59e47c8944c"
+  },
+  "checks": {
+    "workspace": {
+      "command": "cargo test --workspace --locked -- --test-threads=1",
+      "passed": 494,
+      "failed": 0
+    },
+    "focused": {
+      "new_character_motion_tests": 13,
+      "new_animation_bridge_tests": 10,
+      "unchanged_legacy_character_tests": 15
+    },
+    "quality": "Workspace and engine_web Wasm strict Clippy, physics native/Wasm strict Clippy, formatting, host tests, public agent workflow, legacy replay/physics conformance, character assets and host projection passed. Pre-existing tiny_http dependency warnings remain.",
+    "native_wasm": {
+      "character_motion": {
+        "ok": true,
+        "comparison": "Entire parsed result with no omitted fields or tolerances: catalogs, 14 complete snapshots, serialized physics checkpoints and JSON checkpoint continuation for root and rotated/scaled-parent capsules. Covers collision blocking/sliding, world-meter requests, yaw, jump/gravity and absent-request hold.",
+        "root": {
+          "snapshots": 7,
+          "tick": 195,
+          "state_hash": "d433f300d4b2a281b7b4d79a05ba2d9088d8b5971bdd9eb30ac86bf1235afe62",
+          "checkpoint_roundtrip": true
+        },
+        "parented": {
+          "snapshots": 7,
+          "tick": 195,
+          "state_hash": "732b6421262641ef98fc75be2bee5b2a1138f6ec1916960e29d90b0d52d1a4dc",
+          "checkpoint_roundtrip": true
+        }
+      },
+      "animation_bridge": {
+        "ok": true,
+        "comparison": "Entire parsed result without field removal or numeric tolerance: catalog, complete snapshots, final checkpoint including physics backend, historical pre-turn basis, root outputs, physics receipts, and every saved continuation state hash",
+        "complete_result_sha256": "ff249e4c443e505b24ff723ba96b4cd25aae43358c77ea2edff31a5a1e28ef20",
+        "snapshots": 8,
+        "tick": 297,
+        "state_hash": "29850fd1a5f94785571f24bc9c86cabcf988839808e7188ed3f07d1b83d6514b",
+        "continuations": {
+          "airborne": {
+            "ticks": 80,
+            "complete_states_and_checkpoints_equal": true
+          },
+          "blocked_contact": {
+            "ticks": 60,
+            "complete_states_and_checkpoints_equal": true
+          }
+        },
+        "checks": [
+          "wall_blocks_animated_stride",
+          "historical_turn_receipts",
+          "visual_local_compensation",
+          "stripped_visual_root",
+          "paused_zero_intent",
+          "jump_gravity",
+          "complete_checkpoint_continuations"
+        ],
+        "systems": [
+          "features.animation",
+          "features.animation_machine",
+          "features.audio",
+          "fixture.controls",
+          "features.animation_blend",
+          "features.rig",
+          "physics.root_motion",
+          "physics.step",
+          "physics.root_motion.complete",
+          "features.follow_camera",
+          "features.ui"
+        ]
+      },
+      "lab_endpoint_comparison": "Complete native/Wasm state equality at nine scenario endpoints, including wall, sliding, stairs and course.",
+      "lab_continuation_comparison": "At each endpoint, 60 additional restored versus uninterrupted Wasm ticks; these are not 60 additional native-paired lab ticks.",
+      "lab": [
+        {
+          "name": "physics",
+          "tick": 120,
+          "state_hash": "7e0a32ee1f06433069776626894038e4fd424a6a5859bd9a1246ffb2bcdab17a",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "animation",
+          "tick": 30,
+          "state_hash": "fc151f3aad64d762ffa68997973b4b5769dc3ee29f813474609f53f1517fa0e3",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "movement",
+          "tick": 120,
+          "state_hash": "af1ed3a308c1558ad7947bd0d71fc016fa2e9fc033e921c43002e08781a9c6a3",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "characters",
+          "tick": 30,
+          "state_hash": "0c05438905f2784791929680bdb766eee89e7dab56d99049a88a4827737bb630",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "locomotion",
+          "tick": 150,
+          "state_hash": "b6d88108da7c0c9b724df2801f18ee44c9bad4a7582e4ffbe00df9ef334f5604",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "collision-wall",
+          "tick": 150,
+          "state_hash": "0a3e49402d720c3ee41ac56994da748d43de2285f043c3273f96c985f4cf7725",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "collision-slide",
+          "tick": 270,
+          "state_hash": "8050dabbd1209d02b7f0e02bac061fd18801b5a97ad0ec29d5ff8bb59302e220",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "collision-stairs",
+          "tick": 450,
+          "state_hash": "2eceedc1ceb1617b2080eec39acd65d26b3e1658bed810cab40723342c4a4524",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "collision-course",
+          "tick": 650,
+          "state_hash": "e236188868ac4870a9601069b83226ee5f4bdefc53f5ecd2b34741040df3d5ca",
+          "restored_continuation_ticks": 60
+        }
+      ]
+    },
+    "project_tests": {
+      "result_passed": true,
+      "scenarios": 9
+    },
+    "browser": {
+      "passed": true,
+      "contexts": 12,
+      "checks": 164,
+      "captures": 50,
+      "browser": "154.0.8037.98",
+      "scope": "Private static page using published game Wasm, actual renderer and GameHost. Physical keyboard plus logical actions; complete draw/save/restore invariants. Functional evidence only; not Studio, performance, IndexedDB or human enjoyment acceptance.",
+      "viewport": {
+        "width": 1280,
+        "height": 800,
+        "device_scale_factor": 1
+      },
+      "software_forced": false,
+      "new_course_checks_per_backend": 20,
+      "new_course_capture_ticks": {
+        "webgpu": {
+          "initial": 0,
+          "wall-blocked": 150,
+          "wall-slide": 270,
+          "stairs": 450,
+          "falling": 507,
+          "jump": 576,
+          "turn": 756
+        },
+        "webgl": {
+          "initial": 0,
+          "wall-blocked": 150,
+          "wall-slide": 270,
+          "stairs": 450,
+          "falling": 507,
+          "jump": 576,
+          "turn": 756
+        }
+      },
+      "course_saved_continuations": "Each backend restores at wall contact and airborne, compares complete state and checkpoint bytes for 30 ticks, rejects a corrupted save without mutation, then returns to the original state. The ordinary final save roundtrip also runs in every context.",
+      "errors": 0,
+      "request_failures": 0
+    }
+  },
+  "standalone_export": {
+    "ok": true,
+    "payloads_verified": 10,
+    "scene_bytes_equal": true,
+    "credits_bytes_equal": true,
+    "development_build_preserved": "4e5dc160bc0e9f170147d50492e2853f4dc42fafbcdb123e96d6f441144986a3",
+    "release_build": {
+      "build_id": "9a5ffce1156f9258325955b35c6fb28dc83524887c35a19275832b6e7aa8a1b7",
+      "provenance": {
+        "application": "Engine Lab",
+        "bindgen": "0.2.129",
+        "build_id": "9a5ffce1156f9258325955b35c6fb28dc83524887c35a19275832b6e7aa8a1b7",
+        "cargo_target_scope": "project_private",
+        "format_version": 1,
+        "payloads": {
+          "native": "5ee75c3501096776afb7b1b4dd9fed01255f5ff6bc485b5157483c8b0bf558c4",
+          "wasm": "bfb6a725ae831d63aceec84952a27304fa23fd6f3ac4711ff5e6ef2606b0b44f"
+        },
+        "profile": "release",
+        "profile_overrides": {},
+        "source_hash": "bea3b28ce44b5a767dccc9fad7c943d52621a9b4af3db9a28c1cfaa52c75d36a"
+      },
+      "source_hash": "bea3b28ce44b5a767dccc9fad7c943d52621a9b4af3db9a28c1cfaa52c75d36a"
+    },
+    "functional_smoke": {
+      "passed": true,
+      "backend": {
+        "adapter": "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (LLVM 10.0.0) (0x0000C0DE)), SwiftShader driver)",
+        "backend": "Gl",
+        "cached_meshes": 0,
+        "cached_textures": 0,
+        "camera": [
+          "perspective",
+          "orthographic",
+          "orbit",
+          "pan",
+          "zoom"
+        ],
+        "camera_modes": [
+          "perspective",
+          "orthographic",
+          "2d"
+        ],
+        "depth_buffer": true,
+        "fog": "exponential squared",
+        "instancing": true,
+        "lighting": "GGX metallic/roughness + directional + ambient + 16 authored point/spot lights",
+        "materials": {
+          "active_bindings": 1,
+          "active_punctual_lights": 0,
+          "alpha": [
+            "opaque",
+            "mask",
+            "blend"
+          ],
+          "maps": [
+            "base_color_srgb",
+            "normal_linear",
+            "metallic_roughness_linear_gb",
+            "emissive_srgb"
+          ],
+          "max_bindings": 2048,
+          "max_punctual_lights": 16,
+          "normal_basis": "authored tangent or world/UV derivatives",
+          "transparent_order": "far-to-near primitive center in view space, stable ties"
+        },
+        "max_texture_dimension": 8192,
+        "mesh_limitations": [
+          "UV0 PNG/JPEG maps only; no occlusion/extensions/morphs",
+          "sorted primitive transparency, no intersecting-triangle OIT",
+          "point/spot lights unshadowed; blend surfaces do not cast shadows",
+          "geometric picking ignores alpha pixels",
+          "skinned singular blends rejected"
+        ],
+        "mesh_resident_bytes": 0,
+        "meshes": [
+          "box",
+          "sphere",
+          "GLB static triangle primitives",
+          "GLB weighted skinned primitives"
+        ],
+        "persistence": "renderer GPU cache; project asset persistence belongs to host",
+        "profile": "scene renderer",
+        "renderer": "Rust / wgpu 30.0.1",
+        "requested_backend": "webgl",
+        "scene_color_bytes": 3430400,
+        "selection": "deformed ray/triangle mesh picking + world bounds and axis gizmo",
+        "shadow_enabled": true,
+        "shadow_filter": "four-tap comparison PCF",
+        "shadow_map_size": 2048,
+        "shadows": true,
+        "skinning": {
+          "bounds": "CPU deformed vertices",
+          "gpu": true,
+          "influences": 4,
+          "joints_per_skin": 64,
+          "last_draws": 0,
+          "last_vertices": 0,
+          "max_deformed_vertices": 2000000,
+          "max_palette_bindings": 512,
+          "minimum_absolute_blend_determinant": 1e-12,
+          "normal_transform": "inverse-transpose of blended skin linear transform, then mesh inverse-transpose",
+          "palette": "immutable per-draw uniform buffer",
+          "passes": [
+            "color",
+            "shadow"
+          ],
+          "picking": "CPU deformed triangles"
+        },
+        "sprites": {
+          "atlas_sampling": "clamp to frame, mip zero; nearest or linear",
+          "batch_count": 0,
+          "blend": "straight alpha in linear-light sRGB render target",
+          "compositing": "2D overlays after opaque3D",
+          "maximum_quads": 65536,
+          "order": "layer, world Z, UUID, tile index",
+          "picking": "rectangle or occupied tile, no alpha mask",
+          "quad_count": 0
+        },
+        "texture_resident_bytes": 0,
+        "textures": {
+          "cache_budget_bytes": 134217728,
+          "color_space": "sRGB color/emissive and linear normal/metallic-roughness",
+          "external_sampler": "repeat / trilinear",
+          "formats": [
+            "PNG 8-bit",
+            "JPEG 8-bit"
+          ],
+          "max_decoded_bytes": 16777216,
+          "max_dimension": 4096,
+          "mipmaps": "role-specific linear-light color or linear data box filtering"
+        },
+        "tone_mapping": "ACES approximation"
+      },
+      "runs": 1,
+      "warmup_frames": 30,
+      "measured_frames": 120,
+      "software_forced": true,
+      "final_tick": 653,
+      "claim": "Functional idle player smoke on local desktop Chromium only; not an interactive release-course replay or performance SLO."
+    }
+  },
+  "development_corrections": [
+    {
+      "issue": "Stair checkpoint captured before reaching the landing (z=-7.673180103302002, y=2.7284698486328125).",
+      "resolution": "Extended only the stairs checkpoint from100 to120 forward ticks, retaining the landing position/grounded assertions. Full course endpoint already passed.",
+      "retained_log": ".engine/scratch/collision-lab-tests.json"
+    },
+    {
+      "issue": "Initial bridge fixture required unextracted Y pose to remain bit-identical during a blend.",
+      "resolution": "Corrected the fixture assertion to the extracted X/Z and yaw contract; complete native/Wasm comparison still includes all fields without tolerance.",
+      "retained_log": ".engine/scratch/root-motion-character-conformance-initial.log"
+    },
+    {
+      "issue": "Initial physical-turn expected quaternion omitted normalization.",
+      "resolution": "Corrected the test expectation to the documented normalized yaw composition; production endpoint arithmetic unchanged.",
+      "retained_log": ".engine/scratch/character-motion-tests.log"
+    }
+  ],
+  "limits": [
+    "Planar X/Z root displacement and world-Y yaw for upright capsules; controller gravity/jump owns Y. No arbitrary-shape rotational sweep.",
+    "Requires a separate nonphysical descendant rig, centered X/Z pivot, positive local scales and a positive uniform upright composed frame. Collider dimensions and visual rig scale remain distinct.",
+    "A gait can play while blocked. No motion warping, automatic gait phase synchronization, foot planting or post-movement IK is added. The lab actor is diagnostic art.",
+    "Historical pre-turn basis and physics receipts are checked for internal consistency, not cryptographic authenticity. Returned plugin errors quarantine the runtime without rolling arbitrary writes back.",
+    "Browser evidence covers local desktop Chromium with WebGPU and WebGL2. It does not establish mobile, physical-device, networking, performance, or coding-agent productivity claims.",
+    "The two new conformance scripts are wired into CI; only local execution is claimed here.",
+    "Course HUD strings initialize on the first fixed tick; the tick-zero capture has empty readout panels."
+  ],
+  "retained_local_evidence": [
+    {
+      "path": ".engine/scratch/collision-workspace.log",
+      "sha256": "22c19923ecab7a955767b15725b4675183711bf511922abd4ceb11f65c04cfa6"
+    },
+    {
+      "path": ".engine/scratch/collision-clippy.log",
+      "sha256": "71e93179afece14de4aadf80eb873f1eeb26fe56ac63083de31a1d1207eb240f"
+    },
+    {
+      "path": ".engine/scratch/collision-web-clippy.log",
+      "sha256": "920eb85e5f727e760e22778934ca2a220af955cfe844e95ca227900a409a60ec"
+    },
+    {
+      "path": ".engine/scratch/collision-format-final.log",
+      "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178"
+    },
+    {
+      "path": ".engine/scratch/collision-host.log",
+      "sha256": "2ce0fe2b553de00bb45cbd8589be7fbb7fdc54ba87e34e79fd8202b4b3ed938a"
+    },
+    {
+      "path": ".engine/scratch/collision-agent-workflow.log",
+      "sha256": "f4e0c3de10543508d35af0630b0ae7c832461784238b8916f1af4899dec4df66"
+    },
+    {
+      "path": ".engine/scratch/collision-base-conformance.log",
+      "sha256": "b0c8c3036f8ea278727670e3caa92d16af1d2d51ce1b00e79350db0b9a5b29bc"
+    },
+    {
+      "path": ".engine/scratch/collision-physics-conformance.log",
+      "sha256": "a7559ccbf308e63565c5017bf22cdd29d24925410edb03075129890c6931d615"
+    },
+    {
+      "path": ".engine/scratch/collision-host-view.log",
+      "sha256": "68b0e85848092afe8dde271e428e223f59172371e8872698a0c4e005efd5347d"
+    },
+    {
+      "path": ".engine/scratch/collision-assets.log",
+      "sha256": "b3d283f7a04d4d3a59d74dd7521525e6f1d0536ebe66cd9b158f16fb378c29c2"
+    },
+    {
+      "path": ".engine/scratch/collision-author.json",
+      "sha256": "986e753073de7b7f9083f260595b4979bcff67694a9295b3abbcdd7cc9337cf1"
+    },
+    {
+      "path": ".engine/scratch/collision-lab-build.json",
+      "sha256": "05bee77321f5a832f9d3fd037754bc60228866a8978689c6ea8ed64dc88218f0"
+    },
+    {
+      "path": ".engine/scratch/collision-lab-tests-final.json",
+      "sha256": "254c9b6ffa748a5351dbd9ed9e3433b01a99cef0a6ed28c7a9f1d04c304f5759"
+    },
+    {
+      "path": ".engine/scratch/collision-lab-conformance.json",
+      "sha256": "1b40f7ad74c51ac647400506dba71727c031307631504aecb65fe0a12d78132d"
+    },
+    {
+      "path": "target/character-motion-conformance.json",
+      "sha256": "f0f1a0697833fdc9ce0179ae1a0b5d26f7423a035c225100488e27284dd61edb"
+    },
+    {
+      "path": "target/root-motion-character-conformance.json",
+      "sha256": "fe50d993d4e569807e8ad857a03dba6dabb1d79e9e8cb5bd221e753de77fbc95"
+    },
+    {
+      "path": "test-results/engine-lab/collision-01/report.json",
+      "sha256": "62cf3b7e5e67bb66dec99a6f73ebace82f7c58ffdbeb5e24d51e4b70164e7bdb"
+    },
+    {
+      "path": "test-results/engine-lab/collision-player-smoke/report.json",
+      "sha256": "ce45daed60ef1864b37b4b6a7a3e92128de70eb05f22c17d28bfcf345fa9f7c5"
+    },
+    {
+      "path": ".engine/scratch/collision-export-verification.json",
+      "sha256": "1f3789f59866e9c27a80a787a3797f31bb2f0f62cc4052c916c2da30addd956b"
+    },
+    {
+      "path": ".engine/scratch/collision-browser-review.json",
+      "sha256": "e896d978355853ac51bb235f8b7f8e2501817ee5a37f7f209b50da684e2b6be4"
+    }
+  ],
+  "review": {
+    "production": "Independent readonly review found no correctness blocker in request freshness, authority, ordering, historical conversion or restore consistency. A scheduling documentation nuance was corrected.",
+    "browser": {
+      "format": "engine-collision-browser-technical-review-v1",
+      "reviewed_at": "2026-10-07T17:52:17.849538+00:00",
+      "reviewer": {
+        "kind": "assistant",
+        "agent": "/root/product_validation",
+        "method": "Directly viewed all 14 collision PNGs using view_image; read-only hash verification and exact parsed JSON equality of complete authoritative state. No new browser, simulation, build or source edit."
+      },
+      "report": {
+        "path": "test-results/engine-lab/collision-01/report.json",
+        "sha256": "62cf3b7e5e67bb66dec99a6f73ebace82f7c58ffdbeb5e24d51e4b70164e7bdb"
+      },
+      "build_id": "4e5dc160bc0e9f170147d50492e2853f4dc42fafbcdb123e96d6f441144986a3",
+      "source_hash": "ae4e3bdf075c739755583951fdaad5a0d279bace4cfa069a5a644259b825601f",
+      "publication": {
+        "native": "9d19e424e6d9f3209cde2ff65a131d58b3e80da1363bfdc019d763aedb5b50db",
+        "wasm": "6243d6b05010e5ab3760d9af3b6b630796496930552598ed7f61534e89abe0fb",
+        "bindings": "3bff6326c08f0ad6e57bf83b932e644f1346f431e9e33bd2146fa1ca1e95a357"
+      },
+      "browser": "154.0.8037.98",
+      "viewport": {
+        "width": 1280,
+        "height": 800,
+        "device_scale_factor": 1
+      },
+      "backends": [
+        {
+          "requested": "webgpu",
+          "actual": "BrowserWebGpu",
+          "adapter": ""
+        },
+        {
+          "requested": "webgl",
+          "actual": "Gl",
+          "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)"
+        }
+      ],
+      "result": {
+        "technical_visual_review_passed": true,
+        "visible_blocker_found": false,
+        "reported_contexts": 12,
+        "reported_checks": 164,
+        "reported_captures": 50,
+        "directly_viewed_collision_images": 14,
+        "capture_file_hashes_verified": 100,
+        "complete_authoritative_capture_pairs_equal": 25,
+        "complete_save_file_pairs_equal": 8,
+        "complete_saved_and_continued_state_pairs_equal": 16,
+        "png_byte_identical_pairs": 14,
+        "png_different_pairs": 11,
+        "maximum_changed_pixels_in_a_pair": 13,
+        "errors": 0,
+        "request_failures": 0,
+        "source_integrity": {
+          "native_unchanged": true,
+          "wasm_unchanged": true,
+          "bindings_unchanged": true,
+          "scenes_unchanged": true
+        },
+        "cleanup_reported": {
+          "owned_browser_closed": true,
+          "owned_static_server_closed": true
+        }
+      },
+      "visual_findings": [
+        "Wall-blocked and wall-slide views retain the complete actor, readable obstacle edges and coherent shadows; HUD distinguishes requested forward travel from blocked actual Z and continuing slide X.",
+        "Stairs view places the visible feet on the gold landing. Falling view is beyond its edge with grounded=false and negative vertical speed. Jump view shows visible separation from the floor and its shadow with positive vertical speed.",
+        "Turn view shows the changed actor heading without a second visual-root turn; the paired authoritative state and receipts substantiate single consumption. Camera follows the resolved body and HUD remains legible without covering the actor.",
+        "The first tick-zero capture contains empty bottom readout panels. The title/instructions are already visible, and sampled later views contain current motion/support text. This is a startup presentation limitation, not a claim that the initial HUD is populated."
+      ],
+      "limitations": [
+        "Assistant technical visual review; human artistic quality and enjoyment remain unverified.",
+        "Private static pages use the published game Wasm, actual renderer and GameHost. This is not additional Studio, exported-player, physical-mobile or performance evidence.",
+        "Exact backend comparison selects each capture envelope's complete state field; backend-specific renderer metadata is retained separately, not treated as authoritative gameplay state.",
+        "All state fields, including hashes and complete resources, are compared without field removal or numeric tolerance. Raster differences are quantified descriptively; images are not claimed byte-identical where they differ.",
+        "Static captures cannot establish temporal smoothness or foot planting. The procedural gait is diagnostic and may keep playing while blocked; no terrain IK/foot locking is claimed.",
+        "WebGPU reports BrowserWebGpu with no adapter string. WebGL reports ANGLE Metal on Apple M5 Pro; software was not forced, but the empty WebGPU adapter metadata does not independently identify its physical GPU."
+      ],
+      "collision_observations": [
+        {
+          "label": "initial",
+          "tick": 0,
+          "position": [
+            0,
+            2,
+            0
+          ],
+          "grounded": false,
+          "vertical_velocity": 0,
+          "receipt": null,
+          "readout": {
+            "motion": "",
+            "support": ""
+          }
+        },
+        {
+          "label": "wall-blocked",
+          "tick": 150,
+          "position": [
+            6.663093518000096e-05,
+            1.814466118812561,
+            -3.2298998832702637
+          ],
+          "grounded": true,
+          "vertical_velocity": 0,
+          "receipt": {
+            "requested_displacement": [
+              0,
+              0,
+              -0.04999995231628418
+            ],
+            "applied_displacement": [
+              0,
+              0,
+              0
+            ],
+            "blocked": true,
+            "delta_yaw": 0
+          },
+          "readout": {
+            "motion": "Requested X +0.000 Z -0.050 | actual X +0.000 Z +0.000 | shortfall true",
+            "support": "Position [+0.00, +1.81, -3.23] | grounded true | vertical +0.00 m/s | turn +0.000 rad/tick"
+          }
+        },
+        {
+          "label": "wall-slide",
+          "tick": 270,
+          "position": [
+            2.9363787174224854,
+            1.8197047710418701,
+            -3.230722427368164
+          ],
+          "grounded": true,
+          "vertical_velocity": 0,
+          "receipt": {
+            "requested_displacement": [
+              0.02499997615814209,
+              0,
+              -0.02499997615814209
+            ],
+            "applied_displacement": [
+              0.02496480941772461,
+              4.76837158203125e-07,
+              5.0067901611328125e-05
+            ],
+            "blocked": true,
+            "delta_yaw": 0
+          },
+          "readout": {
+            "motion": "Requested X +0.025 Z -0.025 | actual X +0.025 Z +0.000 | shortfall true",
+            "support": "Position [+2.94, +1.82, -3.23] | grounded true | vertical +0.00 m/s | turn +0.000 rad/tick"
+          }
+        },
+        {
+          "label": "stairs",
+          "tick": 450,
+          "position": [
+            5.936506748199463,
+            2.8197925090789795,
+            -8.627684593200684
+          ],
+          "grounded": true,
+          "vertical_velocity": 0,
+          "receipt": {
+            "requested_displacement": [
+              0,
+              0,
+              -0.04999995231628418
+            ],
+            "applied_displacement": [
+              0,
+              -0.00030517578125,
+              -0.05000019073486328
+            ],
+            "blocked": false,
+            "delta_yaw": 0
+          },
+          "readout": {
+            "motion": "Requested X +0.000 Z -0.050 | actual X +0.000 Z -0.050 | shortfall false",
+            "support": "Position [+5.94, +2.82, -8.63] | grounded true | vertical +0.00 m/s | turn +0.000 rad/tick"
+          }
+        },
+        {
+          "label": "falling",
+          "tick": 507,
+          "position": [
+            5.936506748199463,
+            2.5952303409576416,
+            -11.477693557739258
+          ],
+          "grounded": false,
+          "vertical_velocity": -0.3333333432674408,
+          "receipt": {
+            "requested_displacement": [
+              0,
+              0,
+              -0.05000007152557373
+            ],
+            "applied_displacement": [
+              0,
+              -0.053688764572143555,
+              -0.05000019073486328
+            ],
+            "blocked": false,
+            "delta_yaw": 0
+          },
+          "readout": {
+            "motion": "Requested X +0.000 Z -0.050 | actual X +0.000 Z -0.050 | shortfall false",
+            "support": "Position [+5.94, +2.60, -11.48] | grounded false | vertical -0.33 m/s | turn +0.000 rad/tick"
+          }
+        },
+        {
+          "label": "jump",
+          "tick": 576,
+          "position": [
+            5.9365057945251465,
+            2.669804334640503,
+            -14.477344512939453
+          ],
+          "grounded": false,
+          "vertical_velocity": 4.333332061767578,
+          "receipt": {
+            "requested_displacement": [
+              0,
+              0,
+              0
+            ],
+            "applied_displacement": [
+              0,
+              0.07222223281860352,
+              0
+            ],
+            "blocked": false,
+            "delta_yaw": 0
+          },
+          "readout": {
+            "motion": "Requested X +0.000 Z +0.000 | actual X +0.000 Z +0.000 | shortfall false",
+            "support": "Position [+5.94, +2.67, -14.48] | grounded false | vertical +4.33 m/s | turn +0.000 rad/tick"
+          }
+        },
+        {
+          "label": "turn",
+          "tick": 756,
+          "position": [
+            2.1414804458618164,
+            1.8198318481445312,
+            -18.319950103759766
+          ],
+          "grounded": true,
+          "vertical_velocity": 0,
+          "receipt": {
+            "requested_displacement": [
+              -0.04999568313360214,
+              0,
+              -0.0006539994501508772
+            ],
+            "applied_displacement": [
+              -0.04999566078186035,
+              0,
+              -0.0006542205810546875
+            ],
+            "blocked": false,
+            "delta_yaw": 0.013081222772598267
+          },
+          "readout": {
+            "motion": "Requested X -0.050 Z -0.001 | actual X -0.050 Z -0.001 | shortfall false",
+            "support": "Position [+2.14, +1.82, -18.32] | grounded true | vertical +0.00 m/s | turn +0.013 rad/tick"
+          }
+        }
+      ],
+      "capture_pairs": [
+        {
+          "scene": "physics",
+          "label": "initial",
+          "tick": 0,
+          "state_hash": "f64625ae4283c8869005cf39f5ee44a12f2397f92cc5ab3e39fc2ec9b43ac79b",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/physics-webgpu-initial.json",
+              "sha256": "5f829810b4cbbcdfe3e89b222e46d74fe5f70405d354714058adfe4e71e250fd"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/physics-webgpu-initial.png",
+              "sha256": "b8e61e2e0f64eef1ba2014685fa8d0883eef46f04a4f421b8c48c6c3a9586468"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/physics-webgl-initial.json",
+              "sha256": "b5b0167a42ac3a727b7212b6b21b60782db0da08dda59dd8d25197e6e84b5360"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/physics-webgl-initial.png",
+              "sha256": "b8e61e2e0f64eef1ba2014685fa8d0883eef46f04a4f421b8c48c6c3a9586468"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "physics",
+          "label": "physical-controls",
+          "tick": 201,
+          "state_hash": "0cef3d441d373dffa83df1f18326f2ba0acd4c70467a01493be444f3752e167d",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/physics-webgpu-physical-controls.json",
+              "sha256": "a141855218b134ebff2a834f21ad7e80d4eeaf5c264572011c58b337dd1927fa"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/physics-webgpu-physical-controls.png",
+              "sha256": "4d71f11c871381f64639e186da69197d985c83fd0d4459589c9fa3e81d4dcb9b"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/physics-webgl-physical-controls.json",
+              "sha256": "4795375584f31966812f3d5009aa2a3eeb343f813ebeed191d81cd83a6ad8420"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/physics-webgl-physical-controls.png",
+              "sha256": "4d71f11c871381f64639e186da69197d985c83fd0d4459589c9fa3e81d4dcb9b"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "physics",
+          "label": "logical-controls",
+          "tick": 221,
+          "state_hash": "ec3d762fe15e0503408eb897e986f671bd616027dd9973240a482eb87628e54d",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/physics-webgpu-logical-controls.json",
+              "sha256": "6beb063e343b8e81d6e307199f856f097cd197799b4f0b5654f72ab1b92d161a"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/physics-webgpu-logical-controls.png",
+              "sha256": "b43710b0a637d2c76bc42089715b3ae2deef0d3dace1e798479a5b477d1b3e60"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/physics-webgl-logical-controls.json",
+              "sha256": "0c494bc61b2c4726a5b006056d5eb44a881ee4e225747f28848d6039123aada7"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/physics-webgl-logical-controls.png",
+              "sha256": "b43710b0a637d2c76bc42089715b3ae2deef0d3dace1e798479a5b477d1b3e60"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "animation",
+          "label": "initial",
+          "tick": 0,
+          "state_hash": "4d0482a12ccc0704aed6d86ff8dd1d5a3ea6511fbfdeccb25f67007f30b6a20f",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/animation-webgpu-initial.json",
+              "sha256": "8d0e4f7681f6166f7f154a65ffbb98045ca929c5c0bcef3360568900f04664f8"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/animation-webgpu-initial.png",
+              "sha256": "f6459d910e553f927263e434feba810a3c0169281661a609c68f297546c7e073"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/animation-webgl-initial.json",
+              "sha256": "8005e0f581a86f80fb84d9e04408ecb829bd58bd3b47b0b216344551d9927822"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/animation-webgl-initial.png",
+              "sha256": "f6459d910e553f927263e434feba810a3c0169281661a609c68f297546c7e073"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "animation",
+          "label": "physical-run-wave",
+          "tick": 60,
+          "state_hash": "9e09deb5fb6d867f959dd53195d4f5d1e1f44f34d8cd284ada96ca0d19501b7b",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/animation-webgpu-physical-run-wave.json",
+              "sha256": "23f305143702cb523b2aa6e15d08c2af2cb81210f30429a005ff06b28d2e4d1c"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/animation-webgpu-physical-run-wave.png",
+              "sha256": "802a389cba39548a9c75f0caf636a265528e9e6a5ef502e26ea7ce5ad3cb886d"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/animation-webgl-physical-run-wave.json",
+              "sha256": "58a3eeed66d21a5484b6d85aa046b8513bf02a019d03f4c12fc8a2c1468216f8"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/animation-webgl-physical-run-wave.png",
+              "sha256": "802a389cba39548a9c75f0caf636a265528e9e6a5ef502e26ea7ce5ad3cb886d"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "animation",
+          "label": "logical-blend",
+          "tick": 72,
+          "state_hash": "8d86fa055e066130fbbb95a02d6e5cb79c08b8a6f02b4f973911244bee1e67d0",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/animation-webgpu-logical-blend.json",
+              "sha256": "a1b08758ca007ac882a5bfdfbb289927962123a8c9b066f455bcd21dc870b1c2"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/animation-webgpu-logical-blend.png",
+              "sha256": "6d43b47e5790d0ce4651663c8f727cd7de2acc55f678fbcdaa8e506cda056738"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/animation-webgl-logical-blend.json",
+              "sha256": "e6412e62d547c86a34099e7cdf8e47b0488e75e1505c3e7a31c30ccff2f97cb0"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/animation-webgl-logical-blend.png",
+              "sha256": "6d43b47e5790d0ce4651663c8f727cd7de2acc55f678fbcdaa8e506cda056738"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "animation",
+          "label": "additive-lean",
+          "tick": 84,
+          "state_hash": "7584ce892d4f25b6c91d1c2da7f8344b00a33bae1c7f0417c76fbf7c630718fb",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/animation-webgpu-additive-lean.json",
+              "sha256": "510c406deed01f3571beee59994ea0a3a3ec7fc9f61fab69fea7e83cd2e6ac67"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/animation-webgpu-additive-lean.png",
+              "sha256": "3ea643595c697cef8df9e1b6efa5255a24ba6a1e52e34c93146e47dee8597504"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/animation-webgl-additive-lean.json",
+              "sha256": "116e9c1ee864d0565cd32d7151669c9457ab721b5ccfcb655b4c4257108a4897"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/animation-webgl-additive-lean.png",
+              "sha256": "3ea643595c697cef8df9e1b6efa5255a24ba6a1e52e34c93146e47dee8597504"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "movement",
+          "label": "initial",
+          "tick": 0,
+          "state_hash": "87da33cf307b451c749b0878ac42b715e419ca2f337e4ed465c889ea0fa449cd",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/movement-webgpu-initial.json",
+              "sha256": "8b79dcbdc910cd8eabd10ce5296f2f8509ab58cadaaf4b374a40ac16c94f2d19"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/movement-webgpu-initial.png",
+              "sha256": "8ea930aedf567c971169df70e5bc3ae3bde23f3954d259834594279c79cba6ff"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/movement-webgl-initial.json",
+              "sha256": "02c67f0a57affd586a93cbc8750432ffe4d06c428b99b9d72bf039352e9bed65"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/movement-webgl-initial.png",
+              "sha256": "8ea930aedf567c971169df70e5bc3ae3bde23f3954d259834594279c79cba6ff"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "movement",
+          "label": "physical-jump",
+          "tick": 95,
+          "state_hash": "50229c382c697d343e9cd5c887e25eaee3f7d88f224e0d04b53dea2d1c9dc58b",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/movement-webgpu-physical-jump.json",
+              "sha256": "4a8fe280124c92181848ca6ea47534785517f0f081985fa24f93b20b2f97dc5c"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/movement-webgpu-physical-jump.png",
+              "sha256": "fc2b0b4fde846599427d6aa907bc4f2256d1a256d4d80e721052eef0d26edbf1"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/movement-webgl-physical-jump.json",
+              "sha256": "c2f1ab2afbe9bcd604339a0b8990709d3c503f977ee0acc10a7c13a56aa35b27"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/movement-webgl-physical-jump.png",
+              "sha256": "fc2b0b4fde846599427d6aa907bc4f2256d1a256d4d80e721052eef0d26edbf1"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "movement",
+          "label": "tile-wall",
+          "tick": 355,
+          "state_hash": "f59a5b230d4e904ca8d8ce7b360114cf4525614778aa79d0c1fcddfbfa3dcc01",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/movement-webgpu-tile-wall.json",
+              "sha256": "564f903c6e8bb07cd7ff45276648ed2264672abd871f56f74640f10217826ea5"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/movement-webgpu-tile-wall.png",
+              "sha256": "a5802ac1754f5277bd66736f6e5fca579496a57b08b6facfbf3e5e33b576f3ca"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/movement-webgl-tile-wall.json",
+              "sha256": "f6f5e3ab404cc8436e7aee493ce4c32d7019e4addca487522bc808607c2f438d"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/movement-webgl-tile-wall.png",
+              "sha256": "a5802ac1754f5277bd66736f6e5fca579496a57b08b6facfbf3e5e33b576f3ca"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "characters",
+          "label": "initial",
+          "tick": 0,
+          "state_hash": "6c331e216c4fcbc0df85f714c77fa9e9999ce39f104ab63e24b8f26877ba6dfc",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/characters-webgpu-initial.json",
+              "sha256": "528a48741ee5cadb9cceb6e74812317538f7499bb43db2f1c12ed6a7d968e32d"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/characters-webgpu-initial.png",
+              "sha256": "7102ebbfd275ba2452bc583af09a8c7a6a096cea0331c6629e577c70b4681a96"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/characters-webgl-initial.json",
+              "sha256": "26ddbaff1399c8b16c603abdf0a8516a3de25b4f48712312afbd5cf01c164614"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/characters-webgl-initial.png",
+              "sha256": "7102ebbfd275ba2452bc583af09a8c7a6a096cea0331c6629e577c70b4681a96"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "characters",
+          "label": "reachable-moved-target",
+          "tick": 24,
+          "state_hash": "2342c5a23cae1d8ceef68ceac1a938326879fc176603beb1ff549f01bffd4751",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/characters-webgpu-reachable-moved-target.json",
+              "sha256": "3ff66e3489b160405cc09da5fd41275dde165e6c88616b9ddcc698031ee4e040"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/characters-webgpu-reachable-moved-target.png",
+              "sha256": "2a39838b140e000bbab2b64697a61fed1e697b8a955c71fecaf8be7bf8e55112"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/characters-webgl-reachable-moved-target.json",
+              "sha256": "abd1dc55d6a34a6ed161f373ecd7e1ec23c612fd74e0686409233507c02dbe45"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/characters-webgl-reachable-moved-target.png",
+              "sha256": "2a39838b140e000bbab2b64697a61fed1e697b8a955c71fecaf8be7bf8e55112"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "characters",
+          "label": "ik-bypassed",
+          "tick": 36,
+          "state_hash": "01a4955040c56708fc749c67c6f8f7b59cb8a3dabeb2f0510f91661572c53cc3",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/characters-webgpu-ik-bypassed.json",
+              "sha256": "21c946f5a2faf55d7f5a3d143381d24c865c7f34b041796f3d1927a0c530ecbd"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/characters-webgpu-ik-bypassed.png",
+              "sha256": "0a48cc5900ffde1d37da4c45a155950927e4eb3ba126fd8d7df88b728c13fd7c"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/characters-webgl-ik-bypassed.json",
+              "sha256": "f606c7d358cc6abec2bfd1aacd621b89365e791e855f0ab2b8ac343a1767c987"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/characters-webgl-ik-bypassed.png",
+              "sha256": "0a48cc5900ffde1d37da4c45a155950927e4eb3ba126fd8d7df88b728c13fd7c"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "characters",
+          "label": "unreachable-target",
+          "tick": 48,
+          "state_hash": "5e731d72542343a732d2a48b166beab79529bc59844c51a5bb10e19b81014b50",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/characters-webgpu-unreachable-target.json",
+              "sha256": "b9a18f2a5d1a5abc3668f088b7bfce2bad600d271d4a5978582b8095e67bc769"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/characters-webgpu-unreachable-target.png",
+              "sha256": "31928f78c5f977dffb5d98328189e965d990671cfca7552f6fda9ff425abb559"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/characters-webgl-unreachable-target.json",
+              "sha256": "1c6941ce165d07732fae320ae264c8d4a06fa222590124e958b9d3f221616924"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/characters-webgl-unreachable-target.png",
+              "sha256": "31928f78c5f977dffb5d98328189e965d990671cfca7552f6fda9ff425abb559"
+            }
+          },
+          "png_bytes_equal": true,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 0,
+            "maximum_channel_difference": 0,
+            "mean_absolute_rgba_channel_difference": 0.0
+          }
+        },
+        {
+          "scene": "locomotion",
+          "label": "initial",
+          "tick": 0,
+          "state_hash": "f666097b58904a90a4e58ec62bd18515c573d6e72004e4ae39c1510280df0a35",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgpu-initial.json",
+              "sha256": "905c90c02538475b1a280bb3e54ca55027a043290957334bdf4efdeafe426adc"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgpu-initial.png",
+              "sha256": "29f9ab54215dcf6fd9a40d732c7cef26eeb0b529bc191ca24c62bf11d065227e"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgl-initial.json",
+              "sha256": "91012980e8c8bd7e0409a3831664356f06dafc36d567354f924c17875e336270"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgl-initial.png",
+              "sha256": "dd8364d1c876f449cacb7ae18d0466e7068a5cac8a8ed33ead7b930c2b876a4d"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 13,
+            "maximum_channel_difference": 85,
+            "mean_absolute_rgba_channel_difference": 0.000321533203125
+          }
+        },
+        {
+          "scene": "locomotion",
+          "label": "diagonal",
+          "tick": 36,
+          "state_hash": "370effa74fe5909610fbde9dddf0e88f31f43d2c0960840a837aaa4a3fc5e23b",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgpu-diagonal.json",
+              "sha256": "4060449bea3d07783c663b15cb8fba2f766977f279868a670aabf407ffd9e9b1"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgpu-diagonal.png",
+              "sha256": "f114721d597f5a59a9e627b42cdf41b806861f5a87fc81d4ce17a8dca75c4e9e"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgl-diagonal.json",
+              "sha256": "5d63d5975449194ddefe9ee4b0c8429a84fe47b2fb18bb8a04312444f3819299"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgl-diagonal.png",
+              "sha256": "c0ed7a884390acdad0feb787cd744bc266289c4384f43487f4d3331055d102fd"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 5,
+            "maximum_channel_difference": 55,
+            "mean_absolute_rgba_channel_difference": 6.591796875e-05
+          }
+        },
+        {
+          "scene": "locomotion",
+          "label": "turn",
+          "tick": 156,
+          "state_hash": "10398eac70002ac91ca8547e8683ca8283bd43af833390b212b1cab5c66e366f",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgpu-turn.json",
+              "sha256": "ae8884ec1600356cb50f013d51126e6e00d01a4c3d4dbe4473a8bbe46a94279a"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgpu-turn.png",
+              "sha256": "1c1b7a1ecbe0d723203392dd71ded40a467417e9cd75abb7460871768f059c2b"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgl-turn.json",
+              "sha256": "53c02df5d2b389a3b7265efc7741c783e993c924af8f3970751f290112b16bbe"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgl-turn.png",
+              "sha256": "3555e9574fb6e92362a2c4dbf11c880eccd11c2a855f968412236a7e8cf52c56"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 4,
+            "maximum_channel_difference": 85,
+            "mean_absolute_rgba_channel_difference": 0.0001826171875
+          }
+        },
+        {
+          "scene": "locomotion",
+          "label": "stopped",
+          "tick": 171,
+          "state_hash": "dc05cbb73234661b316d4a65ae71a059972091551728909f9ee24f36ba73bf98",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgpu-stopped.json",
+              "sha256": "09251a024016ef9ea393e2623522af6dd013dd5e7fe1f32631730c09269d5656"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgpu-stopped.png",
+              "sha256": "3a7595afd887c8cd51c1a39e5806cd1018d348af9d45356b2a7b7247475526f3"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgl-stopped.json",
+              "sha256": "b63b23f04c55b523a3a510e82664f44c96d32344123bec25cabba4cb12757127"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/locomotion-webgl-stopped.png",
+              "sha256": "dc1fcc9f3987d00719d414e83fac3c1070cd82949c06cd59552a05c261e0275f"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 4,
+            "maximum_channel_difference": 55,
+            "mean_absolute_rgba_channel_difference": 5.4931640625e-05
+          }
+        },
+        {
+          "scene": "collision",
+          "label": "initial",
+          "tick": 0,
+          "state_hash": "5e0fde1d6ef79f5267005aa6f542f2159453099dc26c26b8743db55cc24bc783",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-initial.json",
+              "sha256": "3bfcabe02eb3de3f1c0f6ad74a312f5e3415bf1b9fc6d65019e424431f407245"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-initial.png",
+              "sha256": "1e8ee3511b0924ec3670a79ff0e493022f8a5b421ebcccbd546a77874537a9d4"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-initial.json",
+              "sha256": "d4c5b5949604f8efcd66a56d8e75e6a834d5a0cf60a27df0e6e1839b50aa68e2"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-initial.png",
+              "sha256": "9cea18e8155f9bdbf259172cfb7aee2d6cb22b7bfee6eef06f70b24788670b7a"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 5,
+            "maximum_channel_difference": 13,
+            "mean_absolute_rgba_channel_difference": 9.765625e-06
+          }
+        },
+        {
+          "scene": "collision",
+          "label": "wall-blocked",
+          "tick": 150,
+          "state_hash": "0a3e49402d720c3ee41ac56994da748d43de2285f043c3273f96c985f4cf7725",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-wall-blocked.json",
+              "sha256": "c0496538a559020872cdff51643e4d5ab3e9e36751eecece061e7ccc8b7c44d5"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-wall-blocked.png",
+              "sha256": "7332a291fe932c66248967c069e342bacb1441568a5da677100a1cf2078bdd3c"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-wall-blocked.json",
+              "sha256": "12a3e5cde8b42f6eef7ac514528ae64ca2d79cd05dac96cd8d73650a35d7b217"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-wall-blocked.png",
+              "sha256": "7cf3bd2a80bed3b539260cb6f82601b35b53773a144e50baa60ff3d3f41515e0"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 5,
+            "maximum_channel_difference": 1,
+            "mean_absolute_rgba_channel_difference": 1.220703125e-06
+          }
+        },
+        {
+          "scene": "collision",
+          "label": "wall-slide",
+          "tick": 270,
+          "state_hash": "8050dabbd1209d02b7f0e02bac061fd18801b5a97ad0ec29d5ff8bb59302e220",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-wall-slide.json",
+              "sha256": "55965369f04a45f3c3368ae671d164cdaffe16b31510d694d0ed18697a31c261"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-wall-slide.png",
+              "sha256": "c9666e4efd5fbf5fb08ece4335f293158b9815c28371fea5f19b44ab9d00e68c"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-wall-slide.json",
+              "sha256": "e9b30c966f2239184bacfa22f390ef2caab1a078e8ce1e665855629f01985afd"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-wall-slide.png",
+              "sha256": "90663d8c53d6a7e01d6d93b9a57459faad9a37c1e4e1d2ce5de7fe44ec97646f"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 3,
+            "maximum_channel_difference": 1,
+            "mean_absolute_rgba_channel_difference": 9.765625e-07
+          }
+        },
+        {
+          "scene": "collision",
+          "label": "stairs",
+          "tick": 450,
+          "state_hash": "2eceedc1ceb1617b2080eec39acd65d26b3e1658bed810cab40723342c4a4524",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-stairs.json",
+              "sha256": "3b2b9dd9b2ff2ae24ee47cf94598dff0e50553595a020e2b0d34d9fe33d98d82"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-stairs.png",
+              "sha256": "3f4ad15db865d1a2742b51c913d3fec4279a0e70d243cc14637520a83c3d6af7"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-stairs.json",
+              "sha256": "81e39f9b349a109faf2784cc4a86b305e367b618e46a0bab03ff83848e1581d7"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-stairs.png",
+              "sha256": "0a8de5a467bf2d4df9674d90f23deaf8cb17f0609f1dbaeef30bf2e806bea2a8"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 5,
+            "maximum_channel_difference": 84,
+            "mean_absolute_rgba_channel_difference": 5.908203125e-05
+          }
+        },
+        {
+          "scene": "collision",
+          "label": "falling",
+          "tick": 507,
+          "state_hash": "5af5ce8b6c39cb5c8688872013cadc1ff4eb2dd165211324488384f3c4eebac1",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-falling.json",
+              "sha256": "51f16abf275103502c1e7636306661808bea0aa3241aa9e632272ad141e5333f"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-falling.png",
+              "sha256": "18ccd3a8a1abd2eec033c4a968efd515797c03f8fb0224f8129c518600742b2f"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-falling.json",
+              "sha256": "b7599340706ec4d0a8302db56e7b399ae3686906f3406d604abc4cc9bccf2d19"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-falling.png",
+              "sha256": "2a23e01d45fd097dcdd7a18bb78f1396c325671093de9301f78a8ced31d619bf"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 2,
+            "maximum_channel_difference": 1,
+            "mean_absolute_rgba_channel_difference": 7.32421875e-07
+          }
+        },
+        {
+          "scene": "collision",
+          "label": "jump",
+          "tick": 576,
+          "state_hash": "83ba09018021d8839eaedd4ed599878d43fb02018516b435be4191d7305dde83",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-jump.json",
+              "sha256": "bf733010b619b0c44e559041bc0c641dd5805ac3f41529550939bee7f1bc4545"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-jump.png",
+              "sha256": "f22cebb23f4bca1214f6f2d3cbddead4837040d168c2f2bdef501b13effb393e"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-jump.json",
+              "sha256": "09c4a3446a8e90ee326400c234ab08e19659161e9002b42edfa7d7366c6f38b6"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-jump.png",
+              "sha256": "9f140585a8fcb842182c9da83fea9a2b88ee5fd630a8ac104543a5f3a887224e"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 5,
+            "maximum_channel_difference": 57,
+            "mean_absolute_rgba_channel_difference": 0.00015185546875
+          }
+        },
+        {
+          "scene": "collision",
+          "label": "turn",
+          "tick": 756,
+          "state_hash": "e82b4a6137df4cbfb741d83ba771025fca4d773cca16749e3b0a7f725acdde61",
+          "complete_authoritative_state_equal": true,
+          "webgpu": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-turn.json",
+              "sha256": "00aa4be8bb75d5554d48385c54ebdca30e60a622e7d3e1859741af4dff3a71dd"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgpu-turn.png",
+              "sha256": "f51384966034a4b8664a341264754e7632db41cbb95a3c7501c7dba79f513c80"
+            }
+          },
+          "webgl": {
+            "state": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-turn.json",
+              "sha256": "36098b30be38c3bc14f2d43faae92a096fe1690d7343a35def97a95abf99f984"
+            },
+            "image": {
+              "path": "test-results/engine-lab/collision-01/collision-webgl-turn.png",
+              "sha256": "c84ffde920e7796214d08e5d9d8cf1cf19166dc0de453b12f191ccb2788ec41e"
+            }
+          },
+          "png_bytes_equal": false,
+          "raster": {
+            "pixels": 1024000,
+            "changed_pixels": 2,
+            "maximum_channel_difference": 1,
+            "mean_absolute_rgba_channel_difference": 4.8828125e-07
+          }
+        }
+      ],
+      "save_pairs": [
+        {
+          "webgpu": {
+            "path": "test-results/engine-lab/collision-01/animation-webgpu-save.json",
+            "sha256": "b2caaf70bcd7cf15a705a948d83f0a338409ae7a650b3dc2028fcc6592c6e342"
+          },
+          "webgl": {
+            "path": "test-results/engine-lab/collision-01/animation-webgl-save.json",
+            "sha256": "b2caaf70bcd7cf15a705a948d83f0a338409ae7a650b3dc2028fcc6592c6e342"
+          },
+          "complete_file_json_equal": true,
+          "saved_tick": 84,
+          "continued_tick": 114,
+          "continuation_ticks": 30,
+          "saved_state_hash": "7584ce892d4f25b6c91d1c2da7f8344b00a33bae1c7f0417c76fbf7c630718fb",
+          "continued_state_hash": "cfd1323d712339c66d956c7a666d8ffe36d140bac460243791cfa79f25131eed"
+        },
+        {
+          "webgpu": {
+            "path": "test-results/engine-lab/collision-01/characters-webgpu-save.json",
+            "sha256": "dabfb469f2b232002518a98b62f49c8001496e3a05d1725163f515f5a3ba2382"
+          },
+          "webgl": {
+            "path": "test-results/engine-lab/collision-01/characters-webgl-save.json",
+            "sha256": "dabfb469f2b232002518a98b62f49c8001496e3a05d1725163f515f5a3ba2382"
+          },
+          "complete_file_json_equal": true,
+          "saved_tick": 48,
+          "continued_tick": 78,
+          "continuation_ticks": 30,
+          "saved_state_hash": "5e731d72542343a732d2a48b166beab79529bc59844c51a5bb10e19b81014b50",
+          "continued_state_hash": "619bcba55a9d09d6a84eb910538589ff5ed76b4b7d7b274df44313a14e12ddd8"
+        },
+        {
+          "webgpu": {
+            "path": "test-results/engine-lab/collision-01/collision-webgpu-airborne-save.json",
+            "sha256": "ca4e2b10f7027d163c943c5f53db7fe83f55a069f5fb11895a5db6881c69fbee"
+          },
+          "webgl": {
+            "path": "test-results/engine-lab/collision-01/collision-webgl-airborne-save.json",
+            "sha256": "ca4e2b10f7027d163c943c5f53db7fe83f55a069f5fb11895a5db6881c69fbee"
+          },
+          "complete_file_json_equal": true,
+          "saved_tick": 507,
+          "continued_tick": 537,
+          "continuation_ticks": 30,
+          "saved_state_hash": "5af5ce8b6c39cb5c8688872013cadc1ff4eb2dd165211324488384f3c4eebac1",
+          "continued_state_hash": "4bedeab25589835dbeb65b47b6b8a4327f214eb13534e1b16c83c550a566320d"
+        },
+        {
+          "webgpu": {
+            "path": "test-results/engine-lab/collision-01/collision-webgpu-save.json",
+            "sha256": "837339d2b7e07b454d1295c9c27e21979cea9f9ac8d6682e02a0f6b76860a6c7"
+          },
+          "webgl": {
+            "path": "test-results/engine-lab/collision-01/collision-webgl-save.json",
+            "sha256": "837339d2b7e07b454d1295c9c27e21979cea9f9ac8d6682e02a0f6b76860a6c7"
+          },
+          "complete_file_json_equal": true,
+          "saved_tick": 786,
+          "continued_tick": 816,
+          "continuation_ticks": 30,
+          "saved_state_hash": "c1ff664b6fba6ad79831e62635176f13c0737c6a88c51bb5527efacff608dfd5",
+          "continued_state_hash": "5fd7a6801b627181e8f710285f5937eb8b697fce2585f555e6628967874cd6be"
+        },
+        {
+          "webgpu": {
+            "path": "test-results/engine-lab/collision-01/collision-webgpu-wall-save.json",
+            "sha256": "fc75e3cd7e1199046191ddaefb0770f1742fdcf11a802e9aab60b54bca3278c1"
+          },
+          "webgl": {
+            "path": "test-results/engine-lab/collision-01/collision-webgl-wall-save.json",
+            "sha256": "fc75e3cd7e1199046191ddaefb0770f1742fdcf11a802e9aab60b54bca3278c1"
+          },
+          "complete_file_json_equal": true,
+          "saved_tick": 150,
+          "continued_tick": 180,
+          "continuation_ticks": 30,
+          "saved_state_hash": "0a3e49402d720c3ee41ac56994da748d43de2285f043c3273f96c985f4cf7725",
+          "continued_state_hash": "a560440d9aef4016e7e4debb9e4e88d7c83bb539750d9e2a7d9b978a315ebcf3"
+        },
+        {
+          "webgpu": {
+            "path": "test-results/engine-lab/collision-01/locomotion-webgpu-save.json",
+            "sha256": "30083265b2e2d31f60d2bf15cd849ba101ce36ffcda81016063c284cf05504da"
+          },
+          "webgl": {
+            "path": "test-results/engine-lab/collision-01/locomotion-webgl-save.json",
+            "sha256": "30083265b2e2d31f60d2bf15cd849ba101ce36ffcda81016063c284cf05504da"
+          },
+          "complete_file_json_equal": true,
+          "saved_tick": 171,
+          "continued_tick": 201,
+          "continuation_ticks": 30,
+          "saved_state_hash": "dc05cbb73234661b316d4a65ae71a059972091551728909f9ee24f36ba73bf98",
+          "continued_state_hash": "56d6d2b95dc99282239f3c8b5211dce26db1fd33bf1f7228ab17deca3e11d978"
+        },
+        {
+          "webgpu": {
+            "path": "test-results/engine-lab/collision-01/movement-webgpu-save.json",
+            "sha256": "5d5dc8c21dc34ef890d7ad3b0cd36e96729a9c12ba135aef94599bb0786ea0aa"
+          },
+          "webgl": {
+            "path": "test-results/engine-lab/collision-01/movement-webgl-save.json",
+            "sha256": "5d5dc8c21dc34ef890d7ad3b0cd36e96729a9c12ba135aef94599bb0786ea0aa"
+          },
+          "complete_file_json_equal": true,
+          "saved_tick": 355,
+          "continued_tick": 385,
+          "continuation_ticks": 30,
+          "saved_state_hash": "f59a5b230d4e904ca8d8ce7b360114cf4525614778aa79d0c1fcddfbfa3dcc01",
+          "continued_state_hash": "4c75ed2c8d00af74aa421ae4e0696f08e845396511f5740943aa92f05255acc4"
+        },
+        {
+          "webgpu": {
+            "path": "test-results/engine-lab/collision-01/physics-webgpu-save.json",
+            "sha256": "2c46af1fc94ef036955cc753cfe5225e96ababf6c3b4a41030a0af2d6e2d8e0b"
+          },
+          "webgl": {
+            "path": "test-results/engine-lab/collision-01/physics-webgl-save.json",
+            "sha256": "2c46af1fc94ef036955cc753cfe5225e96ababf6c3b4a41030a0af2d6e2d8e0b"
+          },
+          "complete_file_json_equal": true,
+          "saved_tick": 221,
+          "continued_tick": 251,
+          "continuation_ticks": 30,
+          "saved_state_hash": "ec3d762fe15e0503408eb897e986f671bd616027dd9973240a482eb87628e54d",
+          "continued_state_hash": "1af6cd8e12034d8cfc1ab9ce301427c298e7c0de00c479a73205187cd7dbc583"
+        }
+      ],
+      "directly_viewed_images": [
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgpu-initial.png",
+          "sha256": "1e8ee3511b0924ec3670a79ff0e493022f8a5b421ebcccbd546a77874537a9d4"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgl-initial.png",
+          "sha256": "9cea18e8155f9bdbf259172cfb7aee2d6cb22b7bfee6eef06f70b24788670b7a"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgpu-wall-blocked.png",
+          "sha256": "7332a291fe932c66248967c069e342bacb1441568a5da677100a1cf2078bdd3c"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgl-wall-blocked.png",
+          "sha256": "7cf3bd2a80bed3b539260cb6f82601b35b53773a144e50baa60ff3d3f41515e0"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgpu-wall-slide.png",
+          "sha256": "c9666e4efd5fbf5fb08ece4335f293158b9815c28371fea5f19b44ab9d00e68c"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgl-wall-slide.png",
+          "sha256": "90663d8c53d6a7e01d6d93b9a57459faad9a37c1e4e1d2ce5de7fe44ec97646f"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgpu-stairs.png",
+          "sha256": "3f4ad15db865d1a2742b51c913d3fec4279a0e70d243cc14637520a83c3d6af7"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgl-stairs.png",
+          "sha256": "0a8de5a467bf2d4df9674d90f23deaf8cb17f0609f1dbaeef30bf2e806bea2a8"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgpu-falling.png",
+          "sha256": "18ccd3a8a1abd2eec033c4a968efd515797c03f8fb0224f8129c518600742b2f"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgl-falling.png",
+          "sha256": "2a23e01d45fd097dcdd7a18bb78f1396c325671093de9301f78a8ced31d619bf"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgpu-jump.png",
+          "sha256": "f22cebb23f4bca1214f6f2d3cbddead4837040d168c2f2bdef501b13effb393e"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgl-jump.png",
+          "sha256": "9f140585a8fcb842182c9da83fea9a2b88ee5fd630a8ac104543a5f3a887224e"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgpu-turn.png",
+          "sha256": "f51384966034a4b8664a341264754e7632db41cbb95a3c7501c7dba79f513c80"
+        },
+        {
+          "path": "test-results/engine-lab/collision-01/collision-webgl-turn.png",
+          "sha256": "c84ffde920e7796214d08e5d9d8cf1cf19166dc0de453b12f191ccb2788ec41e"
+        }
+      ]
+    }
+  }
+}

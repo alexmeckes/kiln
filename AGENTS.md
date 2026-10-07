@@ -32,6 +32,10 @@ inputs belong before `physics2d.step`; button edges belong in the game plugin.
 `docs/root-motion.md` defines translation and optional Y-axis turn extraction. Root-motion deltas are
 read-only intent: one scheduled consumer converts/applies them to its movement
 system. The extractor never writes the rig owner's physical transform.
+`docs/character-root-motion.md` defines the optional physics bridge and per-tick
+displacement authority. Bound rigs follow their capsule ancestor; never consume
+their motion a second time by directly moving the rig. Inspect requested and actual
+motion in the physics receipt, and preserve the recorded pre-turn frame on restore.
 
 `docs/physics2d.md`, `docs/animation-blending.md` and `docs/materials-lighting.md` define the lab systems and their bounds. Blend graphs exclusively own their rig and emit no clip markers. Texture roles determine linear/sRGB interpretation; picking remains geometric for alpha materials.
 
@@ -81,6 +85,8 @@ node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs
 node crates/engine_features/examples/verify_animation_blend.mjs
 node crates/engine_features/examples/verify_root_motion.mjs
+node crates/engine_physics/examples/verify_character_motion.mjs
+node crates/engine_physics/examples/verify_root_motion_character.mjs
 node crates/engine_physics2d/examples/verify_physics2d.mjs
 node scripts/check-engine-lab.mjs
 python3 scripts/check-agent-workflow.py

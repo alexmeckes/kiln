@@ -12,18 +12,28 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod camera;
 mod character;
+mod character_motion;
 mod geometry;
 mod joints;
 mod joints_backend;
 mod queries;
+mod root_motion;
 pub use camera::PhysicsCameraPlugin;
 pub use character::{CHARACTER_CONTROLLER, CHARACTER_MOTOR, CharacterController, CharacterMotor};
+pub use character_motion::{
+    CHARACTER_MOTION, CharacterMotion, CharacterMotionReceipt, CharacterMotionRequest,
+    submit_character_motion,
+};
 pub use geometry::{TRIMESH_COLLIDER, TriMeshCollider};
 pub use joints::{
     JOINT_STATE, JointFrame, JointKind, JointMotor, JointState, MAX_PHYSICS_JOINTS, PHYSICS_JOINT,
     PhysicsJoint,
 };
 pub use queries::{SphereHit, sphere_cast};
+pub use root_motion::{
+    CHARACTER_ROOT_MOTION, CHARACTER_ROOT_MOTION_STATE, CharacterRootMotion,
+    CharacterRootMotionSample, CharacterRootMotionState, PhysicsRootMotionPlugin,
+};
 
 pub const RIGID_BODY: &str = "engine.rigid_body@1";
 pub const COLLIDER: &str = "engine.collider@1";
@@ -84,6 +94,8 @@ struct BodyLink {
     last_transform: Transform,
     last_local: Transform,
     parent_matrix: Option<[[f32; 4]; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    motion_receipt: Option<CharacterMotionReceipt>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -186,6 +198,15 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
     let mut bodies = BTreeSet::new();
     let mut colliders = BTreeSet::new();
     for link in value.links.values() {
+        if let Some(receipt) = &link.motion_receipt {
+            character_motion::validate_receipt(receipt)?;
+            if !link.character
+                || receipt.end_translation != link.last_transform.translation
+                || receipt.end_rotation != link.last_transform.rotation
+            {
+                return Err("Character receipt endpoint differs from cached physical pose".into());
+            }
+        }
         if !bodies.insert(link.body.into_raw_parts())
             || !colliders.insert(link.collider.into_raw_parts())
         {
@@ -319,6 +340,7 @@ impl Plugin for PhysicsTypesPlugin {
         )?;
         geometry::register(builder)?;
         character::register(builder)?;
+        character_motion::register(builder)?;
         joints::register(builder)?;
         builder.model_registry_mut().register_scene_validator("engine.physics.scene@1",|scene|{
             let mut diagnostics=Vec::new();
@@ -365,6 +387,7 @@ impl Plugin for PhysicsPlugin {
                 .reads(TRIMESH_COLLIDER)
                 .reads(CHARACTER_CONTROLLER)
                 .reads(CHARACTER_MOTOR)
+                .reads(CHARACTER_MOTION)
                 .reads(PHYSICS_JOINT)
                 .writes(JOINT_STATE)
                 .writes(PHYSICS_STATE),
@@ -379,6 +402,7 @@ impl Plugin for PhysicsPlugin {
                 .reads(PHYSICS_JOINT)
                 .writes(JOINT_STATE)
                 .writes(CHARACTER_MOTOR)
+                .writes(CHARACTER_MOTION)
                 .writes(RIGID_BODY)
                 .writes("engine.transform3d@1")
                 .writes(PHYSICS_STATE),
@@ -391,6 +415,7 @@ impl Plugin for PhysicsPlugin {
 fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
     geometry::validate_world(world)?;
     character::validate_world(world)?;
+    character_motion::validate_restored(world)?;
     joints_backend::validate_restored(world)?;
     let physics = world
         .resource::<PhysicsState>()
@@ -643,6 +668,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     last_transform: transform,
                     last_local: local,
                     parent_matrix: parent,
+                    motion_receipt: None,
                 },
             );
         } else {
@@ -672,7 +698,7 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
 }
 fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     reconcile(world)?;
-    character::step(world, context)?;
+    let motion = character::step(world, context)?;
     let gravity = world
         .resource::<PhysicsSettings>()
         .ok_or("Missing physics settings")?
@@ -736,6 +762,7 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         world.insert(&id, transform)?;
         world.insert(&id, config)?;
     }
+    character_motion::publish(world, motion)?;
     joints_backend::publish_status(world)?;
     for (kind, (a, b)) in events {
         world.emit(kind, &a, Some(&b), kind);

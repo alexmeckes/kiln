@@ -8,6 +8,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
 import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+import { checkCollisionCourse } from './lab-collision-browser.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const options = argumentsMap();
@@ -40,6 +41,7 @@ const sourcePaths = new Map([
   ['movement', resolve(project, 'scenes/movement.scene.json')],
   ['characters', resolve(project, 'scenes/characters.scene.json')],
   ['locomotion', resolve(project, 'scenes/locomotion.scene.json')],
+  ['collision', resolve(project, 'scenes/collision.scene.json')],
 ]);
 const sources = new Map(
   await Promise.all([...sourcePaths].map(async ([name, path]) => [name, await readFile(path)])),
@@ -503,6 +505,8 @@ try {
           await assertReadout(stopped);
           run.checks.push('neutral_input_preserves_owner_pose_exactly');
           await retain(page, run, 'stopped', stopped);
+        } else if (scene === 'collision') {
+          await checkCollisionCourse({ page, run, initial, retain, output });
         } else if (scene === 'characters') {
           const modifierId = Object.keys(initial.state.scene.entities).find(
             (id) => initial.state.scene.entities[id].components['engine.two_bone_ik@1'],
@@ -707,7 +711,7 @@ try {
                 ? { 'lab.move': 0.3, 'lab.lift': 0.5 }
                 : scene === 'movement'
                   ? { 'lab.move': 0.5, 'lab.jump': 1 }
-                  : scene === 'locomotion'
+                  : scene === 'locomotion' || scene === 'collision'
                     ? { 'lab.strafe': 0.35, 'lab.forward': 0.6, 'lab.turn': -0.4 }
                     : scene === 'characters'
                       ? {

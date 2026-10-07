@@ -162,6 +162,11 @@ Do not repeatedly apply that observation from render frames. Directly writing a
 physical body's transform competes with physics authority; use the controller's
 appropriate motion contract instead.
 
+For upright capsule characters, the optional [physics bridge](character-root-motion.md)
+submits the graph's travel and yaw to swept displacement control. Its bound visual
+rig follows the resolved body, and its receipts expose requested versus actual
+motion. Do not also run a direct-transform consumer on that rig.
+
 The small [consumer example](../crates/engine_features/examples/support/root_motion_demo.rs)
 applies parent-space motion to a nonphysical owner and checkpoints its accounting.
 The [turning consumer](../crates/engine_features/examples/support/root_motion_yaw_demo.rs)

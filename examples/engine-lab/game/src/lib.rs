@@ -5,6 +5,7 @@ use engine_core::{
 use engine_features::{AnimationParameter, AnimationParameters, RootMotionState};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use std::collections::BTreeSet;
 
 #[derive(Component, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,17 +45,36 @@ struct LocomotionReadout {
     weights: String,
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CollisionReadout {
+    motion: String,
+    support: String,
+}
+
 pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(engine_features::FeaturesPlugin)?;
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
     builder.add_plugin(engine_physics2d::Physics2dPlugin)?;
+    builder.add_plugin(engine_physics::PhysicsRootMotionPlugin)?;
     builder.register_component::<ControlledBody>(
         "lab.controlled_body@1",
         json!({"requires":["engine.rigid_body2d@1"], "fields":{}}),
         |_| Ok(()),
     )?;
     builder.register_resource("lab.input_state@1", LabInputState::default(), |_| Ok(()))?;
+    builder.register_resource(
+        "lab.collision_readout@1",
+        CollisionReadout::default(),
+        |value| {
+            if value.motion.len() > 512 || value.support.len() > 512 {
+                Err("Collision readout exceeds 512 bytes per field".into())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
     builder.register_component::<DirectionalActor>(
         "lab.directional_actor@1",
         json!({"requires":["engine.root_motion@1"], "fields":{}}),
@@ -102,7 +122,11 @@ pub fn build() -> Result<EngineBuilder, String> {
         ("lab.speed", "Blend idle, walk and run poses", 0.),
         ("lab.upper", "Blend in the upper-body wave", 0.),
         ("lab.additive", "Add a chest lean over the current pose", 0.),
-        ("lab.jump", "Jump the 2D character on a button press", 0.),
+        (
+            "lab.jump",
+            "Jump the controlled character on a button press",
+            0.,
+        ),
         ("lab.target_x", "Move the IK target horizontally", -1.),
         ("lab.target_y", "Move the IK target vertically", -1.),
         ("lab.target_z", "Move the IK target in depth", -1.),
@@ -120,12 +144,14 @@ pub fn build() -> Result<EngineBuilder, String> {
     builder.add_system(
         SystemDescriptor::new("lab.controls")
             .before("physics2d.step")
+            .before("physics.step")
             .before("features.animation_blend")
             .reads("lab.controlled_body@1")
             .reads("lab.ik_target@1")
             .reads("lab.directional_actor@1")
             .writes("engine.rigid_body2d@1")
             .writes("engine.character_motor2d@1")
+            .writes("engine.character_motor@1")
             .writes("lab.input_state@1")
             .writes("engine.transform3d@1")
             .writes("engine.two_bone_ik@1")
@@ -139,10 +165,21 @@ pub fn build() -> Result<EngineBuilder, String> {
             .before("features.ui")
             .reads("engine.root_motion_state@1")
             .reads("engine.animation_blend_state@1")
+            .reads(engine_physics::CHARACTER_ROOT_MOTION)
             .writes("lab.motion_consumption@1")
             .writes("lab.locomotion_readout@1")
             .writes("engine.transform3d@1"),
         apply_root_motion,
+    )?;
+    builder.add_system(
+        SystemDescriptor::new("lab.collision_readout")
+            .after("physics.step")
+            .before("features.follow_camera")
+            .before("features.ui")
+            .reads(engine_physics::CHARACTER_MOTION)
+            .reads(engine_physics::CHARACTER_MOTOR)
+            .writes("lab.collision_readout@1"),
+        update_collision_readout,
     )?;
     Ok(builder)
 }
@@ -151,7 +188,23 @@ pub fn build() -> Result<EngineBuilder, String> {
 /// A physical character game would convert world-space intent into its motor's
 /// desired movement before physics, then use the collision-resolved transform.
 fn apply_root_motion(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    // Bound rigs inherit the resolved capsule pose. A second direct consumer
+    // would bypass collision and double the animation's travel and turn.
+    let physical_rigs: BTreeSet<_> = world
+        .query::<engine_physics::CharacterRootMotion>()
+        .into_iter()
+        .map(|id| {
+            world
+                .get::<engine_physics::CharacterRootMotion>(&id)
+                .unwrap()
+                .rig
+                .clone()
+        })
+        .collect();
     for id in world.query::<RootMotionState>() {
+        if physical_rigs.contains(&id) {
+            continue;
+        }
         let output = world.get::<RootMotionState>(&id).unwrap();
         if output.sampled_tick != context.tick {
             continue;
@@ -174,6 +227,44 @@ fn apply_root_motion(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if world.get::<DirectionalActor>(&id).is_some() {
             update_locomotion_readout(world, &id, &proposed, delta, yaw)?;
         }
+    }
+    Ok(())
+}
+
+fn update_collision_readout(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    for id in world.query::<engine_physics::CharacterRootMotion>() {
+        let motion = world
+            .get::<engine_physics::CharacterMotion>(&id)
+            .ok_or("Missing displacement motor")?;
+        let receipt = motion
+            .receipt
+            .as_ref()
+            .ok_or("Missing completed character movement")?;
+        let motor = world
+            .get::<engine_physics::CharacterMotor>(&id)
+            .ok_or("Missing character motor")?;
+        let motion_text = format!(
+            "Requested X {:+.3} Z {:+.3} | actual X {:+.3} Z {:+.3} | shortfall {}",
+            receipt.requested_displacement[0],
+            receipt.requested_displacement[2],
+            receipt.applied_displacement[0],
+            receipt.applied_displacement[2],
+            receipt.blocked,
+        );
+        let support_text = format!(
+            "Position [{:+.2}, {:+.2}, {:+.2}] | grounded {} | vertical {:+.2} m/s | turn {:+.3} rad/tick",
+            receipt.end_translation[0],
+            receipt.end_translation[1],
+            receipt.end_translation[2],
+            motor.grounded,
+            motor.vertical_velocity,
+            receipt.delta_yaw,
+        );
+        let readout = world
+            .resource_mut::<CollisionReadout>()
+            .ok_or("Missing collision readout")?;
+        readout.motion = motion_text;
+        readout.support = support_text;
     }
     Ok(())
 }
@@ -244,6 +335,10 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
         }
         if let Some(motor) = world.get_mut::<engine_physics2d::CharacterMotor2d>(&id) {
             motor.desired_velocity = context.input.action("lab.move") * 6.;
+            motor.jump = jump_pressed;
+        }
+        if let Some(motor) = world.get_mut::<engine_physics::CharacterMotor>(&id) {
+            // Animation supplies X/Z; button edges remain explicit game policy.
             motor.jump = jump_pressed;
         }
         let directional = world.get::<DirectionalActor>(&id).is_some();

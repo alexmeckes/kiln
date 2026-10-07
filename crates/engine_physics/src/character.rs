@@ -40,7 +40,9 @@ impl Default for CharacterController {
 /// Games write `desired_velocity` and a one-tick `jump` request before `physics.step`.
 /// The plugin consumes jump regardless of whether it succeeds. Games implement button
 /// edges/buffering themselves; setting jump every tick deliberately requests auto-jump.
-/// All other fields are physics output, retained exactly in snapshots/checkpoints.
+/// With CharacterMotion present, desired_velocity must be zero and its per-tick
+/// world displacement selects planar intent. All other fields are physics output,
+/// retained exactly in snapshots/checkpoints.
 #[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CharacterMotor {
@@ -115,6 +117,7 @@ fn validate_character(
 }
 
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    character_motion::validate_live(world)?;
     let characters = world.query::<CharacterController>();
     if characters.len() > MAX_CHARACTERS {
         return Err(format!("At most {MAX_CHARACTERS} characters are supported"));
@@ -198,19 +201,24 @@ fn angle_cos(angle: f32) -> f32 {
     (glam::Quat::from_rotation_z(angle) * glam::Vec3::Y).y
 }
 
-pub(super) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+pub(super) fn step(
+    world: &mut EngineWorld,
+    context: &TickContext,
+) -> Result<Vec<character_motion::PendingMotion>, String> {
     let mut inputs = Vec::new();
     for id in world.query::<CharacterController>() {
         inputs.push((
             id.clone(),
             world.get::<CharacterController>(&id).unwrap().clone(),
             world.get::<CharacterMotor>(&id).unwrap().clone(),
+            character_motion::request_for_step(world, &id),
         ));
     }
     if inputs.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let mut updates = Vec::new();
+    let mut motion_receipts = Vec::new();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
         physics.world.integration_parameters.dt = context.dt;
@@ -241,7 +249,7 @@ pub(super) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                 )
             }),
         );
-        for (id, config, mut motor) in inputs {
+        for (id, config, mut motor, motion) in inputs {
             let link = &physics.links[&id];
             let handle = link.body;
             let shape = physics.world.colliders[link.collider]
@@ -289,16 +297,27 @@ pub(super) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                 if motor.vertical_velocity > 0. {
                     controller.snap_to_ground = None;
                 }
-                let planar = glam::Vec2::from_array(motor.desired_velocity)
-                    .clamp_length_max(config.max_speed);
-                let velocity = Vector::new(planar.x, motor.vertical_velocity, planar.y);
+                let desired_translation = if let Some(request) = &motion {
+                    Vector::new(
+                        request.displacement[0],
+                        motor.vertical_velocity * context.dt,
+                        request.displacement[2],
+                    )
+                } else {
+                    // Preserve the existing velocity branch and multiplication
+                    // order exactly when explicit displacement mode is absent.
+                    let planar = glam::Vec2::from_array(motor.desired_velocity)
+                        .clamp_length_max(config.max_speed);
+                    let velocity = Vector::new(planar.x, motor.vertical_velocity, planar.y);
+                    velocity * context.dt
+                };
                 let mut ceiling = false;
                 let moved = controller.move_shape(
                     context.dt,
                     &queries,
                     shape.as_ref(),
                     &position,
-                    velocity * context.dt,
+                    desired_translation,
                     |collision| {
                         if collision.hit.normal1.y < -0.1 {
                             ceiling = true;
@@ -326,7 +345,19 @@ pub(super) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                 motor.vertical_velocity = 0.;
             }
             motor.applied_velocity = (translation / context.dt).to_array();
-            let destination = Pose::from_translation(translation) * start;
+            let mut destination = Pose::from_translation(translation) * start;
+            if let Some(request) = motion {
+                let rotation =
+                    character_motion::turned_rotation(start.rotation.to_array(), request.delta_yaw);
+                destination.rotation =
+                    Rotation::from_xyzw(rotation[0], rotation[1], rotation[2], rotation[3]);
+                motion_receipts.push(character_motion::PendingMotion {
+                    id: id.clone(),
+                    request,
+                    start_translation: start.translation.to_array(),
+                    start_rotation: start.rotation.to_array(),
+                });
+            }
             physics.world.bodies[handle].set_next_kinematic_position(destination);
             // Stable entity-ID order gives later characters the already-resolved poses
             // of earlier characters. Two simultaneous sweeps must not cross through
@@ -358,7 +389,7 @@ pub(super) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             );
         }
     }
-    Ok(())
+    Ok(motion_receipts)
 }
 
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
@@ -378,7 +409,7 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }), validate_controller)?;
     builder.register_component::<CharacterMotor>(CHARACTER_MOTOR, json!({
         "requires":[CHARACTER_CONTROLLER],
-        "description":"Games write desired_velocity [world X,Z] and jump before physics.step. Jump is consumed once; button-edge policy belongs to the game. Remaining fields are checkpointed physics output. Grounded means walkable support, not a steep wall.",
+        "description":"Games write desired_velocity [world X,Z] and jump before physics.step. Jump is consumed once; button-edge policy belongs to the game. With CharacterMotion present desired_velocity must be zero. Remaining fields are checkpointed physics output. Grounded means walkable support, not a steep wall.",
         "fields":{
             "desired_velocity":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000,"default":[0,0]},
             "jump":{"type":"boolean","default":false},

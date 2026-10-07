@@ -45,10 +45,17 @@ Select scenes in Studio, then enter Play:
   consumes travel in the owner's previous heading before applying the turn.
   `lab.motion_consumption@1` checkpoints which sample the game consumed.
   This actor demonstrates animation-driven motion without collision response.
+- **07 · Animation-driven collision course** — WASD requests travel from the same
+  directional graph, Q/E turns, and Space jumps. Push against the blue wall, slide
+  around its right edge, climb the gold stair lane, and walk off the landing.
+  The readout shows requested versus actual movement, shortfall, grounded state
+  and vertical velocity. A separate capsule owns collision; the visual rig follows
+  its resolved pose. The reusable [physics bridge](../../docs/character-root-motion.md)
+  performs conversion and submission, while the game owns inputs and HUD text.
 
 The checked-in scenes and assets are ready to use. To deliberately regenerate them,
 run `python3 examples/engine-lab/tools/author.py` after the native build. It imports
-original procedural textures/GLB through public operations and publishes all six
+original procedural textures/GLB through public operations and publishes all seven
 scenes in one revision-guarded transaction. Conflicts are returned without retrying
 with newer guards. Scene UUIDs remain stable when regenerated.
 
@@ -81,3 +88,9 @@ records explicit 2D blend spaces, translation/yaw extraction, five native/Wasm
 scenario endpoints and 124 browser checks across ten contexts. Each scenario also
 compares 60 restored versus uninterrupted Wasm ticks. A standalone locomotion
 export passes a functional player smoke check.
+
+The [collision locomotion follow-up](../../docs/collision-locomotion-acceptance.json)
+records displacement/yaw capsule control, animation-to-physics receipts, nine
+native/Wasm scenario endpoints and 164 browser checks across twelve contexts.
+Wall-contact and airborne saves continue exactly in both browser backends; a
+standalone collision-course export passes a functional player smoke check.

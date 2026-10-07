@@ -74,6 +74,73 @@ This is deterministic priority, not a symmetric crowd solver. There are at most
 no mass-based character pushing mechanic. Moving kinematic obstacles use Rapier's
 contact/friction behavior, rather than an authored platform attachment system.
 
+## Per-tick displacement and yaw
+
+Add `engine.character_motion@1: {}` to a character to select explicit displacement
+mode. In a system **before `physics.step`**, call:
+
+```rust
+submit_character_motion(world, character_id, CharacterMotionRequest {
+    tick: context.tick,
+    displacement: [world_dx, 0.0, world_dz],
+    delta_yaw: world_y_radians,
+})?;
+```
+
+Displacement is world meters for this tick, independent of collider dimensions and
+visual scale. Y must be exactly zero: `CharacterMotor.jump`, gravity, support, steps,
+sliding and ground snap keep their existing vertical behavior. Planar length must
+not exceed `max_speed / 60`; admission permits only relative `8 * f32::EPSILON`
+arithmetic roundoff and never clamps intent. A zero maximum admits exactly zero,
+including subnormal inputs. Components are bounded to ±2 meters, and yaw to ±τ.
+Yaw left-multiplies the body rotation about upright world Y **after the sweep**;
+an upright capsule's collision shape is invariant under that turn.
+
+A missing request in this mode means zero authored planar displacement and zero
+turn, with gravity/jump still active. It never falls back to velocity input:
+`CharacterMotor.desired_velocity` must remain `[0, 0]`. Removing the component
+before physics resumes the original velocity mode and clears its receipt history.
+Without this component, the existing velocity arithmetic and serialized body-link
+shape are unchanged.
+
+`CharacterMotion.request` is consumed and cleared once. `receipt` then exposes:
+
+| Field | Meaning |
+| --- | --- |
+| `tick` | Zero-based tick just completed. |
+| `requested_displacement` | Accepted planar world-space intent. |
+| `applied_displacement` | Exact final position minus initial position, including vertical motion, autostep and depenetration. |
+| `planar_residual` | Signed requested X/Z minus applied X/Z; may be negative if actual travel exceeds intent. |
+| `blocked` | Requested-direction projected shortfall exceeds `1e-5` world meters. Zero intent always reports false. |
+| `delta_yaw` | Accepted turn, not a wrapped angle measured from the final quaternion. |
+| `start_translation`, `end_translation`, `start_rotation`, `end_rotation` | Exact physical world-pose endpoints. |
+
+`blocked` is a progress diagnostic, not a collision-contact detector, collision-cause
+attribution, or scalar speed. Perpendicular slides and external correction are
+retained in the actual vector. No blocked distance is accumulated for future ticks.
+The old motor `applied_velocity` retains its existing controller translation/dt
+meaning; use the receipt for exact final body endpoint accounting.
+
+The helper accepts only the current unconsumed tick and rejects duplicate, stale,
+future and post-physics submissions. For ordinary authored content use `{}`; an
+explicit authored request must target tick zero. A checkpoint may contain an
+unconsumed request for its current tick and will consume that request once after
+restore. An empty mode inserted after physics is a valid pending state and starts
+producing receipts next tick. Insert mode/config changes before physics when they
+must affect the same tick. Late output edits or removal fail authority validation.
+
+Physics caches the completed receipt independently in its body link. Restore
+checks exact cache/component equality, the last-completed-tick boundary, physical
+endpoints, and receipt arithmetic without performing another sweep. This detects
+inconsistent state; it is not cryptographic proof of historical input. System
+errors quarantine the runtime; they do not undo arbitrary prior plugin writes.
+
+`cargo test -p engine_physics --test character_motion --locked` covers admission,
+authoring diagnostics, collision/terrain behavior, parenting, late activation,
+resigned receipt mutations and continuation. Run
+`node crates/engine_physics/examples/verify_character_motion.mjs` for whole-result
+native/Wasm equality, including full checkpoints and parented continuation.
+
 ## Static collision meshes
 
 Use `Collider.shape = "trimesh"`, a **fixed** rigid body, and

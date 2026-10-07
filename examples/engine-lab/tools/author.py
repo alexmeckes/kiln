@@ -311,6 +311,56 @@ def directional_scene():
     return scene
 
 
+
+def collision_scene():
+    """One body owns movement; its inverse-scale visual child owns animation."""
+    scene = directional_scene()
+    scene.update(id=uid(995), label="07 · Animation-driven collision course")
+    entities = scene["entities"]
+    body, rig = uid(860), uid(100)
+    entities[body] = entity("Swept capsule / animation displacement", (0, 2, 0), (1.2, 3.6, 1.2), **{
+        "engine.rigid_body@1": dict(kind="kinematic", mass=70, restitution=0, friction=.6,
+            velocity=[0, 0, 0], gravity_scale=0),
+        "engine.collider@1": dict(shape="capsule", sensor=False),
+        "engine.character_controller@1": dict(max_speed=6, step_height=.3, ground_snap=.15),
+        "engine.character_motor@1": {},
+        "engine.character_motion@1": {},
+        "engine.character_root_motion@1": dict(rig=rig),
+    })
+    entities[rig]["parent"] = body
+    # Collider extents are independent of visual proportions and clip stride.
+    # Only Y is offset, so the rig cannot orbit a different planar pivot on turns.
+    entities[rig]["components"]["engine.transform3d@1"] = transform(
+        (0, -1.975 / 3.6, 0), (1 / 1.2, 1 / 3.6, 1 / 1.2))
+    entities[rig]["components"]["engine.input_map@1"]["bindings"].append(
+        dict(kind="keyboard", code="Space", action="lab.jump", value=1))
+    entities[uid(250)]["components"]["engine.follow_camera@1"].update(
+        target=body, offset=[0, .3, 0], distance=13, yaw=.35, pitch=.5)
+
+    def obstacle(number, label, position, size, color):
+        entities[uid(number)] = entity(label, position, size, **{
+            "engine.shape@1": dict(kind="box", color=color),
+            "engine.material@1": dict(color=color, roughness=.85, metallic=0),
+            "engine.rigid_body@1": dict(kind="fixed", mass=1, restitution=0, friction=.6,
+                velocity=[0, 0, 0], gravity_scale=0),
+            "engine.collider@1": dict(shape="box", sensor=False),
+        })
+    obstacle(850, "Course floor", (0, -.5, 0), (80, 1, 80), [.045, .07, .1])
+    obstacle(861, "Wall / stop and slide", (0, 2, -4), (8, 4, .3), [.25, .4, .58])
+    for number, top, near, far in [(862, .25, -5, -6), (863, .5, -6, -7),
+                                    (864, .75, -7, -8), (865, 1, -8, -11)]:
+        obstacle(number, "Stair lane / 0.25 metre rise" if number < 865 else "Landing / one metre drop",
+            (6, top / 2, (near + far) / 2), (3, top, near - far), [.8, .5, .18])
+    for number in range(1000, 1082):
+        entities[uid(number)]["components"]["engine.transform3d@1"]["translation"][1] = .012
+    # Replace visual-only motion readouts with physics-owned intent/results.
+    for number, pointer in [(9003, "/motion"), (9004, "/support")]:
+        entities[uid(number)]["components"]["engine.ui@1"]["binding"] = dict(
+            resource="lab.collision_readout@1", pointer=pointer, format="{value}")
+        entities[uid(number)]["components"]["engine.ui@1"]["rect"][2] = 1150
+    return scene
+
+
 def characters_scene(client, assets):
     """Prepare both rigs read-only; publish their merged fragment with scene guards."""
     for asset in assets.values():
@@ -402,12 +452,14 @@ def publish():
             scenes = {"scenes/main.scene.json":physics_scene(observed["document_id"], textures), "scenes/animation.scene.json":animation_scene(), "scenes/materials.scene.json":material_lab_fixture.make_scene(material_assets), "scenes/movement.scene.json":movement_scene(textures)}
             scenes["scenes/characters.scene.json"] = characters_scene(client, character_assets)
             scenes["scenes/locomotion.scene.json"] = directional_scene()
+            scenes["scenes/collision.scene.json"] = collision_scene()
             add_legend(scenes["scenes/main.scene.json"], "2D PHYSICS / PLAYGROUND", "Arrow keys to push · Space to lift · Gold capsule is yours")
             add_legend(scenes["scenes/animation.scene.json"], "ANIMATION / LOCOMOTION LAB", "Hold W to walk · R to run · Space to wave · E for additive lean")
             add_legend(scenes["scenes/materials.scene.json"], "3D / MATERIALS & LIGHT", "Back row: color · normal · metallic/roughness · emission")
             add_legend(scenes["scenes/movement.scene.json"], "2D / CHARACTER & TILES", "Arrow keys to walk · Press Space to jump · Tile geometry stops your capsule")
             add_legend(scenes["scenes/characters.scene.json"], "CHARACTERS / RETARGET + IK", "Left: source · Right: retarget + IK · Arrows / Q E move target · Space bypasses IK")
             add_legend(scenes["scenes/locomotion.scene.json"], "LOCOMOTION / DIRECTION + TURN", "W A S D move · Q E turn · Combined directions blend over an explicit 2D domain")
+            add_legend(scenes["scenes/collision.scene.json"], "CHARACTER / COLLISION COURSE", "W A S D travel · Q E turn · Space jumps · Slide around the wall, climb the gold stairs, walk off the landing")
             read_set = {}
             for path, scene in scenes.items():
                 if (ROOT/path).exists():
