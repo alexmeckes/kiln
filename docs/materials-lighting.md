@@ -123,3 +123,7 @@ and WGSL-to-WebGL translation. The real-browser check records both actual backen
 pixel counterfactuals, unchanged complete states, screenshots and raw browser errors.
 Its isolated scenes use public Wasm constructors and renderer methods; it does not
 add a production mutation bridge or claim artistic quality or performance.
+
+The retained [acceptance record](materials-lighting-acceptance.json) includes both
+actual backends, 44 material/gallery captures plus two bootstrap captures, exact
+unchanged state pairs, the corrected derivative-frame defect, and all prior runs.
