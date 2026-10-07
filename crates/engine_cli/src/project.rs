@@ -57,6 +57,7 @@ impl Project {
         {
             return result;
         }
+        let _guard = self.authored_guard()?;
         let mut result = execute(Cli {
             command: Command::Inspect {
                 scene: self.scene_path(relative)?,
@@ -70,6 +71,7 @@ impl Project {
         if let Some(result) = crate::toolchain::dispatch(&self.root, "project", json!({})) {
             return result;
         }
+        let _guard = self.authored_guard()?;
         let mut files = Vec::new();
         collect_files(&self.root, &self.root, &mut files, true)?;
         let mut scenes = Vec::new();
@@ -118,7 +120,7 @@ impl Project {
             "project_id":digest(self.root.as_os_str().as_encoded_bytes()),
             "name":self.root.file_name().unwrap_or_default().to_string_lossy(),"project_revision":revision,
             "scenes":scenes,"assets":self.assets()?,"capabilities":execute(Cli{command:Command::Capabilities})?,
-            "revision_scope":"digest_of_discovered_scene_observations_not_a_multifile_transaction",
+            "revision_scope":"digest_of_discovered_scene_observations_under_project_lock",
             "project_identity_scope":"sha256_of_canonical_root_path_bytes"
         }))
     }
@@ -131,6 +133,7 @@ impl Project {
         ) {
             return result;
         }
+        let _guard = self.authored_guard()?;
         SceneStore::open(&self.scene_path(relative)?)?
             .apply_with_validator(request, |scene| self.validate_assets(scene))
     }
@@ -148,6 +151,7 @@ impl Project {
         ) {
             return result;
         }
+        let _guard = self.authored_guard()?;
         SceneStore::open(&self.scene_path(relative)?)?.undo(transaction, request_id)
     }
 
@@ -159,6 +163,7 @@ impl Project {
         ) {
             return result;
         }
+        let _guard = self.authored_guard()?;
         require_scene_extension(relative)?;
         let path = confined_path(&self.root, relative, true)?;
         let mut scene = match template {
@@ -237,11 +242,13 @@ impl Project {
                 json!({"ticks":ticks,"inputs":inputs.len()}),
             ));
         }
+        let guard = self.authored_guard()?;
         let store = SceneStore::open(&self.scene_path(relative)?)?;
         let loaded = store.read_scene()?;
         let scene_revision = loaded.model.revision();
-        let mut simulation = Simulation::new(loaded.model, seed).map_err(crate::runtime_error)?;
         drop(store);
+        drop(guard);
+        let mut simulation = Simulation::new(loaded.model, seed).map_err(crate::runtime_error)?;
         let mut inputs = inputs.into_iter();
         for _ in 0..ticks {
             simulation
@@ -255,6 +262,7 @@ impl Project {
     }
 
     pub fn import_asset(&self, bytes: &[u8]) -> Result<Value, CliError> {
+        let _guard = self.authored_guard()?;
         let (extension, mime) = asset_format(bytes)?;
         let asset_id = digest(bytes);
         let relative = format!("assets/{asset_id}.{extension}");
@@ -283,6 +291,7 @@ impl Project {
     }
 
     pub fn assets(&self) -> Result<Vec<Value>, CliError> {
+        let _guard = self.authored_guard()?;
         let path = self.root.join("assets");
         if !path.exists() {
             return Ok(Vec::new());
@@ -315,6 +324,7 @@ impl Project {
     }
 
     pub fn asset_bytes(&self, id: &str) -> Result<Vec<u8>, CliError> {
+        let _guard = self.authored_guard()?;
         if !is_asset_id(id) {
             return Err(CliError::new(
                 "invalid_asset_id",
@@ -349,6 +359,7 @@ impl Project {
     }
 
     pub fn validate_assets(&self, scene: &Scene) -> Result<(), CliError> {
+        let _guard = self.authored_guard()?;
         crate::character::validate_bindings(self, scene)?;
         let mut kinds = BTreeMap::new();
         for id in referenced_assets(scene)? {
@@ -399,6 +410,8 @@ impl Project {
             .and_then(|b| b["web"].as_str())
             .map(PathBuf::from);
         let web = selected_web.as_deref().unwrap_or(web);
+        // Compilation/worker dispatch above must never run under the authored lock.
+        let _guard = self.authored_guard()?;
         let store = SceneStore::open(&self.scene_path(relative)?)?;
         let initial = store.read_scene()?;
         drop(store);

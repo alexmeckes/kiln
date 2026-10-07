@@ -103,6 +103,7 @@ impl Project {
         {
             return result;
         }
+        let _guard = self.authored_guard()?;
         match request {
             CharacterRequest::Inspect { asset_id } => {
                 let asset = parse(self, &asset_id)?;

@@ -9,7 +9,9 @@
 
 use crate::Simulation;
 use engine_core::profiling::ProfileClock;
-use engine_core::{EngineBuilder, InputState, Plugin, ResourceScope, TickProfile, canonical_hash};
+use engine_core::{
+    EngineBuilder, InputState, Plugin, ResourceScope, SystemTrace, TickProfile, canonical_hash,
+};
 use engine_features::{
     FeaturesPlugin, SESSION_CONTEXT, SESSION_TRANSITION, SessionContext, SessionTransition, WORLD,
     WorldDefinition,
@@ -305,6 +307,17 @@ pub struct WorldSession {
 
 impl WorldSession {
     pub fn new(bundle: WorldBundle, seed: u64) -> Result<Self, SessionError> {
+        let builder = Self::builder_for_bundle(&bundle)?;
+        Self::from_builder(bundle, seed, builder)
+    }
+
+    /// Restore a pinned campaign without constructing or starting its entry scene.
+    pub fn from_save(bundle: WorldBundle, save: SessionSave) -> Result<Self, SessionError> {
+        let builder = Self::builder_for_bundle(&bundle)?;
+        Self::from_builder_save(bundle, save, builder)
+    }
+
+    fn builder_for_bundle(bundle: &WorldBundle) -> Result<EngineBuilder, SessionError> {
         let builder = match crate::application_builder()
             .map_err(|error| SessionError::new("session_factory", error, json!({})))?
         {
@@ -349,7 +362,7 @@ impl WorldSession {
                 builder
             }
         };
-        Self::from_builder(bundle, seed, builder)
+        Ok(builder)
     }
 
     pub fn from_builder(
@@ -357,21 +370,7 @@ impl WorldSession {
         seed: u64,
         builder: EngineBuilder,
     ) -> Result<Self, SessionError> {
-        let definition = bundle
-            .validate_with_registry(builder.model_registry())
-            .map_err(|error| SessionError::new("world_invalid", error, json!({})))?;
-        for name in [SESSION_CONTEXT, SESSION_TRANSITION] {
-            if builder.resource_scope(name) != Some(ResourceScope::Scene) {
-                return Err(SessionError::new(
-                    "session_contract",
-                    "FeaturesPlugin scene-local session resources are required",
-                    json!({"resource":name}),
-                ));
-            }
-        }
-        let revision = bundle
-            .revision()
-            .map_err(|error| SessionError::new("world_invalid", error, json!({})))?;
+        let (definition, revision) = Self::validate_inputs(&bundle, &builder)?;
         let active_scene = definition.entry_scene.clone();
         let context = SessionContext {
             world_id: bundle.root_scene.clone(),
@@ -409,6 +408,38 @@ impl WorldSession {
         };
         session.check_context(session.active.engine(), &session.active_scene, 0, None)?;
         Ok(session)
+    }
+
+    fn validate_inputs(
+        bundle: &WorldBundle,
+        builder: &EngineBuilder,
+    ) -> Result<(WorldDefinition, String), SessionError> {
+        let definition = bundle
+            .validate_with_registry(builder.model_registry())
+            .map_err(|error| SessionError::new("world_invalid", error, json!({})))?;
+        for name in [SESSION_CONTEXT, SESSION_TRANSITION] {
+            if builder.resource_scope(name) != Some(ResourceScope::Scene) {
+                return Err(SessionError::new(
+                    "session_contract",
+                    "FeaturesPlugin scene-local session resources are required",
+                    json!({"resource":name}),
+                ));
+            }
+        }
+        let revision = bundle
+            .revision()
+            .map_err(|error| SessionError::new("world_invalid", error, json!({})))?;
+        Ok((definition, revision))
+    }
+
+    /// Explicit factory variant for independent plugins and isolated experiments.
+    pub fn from_builder_save(
+        bundle: WorldBundle,
+        save: SessionSave,
+        builder: EngineBuilder,
+    ) -> Result<Self, SessionError> {
+        let (definition, revision) = Self::validate_inputs(&bundle, &builder)?;
+        Self::restore_saved(Arc::new(bundle), definition, revision, builder, save, None)
     }
 
     fn check_idle_request(engine: &engine_core::Engine) -> Result<(), SessionError> {
@@ -562,7 +593,18 @@ impl WorldSession {
     }
 
     pub fn step(&mut self, input: InputState) -> Result<(), SessionError> {
-        self.step_inner(input, None)
+        self.step_inner(input, None, None)
+    }
+
+    /// Observe the same scheduled systems and transition preparation as step().
+    /// The host still admits the resulting candidate through activate_pending().
+    pub fn step_traced(
+        &mut self,
+        input: InputState,
+    ) -> (Result<(), SessionError>, Vec<SystemTrace>) {
+        let mut trace = Vec::new();
+        let result = self.step_inner(input, None, Some(&mut trace));
+        (result, trace)
     }
 
     pub fn step_profiled(
@@ -579,7 +621,7 @@ impl WorldSession {
             },
         };
         let start = profiler.clock.now_ms();
-        let result = self.step_inner(input, Some(&mut profiler));
+        let result = self.step_inner(input, Some(&mut profiler), None);
         profiler.report.total_ms = profiler.clock.elapsed_ms(start);
         profiler.report.session_after = self.session_tick;
         profiler.report.clock_valid = profiler.clock.is_valid()
@@ -596,6 +638,7 @@ impl WorldSession {
         &mut self,
         input: InputState,
         mut profiler: Option<&mut SessionProfiler<'_>>,
+        trace: Option<&mut Vec<SystemTrace>>,
     ) -> Result<(), SessionError> {
         let admission_start = profiler.as_mut().map(|p| p.clock.now_ms());
         let admitted = self.admit_step();
@@ -609,6 +652,10 @@ impl WorldSession {
                 .engine_mut()
                 .step_profiled(input, &mut || p.clock.now_ms());
             p.report.tick = Some(tick);
+            result
+        } else if let Some(trace) = trace {
+            let (result, systems) = self.active.engine_mut().step_traced(input);
+            *trace = systems;
             result
         } else {
             self.active.engine_mut().step(input)
@@ -955,14 +1002,32 @@ impl WorldSession {
     /// Immutable authored data is shared; all live state comes from a fully
     /// validated checkpoint. No initial scene startup or world reparse is needed.
     pub fn saved_candidate(&self, save: SessionSave) -> Result<Self, SessionError> {
+        Self::restore_saved(
+            self.bundle.clone(),
+            self.definition.clone(),
+            self.revision.clone(),
+            self.builder.clone(),
+            save,
+            Some(&self.active),
+        )
+    }
+
+    fn restore_saved(
+        bundle: Arc<WorldBundle>,
+        definition: WorldDefinition,
+        revision: String,
+        builder: EngineBuilder,
+        save: SessionSave,
+        current: Option<&Simulation>,
+    ) -> Result<Self, SessionError> {
         Self::check_save_size(&save)?;
         if save.format != "engine-session-save"
             || save.version != 1
             || save.label.len() > 128
             || save.label.chars().any(char::is_control)
-            || save.world_id != self.bundle.root_scene
-            || save.world_revision != self.revision
-            || !self.bundle.scenes.contains_key(&save.active_scene)
+            || save.world_id != bundle.root_scene
+            || save.world_revision != revision
+            || !bundle.scenes.contains_key(&save.active_scene)
             || save.session_tick > engine_core::MAX_TICK
             || save.checkpoint.tick > save.session_tick
             || save.transition_sequence > engine_core::MAX_TICK
@@ -977,13 +1042,14 @@ impl WorldSession {
                 json!({}),
             ));
         }
-        let restored = if save.active_scene == self.active_scene {
-            self.active.engine().restored_candidate(save.checkpoint)
+        let restored = if let Some(current) = current
+            && save.active_scene == current.engine().world().scene_id()
+        {
+            current.engine().restored_candidate(save.checkpoint)
         } else {
-            self.builder.clone().restore_checkpoint(
-                self.bundle.scenes[&save.active_scene].clone(),
-                save.checkpoint,
-            )
+            builder
+                .clone()
+                .restore_checkpoint(bundle.scenes[&save.active_scene].clone(), save.checkpoint)
         };
         let engine = restored.map_err(|error| {
             SessionError::new("session_restore", error, json!({"scene":save.active_scene}))
@@ -992,19 +1058,13 @@ impl WorldSession {
             .world()
             .resource::<SessionContext>()
             .and_then(|context| context.entry_transition.clone());
-        self.check_context(
-            &engine,
-            &save.active_scene,
-            save.transition_sequence,
-            active_entry.as_deref(),
-        )?;
         Self::check_idle_request(&engine)?;
-        Ok(Self {
+        let session = Self {
             owner: Arc::new(()),
-            bundle: self.bundle.clone(),
-            definition: self.definition.clone(),
-            revision: self.revision.clone(),
-            builder: self.builder.clone(),
+            bundle,
+            definition,
+            revision,
+            builder,
             active: Simulation { engine },
             active_scene: save.active_scene,
             active_entry,
@@ -1014,6 +1074,13 @@ impl WorldSession {
             pending: None,
             prepared: None,
             failure: None,
-        })
+        };
+        session.check_context(
+            session.active.engine(),
+            &session.active_scene,
+            session.transition_sequence,
+            session.active_entry.as_deref(),
+        )?;
+        Ok(session)
     }
 }

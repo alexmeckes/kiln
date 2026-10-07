@@ -125,11 +125,18 @@ impl ProjectService {
                     | "reserved_path" => 403,
                     "route_not_found" => 404,
                     "revision_conflict"
+                    | "world_revision_conflict"
+                    | "catalog_conflict"
+                    | "document_identity_conflict"
                     | "value_conflict"
                     | "undo_conflict"
                     | "request_id_conflict"
+                    | "request_id_reused"
+                    | "reconciliation_required"
+                    | "transaction_pending"
+                    | "pending_recovery"
                     | "output_exists" => 409,
-                    "size_limit" | "tick_limit" => 413,
+                    "size_limit" | "tick_limit" | "transaction_limit" => 413,
                     _ => 400,
                 };
                 (
@@ -177,6 +184,9 @@ impl ProjectService {
                 )?))
             }
             ("POST", "/api/debug") => Ok(Reply::Json(self.project.debug(read_json(request)?)?)),
+            ("POST", "/api/transact") => {
+                Ok(Reply::Json(self.project.transaction(read_json(request)?)?))
+            }
             ("GET", "/api/schema") => Ok(Reply::Json(self.project.schema()?)),
             ("GET", "/api/build/status") => {
                 Ok(Reply::Json(crate::toolchain::status(self.project.root())?))

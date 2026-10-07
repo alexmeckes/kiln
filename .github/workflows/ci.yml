@@ -49,6 +49,7 @@ jobs:
       - run: cargo test --workspace --locked
       - run: npm run test:host
       - run: python3 scripts/check-performance-campaign-summary.py
+      - run: python3 scripts/campaign-evaluation/test_helpers.py
       - run: node scripts/check-player.mjs
       - run: cargo build -p engine_cli --example debug_faults --locked
       - name: Verify debugger fixture storage headroom
@@ -63,6 +64,7 @@ jobs:
           assert free >= required, 'Insufficient disk for isolated debugger fixtures; no tests were skipped'
           PY
       - run: python3 scripts/check-debug-workflow.py
+      - run: python3 scripts/check-debug-world-workflow.py
       - run: cargo build -p engine_cli --locked
       - run: ./scripts/build-web.sh
       - run: node scripts/check-character-assets.mjs
@@ -176,6 +178,13 @@ jobs:
         run: >-
           node scripts/performance-capture-check.mjs --project examples/${{ matrix.game }}
           --output test-results/capture --backend webgl --software
+      - name: Campaign debugger screenshot and rejection evidence
+        if: matrix.game == 'action-game'
+        run: >-
+          node scripts/performance-capture-check.mjs --project examples/action-game
+          --mode session --scene scenes/hub.scene.json --action mission_district
+          --ticks 8 --timeout-ms 10000
+          --output test-results/campaign-capture --backend webgl --software
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         if: always()
         with:

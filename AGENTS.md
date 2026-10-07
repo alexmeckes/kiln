@@ -34,6 +34,8 @@ Discover with `engine project --project ROOT`, `engine schema`, and `engine insp
 
 For persistent project edits, use `engine apply RELATIVE_SCENE --project ROOT --request REQUEST.json`, or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices.
 
+For coordinated scene changes, use `engine transact --project ROOT --request REQUEST.json` / `engine_transact`. Guard the complete consumed read set, including unchanged world members, and validate the candidate world before publication. [Project transactions](docs/project-transactions.md) defines creation/deletion, retries, recovery and grouped undo. Acquire the project guard before content/scene locks, after application dispatch; release source locks before startup or stepping callbacks.
+
 Legacy `apply` without `--project` is single-file mode and does not resolve assets. Export uses a fresh output directory and never overwrites an existing package. Studio edits and CLI edits share the same journal; Studio polls external scene changes and successful code rebuilds.
 
 ## Gameplay and verification
@@ -56,6 +58,7 @@ node scripts/check-player.mjs
 node scripts/check-character-assets.mjs
 cargo build -p engine_cli --example debug_faults --locked
 python3 scripts/check-debug-workflow.py
+python3 scripts/check-debug-world-workflow.py
 python3 scripts/check-project-workflow.py
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs

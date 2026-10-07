@@ -173,6 +173,10 @@ impl McpAdapter {
                 })
         };
         match name {
+            "engine_transact" => self.project.transaction(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_world" => self.project.world(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -350,10 +354,17 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_world",
-            "Validate a world's declared scene graph or return a pinned bundle; authored graph edits use guarded engine_apply",
+            "Validate a world's declared scene graph or return a pinned bundle; coordinated authored graph edits use engine_transact",
             json!({"request":crate::world::request_schema()}),
             vec!["request"],
             true,
+        ),
+        (
+            "engine_transact",
+            "Apply or undo a guarded group of scene/world/prefab-instance edits with one durable decision, recover interrupted publication, or inspect a retry receipt. Supply observed read-set revisions; uncertain retries reuse the exact request ID and payload.",
+            json!({"request":crate::transaction::request_schema()}),
+            vec!["request"],
+            false,
         ),
         (
             "engine_assets",

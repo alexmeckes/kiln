@@ -131,3 +131,120 @@ fn controller_and_session_isolation_are_enforced() {
         0
     );
 }
+
+#[test]
+fn legacy_scene_request_digest_and_records_remain_readable() {
+    use engine_cli::debug::types::DebugRequest;
+    let request = json!({"operation":"start","request_id":uuid(),"path":"main.scene.json","seed":1,"timeout_ms":5000});
+    let typed: DebugRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&typed).unwrap(),
+        request,
+        "Default scene mode must not change old request digests"
+    );
+    let root = fixture();
+    let initial = start(root.path());
+    let id = initial["identity"]["session_id"].as_str().unwrap();
+    let path = root
+        .path()
+        .join(format!(".engine/debug/sessions/{id}.json"));
+    let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for key in [
+        "mode",
+        "world",
+        "session_save",
+        "scene_revisions",
+        "application_identity",
+    ] {
+        stored.as_object_mut().unwrap().remove(key);
+    }
+    for point in stored["points"].as_object_mut().unwrap().values_mut() {
+        point.as_object_mut().unwrap().remove("session_save");
+    }
+    fs::write(path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    let status = call(root.path(), json!({"operation":"status","session_id":id}));
+    assert_eq!(status["result"]["identity"]["mode"], "scene");
+    let result = call(
+        root.path(),
+        json!({"operation":"step","control":control(&initial,0,0),"ticks":1}),
+    );
+    assert_eq!(result["result"]["identity"]["tick"], 1, "{result}");
+}
+
+#[test]
+fn generic_campaign_start_pins_all_sources_and_queries_complete_session() {
+    let root = fixture();
+    let hub = "10000000-0000-4000-8000-000000000001";
+    let level = "10000000-0000-4000-8000-000000000002";
+    let meta = "10000000-0000-4000-8000-000000000003";
+    fs::write(root.path().join("main.scene.json"), json!({
+        "schema_version":1,"id":hub,"label":"World","entities":{
+            meta:{"label":"Graph","parent":null,"components":{"engine.world@1":{
+                "entry_scene":hub,"scenes":{hub:{"path":"main.scene.json"},level:{"path":"level.scene.json"}},
+                "transitions":{"10000000-0000-4000-8000-000000000004":{"label":"Enter","from":hub,"to":level}}
+            }}}
+        }
+    }).to_string()).unwrap();
+    fs::write(
+        root.path().join("level.scene.json"),
+        json!({"schema_version":1,"id":level,"label":"Level","entities":{}}).to_string(),
+    )
+    .unwrap();
+    let reply = call(
+        root.path(),
+        json!({"operation":"start","mode":"session","request_id":uuid(),"path":"main.scene.json"}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let initial = &reply["result"];
+    assert_eq!(initial["identity"]["scene_revision_count"], 2);
+    let result = call(
+        root.path(),
+        json!({"operation":"step","control":control(initial,0,0),"ticks":2}),
+    );
+    assert_eq!(result["result"]["passed"], true, "{result}");
+    let id = &initial["identity"]["session_id"];
+    let query = call(
+        root.path(),
+        json!({"operation":"query","session_id":id,"generation":0,"tick":2,"paths":["/session_tick","/active/tick"]}),
+    );
+    assert_eq!(query["result"]["total_entities"], 1);
+    assert_eq!(query["result"]["fields"][0]["value"], 2);
+    assert_eq!(query["result"]["fields"][1]["value"], 2);
+    assert_eq!(
+        call(root.path(), json!({"operation":"replay","session_id":id}))["result"]["passed"],
+        true
+    );
+}
+
+#[test]
+fn stale_application_admission_never_builds_or_refreshes_publication_metadata() {
+    let directory = fixture();
+    let root = directory.path();
+    for path in ["game", "sdk/crates", "sdk/web", ".engine"] {
+        fs::create_dir_all(root.join(path)).unwrap();
+    }
+    fs::write(root.join("engine.toml"), "format_version = 1\nname = \"stale\"\nentry_scene = \"main.scene.json\"\ngame_crate = \"game\"\nengine_path = \"sdk\"\n").unwrap();
+    fs::write(
+        root.join("game/changed.rs"),
+        "// changed after publication\n",
+    )
+    .unwrap();
+    let status = root.join(".engine/build-status.json");
+    let bytes = serde_json::to_vec(&json!({
+        "status":"ready","profile":"dev","source_hash":"old-source","build_id":"old-build",
+        "native":"must-never-launch","web":"must-never-build"
+    }))
+    .unwrap();
+    fs::write(&status, &bytes).unwrap();
+    let response = call(
+        root,
+        json!({"operation":"start","mode":"session","request_id":uuid(),"path":"main.scene.json"}),
+    );
+    assert_eq!(
+        response["error"]["code"], "debug_build_required",
+        "{response}"
+    );
+    assert_eq!(fs::read(status).unwrap(), bytes);
+    assert!(!root.join(".engine/target").exists());
+    assert!(!root.join(".engine/build-status-dev.json").exists());
+}

@@ -35,6 +35,7 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | `engine_inspect` | Read source, exact revision, semantic revision and composed runtime catalog |
 | `engine_scene_create` | Create an empty scene or arena template at a fresh project-relative path |
 | `engine_apply`, `engine_undo` | Commit structural transactions and guarded undo |
+| `engine_transact` | Commit, inspect, recover or undo a guarded group of scene documents; validate its complete candidate world |
 | `engine_assets`, `engine_asset_import` | List assets; import project-local GLB, PNG, JPEG or WAV into content-addressed storage |
 | `engine_character` | Inspect a GLB's nodes, skins and clips, or prepare entities for one guarded apply; see [character guide](characters.md) |
 | `engine_world` | Validate a scene graph and discover its pinned scene bundle, revisions and destinations; see [world guide](worlds.md) |
@@ -110,7 +111,9 @@ Supply the observed exact-byte `document_revision`, `validation_catalog`, and ea
 
 Use `engine apply scenes/example.scene.json --project ROOT --request edit.json` and the equivalent `undo --project ROOT` to enforce project-relative paths and asset existence/integrity, matching HTTP/MCP. Without `--project`, an existing scene inside a manifest project still discovers that project. Outside a manifest project, legacy single-file mode validates scene structure but cannot resolve project assets.
 
-Transactions support `entity.create`, `entity.delete` (reject children or cascade), `entity.rename`, `entity.reparent`, `component.add`, `component.remove`, `component.set`, and `scene.replace`. A batch can create an entity and all required components atomically. Cyclic component requirements such as rigid-body/collider are validated against the whole candidate. Scene ID is preserved by replacement. Transactions currently cover one scene document; cross-file transactions remain future work. Prefab source writes and scene instantiation/rebase have their own guarded operations, described below.
+Single-scene transactions support `entity.create`, `entity.delete` (reject children or cascade), `entity.rename`, `entity.reparent`, `component.add`, `component.remove`, `component.set`, and `scene.replace`. A batch can create an entity and all required components atomically. Cyclic component requirements such as rigid-body/collider are validated against the whole candidate. Scene ID is preserved by replacement.
+
+For edits spanning scenes, discover `transaction_schema` and use `engine transact --project ROOT --request REQUEST.json` or MCP `engine_transact`. Supply complete candidate scenes in `writes` and a `read_set` mapping each consumed path to its observed `document_id` and exact-byte `revision`. A null revision requires an absent path; a null write deletes a guarded scene. Include unchanged world members in the read set and select `world_roots` for candidate graph validation. One durable decision covers the group; retry, status, recovery and undo use this same operation. See [project transactions](project-transactions.md) for exact requests, limits and cooperating-reader isolation. Prefab source archives and Rust/build files remain outside the group; prefab instances inside scene documents are included.
 
 ## Named actions and assertions
 

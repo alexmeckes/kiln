@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory(prefix="engine-debug-acceptance-") as directory
                     "watch": ["/resources/fixture.counter@1/value"]})
     assert current["last_failure"]["first_failing_tick"] == 1, current
     trace = call({"operation": "trace", "session_id": session_id, "generation": current["identity"]["generation"]})
-    system = trace["records"][0]["systems"][0]
+    system = next(item for item in trace["records"][0]["systems"] if item["system"] == "fixture.damage")
     assert system["system"] == "fixture.damage" and system["events"][0]["kind"] == "damage"
     assert trace["records"][0]["changes"][0]["after"]["value"] == 2
     assert call({"operation": "replay", "session_id": session_id})["passed"]

@@ -19,11 +19,15 @@ if (!options.has('bundle') || !options.has('output'))
   );
 const bundlePath = resolve(String(options.get('bundle')));
 const bundleBytes = await readFile(bundlePath);
-assert.ok(bundleBytes.length <= 32 * 1024 * 1024, 'Debug bundle exceeds32MiB');
+assert.ok(bundleBytes.length <= 128 * 1024 * 1024, 'Debug bundle exceeds 128 MiB');
 const bundle = JSON.parse(bundleBytes);
 assert.equal(bundle.format, 'engine-debug-bundle');
-assert.equal(bundle.version, 1);
+assert.ok([1, 2].includes(bundle.version), 'Unknown debugger bundle version');
 assert.ok(bundle.identity?.state_hash && bundle.scene && bundle.checkpoint);
+assert.ok(
+  bundle.mode !== 'session' ||
+    (bundle.version === 2 && bundle.world && bundle.session_save && bundle.snapshot),
+);
 assert.ok(
   Number.isSafeInteger(bundle.seed) && bundle.seed >= 0 && bundle.seed <= 0xffffffff,
   'Browser seed must be an unsigned32bit value',
@@ -61,15 +65,19 @@ const pageSource = `<!doctype html><meta charset="utf-8"><title>Pinned engine st
 <canvas id="canvas"></canvas><div id="ui"></div>
 <script type="module">
 import {GameHost} from '/game-host.js';
+import {verifyDebugFrame} from '/__capture-debug.js';
 import {loadRenderAssets,resizeRenderer,configureGameCamera} from '/__capture-runtime.js';
 window.captureReady=(async()=>{
   const bundle=await(await fetch('/__bundle.json')).json();
   const module=await import('/pkg/engine_web.js');
   await module.default();module.initialize();
-  const simulation=new module.WasmSimulation(JSON.stringify(bundle.scene),bundle.seed);
-  simulation.restore_checkpoint(JSON.stringify(bundle.checkpoint));
+  const restore=bundle.mode==='session'?module.WasmSimulation.from_session_save:module.WasmSimulation.from_checkpoint;
+  if(typeof restore!=='function')throw new Error('Retained build lacks startup-free debugger restore; use the capture tool matching its original build.');
+  const simulation=bundle.mode==='session'
+    ? module.WasmSimulation.from_session_save(JSON.stringify(bundle.world),JSON.stringify(bundle.session_save))
+    : module.WasmSimulation.from_checkpoint(JSON.stringify(bundle.scene),JSON.stringify(bundle.checkpoint));
   const restored=JSON.parse(simulation.state_json());
-  if(restored.state_hash!==bundle.identity.state_hash || restored.tick!==bundle.identity.tick)throw new Error('Pinned checkpoint state/hash mismatch');
+  verifyDebugFrame(restored,bundle);
   const catalog=JSON.parse(simulation.catalog_json());
   if(bundle.identity.application_identity && catalog.application_identity!==bundle.identity.application_identity)throw new Error('Application identity mismatch');
   const canvas=document.getElementById('canvas');
@@ -78,15 +86,17 @@ window.captureReady=(async()=>{
   configureGameCamera(renderer,simulation);
   if(bundle.camera)renderer.set_camera(JSON.stringify(bundle.camera));
   const host=new GameHost(canvas,document.getElementById('ui'));host.audioEnabled=false;
-  host.configure(restored.scene);host.update(JSON.parse(simulation.host_state_json()),{running:false,playing:true,camera:JSON.parse(renderer.camera_json())});
+  host.configure(restored.active?.scene || restored.scene);host.update(JSON.parse(simulation.host_state_json()),{running:false,playing:true,camera:JSON.parse(renderer.camera_json())});
   renderer.draw(simulation);
   await new Promise(requestAnimationFrame);await new Promise(requestAnimationFrame);
   const after=JSON.parse(simulation.state_json());
-  if(after.state_hash!==bundle.identity.state_hash || after.tick!==bundle.identity.tick)throw new Error('Capture advanced or modified the pinned world');
-  return {state_hash:after.state_hash,tick:after.tick,catalog,renderer:JSON.parse(renderer.capabilities_json()),camera:JSON.parse(renderer.camera_json()),canvas:{width:canvas.width,height:canvas.height}};
+  verifyDebugFrame(after,bundle);
+  return {state_hash:after.state_hash,tick:after.session_tick ?? after.tick,active_scene:after.active_scene ?? after.scene.id,local_tick:after.active?.tick ?? after.tick,transition_sequence:after.transition_sequence ?? null,catalog,renderer:JSON.parse(renderer.capabilities_json()),camera:JSON.parse(renderer.camera_json()),canvas:{width:canvas.width,height:canvas.height}};
 })();window.captureReady.catch(()=>{});
 </script>`;
+const verifierBytes = await readFile(new URL('../web/debug-panel.js', import.meta.url));
 const routes = new Map([
+  ['/__capture-debug.js', { body: verifierBytes, type: 'text/javascript' }],
   ['/__capture.html', { body: pageSource, type: 'text/html' }],
   ['/__bundle.json', { body: bundleBytes, type: 'application/json' }],
   [
@@ -122,6 +132,9 @@ try {
     verified: {
       state_hash: verified.state_hash,
       tick: verified.tick,
+      active_scene: verified.active_scene,
+      local_tick: verified.local_tick,
+      transition_sequence: verified.transition_sequence,
       application_identity: verified.catalog.application_identity,
     },
     backend: verified.renderer,
@@ -130,6 +143,7 @@ try {
     browser: browser.version(),
     software_forced: options.has('software'),
     bundle_sha256: createHash('sha256').update(bundleBytes).digest('hex'),
+    verifier_sha256: createHash('sha256').update(verifierBytes).digest('hex'),
     image: {
       path: 'capture.png',
       sha256: createHash('sha256').update(image).digest('hex'),

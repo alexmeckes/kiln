@@ -1,0 +1,336 @@
+use super::{DocumentGuard, MAX_DOCUMENTS, MAX_SOURCE_BYTES};
+use crate::{
+    CliError,
+    project::{Project, confined_path},
+    store::{LoadedScene, SceneStore, catalog_revision, digest, load_scene, read_bounded},
+};
+use engine_model::Scene;
+use engine_runtime::session::WorldBundle;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+};
+
+pub(super) struct StagedDocument {
+    pub path: String,
+    pub document_id: String,
+    pub before: Option<Vec<u8>>,
+    pub after: Option<Vec<u8>>,
+    pub write: bool,
+}
+
+pub(super) fn scene_path(project: &Project, relative: &str) -> Result<PathBuf, CliError> {
+    if relative.len() > 1024 {
+        return Err(CliError::new(
+            "transaction_limit",
+            "Scene path exceeds 1024 bytes",
+            json!({"maximum":1024}),
+        ));
+    }
+    if !relative.ends_with(".scene.json") && relative.rsplit('/').next() != Some("scene.json") {
+        return Err(CliError::new(
+            "invalid_scene_path",
+            "Group documents must be scene JSON paths",
+            json!({"path":relative}),
+        ));
+    }
+    // Path normalization must not silently turn two read-set keys into one
+    // document. Unicode names already present on disk remain supported.
+    if relative
+        .split('/')
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return Err(CliError::new(
+            "invalid_scene_path",
+            "Use canonical relative scene paths separated by single slashes",
+            json!({"path":relative}),
+        ));
+    }
+    confined_path(project.root(), relative, true)
+}
+
+pub(super) fn current_bytes(
+    project: &Project,
+    relative: &str,
+) -> Result<Option<Vec<u8>>, CliError> {
+    let path = scene_path(project, relative)?;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {
+            read_bounded(&path, engine_model::MAX_JSON_BYTES as u64).map(Some)
+        }
+        Ok(_) => Err(CliError::new(
+            "invalid_file_type",
+            "Scene must be a regular file",
+            json!({"path":relative}),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(CliError::io(&path, error)),
+    }
+}
+
+pub(super) fn revision(bytes: &Option<Vec<u8>>) -> Option<String> {
+    bytes.as_ref().map(|bytes| digest(bytes))
+}
+
+pub(super) fn stage(
+    project: &Project,
+    validation_catalog: &str,
+    guards: &BTreeMap<String, DocumentGuard>,
+    writes: BTreeMap<String, Option<Vec<u8>>>,
+) -> Result<Vec<StagedDocument>, CliError> {
+    if guards.is_empty()
+        || guards.len() > MAX_DOCUMENTS
+        || writes.is_empty()
+        || writes.len() > MAX_DOCUMENTS
+    {
+        return Err(CliError::new(
+            "transaction_limit",
+            "A transaction requires 1..64 guarded scenes and writes",
+            super::limits(),
+        ));
+    }
+    if validation_catalog != catalog_revision() {
+        return Err(CliError::new(
+            "catalog_conflict",
+            "Validation catalog changed",
+            json!({"expected":validation_catalog,"actual":catalog_revision()}),
+        ));
+    }
+    if let Some(path) = writes.keys().find(|path| !guards.contains_key(*path)) {
+        return Err(CliError::new(
+            "read_set_incomplete",
+            "Every write requires an observed document guard",
+            json!({"path":path}),
+        ));
+    }
+    validate_paths(
+        project,
+        guards
+            .iter()
+            .map(|(path, guard)| (path.as_str(), guard.revision.is_some())),
+    )?;
+    let mut result = Vec::new();
+    let mut total = 0;
+    for (relative, guard) in guards {
+        if uuid::Uuid::parse_str(&guard.document_id).is_err() {
+            return Err(CliError::new(
+                "document_identity_conflict",
+                "Guarded document ID must be a UUID",
+                json!({"path":relative}),
+            ));
+        }
+        // Finish existing single-scene journals before observing group guards.
+        // The project lock is already held; scene locks are acquired one at a
+        // time in path order, never while another scene lock is held.
+        let path = scene_path(project, relative)?;
+        let before = if current_bytes(project, relative)?.is_some() {
+            Some(SceneStore::open(&path)?.read_scene()?.bytes)
+        } else {
+            None
+        };
+        if revision(&before) != guard.revision {
+            return Err(CliError::new(
+                "revision_conflict",
+                "A declared read-set document changed",
+                json!({"path":relative,"expected":guard.revision,"actual":revision(&before)}),
+            ));
+        }
+        if let Some(bytes) = &before {
+            check_identity(&load_scene(bytes.clone())?, &guard.document_id, relative)?;
+        }
+        let after = writes
+            .get(relative)
+            .cloned()
+            .unwrap_or_else(|| before.clone());
+        if before.is_none() && after.is_none() {
+            return Err(CliError::new(
+                "document_scope",
+                "An absent guard must create its document",
+                json!({"path":relative}),
+            ));
+        }
+        if let Some(bytes) = &after {
+            if bytes.len() > engine_model::MAX_JSON_BYTES {
+                return Err(CliError::new(
+                    "transaction_limit",
+                    "Candidate scene exceeds 8 MiB",
+                    json!({"path":relative}),
+                ));
+            }
+            check_identity(&load_scene(bytes.clone())?, &guard.document_id, relative)?;
+        }
+        total += before.as_ref().map_or(0, Vec::len) + after.as_ref().map_or(0, Vec::len);
+        if total > MAX_SOURCE_BYTES {
+            return Err(CliError::new(
+                "transaction_limit",
+                "Combined before/after scenes exceed 64 MiB",
+                super::limits(),
+            ));
+        }
+        result.push(StagedDocument {
+            path: relative.clone(),
+            document_id: guard.document_id.clone(),
+            before,
+            after,
+            write: writes.contains_key(relative),
+        });
+    }
+    Ok(result)
+}
+
+fn check_identity(scene: &LoadedScene, id: &str, path: &str) -> Result<(), CliError> {
+    if scene.document_id != id {
+        Err(CliError::new(
+            "document_identity_conflict",
+            "Scene UUID differs from its guard",
+            json!({"path":path,"expected":id,"actual":scene.document_id}),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+/// Validate the final overlay, never intermediate per-file graph states. Every
+/// graph dependency must be explicitly guarded, including unchanged members.
+pub(super) fn validate_overlay(
+    project: &Project,
+    documents: &[StagedDocument],
+    requested_roots: &[String],
+) -> Result<Value, CliError> {
+    if requested_roots.len() > MAX_DOCUMENTS {
+        return Err(CliError::new(
+            "transaction_limit",
+            "Too many world roots",
+            super::limits(),
+        ));
+    }
+    let mut scenes = BTreeMap::<String, Scene>::new();
+    let mut identities = BTreeMap::new();
+    let mut roots: BTreeSet<String> = requested_roots.iter().cloned().collect();
+    for document in documents {
+        if let Some(bytes) = &document.after {
+            let loaded = load_scene(bytes.clone())?;
+            check_identity(&loaded, &document.document_id, &document.path)?;
+            if let Some(other) =
+                identities.insert(loaded.document_id.clone(), document.path.clone())
+            {
+                return Err(CliError::new(
+                    "document_identity_conflict",
+                    "Guarded scenes must have distinct UUIDs",
+                    json!({"path":document.path,"other_path":other}),
+                ));
+            }
+            project.validate_assets(&loaded.model)?;
+            if crate::world::has_world(&loaded.model) {
+                roots.insert(document.path.clone());
+            }
+            scenes.insert(document.path.clone(), loaded.model);
+        }
+    }
+    let mut reports = Vec::new();
+    for root in roots {
+        let scene = scenes.get(&root).ok_or_else(|| {
+            CliError::new(
+                "read_set_incomplete",
+                "World root must exist in the final guarded read set",
+                json!({"path":root}),
+            )
+        })?;
+        let definition = crate::world::definition(scene)?;
+        if definition
+            .scenes
+            .get(&scene.id)
+            .is_none_or(|entry| entry.path != root)
+        {
+            return Err(CliError::new(
+                "world_invalid",
+                "World root must declare its own guarded path",
+                json!({"path":root}),
+            ));
+        }
+        let mut members = BTreeMap::new();
+        for (id, entry) in &definition.scenes {
+            scene_path(project, &entry.path)?;
+            let member = scenes.get(&entry.path).ok_or_else(|| {
+                CliError::new(
+                    "read_set_incomplete",
+                    "Every final world dependency must be a present guarded scene",
+                    json!({"world_root":root,"path":entry.path,"scene_id":id}),
+                )
+            })?;
+            if &member.id != id {
+                return Err(CliError::new(
+                    "world_invalid",
+                    "World member path resolves to another UUID",
+                    json!({"path":entry.path,"expected":id,"actual":member.id}),
+                ));
+            }
+            members.insert(id.clone(), member.clone());
+        }
+        let bundle = WorldBundle {
+            format: "engine-world".into(),
+            version: 1,
+            root_scene: scene.id.clone(),
+            scenes: members,
+        };
+        bundle.validate().map_err(|message| {
+            CliError::new("world_invalid", message, json!({"world_root":root}))
+        })?;
+        reports.push(json!({"path":root,"world_id":scene.id,"world_revision":bundle.revision().map_err(crate::runtime_error)?}));
+    }
+    Ok(json!(reports))
+}
+
+/// Existing files use their canonical spelling and (on Unix) physical identity.
+/// Missing components of a *new* document must be ASCII: without creating probe
+/// files we cannot safely infer a volume's Unicode normalization rules. Existing
+/// Unicode documents, including interrupted deletions, do not face that limit.
+pub(super) fn validate_paths<'a>(
+    project: &Project,
+    paths: impl IntoIterator<Item = (&'a str, bool)>,
+) -> Result<(), CliError> {
+    let mut spellings = BTreeSet::new();
+    #[cfg(unix)]
+    let mut physical_files = BTreeSet::new();
+    for (path, previously_present) in paths {
+        let full = scene_path(project, path)?;
+        let mut canonical = project.root().to_path_buf();
+        for part in path.split('/') {
+            canonical.push(part);
+            if canonical.exists() {
+                canonical = fs::canonicalize(&canonical)
+                    .map_err(|error| CliError::io(&canonical, error))?;
+            } else if !previously_present && !part.is_ascii() {
+                return Err(CliError::new(
+                    "invalid_scene_path",
+                    "New missing path components must be ASCII; existing Unicode scene paths remain supported",
+                    json!({"path":path,"component":part}),
+                ));
+            }
+        }
+        if !spellings.insert(canonical.to_string_lossy().to_lowercase()) {
+            return Err(CliError::new(
+                "document_path_alias",
+                "Read-set paths must name distinct documents with case-insensitive spellings",
+                json!({"path":path}),
+            ));
+        }
+        #[cfg(unix)]
+        if full.exists() {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = fs::metadata(&full).map_err(|error| CliError::io(&full, error))?;
+            if !physical_files.insert((metadata.dev(), metadata.ino())) {
+                return Err(CliError::new(
+                    "document_path_alias",
+                    "Read-set paths refer to the same physical file",
+                    json!({"path":path}),
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = full;
+    }
+    Ok(())
+}

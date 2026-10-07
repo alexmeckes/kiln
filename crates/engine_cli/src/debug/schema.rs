@@ -6,7 +6,8 @@ pub fn limits() -> Value {
         "ticks_per_session": 10000,
         "timeout_ms": [100,10000],
         "reply_bytes": 65536,
-        "session_bytes": 33554432,
+        "session_bytes": 134217728,
+        "world_bytes": 67108864,
         "trace_ticks": 128,
         "checkpoints": 8,
         "mutation_receipts": 256,
@@ -44,6 +45,7 @@ pub fn request_schema() -> Value {
         "start",
         json!({
             "request_id": id,
+            "mode": {"enum":["scene","session"],"default":"scene"},
             "path": {
                 "type": "string"
             },

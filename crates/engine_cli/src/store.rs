@@ -258,13 +258,13 @@ fn output_exists(path: &Path) -> CliError {
     )
 }
 
-fn sync_directory(path: &Path) -> Result<(), CliError> {
+pub(crate) fn sync_directory(path: &Path) -> Result<(), CliError> {
     File::open(path)
         .and_then(|directory| directory.sync_all())
         .map_err(|error| CliError::io(path, error))
 }
 
-fn create_durable_directory(path: &Path) -> Result<(), CliError> {
+pub(crate) fn create_durable_directory(path: &Path) -> Result<(), CliError> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     builder.mode(0o700);
@@ -298,7 +298,7 @@ fn require_history_directory(path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn history_file_exists(path: &Path) -> Result<bool, CliError> {
+pub(crate) fn history_file_exists(path: &Path) -> Result<bool, CliError> {
     match fs::symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => Ok(true),
         Ok(_) => Err(CliError::new(
@@ -311,7 +311,7 @@ fn history_file_exists(path: &Path) -> Result<bool, CliError> {
     }
 }
 
-fn read_history_file(path: &Path, maximum: u64) -> Result<Vec<u8>, CliError> {
+pub(crate) fn read_history_file(path: &Path, maximum: u64) -> Result<Vec<u8>, CliError> {
     if !history_file_exists(path)? {
         return Err(CliError::new(
             "journal_corrupt",
@@ -371,7 +371,7 @@ fn parse_receipt(path: &Path) -> Result<Receipt, CliError> {
     Ok(receipt)
 }
 
-fn check_request_id(request_id: &str) -> Result<(), CliError> {
+pub(crate) fn check_request_id(request_id: &str) -> Result<(), CliError> {
     if request_id.is_empty() || request_id.len() > 256 || request_id.chars().any(char::is_control) {
         return Err(CliError::new(
             "invalid_request_id",
@@ -393,7 +393,7 @@ fn transaction_uuid(transaction_id: &str) -> Result<String, CliError> {
     Ok(id.to_string())
 }
 
-fn load_scene(bytes: Vec<u8>) -> Result<LoadedScene, CliError> {
+pub(crate) fn load_scene(bytes: Vec<u8>) -> Result<LoadedScene, CliError> {
     let text = std::str::from_utf8(&bytes)
         .map_err(|error| CliError::new("invalid_scene", error.to_string(), Value::Null))?;
     let model = engine_runtime::Simulation::parse_scene(text).map_err(|diagnostics| {

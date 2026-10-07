@@ -33,7 +33,7 @@ pub fn invoke(
     }
     let input = serde_json::to_vec(request).map_err(crate::serialization_error)?;
     if input.len() as u64 > MAX_SESSION_BYTES {
-        return Err(error("debug_limit", "Worker input exceeds 32 MiB"));
+        return Err(error("debug_limit", "Worker input exceeds 128 MiB"));
     }
     let mut child = Command::new(executable)
         .arg("debug-worker")
@@ -134,6 +134,10 @@ mod tests {
         fs::write(&executable, bytes).unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         let request = WorkerRequest {
+            pin_world: None,
+            mode: DebugMode::Scene,
+            world: None,
+            session_save: None,
             scene: json!({}),
             seed: 1,
             checkpoint: None,
@@ -155,6 +159,10 @@ mod tests {
         let executable = temp.path().join("changed");
         fs::write(&executable, b"changed").unwrap();
         let request = WorkerRequest {
+            pin_world: None,
+            mode: DebugMode::Scene,
+            world: None,
+            session_save: None,
             scene: json!({}),
             seed: 1,
             checkpoint: None,

@@ -1,7 +1,9 @@
 //! Browser bindings use the same simulation as the native runner.
 //! Rendering is deliberately separate so Node can run the simulation without a DOM/GPU.
 use engine_model::sample_scene;
-use engine_runtime::session::{PreparedScene, SessionPhase, WorldSession};
+use engine_runtime::session::{
+    PreparedScene, SessionPhase, SessionSave, WorldBundle, WorldSession,
+};
 use engine_runtime::{Checkpoint, InputFrame, Simulation};
 use wasm_bindgen::prelude::*;
 
@@ -112,6 +114,48 @@ impl WasmSimulation {
             runtime,
             scene_json: scene_json.to_owned(),
             seed: u64::from(seed),
+            editor_mode: false,
+            presentation: Default::default(),
+            profiler: Default::default(),
+        })
+    }
+
+    /// Restore a pinned scene checkpoint without rerunning game startup. The
+    /// caller must still admit its assets and first draw before installing it.
+    pub fn from_checkpoint(scene_json: &str, checkpoint_json: &str) -> Result<Self, JsValue> {
+        initialize();
+        let scene = engine_runtime::parse_scene(scene_json).map_err(scene_error)?;
+        let value =
+            engine_model::parse_unique_json(checkpoint_json, 8 * 1024 * 1024).map_err(error)?;
+        let checkpoint: Checkpoint = serde_json::from_value(value).map_err(error)?;
+        let seed = checkpoint.seed;
+        let simulation = Simulation::from_checkpoint(scene, checkpoint).map_err(error)?;
+        Ok(Self {
+            runtime: BrowserRuntime::Scene(Box::new(simulation)),
+            scene_json: scene_json.to_owned(),
+            seed,
+            editor_mode: false,
+            presentation: Default::default(),
+            profiler: Default::default(),
+        })
+    }
+
+    /// Restore an entire pinned campaign, including its active scene and
+    /// progression, without constructing the entry scene or invoking startup.
+    pub fn from_session_save(world_json: &str, save_json: &str) -> Result<Self, JsValue> {
+        initialize();
+        let world =
+            engine_model::parse_unique_json(world_json, engine_runtime::session::MAX_WORLD_BYTES)
+                .map_err(error)?;
+        let bundle: WorldBundle = serde_json::from_value(world).map_err(error)?;
+        let value = engine_model::parse_unique_json(save_json, 8 * 1024 * 1024).map_err(error)?;
+        let save: SessionSave = serde_json::from_value(value).map_err(error)?;
+        let seed = save.checkpoint.seed;
+        let session = WorldSession::from_save(bundle, save).map_err(error)?;
+        Ok(Self {
+            runtime: BrowserRuntime::World(Box::new(session)),
+            scene_json: world_json.to_owned(),
+            seed,
             editor_mode: false,
             presentation: Default::default(),
             profiler: Default::default(),

@@ -1,13 +1,62 @@
 //! Deliberately faulty trusted game used to exercise the external debugger watchdog.
 //! Never included in production applications. Run scripts/check-debug-workflow.py.
-use engine_core::{EngineBuilder, SystemDescriptor};
+use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
+use engine_features::{FeaturesPlugin, SessionContext, request_scene_transition};
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Serialize, Deserialize)]
 struct Counter {
     value: u32,
 }
+#[derive(Clone, Serialize, Deserialize)]
+struct Progress {
+    value: u32,
+}
 fn application() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
+    FeaturesPlugin.build(&mut builder)?;
+    builder
+        .model_registry_mut()
+        .register_scene_validator("fixture.pin", |_| {
+            if std::env::var("ENGINE_DEBUG_PIN_FAULT").as_deref() == Ok("hang") {
+                if let Ok(path) = std::env::var("ENGINE_DEBUG_PIN_ENTERED") {
+                    std::fs::write(path, b"validator entered").expect("fixture marker");
+                }
+                loop {
+                    std::hint::spin_loop();
+                }
+            }
+            Vec::new()
+        })?;
+    builder.register_session_resource(
+        "fixture.progress@1",
+        Progress { value: 0 },
+        |_: &Progress| Ok(()),
+    )?;
+    builder.add_startup_system(SystemDescriptor::new("fixture.startup"), |world, _| {
+        if let Ok(path) = std::env::var("ENGINE_DEBUG_STARTUPS") {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .map_err(|e| e.to_string())?;
+            writeln!(file, "{}", world.scene_id()).map_err(|e| e.to_string())?;
+        }
+        if world
+            .resource::<SessionContext>()
+            .is_some_and(|context| context.entry_transition.is_some())
+        {
+            match std::env::var("ENGINE_DEBUG_DESTINATION_FAULT").as_deref() {
+                Ok("fail") => return Err("destination startup refused".into()),
+                Ok("panic") => panic!("destination startup panic"),
+                Ok("hang") => loop {
+                    std::hint::spin_loop();
+                },
+                _ => {}
+            }
+        }
+        Ok(())
+    })?;
     builder.register_resource(
         "fixture.counter@1",
         Counter {
@@ -18,7 +67,15 @@ fn application() -> Result<EngineBuilder, String> {
         },
         |_: &Counter| Ok(()),
     )?;
-    for name in ["hang", "panic", "fail", "damage", "large_failure", "slow"] {
+    for name in [
+        "hang",
+        "panic",
+        "fail",
+        "damage",
+        "large_failure",
+        "slow",
+        "travel",
+    ] {
         builder.register_action(name, &format!("Test-only {name} fault"), 0., 1.)?;
     }
     builder.add_system(
@@ -59,6 +116,26 @@ fn application() -> Result<EngineBuilder, String> {
             );
             if context.input.action("fail") > 0. {
                 return Err("intentional system failure".into());
+            }
+            if context.input.action("travel") > 0. {
+                world.resource_mut::<Counter>().unwrap().value += 1;
+                // The session-scoped counter survives the destination's fresh scene state.
+                world.resource_mut::<Progress>().unwrap().value += 1;
+                let context = world
+                    .resource::<SessionContext>()
+                    .ok_or("missing session context")?;
+                let edge = if context.transition_sequence % 2 == 0 {
+                    "71000000-0000-4000-8000-000000000003"
+                } else {
+                    "71000000-0000-4000-8000-000000000004"
+                };
+                request_scene_transition(world, edge)?;
+                world.emit(
+                    "travel",
+                    "",
+                    None,
+                    "Fixture requested a campaign transition",
+                );
             }
             if context.input.action("damage") > 0. {
                 world.resource_mut::<Counter>().unwrap().value += 2;

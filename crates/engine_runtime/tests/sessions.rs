@@ -460,3 +460,45 @@ fn gameplay_cannot_substitute_another_valid_incoming_edge() {
     assert_eq!(game.status().phase, SessionPhase::Failed);
     assert!(game.save_game("Invalid context").is_err());
 }
+
+#[test]
+fn traced_steps_and_startup_free_rehydration_preserve_complete_session_history() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static STARTUPS: AtomicUsize = AtomicUsize::new(0);
+    let mut composition = builder();
+    composition
+        .add_startup_system(SystemDescriptor::new("rehydration.counter"), |_, _| {
+            STARTUPS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+        .unwrap();
+    let mut original = WorldSession::from_builder(bundle(), 17, composition.clone()).unwrap();
+    let mut observed = WorldSession::from_builder(bundle(), 17, composition.clone()).unwrap();
+    for _ in 0..3 {
+        let input = InputState {
+            actions: BTreeMap::from([("travel".into(), 1.)]),
+        };
+        original.step(input.clone()).unwrap();
+        let (result, trace) = observed.step_traced(input);
+        result.unwrap();
+        assert!(trace.iter().any(|system| system.system == "test.play"));
+        assert_eq!(original.snapshot().unwrap(), observed.snapshot().unwrap());
+        original.activate_pending().unwrap();
+        observed.activate_pending().unwrap();
+        assert_eq!(original.snapshot().unwrap(), observed.snapshot().unwrap());
+        let save = observed.save_game("isolated worker").unwrap();
+        let count = STARTUPS.load(Ordering::SeqCst);
+        observed = WorldSession::from_builder_save(bundle(), save, composition.clone()).unwrap();
+        assert_eq!(
+            STARTUPS.load(Ordering::SeqCst),
+            count,
+            "Restore must never rerun entry or active startup"
+        );
+        assert_eq!(original.snapshot().unwrap(), observed.snapshot().unwrap());
+    }
+    let expected = observed.snapshot().unwrap();
+    let mut bad = observed.save_game("invalid").unwrap();
+    bad.active_scene = HUB.into();
+    assert!(WorldSession::from_builder_save(bundle(), bad, composition).is_err());
+    assert_eq!(observed.snapshot().unwrap(), expected);
+}

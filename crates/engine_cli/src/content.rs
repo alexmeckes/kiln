@@ -576,6 +576,7 @@ impl Project {
         ) {
             return result;
         }
+        let _guard = self.authored_guard()?;
         if operation == "list" {
             if args != json!({}) {
                 return Err(CliError::new(

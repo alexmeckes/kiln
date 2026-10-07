@@ -10,6 +10,7 @@ pub mod scenario;
 pub mod service;
 pub mod store;
 pub mod toolchain;
+pub mod transaction;
 pub mod world;
 
 use clap::{Parser, Subcommand};
@@ -34,6 +35,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Apply, undo, inspect or recover one guarded group of authored scene edits.
+    Transact {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Inspect a world graph or resolve its pinned multi-scene bundle.
     World {
         #[arg(long, default_value = ".")]
@@ -231,6 +239,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         return result;
     }
     match cli.command {
+        Command::Transact { project, request } => {
+            let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(|error| {
+                    CliError::new("invalid_transaction_request", error.to_string(), json!({}))
+                })?;
+            project::Project::open(&project)?.transaction(request)
+        }
         Command::Debug { project, request } => {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|e| CliError::new("invalid_debug_request", e.to_string(), json!({})))?;
@@ -247,12 +262,13 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "debug_schema": debug::schema::request_schema(),
             "character_schema": character::request_schema(),
             "world_schema": world::request_schema(),
+            "transaction_schema": transaction::request_schema(),
             "runtime_catalog": engine_runtime::application_catalog().map_err(runtime_error)?,
         })),
         Command::Capabilities => Ok(json!({
             "protocol_version": "1.0",
             "scope": "local_project",
-            "transaction_scope": "one_existing_scene_file",
+            "transaction_scope": "guarded_project_scene_groups; legacy_apply_is_single_scene",
             "document_revision": "sha256_of_exact_file_bytes",
             "scene_revision": "canonical_model_revision",
             "max_simulation_ticks": 100_000,
@@ -264,6 +280,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "max_operations": store::MAX_OPERATIONS,
             "debug_limits": debug::schema::limits(),
             "profile_limits": profile::limits(),
+            "transaction_limits": transaction::limits(),
             "validation_catalog": catalog_revision(),
             "build_profiles": {
                 "supported": ["dev", "release"],
@@ -284,6 +301,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "project.apply",
                 "project.undo",
                 "transaction.get",
+                "project.transaction.apply",
+                "project.transaction.undo",
+                "project.transaction.status",
+                "project.transaction.recover",
                 "scene.create",
                 "assets.import",
                 "assets.list",
@@ -316,9 +337,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "scene.replace"
             ],
             "limitations": [
-                "No multi-file transaction service",
+                "Group transactions cover declared scenes and their prefab instances; Rust code, build files and prefab source archives are outside scope",
                 "No runtime hot application",
-                "External writers must honor the scene lock for transactional isolation"
+                "Group isolation requires cooperating Project operations and their project lock; raw filesystem readers can observe partial publication"
             ],
         })),
         Command::Scenario { project, request } => {

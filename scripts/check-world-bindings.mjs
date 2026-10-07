@@ -99,6 +99,25 @@ try {
   assert.equal(JSON.parse(owner.checkpoint_json()).format, 'engine-session-save');
   checks.push('Campaign load/checkpoint restores full state and rejects corrupt input atomically');
 
+  const restoredWorld = WasmSimulation.from_session_save(JSON.stringify(bundle), saved);
+  try {
+    assert.deepEqual(state(restoredWorld), complete);
+    assert.equal(status(restoredWorld).active_scene, destination);
+    restoredWorld.action_step(1, '{"actions":{}}');
+    assert.equal(state(restoredWorld).session_tick, complete.session_tick + 1);
+    assert.deepEqual(state(owner), complete, 'Restored owner must be independent');
+    assert.throws(
+      () => WasmSimulation.from_session_save(JSON.stringify(bundle), JSON.stringify(corrupt)),
+      /checksum|save|identity/i,
+    );
+    assert.throws(() => WasmSimulation.from_session_save(duplicate, saved), /duplicate/i);
+  } finally {
+    restoredWorld.free();
+  }
+  checks.push(
+    'Static campaign restoration admits the exact active scene into an independent owner',
+  );
+
   const single = new WasmSimulation(JSON.stringify(mission), 17);
   try {
     assert.equal(single.is_world(), false);
@@ -106,6 +125,20 @@ try {
     assert.equal(JSON.parse(single.save_game('legacy')).format, 'engine-save');
     single.action_step(1, '{"actions":{}}');
     assert.equal(state(single).tick, 1);
+    const checkpoint = single.checkpoint_json();
+    const restoredScene = WasmSimulation.from_checkpoint(JSON.stringify(mission), checkpoint);
+    try {
+      assert.deepEqual(state(restoredScene), state(single));
+      restoredScene.action_step(2, '{"actions":{}}');
+      assert.equal(state(restoredScene).tick, 3);
+      assert.equal(state(single).tick, 1);
+      assert.throws(
+        () => WasmSimulation.from_checkpoint(JSON.stringify(hub), checkpoint),
+        /scene|revision|checkpoint/i,
+      );
+    } finally {
+      restoredScene.free();
+    }
   } finally {
     single.free();
   }

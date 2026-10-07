@@ -26,6 +26,7 @@ const { values: args } = parseArgs({
     build: { type: 'string' },
     backend: { type: 'string', default: 'all' },
     scene: { type: 'string', default: 'scenes/hub.scene.json' },
+    campaign: { type: 'string' },
     executable: { type: 'string' },
     headed: { type: 'boolean', default: false },
     software: { type: 'boolean', default: false },
@@ -694,7 +695,10 @@ try {
     expectedAssets[`/assets/${entry.asset_id}`] = pin;
     expectedAssets[`/assets/${entry.asset_id}.${entry.extension}`] = pin;
   }
-  campaign = await json(join(project, 'tests/campaign.scenario.json'));
+  const campaignPath = resolve(args.campaign || join(project, 'tests/campaign.scenario.json'));
+  const campaignBytes = await readFile(campaignPath);
+  campaign = JSON.parse(campaignBytes);
+  report.campaign_input = { path: campaignPath, sha256: hash(campaignBytes) };
   const observedStatus = await promisify(execFile)(
     build.native,
     ['build-status', '--project', project],

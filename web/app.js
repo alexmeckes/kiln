@@ -5,7 +5,7 @@ import init, {
   default_scene_json,
 } from './pkg/engine_web.js';
 import { GameHost, SaveSlots } from './game-host.js';
-import { mountDebugger } from './debug-panel.js';
+import { mountDebugger, verifyDebugFrame } from './debug-panel.js';
 import {
   RuntimeGeneration,
   admitPreparedScene,
@@ -2876,19 +2876,37 @@ boot();
 mountDebugger({
   api,
   scenePath: () => state.path,
+  sceneMode: () =>
+    Object.values(state.scene?.entities || {}).some((entity) => entity.components['engine.world@1'])
+      ? 'session'
+      : 'scene',
   projectId: () => state.project?.project_id || location.origin,
   onError: fail,
   preview: async (bundle) => {
     invalidateRuntimeWork();
     const token = runtimeGeneration.begin(state.game);
-    let candidate = new WasmSimulation(JSON.stringify(bundle.scene), bundle.seed);
+    let candidate;
     try {
-      candidate.restore_checkpoint(JSON.stringify(bundle.checkpoint));
-      const observed = JSON.parse(candidate.state_json());
-      if (observed.state_hash !== bundle.identity.state_hash)
+      const restore =
+        bundle.mode === 'session'
+          ? WasmSimulation.from_session_save
+          : WasmSimulation.from_checkpoint;
+      if (typeof restore !== 'function')
         throw new Error(
-          'Browser state does not match the pinned debugger experiment. Reload its matching build.',
+          'This retained browser build does not support startup-free debugger restore. Use the capture tool matching its original build.',
         );
+      candidate =
+        bundle.mode === 'session'
+          ? WasmSimulation.from_session_save(
+              JSON.stringify(bundle.world),
+              JSON.stringify(bundle.session_save),
+            )
+          : WasmSimulation.from_checkpoint(
+              JSON.stringify(bundle.scene),
+              JSON.stringify(bundle.checkpoint),
+            );
+      const observed = JSON.parse(candidate.state_json());
+      verifyDebugFrame(observed, bundle);
       await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
         ...token,
         onImport: importedAsset,

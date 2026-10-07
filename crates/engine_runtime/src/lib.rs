@@ -88,8 +88,20 @@ impl Simulation {
         parse_scene(text)
     }
     pub fn new(scene: Scene, seed: u64) -> Result<Self, String> {
+        Self::from_builder(Self::builder_for_scene(&scene)?, scene, seed)
+    }
+
+    /// Rehydrate trusted typed state without running startup callbacks again.
+    /// The checkpoint still validates source, catalog, application and state.
+    pub fn from_checkpoint(scene: Scene, checkpoint: Checkpoint) -> Result<Self, String> {
+        Ok(Self {
+            engine: Self::builder_for_scene(&scene)?.restore_checkpoint(scene, checkpoint)?,
+        })
+    }
+
+    fn builder_for_scene(scene: &Scene) -> Result<EngineBuilder, String> {
         if let Some(builder) = application_builder()? {
-            return Self::from_builder(builder, scene, seed);
+            return Ok(builder);
         }
         let mut builder = EngineBuilder::new();
         if scene
@@ -109,7 +121,7 @@ impl Simulation {
             game_arena::ArenaTypesPlugin.build(&mut builder)?;
         }
         engine_features::FeaturesPlugin.build(&mut builder)?;
-        Self::from_builder(builder, scene, seed)
+        Ok(builder)
     }
     /// Static editing composition: schema-aware rendering without gameplay systems.
     pub fn preview(scene: Scene, seed: u64) -> Result<Self, String> {

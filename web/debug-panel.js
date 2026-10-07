@@ -1,5 +1,47 @@
+// Compare complete JSON state without treating object key insertion order as state.
+function equalState(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== 'object' || typeof right !== 'object') return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const a = Object.keys(left).sort(),
+    b = Object.keys(right).sort();
+  return (
+    a.length === b.length &&
+    a.every((key, index) => key === b[index] && equalState(left[key], right[key]))
+  );
+}
+
+// Shared by Studio and pinned-build capture. No simulation tick is allowed here.
+export function verifyDebugFrame(snapshot, frame) {
+  const campaign = frame.mode === 'session';
+  const tick = campaign ? snapshot.session_tick : snapshot.tick;
+  if (
+    snapshot.state_hash !== frame.identity.state_hash ||
+    tick !== frame.identity.tick ||
+    (frame.snapshot && !equalState(snapshot, frame.snapshot)) ||
+    (campaign &&
+      (!frame.snapshot ||
+        snapshot.world_id !== frame.identity.world_id ||
+        snapshot.world_revision !== frame.identity.world_revision ||
+        snapshot.active_scene !== frame.identity.active_scene ||
+        snapshot.active.tick !== frame.identity.local_tick ||
+        snapshot.transition_sequence !== frame.identity.transition_sequence))
+  ) {
+    throw new Error(
+      'Browser state does not match the pinned debugger experiment. Reload its matching build.',
+    );
+  }
+}
+
 // Studio is a client of the same guarded debugger operations used by coding agents.
-export function mountDebugger({ api, scenePath, projectId, preview, onError }) {
+export function mountDebugger({
+  api,
+  scenePath,
+  sceneMode = () => 'scene',
+  projectId,
+  preview,
+  onError,
+}) {
   const $ = (id) => document.getElementById(id);
   let session = null;
   let token = null;
@@ -45,7 +87,10 @@ export function mountDebugger({ api, scenePath, projectId, preview, onError }) {
       persist();
       if (session)
         $('debug-session').textContent =
-          `${session.identity.session_id.slice(0, 8)} · generation ${session.identity.generation} · tick ${session.identity.tick} · ${session.status}`;
+          `${session.identity.session_id.slice(0, 8)} · generation ${session.identity.generation} · ${session.identity.mode === 'session' ? 'session tick' : 'tick'} ${session.identity.tick} · ${session.status}` +
+          (session.identity.mode === 'session'
+            ? ` · scene ${session.identity.active_scene} · local ${session.identity.local_tick} · transition ${session.identity.transition_sequence}`
+            : '');
       report(result);
       return result;
     } catch (error) {
@@ -109,6 +154,7 @@ export function mountDebugger({ api, scenePath, projectId, preview, onError }) {
           operation: 'start',
           request_id: crypto.randomUUID(),
           path: scenePath(),
+          mode: sceneMode(),
           seed: 17,
         });
         return;

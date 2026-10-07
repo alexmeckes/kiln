@@ -1,6 +1,6 @@
 # Isolated runtime debugging
 
-The debugger runs the selected game's native executable in a supervised child process. An experiment pins its original scene, seed, executable digest and, for independent game projects, the matching published native/Wasm build. Editing source or rebuilding a game does not change an existing experiment.
+The debugger runs the selected game's native executable in a supervised child process. An experiment pins its original scene or complete campaign, seed, executable digest and, for independent game projects, the matching published native/Wasm build. Editing source or rebuilding a game does not change an existing experiment.
 
 Experiments are paused between explicit steps. There is no wall-clock background simulation or shared live controller. The same operations are available through `engine debug --project ROOT --request request.json`, MCP `engine_debug` with a `request` argument, and `POST /api/debug`. Studio's **Debugger** tab calls that HTTP interface.
 
@@ -34,6 +34,51 @@ Query fields selectively. Ordinary responses are limited to 64 KiB; entity pages
 ```
 
 Use `next_after` as the next query's `after`, retaining the same generation and tick. Queries reject changed observations rather than silently paging through a moving world. `status` and `list` return summaries without opaque solver state. Request a `bundle` when complete state is needed.
+
+## Campaign sessions
+
+Add `"mode":"session"` to `start` and select the playable world root, for example
+`"path":"scenes/hub.scene.json"`. The default `mode:"scene"` preserves existing
+clients and stored scene experiments. Studio selects session mode for an authored
+`engine.world@1` root.
+
+Session start resolves and validates every declared scene under the project
+observation guard inside the deadline-supervised application worker. It pins the
+complete `WorldBundle`, semantic world revision and each source document revision;
+subsequent steps never reread authored scenes. Pending project recovery rejects
+this read rather than repairing source as part of an isolated experiment.
+
+The identity distinguishes the two clocks:
+
+| Field | Session-mode meaning |
+| --- | --- |
+| `tick` | Campaign `session_tick`; use this for every query and control guard. |
+| `active_scene` | UUID of the currently admitted scene. |
+| `local_tick` | Current scene's tick, reset on each fresh scene entry. |
+| `transition_sequence` | Number of successful scene admissions. |
+| `world_revision` | Semantic digest of the entire pinned world bundle. |
+| `scene_revision_count`, `scene_revisions_hash` | Bounded identity of the pinned source observations; the bundle carries the complete `scene_revisions` list. |
+
+Entity pages inspect the active scene. JSON pointers address the complete
+`SessionSnapshot`: `/active/scene/entities/<UUID>`, `/active/resources/<type>`,
+`/active_scene`, `/session_tick` and `/transition_sequence`. For example,
+`/active/resources/signal.progression@1/clears/district` observes Signal Run's
+persistent progression without adding game-specific debugger logic.
+
+Each input advances the ordinary `WorldSession` path. A requested transition is
+prepared, validated and admitted before that debugger tick becomes durable. Trace
+records identify source and destination clocks, the prepared ticket, and emitted
+fixed-step system events. Destination startup executes normally on entry; startup
+callbacks themselves are not individual traced-system records. A destination
+startup failure retains the last complete valid session, including progression and
+input latch. A panic or deadline discards the whole uncommitted worker request.
+Assertions still stop at their first failing *completed* tick.
+
+Named checkpoints include the complete `SessionSave`. Worker resume and restore
+rehydrate validated typed state without rerunning entry or active-scene startup.
+Replay deliberately starts the pinned campaign from its original seed, checks the
+initial hash, and compares every complete authoritative session hash across scene
+changes. No scene or resource fields are omitted to make equality pass.
 
 ## Step, assert, and trace
 
@@ -73,7 +118,7 @@ Start creates the named checkpoint `initial`. `checkpoint` and `restore` take `c
 
 ## Evidence and exact browser capture
 
-`bundle` takes `session_id` and returns a content-addressed artifact path, digest and byte size. The bundle contains the pinned authored scene, checkpoint, input tape, per-tick hashes, retained traces, failure and last attempted request, plus executable/build identities. It deliberately reports `capture_status:not_captured`.
+`bundle` takes `session_id` and returns a content-addressed artifact path, digest and byte size. The bundle contains the pinned authored scene, checkpoint, complete authoritative snapshot, input tape, per-tick hashes, retained traces, failure and last attempted request, plus executable/build identities. Session-mode bundles use version 2 and additionally carry the complete world and session save; scene bundles retain version 1. It deliberately reports `capture_status:not_captured`.
 
 For an independent game with a published matching Wasm build:
 
@@ -84,22 +129,23 @@ node scripts/capture-debug-session.mjs \
   --backend webgl
 ```
 
-The capture tool verifies build provenance, restores the checkpoint in Wasm, compares its tick and state hash, renders without advancing simulation, and rechecks state. It writes `capture.png` and `capture.json` with generation, tick, build, backend, camera, dimensions and artifact hashes. Output must be a new directory. Browser dependencies are development tools; exported games do not require Node or Playwright.
+The capture tool verifies build provenance, restores the checkpoint or campaign save in Wasm without startup, compares every supplied authoritative snapshot field plus tick/hash, renders the exact active scene without advancing simulation, and rechecks state. It writes `capture.png` and `capture.json` with generation, tick, build, backend, camera, dimensions and artifact hashes. Output must be a new directory. Browser dependencies are development tools; exported games do not require Node or Playwright.
 
-Studio's **Preview exact state** transfers the complete checkpoint explicitly and verifies the current browser build can reproduce it. It does not overwrite authored data. If a retained session belongs to a different build, use its bundle capture tool rather than trying to migrate the checkpoint. Legacy scene-only experiments have no coherent published browser bundle and support native inspection only.
+Studio's **Preview exact state** transfers the complete checkpoint explicitly and verifies the current browser build can reproduce it. It does not overwrite authored data. If a retained session belongs to a different build, use its bundle capture tool rather than trying to migrate the checkpoint. Bundled projects without `engine.toml` have no coherent published browser bundle and support native inspection only. Version 1 evidence remains readable, but historical Wasm modules without the static restoration APIs fail explicitly; use the capture tool matching their original build. The startup-free capture guarantee applies to capable matching modules.
 
 ## Bounds and verification
 
-Defaults and ceilings are discoverable through `engine schema` (`debug_schema`) and capabilities (`debug_limits`). Current bounds: 32 retained sessions per project, 10,000 committed ticks per session, 128 retained trace ticks, 8 checkpoints including `initial`, 256 mutation receipts, 32 MiB session/worker payloads, 64 KiB ordinary replies, and 100–10,000 ms worker deadlines. Large queries fail explicitly with a remedy. Fault details exceeding 128 KiB are explicitly truncated; compact receipt summaries point to the evidence operation. No receipt is silently evicted. Stopped sessions count toward retention; archive their files from `.engine/debug/sessions` when their experiment is no longer needed.
+Defaults and ceilings are discoverable through `engine schema` (`debug_schema`) and capabilities (`debug_limits`). Current bounds: 32 retained sessions per project, 10,000 committed ticks per session, 128 retained trace ticks, 8 checkpoints including `initial`, 256 mutation receipts, 128 MiB session/worker/bundle payloads (world inputs remain limited to 64 MiB), 64 KiB ordinary replies, and 100–10,000 ms worker deadlines, including executable bootstrap, source validation and startup. Large queries fail explicitly with a remedy. Fault details exceeding 128 KiB are explicitly truncated; compact receipt summaries point to the evidence operation. No receipt is silently evicted. Stopped sessions count toward retention; archive their files from `.engine/debug/sessions` when their experiment is no longer needed.
 
 ```sh
 cargo test -p engine_cli --test debug_sessions
 cargo test -p engine_core --test debug_trace
 cargo build -p engine_cli --example debug_faults --locked
 python3 scripts/check-debug-workflow.py
+python3 scripts/check-debug-world-workflow.py
 ```
 
-The black-box fixture exercises actual Rust infinite loops, panics, returned system errors, exact retries, first failing assertions, event provenance, replay, evidence artifacts and MCP queries. Browser capture and game behavior require their separate acceptance checks. This is correctness evidence, not a measured claim about agent completion rates.
+The black-box fixtures exercise actual Rust infinite loops, panics, returned system errors, exact retries, first failing assertions, event provenance, replay, evidence artifacts and MCP queries. Campaign coverage adds input-driven transitions, pinned authored revisions, complete progression/checkpoint equality, startup-free resume and destination admission failures. Browser capture and game behavior require their separate acceptance checks. This is correctness evidence, not a measured claim about agent completion rates.
 
 ## Observed repair exercise
 

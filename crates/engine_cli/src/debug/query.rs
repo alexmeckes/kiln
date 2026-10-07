@@ -50,7 +50,7 @@ pub fn query(
     components: &[String],
     paths: &[String],
 ) -> Result<Value, CliError> {
-    if generation != session.generation || tick != session.checkpoint.tick {
+    if generation != session.generation || tick != session.tick() {
         return Err(CliError::new(
             "stale_observation",
             "Query is pinned to a different generation or tick",
@@ -70,7 +70,7 @@ pub fn query(
     if let Some(after) = after {
         super::valid_uuid(after)?;
     }
-    let entities = session.snapshot["scene"]["entities"]
+    let entities = session.active_snapshot()["scene"]["entities"]
         .as_object()
         .ok_or_else(|| error("debug_corrupt", "Snapshot has no entity map"))?;
     let mut selected = Vec::new();

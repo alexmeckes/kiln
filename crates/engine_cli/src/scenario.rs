@@ -115,6 +115,11 @@ impl PreparedScenario {
         observation_only: bool,
     ) -> Result<Self, CliError> {
         validate_request(&request)?;
+        let _guard = if observation_only {
+            project.observation_guard()?
+        } else {
+            project.authored_guard()?
+        };
         let (source, metadata) = match request.mode {
             ScenarioMode::Scene => {
                 let path = project.scene_path(&request.path)?;

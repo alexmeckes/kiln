@@ -56,13 +56,17 @@ fn save_session(path: &Path, session: &Session) -> Result<(), CliError> {
     if bytes.len() as u64 > MAX_SESSION_BYTES {
         return Err(error(
             "debug_storage_limit",
-            "Session exceeds 32 MiB; start a smaller experiment",
+            "Session exceeds 128 MiB; start a smaller experiment",
         ));
     }
     atomic_write(path, &bytes)
 }
 fn worker_request(session: &Session) -> WorkerRequest {
     WorkerRequest {
+        pin_world: None,
+        mode: session.mode,
+        world: session.world.clone(),
+        session_save: session.session_save.clone(),
         scene: session.scene.clone(),
         seed: session.seed,
         checkpoint: Some(session.checkpoint.clone()),
@@ -108,6 +112,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
     let request_digest = engine_core::canonical_hash(&request).map_err(crate::runtime_error)?;
     if let DebugRequest::Start {
         request_id,
+        mode,
         path: scene_path,
         seed,
         timeout_ms,
@@ -137,6 +142,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
             project,
             request_id,
             scene_path,
+            *mode,
             *seed,
             *timeout_ms,
             request_digest,
@@ -168,9 +174,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
             }
             return Ok(receipt.result.clone());
         }
-        if control.generation != session.generation
-            || control.expected_tick != session.checkpoint.tick
-        {
+        if control.generation != session.generation || control.expected_tick != session.tick() {
             return Err(CliError::new(
                 "stale_control",
                 "Control generation or expected tick changed",
@@ -273,7 +277,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
                 ));
             }
             session.last_attempt = Some(json!({
-                "start_tick": session.checkpoint.tick,
+                "start_tick": session.tick(),
                 "ticks": ticks,
                 "actions": actions,
                 "assertions": assertions,
@@ -291,8 +295,8 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
             session.last_failure = Some(json!({
                 "kind": "debug_interrupted",
                 "message": "Worker result was not committed. Execution may have started; restore a checkpoint for a new experiment step.",
-                "attempted_tick": session.checkpoint.tick,
-                "last_good_tick": session.checkpoint.tick
+                "attempted_tick": session.tick(),
+                "last_good_tick": session.tick()
             }));
             let mut admitted = session.summary();
             admitted["passed"] = json!(false);
@@ -318,6 +322,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
                     );
                     session.hashes.extend(output.hashes);
                     session.checkpoint = output.checkpoint;
+                    session.session_save = output.session_save;
                     session.snapshot = output.snapshot;
                     session.trace_dropped +=
                         output.advanced.saturating_sub(output.trace.len()) as u64;
@@ -341,8 +346,8 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
                         "kind": e.code,
                         "message": e.message,
                         "details": e.details,
-                        "attempted_tick": session.checkpoint.tick,
-                        "last_good_tick": session.checkpoint.tick
+                        "attempted_tick": session.tick(),
+                        "last_good_tick": session.tick()
                     }));
                 }
             }
@@ -367,6 +372,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
                 name.clone(),
                 SavedPoint {
                     checkpoint: session.checkpoint.clone(),
+                    session_save: session.session_save.clone(),
                     snapshot: session.snapshot.clone(),
                     actions: session.actions.clone(),
                     hashes: session.hashes.clone(),
@@ -381,6 +387,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
                 })?;
             session.generation += 1;
             session.checkpoint = saved.checkpoint;
+            session.session_save = saved.session_save;
             session.snapshot = saved.snapshot;
             session.actions = saved.actions;
             session.hashes = saved.hashes;
@@ -394,6 +401,7 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
         DebugRequest::Replay { timeout_ms, .. } => {
             let mut work = worker_request(&session);
             work.checkpoint = None;
+            work.session_save = None;
             work.ticks = session.actions.len() as u32;
             work.actions = session.actions.clone();
             work.replay_hashes = Some(session.hashes.clone());
@@ -437,6 +445,7 @@ fn start(
     project: &Project,
     id: &str,
     relative: &str,
+    mode: DebugMode,
     seed: u64,
     timeout_ms: u64,
     start_digest: String,
@@ -444,20 +453,26 @@ fn start(
     if seed > u32::MAX as u64 {
         return Err(error("invalid_seed", "Seed must fit in unsigned32 bits"));
     }
-    let bytes = read_bounded(
-        &project.scene_path(relative)?,
-        crate::store::MAX_DOCUMENT_BYTES,
-    )?;
-    let scene: Value = serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
+    // Ordinary scene pinning is a neutral JSON read; campaign validation uses
+    // the selected application in the deadline-supervised worker below.
+    let (mut scene, mut document_revision, mut world, mut scene_revisions) =
+        if mode == DebugMode::Session {
+            (Value::Null, String::new(), None, Value::Null)
+        } else {
+            let _guard = project.observation_guard()?;
+            let bytes = read_bounded(
+                &project.scene_path(relative)?,
+                crate::store::MAX_DOCUMENT_BYTES,
+            )?;
+            let scene = serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
+            (scene, digest(&bytes), None, Value::Null)
+        };
     let (executable, build_id, web_root) = if crate::toolchain::has_manifest(project.root()) {
-        let build = crate::toolchain::status(project.root())?;
-        if build["status"] != "ready" || build["stale"] == true {
-            return Err(error(
-                "debug_build_required",
-                "Build the current game first; experiments pin one coherent published application",
-            ));
-        }
-        let build = crate::toolchain::ensure_current_build(project.root())?;
+        let build = crate::toolchain::observe_current_build(project.root()).map_err(|cause| {
+            if cause.code == "build_not_fresh" {
+                error("debug_build_required", "Build the current game first; experiments pin one coherent published application")
+            } else { cause }
+        })?;
         (
             PathBuf::from(build["native"].as_str().unwrap()),
             build["build_id"].as_str().unwrap().to_string(),
@@ -479,6 +494,13 @@ fn start(
     };
     let executable_hash = digest(&fs::read(&executable).map_err(|e| CliError::io(&executable, e))?);
     let request = WorkerRequest {
+        pin_world: (mode == DebugMode::Session).then(|| WorldSource {
+            project: project.root().to_owned(),
+            path: relative.into(),
+        }),
+        mode,
+        world: world.clone(),
+        session_save: None,
         scene: scene.clone(),
         seed,
         checkpoint: None,
@@ -489,26 +511,44 @@ fn start(
         replay_hashes: None,
         baseline_hash: None,
     };
-    let initial = process::invoke(&executable, &executable_hash, &request, timeout_ms)?;
+    let mut initial = process::invoke(&executable, &executable_hash, &request, timeout_ms)?;
+    if mode == DebugMode::Session {
+        let pinned = initial.pinned_world.take().ok_or_else(|| {
+            error(
+                "debug_worker_protocol",
+                "Worker omitted pinned campaign inputs",
+            )
+        })?;
+        scene = crate::wire_value(&pinned.world.scenes[&pinned.world.root_scene])?;
+        document_revision = pinned.document_revision;
+        scene_revisions = pinned.scene_revisions;
+        world = Some(pinned.world);
+    }
     let point = SavedPoint {
         checkpoint: initial.checkpoint.clone(),
+        session_save: initial.session_save.clone(),
         snapshot: initial.snapshot.clone(),
         actions: vec![],
         hashes: vec![],
     };
     Ok(Session {
         id: id.into(),
+        mode,
+        world,
+        session_save: initial.session_save,
+        scene_revisions,
         start_digest,
         token: uuid::Uuid::new_v4().to_string(),
         generation: 0,
         status: "paused".into(),
         path: relative.into(),
         seed,
-        document_revision: digest(&bytes),
+        document_revision,
         scene,
         executable,
         executable_hash,
         build_id,
+        application_identity: initial.application_identity,
         web_root,
         checkpoint: initial.checkpoint,
         snapshot: initial.snapshot,
@@ -526,7 +566,12 @@ fn start(
 fn write_bundle(project: &Project, session: &Session) -> Result<Value, CliError> {
     let bundle = json!({
         "format": "engine-debug-bundle",
-        "version": 1,
+        "version": if session.mode == DebugMode::Session { 2 } else { 1 },
+        "mode": session.mode,
+        "world": session.world,
+        "session_save": session.session_save,
+        "snapshot": session.snapshot,
+        "scene_revisions": session.scene_revisions,
         "identity": session.identity(),
         "project_root": project.root(),
         "web_root": session.web_root,
@@ -546,6 +591,12 @@ fn write_bundle(project: &Project, session: &Session) -> Result<Value, CliError>
         }
     });
     let bytes = serde_json::to_vec(&bundle).map_err(crate::serialization_error)?;
+    if bytes.len() as u64 > MAX_SESSION_BYTES {
+        return Err(error(
+            "debug_storage_limit",
+            "Debug bundle exceeds 128 MiB; start a smaller experiment",
+        ));
+    }
     let hash = digest(&bytes);
     let directory = project.root().join(".engine/debug/bundles");
     fs::create_dir_all(&directory).map_err(|e| CliError::io(&directory, e))?;
@@ -570,6 +621,11 @@ pub fn browser_frame(project: &Project, id: &str) -> Result<Value, CliError> {
     let _lock = lock(&base.join("locks").join(id))?;
     let session = read_session(&base.join("sessions").join(format!("{id}.json")))?;
     Ok(json!({
+        "mode": session.mode,
+        "world": session.world,
+        "session_save": session.session_save,
+        "snapshot": session.snapshot,
+        "scene_revisions": session.scene_revisions,
         "identity": session.identity(),
         "scene": session.scene,
         "checkpoint": session.checkpoint,

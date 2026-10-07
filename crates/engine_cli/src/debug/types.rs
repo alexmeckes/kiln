@@ -1,11 +1,12 @@
 //! Serialized debugger contracts. Every mutation is guarded and retryable.
 use crate::scenario::Assertion;
 use engine_core::{Checkpoint, InputState};
+use engine_runtime::session::{SessionSave, WorldBundle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf};
 
-pub const MAX_SESSION_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_SESSION_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_REPLY_BYTES: usize = 64 * 1024;
 pub const MAX_TICKS: usize = 10_000;
 pub const MAX_TRACE_TICKS: usize = 128;
@@ -18,6 +19,21 @@ pub fn seed_default() -> u64 {
 }
 pub fn page_default() -> usize {
     25
+}
+
+/// Scene mode remains the default for existing clients and persisted records.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DebugMode {
+    #[default]
+    Scene,
+    Session,
+}
+
+impl DebugMode {
+    fn is_scene(&self) -> bool {
+        *self == Self::Scene
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -35,6 +51,8 @@ pub struct Control {
 pub enum DebugRequest {
     Start {
         request_id: String,
+        #[serde(default, skip_serializing_if = "DebugMode::is_scene")]
+        mode: DebugMode,
         path: String,
         #[serde(default = "seed_default")]
         seed: u64,
@@ -133,6 +151,8 @@ pub struct Receipt {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SavedPoint {
     pub checkpoint: Checkpoint,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_save: Option<SessionSave>,
     pub snapshot: Value,
     pub actions: Vec<InputState>,
     pub hashes: Vec<String>,
@@ -140,6 +160,14 @@ pub struct SavedPoint {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Session {
     pub id: String,
+    #[serde(default)]
+    pub mode: DebugMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world: Option<WorldBundle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_save: Option<SessionSave>,
+    #[serde(default)]
+    pub scene_revisions: Value,
     pub start_digest: String,
     pub token: String,
     pub generation: u64,
@@ -151,6 +179,8 @@ pub struct Session {
     pub executable: PathBuf,
     pub executable_hash: String,
     pub build_id: String,
+    #[serde(default)]
+    pub application_identity: Option<String>,
     pub web_root: Option<PathBuf>,
     pub checkpoint: Checkpoint,
     pub snapshot: Value,
@@ -165,11 +195,38 @@ pub struct Session {
     pub start_result: Value,
 }
 impl Session {
+    pub fn tick(&self) -> u64 {
+        self.session_save
+            .as_ref()
+            .map_or(self.checkpoint.tick, |save| save.session_tick)
+    }
+    pub fn active_snapshot(&self) -> &Value {
+        if self.mode == DebugMode::Session {
+            &self.snapshot["active"]
+        } else {
+            &self.snapshot
+        }
+    }
     pub fn identity(&self) -> Value {
-        serde_json::json!({"session_id":self.id,"generation":self.generation,
-            "tick":self.checkpoint.tick,"state_hash":self.snapshot["state_hash"],
-            "build_id":self.build_id,"scene_revision":self.checkpoint.scene_revision,
-            "document_revision":self.document_revision})
+        let active = self.active_snapshot();
+        serde_json::json!({
+            "session_id": self.id,
+            "mode": self.mode,
+            "generation": self.generation,
+            "tick": self.tick(),
+            "local_tick": self.checkpoint.tick,
+            "active_scene": active["scene"]["id"],
+            "transition_sequence": self.session_save.as_ref().map(|save| save.transition_sequence),
+            "world_id": self.world.as_ref().map(|world| &world.root_scene),
+            "world_revision": self.session_save.as_ref().map(|save| &save.world_revision),
+            "state_hash": self.snapshot["state_hash"],
+            "build_id": self.build_id,
+            "application_identity": self.application_identity,
+            "scene_revision": self.checkpoint.scene_revision,
+            "document_revision": self.document_revision,
+            "scene_revision_count": self.scene_revisions.as_array().map_or(0, Vec::len),
+            "scene_revisions_hash": engine_core::canonical_hash(&self.scene_revisions).ok()
+        })
     }
     pub fn summary(&self) -> Value {
         serde_json::json!({"identity":self.identity(),"status":self.status,"path":self.path,
@@ -180,7 +237,27 @@ impl Session {
 }
 
 #[derive(Debug, Deserialize, Serialize)]
+pub struct WorldSource {
+    pub project: PathBuf,
+    pub path: String,
+}
+#[derive(Debug, Deserialize, Serialize)]
+pub struct PinnedWorld {
+    pub world: WorldBundle,
+    pub document_revision: String,
+    pub scene_revisions: Value,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
 pub struct WorkerRequest {
+    #[serde(default)]
+    pub pin_world: Option<WorldSource>,
+    #[serde(default)]
+    pub mode: DebugMode,
+    #[serde(default)]
+    pub world: Option<WorldBundle>,
+    #[serde(default)]
+    pub session_save: Option<SessionSave>,
     pub scene: Value,
     pub seed: u64,
     pub checkpoint: Option<Checkpoint>,
@@ -193,7 +270,13 @@ pub struct WorkerRequest {
 }
 #[derive(Debug, Deserialize, Serialize)]
 pub struct WorkerResult {
+    #[serde(default)]
+    pub pinned_world: Option<PinnedWorld>,
+    #[serde(default)]
+    pub application_identity: Option<String>,
     pub checkpoint: Checkpoint,
+    #[serde(default)]
+    pub session_save: Option<SessionSave>,
     pub snapshot: Value,
     pub trace: Vec<Value>,
     pub hashes: Vec<String>,

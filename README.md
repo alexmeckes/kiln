@@ -29,9 +29,11 @@ cargo engine test --project examples/tactics-game
 node examples/tactics-game/tools/check_conformance.mjs
 ```
 
-The [world guide](docs/worlds.md) covers scene graphs, persistent session resources, prepared transitions, campaign saves and multi-scene export. Agents use the existing guarded authoring operations, `engine_world` discovery and session scenarios to extend or repair campaigns.
+The [world guide](docs/worlds.md) covers scene graphs, persistent session resources, prepared transitions, campaign saves and multi-scene export. Agents use `engine_world` discovery and [guarded project transactions](docs/project-transactions.md) to change a world root and its member scenes together, with one recovery decision and grouped undo.
 
-The [debugger guide](docs/debugger.md) covers isolated single-scene sessions, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
+The [debugger guide](docs/debugger.md) covers isolated scene and campaign experiments, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. Campaign experiments pin the complete world and retain progression across transitions; restoring a checkpoint does not rerun startup. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
+
+[Campaign tooling acceptance](docs/campaign-tools-acceptance.json) records grouped recovery, cross-scene debugger faults, exact native/Wasm replay and both desktop GPU backends. Fresh-agent task results follow the separate [prespecified campaign protocol](docs/agent-campaign-evaluation.md).
 
 Agents can measure named simulation systems and validation phases with `engine profile --project ROOT --request REQUEST.json`, MCP `engine_profile`, or HTTP `/api/profile`. The [profiling contract](docs/performance-api.md) covers bounded reports, workload/build identities and exact replay checks. Browser `engineStudio.profile()` and `enginePlayer.profile()` expose bounded runtime, frame and lifecycle observations. Play mode interpolates presentation between fixed ticks; checkpoints and authoritative snapshots remain unchanged.
 
@@ -104,6 +106,9 @@ node scripts/check-game-host.mjs
 node scripts/check-game-host-view.mjs
 node scripts/check-world-bindings.mjs
 node scripts/check-world-host.mjs
+cargo build -p engine_cli --example debug_faults --locked
+python3 scripts/check-debug-workflow.py
+python3 scripts/check-debug-world-workflow.py
 python3 scripts/check-performance-campaign-summary.py
 # Campaign checks require a current Signal Run build and fresh world export; see docs/worlds.md.
 node examples/action-game/tools/check_campaign_conformance.mjs

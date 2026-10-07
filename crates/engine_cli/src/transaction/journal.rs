@@ -1,0 +1,693 @@
+//! A durable decision is the boundary between rejection and required recovery.
+//! Snapshots and the decision are synced before `pending.json` is published.
+//! Recovery checks the *whole* read set before writing any remaining document.
+use super::{
+    MAX_DOCUMENTS, MAX_RECEIPT_BYTES, MAX_SOURCE_BYTES, TransactionRequest,
+    validation::{self, StagedDocument},
+};
+use crate::{
+    CliError,
+    project::Project,
+    store::{
+        atomic_write, atomic_write_new, check_request_id, create_durable_directory, digest,
+        history_file_exists, read_history_file, sync_directory,
+    },
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+const MAX_RECORD_BYTES: u64 = 512 * 1024;
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DocumentRecord {
+    path: String,
+    document_id: String,
+    before_revision: Option<String>,
+    after_revision: Option<String>,
+    scene_revision: Option<String>,
+    write: bool,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    protocol_version: String,
+    request_id: String,
+    request_digest: String,
+    transaction_id: String,
+    validation_catalog: String,
+    kind: String,
+    undo_of: Option<String>,
+    status: String,
+    runtime: String,
+    visibility: String,
+    documents: Vec<DocumentRecord>,
+    validated_worlds: Value,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Decision {
+    version: u32,
+    receipt: Receipt,
+    world_roots: Vec<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StoredDecision {
+    decision: Decision,
+    checksum: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct DecisionPointer {
+    transaction_id: String,
+    checksum: String,
+}
+
+fn history(project: &Project) -> PathBuf {
+    project.root().join(".engine/transactions")
+}
+fn pending(project: &Project) -> PathBuf {
+    history(project).join("pending.json")
+}
+fn group(project: &Project, id: &str) -> Result<PathBuf, CliError> {
+    if Uuid::parse_str(id).is_err() {
+        return Err(corrupt(
+            "Invalid transaction UUID",
+            json!({"transaction_id":id}),
+        ));
+    }
+    Ok(history(project).join(id))
+}
+fn request_path(project: &Project, id: &str) -> PathBuf {
+    history(project)
+        .join("requests")
+        .join(format!("{}.json", digest(id.as_bytes())))
+}
+fn encode(value: &impl Serialize) -> Result<Vec<u8>, CliError> {
+    serde_json::to_vec(value).map_err(crate::serialization_error)
+}
+fn corrupt(message: &str, details: Value) -> CliError {
+    CliError::new("transaction_corrupt", message, details)
+}
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path, maximum: u64) -> Result<T, CliError> {
+    serde_json::from_slice(&read_history_file(path, maximum)?).map_err(|error| {
+        corrupt(
+            "Transaction journal JSON is invalid",
+            json!({"path":path,"reason":error.to_string()}),
+        )
+    })
+}
+
+pub(super) fn has_pending(project: &Project) -> Result<bool, CliError> {
+    // Validate directories even on observation: do not follow a replaced history
+    // directory into an unrelated tree while checking for a pending decision.
+    let directory = history(project);
+    match fs::symlink_metadata(&directory) {
+        Ok(meta) if meta.is_dir() => history_file_exists(&pending(project)),
+        Ok(_) => Err(corrupt(
+            "Transaction history must be a directory",
+            json!({"path":directory}),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(CliError::io(&directory, error)),
+    }
+}
+
+pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<Value, CliError> {
+    let request_digest = digest(&encode(&request)?);
+    match request {
+        TransactionRequest::Status { request_id } => {
+            check_request_id(&request_id)?;
+            let stored = lookup_request(project, &request_id)?.ok_or_else(|| {
+                CliError::new(
+                    "transaction_not_found",
+                    "No committed project transaction has this request ID",
+                    json!({"request_id":request_id}),
+                )
+            })?;
+            crate::wire_value(&stored.decision.receipt)
+        }
+        TransactionRequest::Recover {} => Ok(json!({"status":"ready","pending":false})),
+        TransactionRequest::Apply {
+            request_id,
+            validation_catalog,
+            read_set,
+            writes,
+            world_roots,
+        } => {
+            if let Some(receipt) = retry(project, &request_id, &request_digest)? {
+                return Ok(receipt);
+            }
+            let writes = writes
+                .into_iter()
+                .map(|(path, scene)| {
+                    let bytes = scene
+                        .map(|scene| {
+                            scene
+                                .to_pretty_json()
+                                .map(String::into_bytes)
+                                .map_err(crate::serialization_error)
+                        })
+                        .transpose()?;
+                    Ok((path, bytes))
+                })
+                .collect::<Result<BTreeMap<_, _>, CliError>>()?;
+            let documents = validation::stage(project, &validation_catalog, &read_set, writes)?;
+            commit(
+                project,
+                request_id,
+                request_digest,
+                validation_catalog,
+                documents,
+                world_roots,
+                None,
+            )
+        }
+        TransactionRequest::Undo {
+            request_id,
+            transaction_id,
+            validation_catalog,
+            read_set,
+            world_roots,
+        } => {
+            if let Some(receipt) = retry(project, &request_id, &request_digest)? {
+                return Ok(receipt);
+            }
+            let original = load_decision(project, &transaction_id)?;
+            require_committed(project, &original)?;
+            let archived = load_snapshots(project, &original)?;
+            let mut writes = BTreeMap::new();
+            for document in archived.into_iter().filter(|document| document.write) {
+                let guard = read_set.get(&document.path).ok_or_else(|| {
+                    CliError::new(
+                        "read_set_incomplete",
+                        "Grouped undo requires guards for every original write",
+                        json!({"path":document.path}),
+                    )
+                })?;
+                if guard.document_id != document.document_id
+                    || guard.revision != validation::revision(&document.after)
+                {
+                    return Err(CliError::new(
+                        "undo_conflict",
+                        "Undo guard must match the original group's published document",
+                        json!({"path":document.path,"expected_document_id":document.document_id,"expected_revision":validation::revision(&document.after),"actual":guard}),
+                    ));
+                }
+                writes.insert(document.path, document.before);
+            }
+            let documents = validation::stage(project, &validation_catalog, &read_set, writes)?;
+            commit(
+                project,
+                request_id,
+                request_digest,
+                validation_catalog,
+                documents,
+                world_roots,
+                Some(transaction_id),
+            )
+        }
+    }
+}
+
+fn retry(
+    project: &Project,
+    request_id: &str,
+    expected_digest: &str,
+) -> Result<Option<Value>, CliError> {
+    check_request_id(request_id)?;
+    let Some(stored) = lookup_request(project, request_id)? else {
+        return Ok(None);
+    };
+    if stored.decision.receipt.request_digest != expected_digest {
+        return Err(CliError::new(
+            "request_id_conflict",
+            "Request ID already names a different transaction payload",
+            json!({"request_id":request_id,"transaction_id":stored.decision.receipt.transaction_id}),
+        ));
+    }
+    crate::wire_value(&stored.decision.receipt).map(Some)
+}
+
+fn lookup_request(project: &Project, request_id: &str) -> Result<Option<StoredDecision>, CliError> {
+    let path = request_path(project, request_id);
+    validate_optional_directory(&history(project).join("requests"))?;
+    if !history_file_exists(&path)? {
+        return Ok(None);
+    }
+    let pointer: DecisionPointer = read_json(&path, 4096)?;
+    let stored = load_decision(project, &pointer.transaction_id)?;
+    if stored.checksum != pointer.checksum || stored.decision.receipt.request_id != request_id {
+        return Err(corrupt(
+            "Request receipt does not match its durable decision",
+            json!({"request_id":request_id}),
+        ));
+    }
+    require_committed(project, &stored)?;
+    Ok(Some(stored))
+}
+
+fn validate_optional_directory(path: &Path) -> Result<(), CliError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(corrupt(
+            "Journal directory has been replaced",
+            json!({"path":path}),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(CliError::io(path, error)),
+    }
+}
+
+fn load_decision(project: &Project, id: &str) -> Result<StoredDecision, CliError> {
+    let directory = group(project, id)?;
+    validate_optional_directory(&directory)?;
+    let stored: StoredDecision = read_json(&directory.join("decision.json"), MAX_RECORD_BYTES)?;
+    let receipt = &stored.decision.receipt;
+    if stored.checksum != digest(&encode(&stored.decision)?)
+        || stored.decision.version != 1
+        || receipt.transaction_id != id
+        || receipt.documents.is_empty()
+        || receipt.documents.len() > MAX_DOCUMENTS
+        || encode(receipt)?.len() > MAX_RECEIPT_BYTES
+    {
+        return Err(corrupt(
+            "Decision identity, checksum or bounds failed",
+            json!({"transaction_id":id}),
+        ));
+    }
+    check_request_id(&receipt.request_id)?;
+    validation::validate_paths(
+        project,
+        receipt
+            .documents
+            .iter()
+            .map(|document| (document.path.as_str(), document.before_revision.is_some())),
+    )?;
+    let mut paths = BTreeSet::new();
+    for document in &receipt.documents {
+        validation::scene_path(project, &document.path)?;
+        if !paths.insert(&document.path)
+            || Uuid::parse_str(&document.document_id).is_err()
+            || (document.before_revision.is_none() && document.after_revision.is_none())
+            || (!document.write && document.before_revision != document.after_revision)
+        {
+            return Err(corrupt(
+                "Decision read-set invariants failed",
+                json!({"transaction_id":id,"path":document.path}),
+            ));
+        }
+    }
+    Ok(stored)
+}
+
+fn require_committed(project: &Project, stored: &StoredDecision) -> Result<(), CliError> {
+    let path = group(project, &stored.decision.receipt.transaction_id)?.join("committed.json");
+    let pointer: DecisionPointer = read_json(&path, 4096)?;
+    if pointer.transaction_id != stored.decision.receipt.transaction_id
+        || pointer.checksum != stored.checksum
+    {
+        return Err(corrupt(
+            "Commit marker differs from decision",
+            json!({"path":path}),
+        ));
+    }
+    Ok(())
+}
+
+fn snapshot_path(directory: &Path, index: usize, before: bool) -> PathBuf {
+    directory.join(format!(
+        "{index:02}-{}.scene.json",
+        if before { "before" } else { "after" }
+    ))
+}
+
+fn load_snapshots(
+    project: &Project,
+    stored: &StoredDecision,
+) -> Result<Vec<StagedDocument>, CliError> {
+    let directory = group(project, &stored.decision.receipt.transaction_id)?;
+    let mut total = 0;
+    let mut documents = Vec::new();
+    for (index, document) in stored.decision.receipt.documents.iter().enumerate() {
+        let mut load = |expected: &Option<String>, before| -> Result<Option<Vec<u8>>, CliError> {
+            let Some(expected) = expected else {
+                return Ok(None);
+            };
+            let bytes = read_history_file(
+                &snapshot_path(&directory, index, before),
+                engine_model::MAX_JSON_BYTES as u64,
+            )?;
+            total += bytes.len();
+            if total > MAX_SOURCE_BYTES || digest(&bytes) != *expected {
+                return Err(corrupt(
+                    "Archived scene hash or aggregate size failed",
+                    json!({"path":document.path,"before":before}),
+                ));
+            }
+            let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+                corrupt(
+                    "Archived scene JSON is invalid",
+                    json!({"path":document.path,"reason":error.to_string()}),
+                )
+            })?;
+            if value.get("id").and_then(Value::as_str) != Some(&document.document_id) {
+                return Err(corrupt(
+                    "Archived scene UUID differs from its decision",
+                    json!({"path":document.path}),
+                ));
+            }
+            Ok(Some(bytes))
+        };
+        documents.push(StagedDocument {
+            path: document.path.clone(),
+            document_id: document.document_id.clone(),
+            before: load(&document.before_revision, true)?,
+            after: load(&document.after_revision, false)?,
+            write: document.write,
+        });
+    }
+    Ok(documents)
+}
+
+fn commit(
+    project: &Project,
+    request_id: String,
+    request_digest: String,
+    validation_catalog: String,
+    documents: Vec<StagedDocument>,
+    world_roots: Vec<String>,
+    undo_of: Option<String>,
+) -> Result<Value, CliError> {
+    let stored = decide(
+        project,
+        request_id,
+        request_digest,
+        validation_catalog,
+        &documents,
+        world_roots,
+        undo_of,
+    )?;
+    finish(project, &stored, &documents).map_err(|error| {
+        pending_error(
+            &stored.decision.receipt,
+            "A durable group decision exists; retry the identical request or recover before further authoring",
+            error,
+        )
+    })?;
+    crate::wire_value(&stored.decision.receipt)
+}
+
+/// After the decision boundary, callers must distinguish an uncertain/unfinished
+/// publication from a rejected proposal. Always retain its lookup identity.
+fn pending_error(receipt: &Receipt, message: &str, cause: CliError) -> CliError {
+    CliError::new(
+        "transaction_pending",
+        message,
+        json!({
+            "transaction_id": receipt.transaction_id,
+            "request_id": receipt.request_id,
+            "cause": cause
+        }),
+    )
+}
+
+fn decide(
+    project: &Project,
+    request_id: String,
+    request_digest: String,
+    validation_catalog: String,
+    documents: &[StagedDocument],
+    world_roots: Vec<String>,
+    undo_of: Option<String>,
+) -> Result<StoredDecision, CliError> {
+    let validated_worlds = validation::validate_overlay(project, documents, &world_roots)?;
+    let transaction_id = Uuid::new_v4().to_string();
+    let mut records = Vec::new();
+    for document in documents {
+        records.push(DocumentRecord {
+            path: document.path.clone(),
+            document_id: document.document_id.clone(),
+            before_revision: validation::revision(&document.before),
+            after_revision: validation::revision(&document.after),
+            scene_revision: document
+                .after
+                .as_ref()
+                .map(|bytes| {
+                    crate::store::load_scene(bytes.clone()).map(|scene| scene.model.revision())
+                })
+                .transpose()?,
+            write: document.write,
+        });
+    }
+    let receipt = Receipt {
+        protocol_version: "1.0".into(),
+        request_id,
+        request_digest,
+        transaction_id: transaction_id.clone(),
+        validation_catalog,
+        kind: if undo_of.is_some() { "undo" } else { "apply" }.into(),
+        undo_of,
+        status: "committed".into(),
+        runtime: "not_attached".into(),
+        visibility: "cooperative_project_lock".into(),
+        documents: records,
+        validated_worlds,
+    };
+    if encode(&receipt)?.len() > MAX_RECEIPT_BYTES {
+        return Err(CliError::new(
+            "transaction_limit",
+            "Group receipt exceeds 128 KiB",
+            super::limits(),
+        ));
+    }
+    let decision = Decision {
+        version: 1,
+        receipt,
+        world_roots,
+    };
+    let stored = StoredDecision {
+        checksum: digest(&encode(&decision)?),
+        decision,
+    };
+    let directory = group(project, &transaction_id)?;
+    create_durable_directory(&history(project))?;
+    create_durable_directory(&history(project).join("requests"))?;
+    create_durable_directory(&directory)?;
+    for (index, document) in documents.iter().enumerate() {
+        for (before, bytes) in [(true, &document.before), (false, &document.after)] {
+            if let Some(bytes) = bytes {
+                atomic_write_new(&snapshot_path(&directory, index, before), bytes)?;
+            }
+        }
+    }
+    atomic_write_new(&directory.join("decision.json"), &encode(&stored)?)?;
+    // Last pre-decision check: an uncontrolled writer may have changed a file
+    // while validation/staging ran. No authored bytes have been published yet.
+    preflight(project, documents, false)?;
+    let pointer = DecisionPointer {
+        transaction_id,
+        checksum: stored.checksum.clone(),
+    };
+    atomic_write_new(&pending(project), &encode(&pointer)?).map_err(|error| {
+        pending_error(
+            &stored.decision.receipt,
+            "The decision marker publication has an uncertain outcome; retain this request and recover before further authoring",
+            error,
+        )
+    })?;
+    Ok(stored)
+}
+
+pub(super) fn recover(project: &Project) -> Result<(), CliError> {
+    if !has_pending(project)? {
+        return Ok(());
+    }
+    let pointer: DecisionPointer = read_json(&pending(project), 4096)?;
+    let stored = load_decision(project, &pointer.transaction_id)?;
+    if stored.checksum != pointer.checksum {
+        return Err(corrupt(
+            "Pending pointer differs from its decision",
+            json!({"transaction_id":pointer.transaction_id}),
+        ));
+    }
+    // The durable decision already admitted these exact bytes. Recovery is
+    // roll-forward, not a new edit: newer plugins or removed assets must not
+    // invalidate the earlier publication decision halfway through the group.
+    // Undo, unlike recovery, performs normal validation under today's catalog.
+    let documents = load_snapshots(project, &stored)?;
+    finish(project, &stored, &documents)
+}
+
+fn preflight(
+    project: &Project,
+    documents: &[StagedDocument],
+    allow_after: bool,
+) -> Result<(), CliError> {
+    for document in documents {
+        let current = validation::current_bytes(project, &document.path)?;
+        if current != document.before
+            && !(allow_after && document.write && current == document.after)
+        {
+            return Err(CliError::new(
+                "reconciliation_required",
+                "A read-set document has a third value; no remaining group documents were written",
+                json!({
+                    "path": document.path,
+                    "before_revision": validation::revision(&document.before),
+                    "after_revision": validation::revision(&document.after),
+                    "actual_revision": validation::revision(&current)
+                }),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_parent(project: &Project, path: &Path) -> Result<(), CliError> {
+    let relative = path
+        .parent()
+        .expect("confined scene has parent")
+        .strip_prefix(project.root())
+        .expect("confined scene parent");
+    let mut parent = project.root().to_path_buf();
+    for component in relative.components() {
+        parent.push(component);
+        create_durable_directory(&parent)?;
+    }
+    Ok(())
+}
+
+fn finish(
+    project: &Project,
+    stored: &StoredDecision,
+    documents: &[StagedDocument],
+) -> Result<(), CliError> {
+    finish_with_sync(project, stored, documents, sync_path)
+}
+
+fn sync_path(path: &Path) -> Result<(), CliError> {
+    fs::File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| CliError::io(path, error))
+}
+
+/// The callback isolates the durability barrier so tests can fail that exact
+/// boundary without weakening production writes or using global failpoints.
+fn finish_with_sync(
+    project: &Project,
+    stored: &StoredDecision,
+    documents: &[StagedDocument],
+    mut sync: impl FnMut(&Path) -> Result<(), CliError>,
+) -> Result<(), CliError> {
+    // This single preflight covers every target and every unchanged dependency.
+    // Never repair a first file and only then discover a conflict in a later file.
+    preflight(project, documents, true)?;
+    for document in documents.iter().filter(|document| document.write) {
+        let current = validation::current_bytes(project, &document.path)?;
+        if current == document.after {
+            continue;
+        }
+        // Recheck immediately before each write as a courtesy to external writers;
+        // advisory locking cannot isolate an adversary racing this check.
+        if current != document.before {
+            return Err(CliError::new(
+                "reconciliation_required",
+                "Document changed after group preflight",
+                json!({"path":document.path}),
+            ));
+        }
+        let path = validation::scene_path(project, &document.path)?;
+        if let Some(bytes) = &document.after {
+            ensure_parent(project, &path)?;
+            if current.is_none() {
+                atomic_write_new(&path, bytes)?;
+            } else {
+                atomic_write(&path, bytes)?;
+            }
+        } else {
+            fs::remove_file(&path).map_err(|error| CliError::io(&path, error))?;
+            sync_directory(path.parent().expect("scene parent"))?;
+        }
+    }
+    for document in documents {
+        if validation::current_bytes(project, &document.path)? != document.after {
+            return Err(CliError::new(
+                "reconciliation_required",
+                "Published group changed before commit receipt",
+                json!({"path":document.path}),
+            ));
+        }
+    }
+    // Seeing the after bytes does not prove their rename/unlink was synced: a
+    // previous process may have stopped between publication and parent fsync.
+    // Repeat the barrier for all writes, including already-deleted documents.
+    // Sync deepest directories first so newly-created ancestors are durable too.
+    let mut directories = BTreeSet::new();
+    for document in documents.iter().filter(|document| document.write) {
+        let path = validation::scene_path(project, &document.path)?;
+        if document.after.is_some() {
+            sync(&path)?;
+        }
+        for parent in path.ancestors().skip(1) {
+            if !parent.starts_with(project.root()) {
+                break;
+            }
+            if parent.exists() {
+                directories.insert(parent.to_path_buf());
+            }
+        }
+    }
+    let mut directories: Vec<_> = directories.into_iter().collect();
+    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    for directory in directories {
+        sync(&directory)?;
+    }
+    let pointer = DecisionPointer {
+        transaction_id: stored.decision.receipt.transaction_id.clone(),
+        checksum: stored.checksum.clone(),
+    };
+    let bytes = encode(&pointer)?;
+    publish_marker(
+        &group(project, &pointer.transaction_id)?.join("committed.json"),
+        &bytes,
+    )?;
+    publish_marker(
+        &request_path(project, &stored.decision.receipt.request_id),
+        &bytes,
+    )?;
+    fs::remove_file(pending(project)).map_err(|error| CliError::io(&pending(project), error))?;
+    sync_directory(&history(project))
+}
+
+fn publish_marker(path: &Path, bytes: &[u8]) -> Result<(), CliError> {
+    if history_file_exists(path)? {
+        if read_history_file(path, 4096)? != bytes {
+            return Err(corrupt(
+                "Existing receipt points to a different decision",
+                json!({"path":path}),
+            ));
+        }
+        // A prior attempt may have published this marker but not synced its
+        // directory. Do not clear pending until this marker is durable as well.
+        sync_path(path)?;
+        sync_directory(path.parent().expect("journal marker has parent"))
+    } else {
+        atomic_write_new(path, bytes)
+    }
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

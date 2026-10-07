@@ -2,7 +2,9 @@
 
 Read the root instructions and `docs/code-map.md` before changing these interfaces.
 
-`Project` in `project.rs` is the shared operation layer. `lib.rs`, `mcp.rs` and `service.rs` translate transports; they should not implement different authoring rules. `store.rs` owns scene transactions, `content.rs` owns prefab source decisions, `scenario.rs` owns assertion evidence, and `toolchain.rs` owns trusted application builds and selection.
+`Project` in `project.rs` is the shared operation layer. `lib.rs`, `mcp.rs` and `service.rs` translate transports; they should not implement different authoring rules. `store.rs` owns single-scene transactions, `transaction/` owns guarded scene groups and the cooperating project lock, `content.rs` owns prefab source decisions, `scenario.rs` owns assertion evidence, and `toolchain.rs` owns trusted application builds and selection.
+
+Dispatch to the selected application before acquiring a project guard. The lock order is project, then content or scene; nested same-thread calls share ownership. Read-only observers refuse pending recovery. A durable group decision recovers verified archived bytes without rerunning current plugin validation; new edits and undo validate before admission. Release source locks before running startup or stepping systems.
 
 Within `toolchain/`, `cargo.rs` owns Cargo phases, artifact messages and test diagnostics; `output.rs` owns bounded captures and their metadata; `service_process.rs` owns application children and startup evidence. `ensure_current_build` may compile and select; `status` is read-only. Keep successful build/status responses compact. Put captured failure text and truncation metadata in the error envelope, never loose stdout.
 

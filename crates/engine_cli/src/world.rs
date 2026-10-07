@@ -1,8 +1,8 @@
 //! Read-only world graph resolution shared by agent transports and packaging.
 //!
 //! The graph is authored through ordinary guarded scene operations. Resolution
-//! pins all declared files under ordered scene locks, then releases them before
-//! running game code. It does not turn separate edits into a multi-file commit.
+//! pins all declared files under the project lock and ordered scene locks, then
+//! releases them before running game code. Project transactions share this lock.
 use crate::{
     CliError,
     project::Project,
@@ -68,7 +68,7 @@ impl ResolvedWorld {
             "transitions": self.definition.transitions,
             "diagnostics": [],
             "revision_scope": "pinned_semantic_world_bundle",
-            "read_scope": "ordered_cooperative_scene_locks; uncontrolled_external_writers_are_not_isolated"
+            "read_scope": "cooperative_project_and_ordered_scene_locks; uncontrolled_external_writers_are_not_isolated"
         }))
     }
 }
@@ -80,7 +80,7 @@ pub fn has_world(scene: &Scene) -> bool {
         .any(|entity| entity.components.contains_key(WORLD))
 }
 
-fn definition(scene: &Scene) -> Result<WorldDefinition, CliError> {
+pub(crate) fn definition(scene: &Scene) -> Result<WorldDefinition, CliError> {
     let mut values = scene
         .entities
         .values()
@@ -127,10 +127,12 @@ impl Project {
     }
 
     pub(crate) fn resolve_world(&self, relative: &str) -> Result<ResolvedWorld, CliError> {
+        let _guard = self.authored_guard()?;
         self.resolve_world_with(relative, SceneStore::open)
     }
 
     pub(crate) fn observe_world(&self, relative: &str) -> Result<ResolvedWorld, CliError> {
+        let _guard = self.observation_guard()?;
         self.resolve_world_with(relative, SceneStore::open_for_observation)
     }
 

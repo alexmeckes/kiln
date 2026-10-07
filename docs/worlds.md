@@ -39,12 +39,14 @@ does not make it one persistent entity.
 }
 ```
 
-Create scene documents with `engine_scene_create`, then author their contents and
-the graph using ordinary guarded `engine_apply` operations. Observe each scene's
-document revision and validation catalog first. Graph edits use the same request
-receipts, retry rules and undo journal as other components. There is no implicit
-transaction spanning multiple documents: intermediate graph edits can be invalid
-until the other scene is ready.
+Use `engine_transact` to create a mission and update its world root together.
+Observe each existing scene's document revision and validation catalog, include
+all consumed world members in the read set, and supply complete candidate scenes.
+The final graph validates before one durable publication decision. Grouped undo
+restores the original documents and removes newly created scenes. See
+[project transactions](project-transactions.md) for exact requests and recovery.
+Independent `engine_scene_create` / `engine_apply` operations remain available;
+separate commits do not gain automatic group semantics.
 
 Save `{"path":"scenes/hub.scene.json","op":"inspect"}` as a request file:
 
@@ -60,11 +62,11 @@ missing/mismatched scenes, invalid anchors, unreachable nodes and corrupt assets
 As with other manifest-backed project operations, discovery can ensure a current
 compiled application; use `build-status` for a read-only build freshness check.
 
-The resolver acquires cooperative scene locks in canonical path order, checks
-that the root definition did not change while acquiring them, and pins the read
-set. It releases the locks before executing game code. This does not isolate
-uncontrolled external writers or turn independent authoring commits into a
-multi-document transaction.
+The resolver acquires the project lock followed by cooperative scene locks in
+canonical path order, checks the root revision, and pins the read set. It releases
+source locks before startup or stepping game systems. Cooperating readers recover
+the complete pending group or receive an explicit recovery error; uncontrolled
+filesystem readers and writers remain outside this isolation contract.
 
 One application factory and catalog serve the entire campaign. Custom game
 projects provide that factory. In the bundled fallback, a legacy arena campaign
@@ -159,8 +161,9 @@ Current bounds: 64 scenes, 256 edges, 8 MiB per scene, 64 MiB combined world
 bundle, 8 MiB session save, and the existing 256 MiB export cap. Peak candidate
 admission includes both worlds and both asset sets. There is no additive loading,
 unbounded asset cache, background simulation of unloaded scenes, or automatic
-entity transfer. The isolated debugger still operates on single scenes; session
-scenarios and browser control provide campaign experiments.
+entity transfer. The [isolated debugger](debugger.md) accepts `mode:"session"`
+to pin this complete bundle, step across transitions, retain campaign checkpoints
+and compare replay. Browser captures restore the full session without startup.
 The byte caps limit admitted serialized content; parsing, validation and candidate
 construction also allocate memory, so they are not peak process-memory guarantees.
 

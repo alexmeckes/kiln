@@ -1016,6 +1016,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             .ok_or_else(|| CliError::new("invalid_request", format!("Missing {name}"), json!({})))
     };
     match operation {
+        "project_transaction" => {
+            project.transaction(serde_json::from_value(args).map_err(crate::serialization_error)?)
+        }
         "character" => {
             project.character(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
@@ -1026,8 +1029,11 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         }),
         "project" => project.describe(),
         "inspect" => project.inspect(text("path")?),
-        "transaction" => crate::store::SceneStore::open(&project.scene_path(text("path")?)?)?
-            .transaction(text("request_id")?),
+        "transaction" => {
+            let _guard = project.authored_guard()?;
+            crate::store::SceneStore::open(&project.scene_path(text("path")?)?)?
+                .transaction(text("request_id")?)
+        }
         "apply" => project.apply(
             text("path")?,
             serde_json::from_value(args["request"].clone()).map_err(crate::serialization_error)?,
@@ -1095,6 +1101,10 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
 
 pub fn reload_status(root: &Path) -> Result<Value, CliError> {
     let mut result = status(root)?;
+    let project = Project::open(root)?;
+    // The supervisor may not contain the project's registry. Polling observes
+    // a coherent group or reports pending recovery; it never republishes data.
+    let _guard = project.observation_guard()?;
     let mut files = BTreeMap::new();
     source_files(root, root, &mut files, "content", true)?;
     result["content_revision"] = json!(digest(&serde_json::to_vec(&files).unwrap()));
