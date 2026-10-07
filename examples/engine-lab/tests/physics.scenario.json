@@ -1,0 +1,16 @@
+{
+  "path": "scenes/main.scene.json",
+  "seed": 17,
+  "ticks": 120,
+  "assertions": [
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 120
+    },
+    {
+      "path": "/resources/engine.physics2d.state@1/contacts/0",
+      "op": "exists"
+    }
+  ]
+}

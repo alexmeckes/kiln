@@ -1,0 +1,423 @@
+// Engine Lab functional browser checks. Owns only a private browser and ephemeral
+// static server; never starts Project services, rebuilds or edits authored scenes.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { argumentsMap, launchBrowser, staticServer, withTimeout } from './performance-browser.mjs';
+import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const options = argumentsMap();
+assert.ok(
+  options.has('output'),
+  'Use --output NEW_DIRECTORY [--project ROOT] [--backend all|webgpu|webgl]',
+);
+const project = resolve(String(options.get('project') || resolve(root, 'examples/engine-lab')));
+const output = resolve(String(options.get('output')));
+const backend = String(options.get('backend') || 'all');
+assert.ok(['all', 'webgpu', 'webgl'].includes(backend));
+const backends = backend === 'all' ? ['webgpu', 'webgl'] : [backend];
+const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
+await mkdir(dirname(output), { recursive: true });
+await mkdir(output, { recursive: false });
+const status = JSON.parse(
+  execFileSync(resolve(root, 'target/debug/engine'), ['build-status', '--project', project], {
+    timeout: 120000,
+    maxBuffer: 4 * 1024 * 1024,
+    encoding: 'utf8',
+  }),
+);
+assert.equal(status.ok, true, JSON.stringify(status));
+const build = status.result;
+assert.equal(build.status, 'ready');
+assert.equal(build.stale, false, 'Build the lab before browser acceptance');
+const sourcePaths = new Map([
+  ['physics', resolve(project, 'scenes/main.scene.json')],
+  ['animation', resolve(project, 'scenes/animation.scene.json')],
+]);
+const sources = new Map(
+  await Promise.all([...sourcePaths].map(async ([name, path]) => [name, await readFile(path)])),
+);
+const publication = {
+  native: hash(await readFile(build.native)),
+  wasm: hash(await readFile(resolve(build.web, 'pkg/engine_web_bg.wasm'))),
+  bindings: hash(await readFile(resolve(build.web, 'pkg/engine_web.js'))),
+};
+assert.equal(publication.native, build.provenance.payloads.native);
+assert.equal(publication.wasm, build.provenance.payloads.wasm);
+
+const document = `<!doctype html>
+<meta charset="utf-8"><title>Engine Lab acceptance</title><link rel="icon" href="data:,">
+<style>
+html,body { margin:0; width:100%; height:100%; overflow:hidden; background:#111b2b; }
+canvas { display:block; width:100%; height:100%; }
+#ui { position:absolute; inset:0; pointer-events:none; }
+.game-ui-element { position:absolute; white-space:pre-wrap; font-family:system-ui,sans-serif; line-height:1.1; border:0; padding:0; margin:0; }
+[hidden] { display:none !important; }
+</style>
+<canvas id="canvas" tabindex="0"></canvas><div id="ui"></div>
+<script type="module">
+import init, { initialize, WasmSimulation, ArenaRenderer } from '/pkg/engine_web.js';
+import { GameHost } from '/game-host.js';
+import { loadRenderAssets, configureGameCamera, resizeRenderer } from '/player-runtime.js';
+const equal = (a,b,label) => { if (JSON.stringify(a)!==JSON.stringify(b)) throw new Error(label); };
+window.hostErrors = [];
+window.ready = (async () => {
+  await init(); initialize();
+  const parameters = new URL(location.href).searchParams;
+  const source = await (await fetch('/__scene/' + parameters.get('scene'))).text();
+  const sim = new WasmSimulation(source,17);
+  const canvas = document.getElementById('canvas');
+  const renderer = await ArenaRenderer.create(canvas,parameters.get('backend'));
+  resizeRenderer(canvas,renderer,1);
+  configureGameCamera(renderer,sim);
+  await loadRenderAssets(renderer,sim,(id)=>'/assets/'+id);
+  const host = new GameHost(canvas,document.getElementById('ui'), {
+    onError:(error)=>window.hostErrors.push(String(error)),
+    assetUrl:(id)=>'/assets/'+id,
+  });
+  host.audioEnabled=false;
+  host.configure(JSON.parse(source));
+  host.enabled=true;
+  const state = () => JSON.parse(sim.state_json());
+  const draw = (target=sim) => {
+    configureGameCamera(renderer,target);
+    host.update(JSON.parse(target.game_host_state_json()), {
+      simulation:target, running:true, playing:true, camera:JSON.parse(renderer.camera_json()),
+    });
+    renderer.draw(target);
+  };
+  const drawWithoutMutation = () => {
+    const before = state(), checkpoint = sim.checkpoint_json();
+    draw();
+    renderer.draw_interpolated(sim,0.35);
+    draw();
+    equal(state(),before,'Draw changed full authoritative state');
+    if (sim.checkpoint_json()!==checkpoint) throw new Error('Draw changed solver/checkpoint bytes');
+    return { state:before, renderer:JSON.parse(renderer.capabilities_json()), camera:JSON.parse(renderer.camera_json()) };
+  };
+  const advance = async (ticks,actions=null,compareWithoutUpper=false) => {
+    let baseline;
+    if (compareWithoutUpper) baseline=sim.saved_candidate(sim.save_game('Before physical wave'));
+    const mapped=[];
+    try {
+      for(let tick=0;tick<ticks;tick++) {
+        await new Promise(requestAnimationFrame);
+        const input=actions===null?host.input(sim):{actions};
+        mapped.push(input);
+        sim.action_step(1,JSON.stringify(input));
+        if(baseline) baseline.action_step(1,JSON.stringify({actions:{...input.actions,'lab.upper':0}}));
+        draw();
+      }
+      const result=drawWithoutMutation();
+      result.mapped=mapped;
+      if(baseline) result.without_upper=JSON.parse(baseline.state_json());
+      return result;
+    } finally { baseline?.free(); }
+  };
+  const savedRoundtrip = async (actions) => {
+    const saved = sim.save_game('Lab browser verification');
+    const before = state();
+    const candidate = sim.saved_candidate(saved);
+    try {
+      equal(JSON.parse(candidate.state_json()),before,'Save candidate differs from complete original state');
+      const candidateCheckpoint = candidate.checkpoint_json();
+      draw(candidate);
+      if(candidate.checkpoint_json()!==candidateCheckpoint) throw new Error('Candidate rendering changed checkpoint');
+      equal(state(),before,'Rendering save candidate changed original owner');
+      for(let tick=0;tick<30;tick++) {
+        const frame=JSON.stringify({actions});
+        sim.action_step(1,frame); candidate.action_step(1,frame);
+        equal(JSON.parse(candidate.state_json()),state(),'Restored continuation differs at '+tick);
+        if(candidate.checkpoint_json()!==sim.checkpoint_json()) throw new Error('Restored solver bytes differ at '+tick);
+      }
+      const continued=state();
+      const invalid=JSON.parse(saved);
+      invalid.checksum='0'.repeat(64);
+      let rejected=false;
+      try { sim.load_game(JSON.stringify(invalid)); } catch { rejected=true; }
+      if(!rejected) throw new Error('Corrupt save accepted');
+      equal(state(),continued,'Failed save load changed live owner');
+      sim.load_game(saved);
+      equal(state(),before,'Save load failed to restore complete state');
+      drawWithoutMutation();
+      return {saved_state:before,continued_state:continued,continuation_ticks:30,corrupt_save_rejected:true};
+    } finally { candidate.free(); }
+  };
+  drawWithoutMutation();
+  window.lab={advance,state,drawWithoutMutation,savedRoundtrip,catalog:()=>JSON.parse(sim.catalog_json())};
+  return {catalog:JSON.parse(sim.catalog_json()),...drawWithoutMutation()};
+})();
+window.ready.catch(()=>{});
+</script>`;
+const routes = new Map([
+  ['/__lab.html', { body: document, type: 'text/html' }],
+  ...Array.from(sources, ([name, bytes]) => [
+    `/__scene/${name}`,
+    { body: bytes, type: 'application/json' },
+  ]),
+]);
+const server = await staticServer(build.web, {
+  routes,
+  assets: resolve(project, 'assets'),
+  compression: false,
+  verifyAssetHashes: true,
+});
+const report = {
+  format: 'engine-lab-browser-v1',
+  started_at: new Date().toISOString(),
+  passed: false,
+  build_id: build.build_id,
+  source_hash: build.source_hash,
+  profile: build.profile,
+  publication,
+  scenes: Object.fromEntries([...sources].map(([name, bytes]) => [name, hash(bytes)])),
+  viewport: { width: 1280, height: 800, device_scale_factor: 1 },
+  scope:
+    'Private static page using published game Wasm, actual renderer and GameHost. Physical keyboard plus logical actions; complete draw/save/restore invariants. Functional evidence only; not Studio, performance, IndexedDB or human enjoyment acceptance.',
+  software_forced: options.has('software'),
+  runs: [],
+};
+let browser;
+async function retain(page, run, label, observation) {
+  const stem = `${run.scene}-${run.backend}-${label}`;
+  const state = resolve(output, `${stem}.json`),
+    screenshot = resolve(output, `${stem}.png`);
+  await writeFile(state, JSON.stringify(observation, null, 2) + '\n');
+  await page.screenshot({ path: screenshot, timeout: 30000 });
+  run.captures.push({
+    label,
+    state,
+    state_sha256: hash(await readFile(state)),
+    screenshot,
+    screenshot_sha256: hash(await readFile(screenshot)),
+    tick: observation.state.tick,
+    state_hash: observation.state.state_hash,
+  });
+}
+try {
+  browser = await launchBrowser({
+    software: options.has('software'),
+    headed: options.has('headed'),
+  });
+  report.browser = browser.version();
+  for (const scene of ['physics', 'animation'])
+    for (const selected of backends) {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        deviceScaleFactor: 1,
+      });
+      const page = await context.newPage();
+      const run = {
+        scene,
+        backend: selected,
+        passed: false,
+        errors: [],
+        request_failures: [],
+        teardown_events: [],
+        checks: [],
+        captures: [],
+      };
+      report.runs.push(run);
+      let tearingDown = false;
+      const error = (value) => (tearingDown ? run.teardown_events : run.errors).push(value);
+      page.on('pageerror', (value) => error(String(value)));
+      page.on('console', (message) => {
+        if (message.type() === 'error') error(message.text());
+      });
+      page.on('requestfailed', (request) =>
+        (tearingDown ? run.teardown_events : run.request_failures).push({
+          url: request.url(),
+          error: request.failure(),
+        }),
+      );
+      try {
+        await page.goto(`${server.url}/__lab.html?scene=${scene}&backend=${selected}`, {
+          waitUntil: 'networkidle',
+          timeout: 60000,
+        });
+        const initial = await withTimeout(
+          page.evaluate(() => window.ready),
+          120000,
+          'Lab initialization',
+        );
+        run.identity = assertLoadedApplicationIdentity(initial.catalog.application_identity, build);
+        assert.equal(initial.renderer.backend, selected === 'webgpu' ? 'BrowserWebGpu' : 'Gl');
+        run.actual_backend = initial.renderer.backend;
+        run.adapter = initial.renderer.adapter;
+        run.checks.push(
+          'matching_application_and_actual_backend',
+          'initial_draw_preserves_full_state',
+        );
+        await retain(page, run, 'initial', initial);
+        await page.locator('#canvas').click({ position: { x: 900, y: 650 } });
+        if (scene === 'physics') {
+          const id = Object.keys(initial.state.scene.entities).find(
+            (id) => initial.state.scene.entities[id].components['lab.controlled_body@1'],
+          );
+          assert.ok(id, 'Lab has a controllable body');
+          const settled = await page.evaluate(() => window.lab.advance(120, {}));
+          const before =
+            settled.state.scene.entities[id].components['engine.transform3d@1'].translation;
+          assert.ok(
+            settled.state.events.some((event) => event.kind === 'physics2d.collision.started'),
+          );
+          assert.ok(
+            settled.state.events.some((event) => event.kind === 'physics2d.sensor.entered'),
+          );
+          await page.keyboard.down('ArrowRight');
+          const moved = await page.evaluate(() => window.lab.advance(45));
+          await page.keyboard.up('ArrowRight');
+          assert.ok(moved.mapped.every((input) => input.actions['lab.move'] === 1));
+          assert.ok(
+            moved.state.scene.entities[id].components['engine.transform3d@1'].translation[0] >
+              before[0] + 0.1,
+          );
+          await page.keyboard.down('Space');
+          const lifted = await page.evaluate(() => window.lab.advance(36));
+          await page.keyboard.up('Space');
+          assert.ok(lifted.mapped.every((input) => input.actions['lab.lift'] === 1));
+          assert.ok(
+            lifted.state.scene.entities[id].components['engine.transform3d@1'].translation[1] >
+              before[1] + 0.4,
+          );
+          run.checks.push(
+            'physical_arrow_moves_body',
+            'physical_space_lifts_body',
+            'real_contacts_and_sensor_events',
+          );
+          await retain(page, run, 'physical-controls', lifted);
+          const logical = await page.evaluate(() =>
+            window.lab.advance(20, { 'lab.move': -0.5, 'lab.lift': 0.2 }),
+          );
+          await retain(page, run, 'logical-controls', logical);
+        } else {
+          const id = Object.keys(initial.state.scene.entities).find(
+            (id) => initial.state.scene.entities[id].components['engine.animation_blend_graph@1'],
+          );
+          assert.ok(id, 'Lab has a blend graph');
+          const state = (observation) =>
+            observation.state.scene.entities[id].components['engine.animation_blend_state@1'];
+          const idle = await page.evaluate(() => window.lab.advance(15, {}));
+          assert.equal(state(idle).weights.locomotion.idle, 1);
+          await page.keyboard.down('KeyW');
+          const walk = await page.evaluate(() => window.lab.advance(15));
+          await page.keyboard.up('KeyW');
+          assert.ok(walk.mapped.every((input) => input.actions['lab.speed'] === 0.5));
+          assert.equal(state(walk).weights.locomotion.walk, 1);
+          await page.keyboard.down('KeyR');
+          const running = await page.evaluate(() => window.lab.advance(15));
+          assert.ok(running.mapped.every((input) => input.actions['lab.speed'] === 1));
+          assert.equal(state(running).weights.locomotion.run, 1);
+          await page.keyboard.down('Space');
+          const wave = await page.evaluate(() => window.lab.advance(15, null, true));
+          await page.keyboard.up('Space');
+          await page.keyboard.up('KeyR');
+          assert.ok(
+            wave.mapped.every(
+              (input) => input.actions['lab.upper'] === 1 && input.actions['lab.speed'] === 1,
+            ),
+          );
+          assert.equal(state(wave).weights.output.wave, 1);
+          const joints = Object.entries(wave.state.scene.entities).filter(
+            ([, entity]) => entity.components['engine.joint@1'],
+          );
+          for (const [jointId, entity] of joints) {
+            const name = entity.components['engine.joint@1'].name;
+            const pose = entity.components['engine.transform3d@1'];
+            const baseline =
+              wave.without_upper.scene.entities[jointId].components['engine.transform3d@1'];
+            if (name === 'right_arm')
+              assert.notDeepEqual(pose, baseline, 'Wave must visibly change its masked joint');
+            else assert.deepEqual(pose, baseline, `Masked wave changed ${name}`);
+          }
+          run.checks.push('physical_idle_walk_run_weights', 'physical_simultaneous_wave_mask');
+          await retain(page, run, 'physical-run-wave', wave);
+          const logical = await page.evaluate(() =>
+            window.lab.advance(12, { 'lab.speed': 0.75, 'lab.upper': 0.4 }),
+          );
+          assert.equal(state(logical).weights.locomotion.walk, 0.5);
+          assert.equal(state(logical).weights.locomotion.run, 0.5);
+          run.checks.push('logical_intermediate_blend');
+          await retain(page, run, 'logical-blend', logical);
+        }
+        const saved = await page.evaluate(
+          (scene) =>
+            window.lab.savedRoundtrip(
+              scene === 'physics'
+                ? { 'lab.move': 0.3, 'lab.lift': 0.5 }
+                : { 'lab.speed': 0.65, 'lab.upper': 0.7 },
+            ),
+          scene,
+        );
+        await writeFile(
+          resolve(output, `${scene}-${selected}-save.json`),
+          JSON.stringify(saved, null, 2) + '\n',
+        );
+        run.checks.push(
+          'full_save_candidate_equality',
+          'draw_and_interpolation_do_not_mutate_state',
+          'exact30tick_restored_continuation',
+          'corrupt_save_rejected_without_mutation',
+          'full_load_restores_original_state',
+        );
+        assert.deepEqual(await page.evaluate(() => window.hostErrors), []);
+        assert.deepEqual(run.errors, []);
+        assert.deepEqual(run.request_failures, []);
+        run.passed = true;
+      } catch (error) {
+        run.failure = String(error.stack || error);
+      } finally {
+        tearingDown = true;
+        await context.close();
+        run.completed_at = new Date().toISOString();
+        await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+      }
+    }
+  assert.deepEqual(server.integrityErrors, []);
+  report.integrity = {
+    native_unchanged: hash(await readFile(build.native)) === publication.native,
+    wasm_unchanged:
+      hash(await readFile(resolve(build.web, 'pkg/engine_web_bg.wasm'))) === publication.wasm,
+    bindings_unchanged:
+      hash(await readFile(resolve(build.web, 'pkg/engine_web.js'))) === publication.bindings,
+    scenes_unchanged: (
+      await Promise.all(
+        [...sourcePaths].map(
+          async ([name, path]) => report.scenes[name] === hash(await readFile(path)),
+        ),
+      )
+    ).every(Boolean),
+  };
+  assert.ok(Object.values(report.integrity).every(Boolean));
+  report.passed =
+    report.runs.length === backends.length * 2 && report.runs.every((run) => run.passed);
+} catch (error) {
+  report.failure = String(error.stack || error);
+} finally {
+  await browser?.close();
+  await server.close();
+  report.completed_at = new Date().toISOString();
+  report.cleanup = { owned_browser_closed: true, owned_static_server_closed: true };
+  await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+}
+console.log(
+  JSON.stringify(
+    {
+      passed: report.passed,
+      output,
+      runs: report.runs.map(({ scene, backend, passed, failure }) => ({
+        scene,
+        backend,
+        passed,
+        failure,
+      })),
+    },
+    null,
+    2,
+  ),
+);
+if (!report.passed) process.exitCode = 1;

@@ -6,11 +6,16 @@ struct Vertex {
     uv: [f32; 2],
     joints: [u16; 4],
     weights: [f32; 4],
+    tangent: [f32; 4],
 }
 #[path = "renderer_camera.rs"]
 mod camera;
 #[path = "renderer_gltf.rs"]
 mod glb;
+#[path = "renderer_lighting.rs"]
+mod lighting;
+#[path = "renderer_material.rs"]
+mod material;
 #[path = "renderer_primitives.rs"]
 mod primitives;
 #[path = "renderer_skin.rs"]
@@ -346,12 +351,12 @@ fn glb_texture_failures_are_explicit_instead_of_silent_fallbacks() {
             .contains("MIME")
     );
     let mut json = base;
-    json["materials"][0]["alphaMode"] = "BLEND".into();
+    json["materials"][0]["occlusionTexture"] = serde_json::json!({"index":0});
     assert!(
         glb::parse(&pack(json, blob))
             .err()
             .unwrap()
-            .contains("unsupported_alpha_mode")
+            .contains("unsupported_material_map")
     );
 }
 
@@ -662,6 +667,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
             uv: [0., 0.],
             joints: [0, 1, 2, 3],
             weights: [0.1, 0.2, 0.3, 0.4],
+            tangent: [0., 0., 0., 1.],
         },
         Vertex {
             position: [1., 0., 0.],
@@ -669,6 +675,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
             uv: [0., 0.],
             joints: [0, 1, 2, 3],
             weights: [0.1, 0.2, 0.3, 0.4],
+            tangent: [0., 0., 0., 1.],
         },
         Vertex {
             position: [0., 1., 0.],
@@ -676,6 +683,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
             uv: [0., 0.],
             joints: [0, 1, 2, 3],
             weights: [0.1, 0.2, 0.3, 0.4],
+            tangent: [0., 0., 0., 1.],
         },
     ];
     let mut palette = [glam::Mat4::IDENTITY; 64];
@@ -777,6 +785,7 @@ fn nonexact_weight_sum_does_not_scale_large_mesh_translation() {
         uv: [0., 0.],
         joints: [0, 1, 2, 3],
         weights: [0.33333334, 0.33333334, 0.33333325, 0.],
+        tangent: [0., 0., 0., 1.],
     };
     let palette = [glam::Mat4::IDENTITY; 64];
     let model = glam::Mat4::from_translation(Vec3::new(100_000., 0., 0.));
@@ -806,4 +815,126 @@ fn generated_solid_winding_agrees_with_surface_normals() {
             }
         }
     }
+}
+
+#[test]
+fn material_adapter_preserves_all_roles_and_alpha_without_changing_geometry() {
+    let (mut json, blob) = unpack(&textured_fixture());
+    json["materials"][0]["normalTexture"] = serde_json::json!({"index":1,"scale":0.25});
+    json["materials"][0]["pbrMetallicRoughness"]["metallicRoughnessTexture"] =
+        serde_json::json!({"index":0});
+    json["materials"][0]["emissiveTexture"] = serde_json::json!({"index":1});
+    json["materials"][0]["emissiveFactor"] = serde_json::json!([0.2, 0.3, 0.4]);
+    json["materials"][0]["alphaMode"] = "MASK".into();
+    json["materials"][0]["alphaCutoff"] = 0.4.into();
+    json["materials"][0]["doubleSided"] = true.into();
+    json["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"] =
+        serde_json::json!([1, 1, 1, 0.6]);
+    let original = glb::parse(&textured_fixture()).unwrap();
+    let asset = glb::parse(&pack(json, blob)).unwrap();
+    let part = &asset.primitives[0];
+    assert_eq!(
+        (
+            part.color_texture,
+            part.normal_texture,
+            part.metallic_roughness_texture,
+            part.emissive_texture
+        ),
+        (Some(0), Some(1), Some(0), Some(1))
+    );
+    assert_eq!(part.features.alpha_mode, 1.);
+    assert_eq!(part.features.alpha_cutoff, 0.4);
+    assert_eq!(part.features.opacity, 0.6);
+    assert_eq!(part.features.normal_scale, 0.25);
+    assert_eq!(part.features.emissive, [0.2, 0.3, 0.4]);
+    assert!(part.features.double_sided);
+    assert_eq!(part.indices, original.primitives[0].indices);
+    assert_eq!(
+        part.vertices.iter().map(|v| v.position).collect::<Vec<_>>(),
+        original.primitives[0]
+            .vertices
+            .iter()
+            .map(|v| v.position)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(asset.images.len(), 1);
+    assert_eq!(asset.textures.len(), 2);
+    assert_ne!(asset.textures[&0].sampler.u, asset.textures[&1].sampler.u);
+}
+
+#[test]
+fn linear_material_data_mips_do_not_receive_srgb_transfer() {
+    let color = texture::from_rgba(2, 1, vec![0, 0, 0, 0, 255, 255, 255, 255]);
+    let data = texture::linear_image(&color);
+    assert_eq!(color.levels[0].rgba, data.levels[0].rgba);
+    assert_eq!(color.levels[1].rgba, [188, 188, 188, 128]);
+    assert_eq!(data.levels[1].rgba, [128, 128, 128, 128]);
+    assert_eq!(color.bytes(), data.bytes());
+}
+
+#[test]
+fn transparent_primitives_sort_by_camera_depth_with_stable_ties() {
+    let mut draws = [(1., "near"), (9., "far-a"), (-2., "behind"), (9., "far-b")];
+    material::sort_transparent(&mut draws);
+    assert_eq!(
+        draws.map(|(_, name)| name),
+        ["far-a", "far-b", "near", "behind"]
+    );
+}
+
+#[test]
+fn punctual_lights_use_composed_position_direction_and_enforce_capacity() {
+    let mut light = sprite_entity("light", 0, 0.);
+    light.light = Some(engine_runtime::RenderLight {
+        kind: engine_runtime::LightKind::Spot,
+        color: [0.2, 0.4, 0.8],
+        intensity: 12.,
+        range: 7.,
+        inner_cone: 0.1,
+        outer_cone: 0.4,
+        enabled: true,
+    });
+    light.world_matrix = Some(
+        glam::Mat4::from_scale_rotation_translation(
+            Vec3::new(2., 3., 4.),
+            glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            Vec3::new(5., 6., 7.),
+        )
+        .to_cols_array_2d(),
+    );
+    let (uniforms, count) = lighting::extract(&[light.clone()]).unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(uniforms[0].position_range, [5., 6., 7., 7.]);
+    assert!(Vec3::from_slice(&uniforms[0].direction_outer[..3]).distance(Vec3::NEG_X) < 0.00001);
+    assert_eq!(uniforms[0].color_intensity, [0.2, 0.4, 0.8, 12.]);
+    assert_eq!(uniforms[0].inner_kind[1], 1.);
+    assert!(lighting::extract(&vec![light.clone(); 17]).is_err());
+    light.light.as_mut().unwrap().enabled = false;
+    assert_eq!(lighting::extract(&vec![light; 17]).unwrap().1, 0);
+}
+
+#[test]
+fn expanded_mesh_instances_are_admitted_before_draw_record_allocation() {
+    assert_eq!(material::admit_instances(49_999, 1).unwrap(), 50_000);
+    assert!(material::admit_instances(50_000, 1).is_err());
+    assert!(material::admit_instances(4096, 2048 * 4096).is_err());
+    assert!(material::admit_instances(1, usize::MAX).is_err());
+}
+
+#[test]
+fn point_light_admission_does_not_require_an_unused_direction() {
+    let mut entity = sprite_entity("point", 0, 0.);
+    entity.world_matrix = Some(glam::Mat4::from_scale(Vec3::new(1., 1., 0.)).to_cols_array_2d());
+    entity.light = Some(engine_runtime::RenderLight {
+        kind: engine_runtime::LightKind::Point,
+        color: [1.; 3],
+        intensity: 1.,
+        range: 2.,
+        inner_cone: 0.,
+        outer_cone: 0.5,
+        enabled: true,
+    });
+    assert_eq!(lighting::extract(&[entity.clone()]).unwrap().1, 1);
+    entity.light.as_mut().unwrap().kind = engine_runtime::LightKind::Spot;
+    assert!(lighting::extract(&[entity]).is_err());
 }

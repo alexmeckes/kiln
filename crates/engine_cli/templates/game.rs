@@ -15,6 +15,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(engine_features::FeaturesPlugin)?;
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
+    builder.add_plugin(engine_physics2d::Physics2dPlugin)?;
     builder.register_component::<Counter>(
         "my_game.counter@1",
         json!({"fields":{

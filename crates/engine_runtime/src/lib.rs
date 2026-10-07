@@ -1,6 +1,9 @@
 //! Default engine composition and backwards-compatible tool/browser facade.
 //! Reusable scheduling/state lives in engine_core; game rules live in game_arena.
-pub use engine_core::{Checkpoint, GameEvent, MAX_ADVANCE_TICKS, RenderEntity, TICK_HZ};
+pub use engine_core::{
+    AlphaMode, Checkpoint, GameEvent, LightKind, MAX_ADVANCE_TICKS, RenderEntity, RenderLight,
+    RenderMaterialFeatures, TICK_HZ,
+};
 use engine_core::{Engine, EngineBuilder, Plugin};
 use engine_model::{ComponentRegistry, Diagnostic, Scene};
 pub use game_arena::{InputFrame, Snapshot};
@@ -36,6 +39,7 @@ pub fn application_registry() -> Result<ComponentRegistry, String> {
     }
     let mut builder = EngineBuilder::new();
     engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
+    engine_physics2d::Physics2dTypesPlugin.build(&mut builder)?;
     engine_features::FeaturesTypesPlugin.build(&mut builder)?;
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
     Ok(builder.model_registry().clone())
@@ -46,6 +50,7 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
     }
     let mut builder = EngineBuilder::new();
     engine_physics::PhysicsPlugin.build(&mut builder)?;
+    engine_physics2d::Physics2dPlugin.build(&mut builder)?;
     engine_features::FeaturesPlugin.build(&mut builder)?;
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
     Ok(builder.catalog())
@@ -111,6 +116,13 @@ impl Simulation {
         {
             engine_physics::PhysicsPlugin.build(&mut builder)?;
         }
+        if scene.entities.values().any(|entity| {
+            entity
+                .components
+                .contains_key(engine_physics2d::RIGID_BODY2D)
+        }) {
+            engine_physics2d::Physics2dPlugin.build(&mut builder)?;
+        }
         if scene
             .entities
             .values()
@@ -130,6 +142,7 @@ impl Simulation {
         }
         let mut builder = EngineBuilder::new();
         engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
+        engine_physics2d::Physics2dTypesPlugin.build(&mut builder)?;
         game_arena::ArenaTypesPlugin.build(&mut builder)?;
         engine_features::FeaturesTypesPlugin.build(&mut builder)?;
         Self::from_builder(builder, scene, seed)

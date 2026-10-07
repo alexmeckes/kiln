@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+mod material;
 mod presentation2d;
+pub use material::{AlphaMode, LightDefinition, LightKind, MaterialFeatures};
 mod validation;
 pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap};
 pub use validation::ValidationContext;
@@ -878,16 +880,7 @@ pub fn builtin_registry() -> ComponentRegistry {
             },
         )
         .unwrap();
-    registry.register_raw("engine.material@1",json!({"fields":{"color":{"type":"number_array","length":3,"minimum":0,"maximum":1},"roughness":{"type":"number","minimum":0,"maximum":1},"metallic":{"type":"number","minimum":0,"maximum":1},"color_texture":{"type":"string_or_null","format":"sha256","optional":true}}}),|value,path| {
-        #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Material { color:[f64;3], roughness:f64, metallic:f64, #[serde(default)] color_texture:Option<String> }
-        let mut diagnostics=Vec::new();
-        if let Some(material)=parse_component::<Material>(value,path,&mut diagnostics) {
-            for (i,v) in material.color.iter().enumerate() { check_number(*v,0.0,1.0,&format!("{path}/color/{i}"),&mut diagnostics); }
-            check_number(material.roughness,0.0,1.0,&format!("{path}/roughness"),&mut diagnostics);
-            check_number(material.metallic,0.0,1.0,&format!("{path}/metallic"),&mut diagnostics);
-            if let Some(texture)=material.color_texture && (texture.len()!=64 || !texture.bytes().all(|b|b.is_ascii_digit()||(b'a'..=b'f').contains(&b))) { diagnostics.push(Diagnostic::new("invalid_asset",format!("{path}/color_texture"),"Texture must be a lowercase SHA-256 asset ID.")); }
-        } diagnostics
-    }).unwrap();
+    material::register(&mut registry);
     presentation2d::register(&mut registry);
     registry
 }

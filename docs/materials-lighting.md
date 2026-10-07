@@ -1,0 +1,125 @@
+# Materials and local lighting
+
+The 3D renderer uses metallic-roughness GGX shading with an existing directional
+light and ambient term, plus up to sixteen authored point or spot lights. The same
+material, skinning, alpha and light paths run on WebGPU and WebGL2. Renderer work
+is presentation only: drawing, framing and geometric picking do not change the
+complete simulation state or checkpoints.
+
+## Authoring contracts
+
+`engine.material@1` keeps its required `color`, `roughness` and `metallic` fields.
+Its optional channels are:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `color_texture` | null | PNG/JPEG content ID; RGB decoded from sRGB, alpha linear |
+| `normal_texture` | null | Linear tangent-space normal map, positive green along the tangent frame's bitangent |
+| `normal_scale` | 1 | Scales the sampled normal's X/Y before normalization; 0–16 |
+| `metallic_roughness_texture` | null | Linear data: green multiplies roughness, blue multiplies metallic |
+| `emissive` | `[0,0,0]` | Linear emission factor, each channel 0–100 |
+| `emissive_texture` | null | RGB decoded from sRGB and multiplied by `emissive` |
+| `opacity` | 1 | Linear alpha factor, 0–1 |
+| `alpha_mode` | `opaque` | `opaque`, `mask` or `blend` |
+| `alpha_cutoff` | 0.5 | Mask discards when texture alpha × opacity is below this value |
+| `double_sided` | false | Draw both sides, flipping the shading normal on the back face |
+
+An authored material replaces the complete imported primitive material. Every
+texture uses UV0. Boxes and spheres have generated UV0; mapped imported primitives
+must supply it. Discover field diagnostics and bounds with `engine schema`, import
+image bytes through the project asset operation, then use guarded scene edits.
+
+`engine.light@1` requires `engine.transform3d@1`:
+
+```json
+{
+  "kind": "spot",
+  "color": [0.2, 0.5, 1.0],
+  "intensity": 40,
+  "range": 12,
+  "inner_cone": 0.2,
+  "outer_cone": 0.6,
+  "enabled": true
+}
+```
+
+`kind` is `point` or `spot`. Position follows the composed world transform; a
+spot points along its normalized world local **−Z** axis. Scale does not multiply
+range. Cone angles are radians, with `0 <= inner_cone <= outer_cone <= pi/2`.
+Equal angles produce a hard cone edge. Intensity is a nonnegative renderer-relative
+factor, not a calibrated lumen claim. Attenuation uses inverse squared distance,
+a 0.1 metre near-distance floor, and a smooth finite-range window. Spots add a
+squared cone ramp. Point/spot lights currently cast no shadows; the directional
+light retains its four-tap shadow map.
+
+## Imported GLB materials
+
+The shared parser preserves base color factors and alpha, metallic/roughness,
+normal scale, emissive factors, double-sidedness and all four texture roles.
+Embedded PNG/JPEG textures keep their individual clamp/repeat/mirror and
+nearest/linear/mipmap sampler policies, including when two samplers share one
+image. Imported emissive factors follow glTF's 0–1 bounds; authored factors may
+be brighter.
+
+`TANGENT` may be FLOAT VEC4 with a unit XYZ direction and W of ±1. The GPU
+transforms its tangent with the skin/model linear transform and its normal with
+the inverse transpose, then orthogonalizes the frame. Without tangents, the GPU
+constructs a frame from world-position and UV derivatives. Degenerate UV
+parameterizations fall back to the geometric normal. Four-weight skinning, joint
+palette order, exact deformed CPU bounds and triangle picking are unchanged.
+
+Only UV0 is supported. UV1, occlusion maps, texture-transform/material extensions,
+morph targets and external image URIs remain explicit import errors. The legacy
+static reflected/sheared-node compatibility path retains its previous narrower
+material support; it cannot silently bypass shared-parser material failures.
+
+## Alpha, depth and picking
+
+Opaque materials ignore texture/factor alpha. Masks write depth for retained
+pixels and apply the same cutoff in directional shadow rendering. Blend surfaces
+use straight alpha, test opaque/masked depth, and do not write depth or cast
+shadows. Transparent primitive instances are sorted far to near by their bounds
+center's camera depth, with stable ties. They are drawn after opaque/masked 3D and
+before 2D overlays.
+
+This is primitive sorting, not order-independent transparency: intersecting,
+concave or mutually overlapping transparent triangles can have ordering artifacts.
+The existing exposure, fog and ACES approximation operate per surface before its
+linear-target blend; this is not an HDR accumulation pipeline. Picking remains
+geometric, including through visually transparent or masked pixels. It does not
+sample texture alpha.
+
+## Budgets and resource ownership
+
+The authored scene and renderer both enforce at most sixteen enabled local lights.
+A frame admits at most 2,048 material bindings. Bindings have immutable uniforms
+and retain the independent texture samplers; the cache drops bindings no longer
+used by the frame and clears them before asset replacement/removal/retention.
+
+Each decoded image currently uploads two representations: sRGB color mips and
+linear data mips. Sharing a source across roles is therefore correct rather than
+reinterpreting an sRGB image as data. Both allocations count toward the existing
+128 MiB texture cache admission budget, including staged replacements. Reported
+texture bytes are tracked allocations, not a device-driver residency measurement.
+Source/image/dimension, mesh, skin and instance budgets remain in force.
+
+## Verification and demonstration
+
+`examples/engine-lab/scenes/materials.scene.json` presents base color, normal,
+metallic/roughness and emissive surfaces, cutout shadows, overlapping transparent
+panels, warm/cool local lights and a weighted GLB using embedded maps and tangents.
+`material_lab_fixture.py` generates deterministic diagnostic image/GLB bytes and a
+draft only; the lab authoring tool imports and publishes through public operations.
+
+```sh
+cargo test -p engine_web --locked
+cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
+node scripts/check-material-browser.mjs --output test-results/materials-browser --backend all
+```
+
+Use freshly matching native/Wasm factories. Native tests validate map adaptation,
+linear versus color mip generation, light extraction and budgets, stable sorting,
+and WGSL-to-WebGL translation. The real-browser check records both actual backends,
+pixel counterfactuals, unchanged complete states, screenshots and raw browser errors.
+Its isolated scenes use public Wasm constructors and renderer methods; it does not
+add a production mutation bridge or claim artistic quality or performance.

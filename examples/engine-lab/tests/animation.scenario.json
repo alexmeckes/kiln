@@ -1,0 +1,204 @@
+{
+  "path": "scenes/animation.scene.json",
+  "seed": 17,
+  "ticks": 30,
+  "actions": [
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.speed": 0.75,
+        "lab.upper": 1
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 30
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000100/components/engine.animation_blend_state@1/weights/locomotion/walk",
+      "op": "eq",
+      "value": 0.5
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000100/components/engine.animation_blend_state@1/weights/output/wave",
+      "op": "eq",
+      "value": 1
+    }
+  ]
+}

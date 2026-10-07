@@ -298,6 +298,8 @@ impl ArenaSimulation {
                     metallic: 0.0,
                     material_override: false,
                     color_texture: None,
+                    material_features: None,
+                    light: None,
                     world_matrix: None,
                 },
                 solid: physical.is_some_and(|v| v["solid"].as_bool().unwrap()),

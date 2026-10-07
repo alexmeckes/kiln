@@ -63,12 +63,16 @@ contain no inferred looping, events, root-motion extraction, retargeting or IK.
 | Image dimension | 4,096 |
 | Total reserved decoded mip pyramids | 128 MiB |
 
-Only 8-bit PNG/JPEG base-color textures and opaque metallic/roughness scalar
-materials are accepted. Decoded base-level sRGB RGBA is shared; hosts derive mip
-levels. Sampler wrap/filter settings and double-sided material flags are retained.
+The parser accepts 8-bit PNG/JPEG base-color, normal, metallic/roughness and emissive
+maps, their factors, opaque/mask/blend alpha and double-sided flags. Raw decoded
+RGBA is shared per image; consumers apply sRGB to color/emissive and linear
+interpretation to normal/MR data, including role-specific mipmaps. Each texture
+retains its own sampler. FLOAT VEC4 tangents preserve unit XYZ and handedness W;
+an absent tangent has zero XYZ so renderers can derive a frame from UV0.
 Missing normals are generated with a structured warning. Unsupported extensions,
-sparse accessors, cameras, morph data, vertex colors, tangents, additional UV/skin
-influence sets and non-base-color maps produce errors rather than silent loss.
+sparse accessors, cameras, morph data, vertex colors, additional UV/skin influence
+sets and occlusion maps produce errors rather than silent loss. See the shared
+[material and lighting contract](../../docs/materials-lighting.md).
 
 These are parser bounds. An authoring/runtime consumer may have smaller scene,
 component, rig or GPU limits and must report those before committing an import.

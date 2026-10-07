@@ -20,7 +20,7 @@ target/debug/engine test --project /tmp/my-game
 
 ## Play and debug the reference games
 
-`examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. `examples/action-game` is Signal Run, a hub-and-missions third-person action game with persistent progression, capsule movement, ramps/stairs, jumping, combat, relay checkpoints and a character integration pipeline built on reusable rig, skinning and camera systems. All three compile as independent game projects using the same SDK.
+`examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. `examples/action-game` is Signal Run, a hub-and-missions third-person action game with persistent progression, capsule movement, ramps/stairs, jumping, combat, relay checkpoints and a character integration pipeline built on reusable rig, skinning and camera systems. All three compile as independent game projects using the same SDK. [`examples/engine-lab`](examples/engine-lab/README.md) adds interactive 2D physics, masked animation blending and a material/light gallery with executable scenarios.
 
 ```sh
 cargo engine build --project examples/tactics-game
@@ -152,10 +152,11 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `engine_model` | Versioned scenes, UUID identity, component registry and validation |
 | `engine_core` | Generic ECS interface, plugins, ordered systems, actions, hierarchy, snapshots and checkpoints |
 | `engine_features` | Prefabs, timeline/joint animation, authored animation machines, follow cameras, audio transport, UI, input maps and grid navigation |
+| `engine_physics2d` | Dedicated XY Rapier solver, box/circle/capsule bodies, sensors, layer filters, ray queries and complete checkpoints |
 | `engine_physics` | Rapier bodies, motorized joints, capsule controllers, static mesh collision, camera obstruction, contacts, sensors, queries and complete checkpoints |
 | `game_arena` | The example game's movement, combat, pickups and progression |
 | `engine_runtime` | Application factories, scene sessions, candidate admission, campaign saves and bundled compatibility façade |
 | `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
 | `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
 
-This is an engine under active development. Its 3D profile includes capsule controllers, motorized jointed mechanisms, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Animation blend trees, retargeting, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.
+This is an engine under active development. Its 3D profile includes capsule controllers, motorized jointed mechanisms, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Bounded 1D animation blend graphs and masked override layers, dedicated 2D rigid bodies, normal/metallic-roughness/emissive maps, material alpha and point/spot lights are implemented. Retargeting, additive layers, IK, root motion, 2D controller/tile-collider tools, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.

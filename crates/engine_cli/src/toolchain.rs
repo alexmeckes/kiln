@@ -1240,9 +1240,10 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         sdk_crate("engine_core")
     );
     let game = format!(
-        "{game}engine_features = {{ path = {} }}\nengine_physics = {{ path = {} }}\n",
+        "{game}engine_features = {{ path = {} }}\nengine_physics = {{ path = {} }}\nengine_physics2d = {{ path = {} }}\n",
         sdk_crate("engine_features"),
-        sdk_crate("engine_physics")
+        sdk_crate("engine_physics"),
+        sdk_crate("engine_physics2d")
     );
     let native = format!(
         "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_cli = {{ path = {} }}\n",

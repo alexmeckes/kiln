@@ -1,0 +1,65 @@
+//! Dedicated XY rigid-body physics. Authoring uses ordinary sprite-compatible
+//! transforms; complete pinned Rapier2D solver state lives in a registered resource.
+#[cfg(test)]
+extern crate self as engine_physics2d;
+mod geometry;
+mod queries;
+mod simulation;
+mod state;
+mod types;
+mod validation;
+
+pub use queries::{RayHit2d, RayQuery2d, ray_cast};
+pub use simulation::{apply_impulse, set_velocity};
+pub use types::*;
+
+use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
+
+/// Authoring schemas and cross-component ownership validation, without simulation.
+pub struct Physics2dTypesPlugin;
+impl Plugin for Physics2dTypesPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        types::register(builder)?;
+        builder
+            .model_registry_mut()
+            .register_scene_validator("engine.physics2d.scene@1", validation::scene)?;
+        Ok(())
+    }
+}
+/// Fixed60Hz dedicated 2D solver. Install once; mutate bodies before physics2d.step.
+pub struct Physics2dPlugin;
+impl Plugin for Physics2dPlugin {
+    fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
+        Physics2dTypesPlugin.build(builder)?;
+        builder.register_resource(
+            PHYSICS2D_STATE,
+            state::PhysicsState::default(),
+            state::validate,
+        )?;
+        builder.register_resource(
+            PHYSICS2D_SETTINGS,
+            Physics2dSettings::default(),
+            types::validate_settings,
+        )?;
+        builder.add_startup_system(
+            SystemDescriptor::new("physics2d.initialize")
+                .reads(COLLIDER2D)
+                .reads(PHYSICS2D_SETTINGS)
+                .writes(RIGID_BODY2D)
+                .writes("engine.transform3d@1")
+                .writes(PHYSICS2D_STATE),
+            simulation::initialize,
+        )?;
+        builder.add_system(
+            SystemDescriptor::new("physics2d.step")
+                .reads(COLLIDER2D)
+                .reads(PHYSICS2D_SETTINGS)
+                .writes(RIGID_BODY2D)
+                .writes("engine.transform3d@1")
+                .writes(PHYSICS2D_STATE),
+            simulation::step,
+        )?;
+        builder.add_restore_validator(state::validate_restored);
+        Ok(())
+    }
+}

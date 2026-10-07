@@ -23,7 +23,7 @@ pub(crate) fn read(
     let required: BTreeSet<_> = asset
         .primitives
         .iter()
-        .filter_map(|p| p.material.color_texture)
+        .flat_map(|p| p.material.texture_indices())
         .collect();
     if required.len() > 128 {
         return Err(Diagnostic::new(

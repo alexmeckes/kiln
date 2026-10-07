@@ -370,6 +370,9 @@ impl Project {
             for (component, field, expected) in [
                 ("engine.mesh@1", "asset", "mesh"),
                 ("engine.material@1", "color_texture", "texture"),
+                ("engine.material@1", "normal_texture", "texture"),
+                ("engine.material@1", "metallic_roughness_texture", "texture"),
+                ("engine.material@1", "emissive_texture", "texture"),
                 ("engine.sprite@1", "texture", "texture"),
                 ("engine.tilemap@1", "texture", "texture"),
                 ("engine.audio_source@1", "asset", "audio"),
@@ -680,6 +683,9 @@ fn referenced_assets(scene: &Scene) -> Result<BTreeSet<String>, CliError> {
         for (component, field) in [
             ("engine.mesh@1", "asset"),
             ("engine.material@1", "color_texture"),
+            ("engine.material@1", "normal_texture"),
+            ("engine.material@1", "metallic_roughness_texture"),
+            ("engine.material@1", "emissive_texture"),
             ("engine.sprite@1", "texture"),
             ("engine.tilemap@1", "texture"),
             ("engine.audio_source@1", "asset"),

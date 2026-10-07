@@ -1,6 +1,7 @@
 //! Reusable deterministic animation, UI, audio transport, input mapping and prefabs.
 //! Browser device APIs remain in the host; checkpointed intent lives in the kernel.
 pub mod animation;
+pub mod animation_blend;
 pub mod animation_machine;
 pub mod audio;
 pub mod camera;
@@ -14,6 +15,7 @@ pub mod ui_layout;
 mod ui_source;
 pub mod world;
 pub use animation::*;
+pub use animation_blend::*;
 pub use animation_machine::*;
 pub use audio::*;
 pub use camera::*;
@@ -306,6 +308,7 @@ impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         rig::register(builder)?;
         animation_machine::register(builder)?;
+        animation_blend::register(builder)?;
         camera::register(builder)?;
         world::register(builder)?;
         builder.register_component::<AnimationClip>(
@@ -475,6 +478,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(ANIMATION_STATE)
                 .writes(AUDIO_STATE)
                 .writes(RIG_STATE)
+                .writes(ANIMATION_BLEND_STATE)
                 .writes(FOLLOW_CAMERA_STATE),
             initialize,
         )?;
@@ -498,6 +502,18 @@ impl Plugin for FeaturesPlugin {
                 .writes(ANIMATION_MACHINE_STATE)
                 .writes(RIG_STATE),
             animation_machine::update,
+        )?;
+        builder.add_system(
+            SystemDescriptor::new("features.animation_blend")
+                .after("features.animation")
+                .before("features.rig")
+                .reads(ANIMATION_BLEND_GRAPH)
+                .reads(ANIMATION_PARAMETERS)
+                .reads(RIG)
+                .reads(JOINT)
+                .writes(ANIMATION_BLEND_STATE)
+                .writes("engine.transform3d@1"),
+            animation_blend::update,
         )?;
         builder.add_system(
             SystemDescriptor::new("features.rig")
@@ -539,6 +555,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
     animation::initialize(world, context)?;
     rig::initialize(world, context)?;
     animation_machine::initialize(world)?;
+    animation_blend::initialize(world)?;
     camera::initialize(world, context)?;
     audio::initialize(world, context)?;
     ui::update(world, context)
@@ -547,6 +564,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     animation::validate_world(world)?;
     rig::validate_world(world)?;
     animation_machine::validate_world(world)?;
+    animation_blend::validate_world(world)?;
     camera::validate_world(world)?;
     audio::validate_world(world)?;
     ui::validate_actions(world)?;

@@ -1,0 +1,874 @@
+{
+  "entities": {
+    "88000000-0000-4000-8000-000000000001": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.08,
+            0.13,
+            0.22,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            24,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            -0.5,
+            0
+          ]
+        }
+      },
+      "label": "Floor",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            10,
+            1
+          ],
+          "translation": [
+            -11.5,
+            5,
+            0
+          ]
+        }
+      },
+      "label": "Left wall",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000003": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            10,
+            1
+          ],
+          "translation": [
+            11.5,
+            5,
+            0
+          ]
+        }
+      },
+      "label": "Right wall",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000004": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "capsule"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "9725284e2143436e252d1833b0afbd2c2a19965c0ae74a36df4704c9954cfa4f",
+          "tint": [
+            1,
+            0.65,
+            0.1,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            2,
+            1
+          ],
+          "translation": [
+            -7,
+            2,
+            0
+          ]
+        },
+        "lab.controlled_body@1": {}
+      },
+      "label": "Gold capsule — arrows / space",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000010": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -1.1,
+            0.6,
+            0
+          ]
+        }
+      },
+      "label": "Stack block 1",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000011": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0.6,
+            0
+          ]
+        }
+      },
+      "label": "Stack block 2",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000012": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            1.1,
+            0.6,
+            0
+          ]
+        }
+      },
+      "label": "Stack block 3",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000013": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -1.1,
+            1.7000000000000002,
+            0
+          ]
+        }
+      },
+      "label": "Stack block 4",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000014": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            1.7000000000000002,
+            0
+          ]
+        }
+      },
+      "label": "Stack block 5",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000015": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            1.1,
+            1.7000000000000002,
+            0
+          ]
+        }
+      },
+      "label": "Stack block 6",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000016": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -1.1,
+            2.8000000000000003,
+            0
+          ]
+        }
+      },
+      "label": "Stack block 7",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000017": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            2.8000000000000003,
+            0
+          ]
+        }
+      },
+      "label": "Stack block 8",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000018": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            1.1,
+            2.8000000000000003,
+            0
+          ]
+        }
+      },
+      "label": "Stack block 9",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000020": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "circle"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "8976b863173f498354bbd19270de5a449e8b14eb385aed91eec3242cdf9e4687",
+          "tint": [
+            0.4,
+            0.9,
+            0.6,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            4,
+            5,
+            0
+          ]
+        }
+      },
+      "label": "Bouncing circle 1",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000021": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "circle"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "8976b863173f498354bbd19270de5a449e8b14eb385aed91eec3242cdf9e4687",
+          "tint": [
+            0.4,
+            0.9,
+            0.6,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            5.3,
+            5.6,
+            0
+          ]
+        }
+      },
+      "label": "Bouncing circle 2",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000022": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "circle"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "8976b863173f498354bbd19270de5a449e8b14eb385aed91eec3242cdf9e4687",
+          "tint": [
+            0.4,
+            0.9,
+            0.6,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            6.6,
+            6.2,
+            0
+          ]
+        }
+      },
+      "label": "Bouncing circle 3",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000023": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": false,
+          "shape": "circle"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "8976b863173f498354bbd19270de5a449e8b14eb385aed91eec3242cdf9e4687",
+          "tint": [
+            0.4,
+            0.9,
+            0.6,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            7.9,
+            6.8,
+            0
+          ]
+        }
+      },
+      "label": "Bouncing circle 4",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000030": {
+      "components": {
+        "engine.collider2d@1": {
+          "friction": 0.5,
+          "restitution": 0.25,
+          "sensor": true,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "layer": -1,
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.55,
+            0.35,
+            1,
+            0.2
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            4,
+            2,
+            1
+          ],
+          "translation": [
+            7,
+            1,
+            0
+          ]
+        }
+      },
+      "label": "Sensor zone — contacts are observable",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000040": {
+      "components": {
+        "engine.camera2d@1": {
+          "height": 14,
+          "minimum_width": 26
+        },
+        "engine.input_map@1": {
+          "bindings": [
+            {
+              "action": "lab.move",
+              "code": "ArrowLeft",
+              "kind": "keyboard",
+              "value": -1
+            },
+            {
+              "action": "lab.move",
+              "code": "ArrowRight",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.lift",
+              "code": "Space",
+              "kind": "keyboard",
+              "value": 1
+            }
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            4.5,
+            0
+          ]
+        }
+      },
+      "label": "2D camera",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000009001": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.85
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 22,
+          "rect": [
+            20,
+            18,
+            620,
+            34
+          ],
+          "text": "2D PHYSICS / PLAYGROUND"
+        }
+      },
+      "label": "Lab instructions",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000009002": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.85
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            20,
+            56,
+            620,
+            34
+          ],
+          "text": "Arrow keys to push · Space to lift · Gold capsule is yours"
+        }
+      },
+      "label": "Lab instructions",
+      "parent": null
+    }
+  },
+  "id": "da6f7f2e-53a9-4539-bf83-0ec41c8578d2",
+  "label": "01 · 2D physics playground",
+  "schema_version": 1
+}

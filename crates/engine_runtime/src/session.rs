@@ -329,6 +329,9 @@ impl WorldSession {
                 engine_physics::PhysicsPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                engine_physics2d::Physics2dPlugin
+                    .build(&mut builder)
+                    .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 FeaturesPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;

@@ -9,6 +9,7 @@ engine_model.workspace = true
 engine_core.workspace = true
 engine_features.workspace = true
 engine_physics.workspace = true
+engine_physics2d.workspace = true
 game_arena.workspace = true
 serde.workspace = true
 serde_json.workspace = true

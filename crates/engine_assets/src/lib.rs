@@ -92,6 +92,9 @@ pub struct AssetSkin {
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    /// Unit source tangent and handedness. XYZ zero means no authored tangent;
+    /// rendering may derive a frame from the deformed surface and UV gradients.
+    pub tangent: [f32; 4],
     pub uv: [f32; 2],
     /// Indices into the associated skin's joint list, not glTF node indices.
     pub joints: [u16; 4],
@@ -105,7 +108,35 @@ pub struct Material {
     pub roughness: f32,
     pub metallic: f32,
     pub color_texture: Option<usize>,
+    pub opacity: f32,
+    pub alpha_mode: AlphaMode,
+    pub alpha_cutoff: f32,
+    pub normal_texture: Option<usize>,
+    pub normal_scale: f32,
+    pub metallic_roughness_texture: Option<usize>,
+    pub emissive: [f32; 3],
+    pub emissive_texture: Option<usize>,
     pub double_sided: bool,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AlphaMode {
+    #[default]
+    Opaque,
+    Mask,
+    Blend,
+}
+impl Material {
+    pub fn texture_indices(&self) -> impl Iterator<Item = usize> {
+        [
+            self.color_texture,
+            self.normal_texture,
+            self.metallic_roughness_texture,
+            self.emissive_texture,
+        ]
+        .into_iter()
+        .flatten()
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -174,7 +205,9 @@ pub struct Image {
     pub mime_type: String,
     pub width: u32,
     pub height: u32,
-    /// Fully decoded 8-bit sRGB RGBA base level. Hosts may derive mip levels.
+    /// Decoded 8-bit RGBA bytes. Color/emissive roles interpret RGB as sRGB;
+    /// normal/metallic-roughness roles interpret it as linear data. One source
+    /// image may serve both roles, requiring distinct host upload/mip variants.
     pub rgba: Vec<u8>,
 }
 /// Bounds of the default deformed pose in glTF scene coordinates. Skin vertices

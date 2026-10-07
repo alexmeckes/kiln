@@ -29,9 +29,18 @@ pub(super) fn upload(
     queue: &wgpu::Queue,
     image: &Image,
 ) -> wgpu::TextureView {
+    upload_encoded(device, queue, image, true)
+}
+
+pub(super) fn upload_encoded(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    image: &Image,
+    srgb: bool,
+) -> wgpu::TextureView {
     let first = &image.levels[0];
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("sRGB base color with linear-light mip chain"),
+        label: Some("Material image with role-specific mip chain"),
         size: wgpu::Extent3d {
             width: first.width,
             height: first.height,
@@ -40,7 +49,11 @@ pub(super) fn upload(
         mip_level_count: image.levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: if srgb {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        },
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
@@ -74,32 +87,7 @@ pub(super) fn bind(
     view: &wgpu::TextureView,
     sampler: Sampler,
 ) -> wgpu::BindGroup {
-    let wrap = |v| match v {
-        Wrap::Repeat => wgpu::AddressMode::Repeat,
-        Wrap::Mirror => wgpu::AddressMode::MirrorRepeat,
-        Wrap::Clamp => wgpu::AddressMode::ClampToEdge,
-    };
-    let filter = |linear| {
-        if linear {
-            wgpu::FilterMode::Linear
-        } else {
-            wgpu::FilterMode::Nearest
-        }
-    };
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("Material texture sampler"),
-        address_mode_u: wrap(sampler.u),
-        address_mode_v: wrap(sampler.v),
-        mag_filter: filter(sampler.mag_linear),
-        min_filter: filter(sampler.min_linear),
-        mipmap_filter: if sampler.mip_linear {
-            wgpu::MipmapFilterMode::Linear
-        } else {
-            wgpu::MipmapFilterMode::Nearest
-        },
-        lod_max_clamp: if sampler.mipmaps { 32. } else { 0. },
-        ..Default::default()
-    });
+    let sampler = create_sampler(device, sampler);
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Base color material binding"),
         layout,
@@ -113,5 +101,34 @@ pub(super) fn bind(
                 resource: wgpu::BindingResource::Sampler(&sampler),
             },
         ],
+    })
+}
+
+pub(super) fn create_sampler(device: &wgpu::Device, sampler: Sampler) -> wgpu::Sampler {
+    let wrap = |v| match v {
+        Wrap::Repeat => wgpu::AddressMode::Repeat,
+        Wrap::Mirror => wgpu::AddressMode::MirrorRepeat,
+        Wrap::Clamp => wgpu::AddressMode::ClampToEdge,
+    };
+    let filter = |linear| {
+        if linear {
+            wgpu::FilterMode::Linear
+        } else {
+            wgpu::FilterMode::Nearest
+        }
+    };
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("Material texture sampler"),
+        address_mode_u: wrap(sampler.u),
+        address_mode_v: wrap(sampler.v),
+        mag_filter: filter(sampler.mag_linear),
+        min_filter: filter(sampler.min_linear),
+        mipmap_filter: if sampler.mip_linear {
+            wgpu::MipmapFilterMode::Linear
+        } else {
+            wgpu::MipmapFilterMode::Nearest
+        },
+        lod_max_clamp: if sampler.mipmaps { 32. } else { 0. },
+        ..Default::default()
     })
 }

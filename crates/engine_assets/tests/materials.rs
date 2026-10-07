@@ -1,0 +1,156 @@
+#[allow(dead_code)]
+mod support;
+use engine_assets::{AlphaMode, CharacterAsset, Wrap};
+use serde_json::json;
+use std::io::Cursor;
+use support::Fixture;
+
+fn mapped_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    let uv = fixture.floats(&[0., 0., 1., 0., 0., 1.], 3, "VEC2");
+    let tangent = fixture.floats(
+        &[1., 0., 0., -1., 1., 0., 0., -1., 1., 0., 0., -1.],
+        3,
+        "VEC4",
+    );
+    fixture.document["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_0"] = json!(uv);
+    fixture.document["meshes"][0]["primitives"][0]["attributes"]["TANGENT"] = json!(tangent);
+    let mut png = Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 96, 192, 64]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = png.into_inner();
+    let view = fixture.document["bufferViews"].as_array().unwrap().len();
+    let offset = fixture.binary.len();
+    fixture.document["bufferViews"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"buffer":0,"byteOffset":offset,"byteLength":bytes.len()}));
+    fixture.binary.extend(bytes);
+    fixture.document["images"] = json!([{"bufferView":view,"mimeType":"image/png"}]);
+    fixture.document["samplers"] = json!([
+        {"wrapS":33071,"wrapT":33648,"minFilter":9728,"magFilter":9728},
+        {"wrapS":10497,"wrapT":10497,"minFilter":9987,"magFilter":9729}
+    ]);
+    fixture.document["textures"] = json!([
+        {"source":0,"sampler":0},{"source":0,"sampler":1},
+        {"source":0,"sampler":0},{"source":0,"sampler":1}
+    ]);
+    fixture.document["materials"] = json!([{
+        "pbrMetallicRoughness":{
+            "baseColorFactor":[0.2,0.4,0.6,0.3],"baseColorTexture":{"index":0},
+            "metallicFactor":0.7,"roughnessFactor":0.8,"metallicRoughnessTexture":{"index":2}
+        },
+        "normalTexture":{"index":1,"scale":1.5},
+        "emissiveTexture":{"index":3},"emissiveFactor":[0.1,0.2,0.3],
+        "alphaMode":"MASK","alphaCutoff":0.4,"doubleSided":true
+    }]);
+    fixture.document["meshes"][0]["primitives"][0]["material"] = json!(0);
+    fixture
+}
+
+#[test]
+fn mapped_material_retains_channels_tangents_and_independent_samplers() {
+    let asset = CharacterAsset::parse(&mapped_fixture().bytes()).unwrap();
+    let primitive = &asset.primitives[0];
+    let material = &primitive.material;
+    assert_eq!(material.color, [0.2, 0.4, 0.6]);
+    assert_eq!(material.opacity, 0.3);
+    assert_eq!(material.alpha_mode, AlphaMode::Mask);
+    assert_eq!(material.alpha_cutoff, 0.4);
+    assert_eq!(material.normal_scale, 1.5);
+    assert_eq!(material.emissive, [0.1, 0.2, 0.3]);
+    assert!(material.double_sided);
+    assert_eq!(
+        material.texture_indices().collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
+    assert_eq!(
+        asset.images.len(),
+        1,
+        "Shared source bytes are decoded once; role-specific GPU variants are a host responsibility"
+    );
+    assert_eq!(asset.images[&0].rgba, [128, 96, 192, 64]);
+    assert_eq!(asset.textures.len(), 4);
+    assert_eq!(asset.textures[&0].sampler.u, Wrap::Clamp);
+    assert_eq!(asset.textures[&0].sampler.v, Wrap::Mirror);
+    assert!(!asset.textures[&0].sampler.mipmaps);
+    assert!(asset.textures[&1].sampler.mipmaps);
+    assert_eq!(primitive.vertices[0].tangent, [1., 0., 0., -1.]);
+}
+
+#[test]
+fn each_map_is_admitted_without_a_base_color_map() {
+    for (field, index) in [
+        ("normalTexture", 1),
+        ("emissiveTexture", 3),
+        ("metallicRoughnessTexture", 2),
+    ] {
+        let mut fixture = mapped_fixture();
+        let material = &mut fixture.document["materials"][0];
+        material.as_object_mut().unwrap().remove("normalTexture");
+        material.as_object_mut().unwrap().remove("emissiveTexture");
+        material["pbrMetallicRoughness"]
+            .as_object_mut()
+            .unwrap()
+            .remove("baseColorTexture");
+        material["pbrMetallicRoughness"]
+            .as_object_mut()
+            .unwrap()
+            .remove("metallicRoughnessTexture");
+        if field == "metallicRoughnessTexture" {
+            material["pbrMetallicRoughness"][field] = json!({"index":index});
+        } else {
+            material[field] = json!({"index":index});
+        }
+        let asset = CharacterAsset::parse(&fixture.bytes()).unwrap();
+        assert_eq!(
+            asset.textures.keys().copied().collect::<Vec<_>>(),
+            vec![index as usize]
+        );
+    }
+}
+
+#[test]
+fn unsupported_map_coordinates_and_malformed_tangents_fail_explicitly() {
+    let mut absent_uv = mapped_fixture();
+    absent_uv.document["meshes"][0]["primitives"][0]["attributes"]
+        .as_object_mut()
+        .unwrap()
+        .remove("TEXCOORD_0");
+    assert_eq!(
+        CharacterAsset::parse(&absent_uv.bytes()).unwrap_err()[0].code,
+        "missing_uv"
+    );
+    let mut wrong_uv = mapped_fixture();
+    wrong_uv.document["materials"][0]["normalTexture"]["texCoord"] = json!(1);
+    assert_eq!(
+        CharacterAsset::parse(&wrong_uv.bytes()).unwrap_err()[0].code,
+        "unsupported_uv_set"
+    );
+    let mut occlusion = mapped_fixture();
+    occlusion.document["materials"][0]["occlusionTexture"] = json!({"index":0});
+    assert_eq!(
+        CharacterAsset::parse(&occlusion.bytes()).unwrap_err()[0].code,
+        "unsupported_material_map"
+    );
+    for value in [0., 2., f32::NAN] {
+        let mut tangent = mapped_fixture();
+        let accessor = tangent.document["meshes"][0]["primitives"][0]["attributes"]["TANGENT"]
+            .as_u64()
+            .unwrap() as usize;
+        let view = tangent.document["accessors"][accessor]["bufferView"]
+            .as_u64()
+            .unwrap() as usize;
+        let offset = tangent.document["bufferViews"][view]["byteOffset"]
+            .as_u64()
+            .unwrap() as usize;
+        tangent.binary[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(
+            CharacterAsset::parse(&tangent.bytes()).unwrap_err()[0].code,
+            "tangent_values"
+        );
+    }
+    let asset = CharacterAsset::parse(&Fixture::new().bytes()).unwrap();
+    assert_eq!(asset.primitives[0].vertices[0].tangent, [0., 0., 0., 1.]);
+}

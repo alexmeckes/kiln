@@ -1,0 +1,260 @@
+{
+  "format": "materials-lighting-acceptance-v1",
+  "passed": true,
+  "scope": "3D material and authored local-light renderer slice. GPU pixel comparisons, presentation-only state invariance and technical images; no photometric, performance, arbitrary transparency or human artistic claim.",
+  "command": "node scripts/check-material-browser.mjs --project examples/engine-lab --web web --output test-results/materials-browser-03 --backend all",
+  "browser": "154.0.8037.98",
+  "viewport_css_pixels": [
+    512,
+    512
+  ],
+  "device_scale_factor": 1,
+  "identities": {
+    "scene": {
+      "path": "examples/engine-lab/scenes/materials.scene.json",
+      "sha256": "8ffc0037ff724c115eaf2ecf4d3cd6b148f2bacdc1c321c9a518dfefdbee20e7"
+    },
+    "wasm": {
+      "path": "web/pkg/engine_web_bg.wasm",
+      "sha256": "f7ba2f0cf882f6da5c1307dae614f2504052b6d820aaae9c92cedaf21e491577"
+    },
+    "bindings": {
+      "path": "web/pkg/engine_web.js",
+      "sha256": "563d7f8fec9ef0ea018adc71de1bac1048d1228932a8819a789d1f6aacc65637"
+    },
+    "shader": {
+      "path": "crates/engine_web/src/arena.wgsl",
+      "sha256": "c00656164ec13b9ef19fa93fe35a2381d09038d263fd588b5253bcef44126667"
+    },
+    "harness": {
+      "path": "scripts/check-material-browser.mjs",
+      "sha256": "d3a2992a7051f4b8c9874502e8c05de44e36b1889bf022cf29773bf6ee7530bb"
+    },
+    "fixture_generator": {
+      "path": "scripts/material_lab_fixture.py",
+      "sha256": "fc4b0f20d38f77a2658e0829ee6ab4702d63b5ef06be01883c725e597a6ee960"
+    }
+  },
+  "final_browser_report": {
+    "path": "test-results/materials-browser-03/report.json",
+    "sha256": "1b15fdcc28b82046c1cfc434ad31f4a60beca740bc19342ae77b922655877fa5"
+  },
+  "technical_review": {
+    "path": "test-results/materials-browser-03/technical-review.json",
+    "sha256": "7f5c99a126af43b45acc67fcce8f625adfd83e9e15016bbdf3a3dcf3495adae9"
+  },
+  "counts": {
+    "actual_backends": 2,
+    "material_gallery_captures": 44,
+    "separate_bootstrap_captures": 2,
+    "unchanged_complete_state_pairs": 46,
+    "identical_png_pairs_across_backends": 23
+  },
+  "runs": [
+    {
+      "requested_backend": "webgpu",
+      "actual_backend": "BrowserWebGpu",
+      "reported_adapter": null,
+      "passed": true,
+      "console_or_page_errors": 0,
+      "request_failures": 0,
+      "checks": [
+        {
+          "name": "Base color map",
+          "mean_absolute_rgb_difference": 70.76924189814815,
+          "minimum": 3
+        },
+        {
+          "name": "Linear normal map and derivative tangent frame",
+          "mean_absolute_rgb_difference": 53.47620985243056,
+          "minimum": 3
+        },
+        {
+          "name": "Linear G roughness / B metallic map",
+          "mean_absolute_rgb_difference": 122.04058159722223,
+          "minimum": 3
+        },
+        {
+          "name": "sRGB emissive survives absent illumination",
+          "mean_absolute_rgb_difference": 62.556640625,
+          "minimum": 3
+        },
+        {
+          "name": "Authored point light",
+          "mean_absolute_rgb_difference": 186.50455729166666,
+          "minimum": 3
+        },
+        {
+          "name": "World -Z spot direction and cone",
+          "mean_absolute_rgb_difference": 82.2255859375,
+          "minimum": 3
+        },
+        {
+          "name": "Opaque ignores alpha while mask cuts holes",
+          "mean_absolute_rgb_difference": 55.46044921875,
+          "minimum": 3
+        },
+        {
+          "name": "Mask holes reach receiver-only shadow pixels",
+          "mean_absolute_rgb_difference": 81.63044444444445,
+          "minimum": 2
+        },
+        {
+          "name": "Sorted transparent depth and opaque occlusion",
+          "passed": true
+        },
+        {
+          "name": "Embedded four-map tangent material follows GPU skinning",
+          "mean_absolute_rgb_difference": 29.351725260416668,
+          "minimum": 3
+        },
+        {
+          "name": "Asset release also releases all material bindings",
+          "passed": true
+        }
+      ],
+      "cache_release_assertions": {
+        "meshes": 0,
+        "textures": 0,
+        "tracked_texture_bytes": 0,
+        "material_bindings": 0
+      }
+    },
+    {
+      "requested_backend": "webgl",
+      "actual_backend": "Gl",
+      "reported_adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+      "passed": true,
+      "console_or_page_errors": 0,
+      "request_failures": 0,
+      "checks": [
+        {
+          "name": "Base color map",
+          "mean_absolute_rgb_difference": 70.76924189814815,
+          "minimum": 3
+        },
+        {
+          "name": "Linear normal map and derivative tangent frame",
+          "mean_absolute_rgb_difference": 53.47620985243056,
+          "minimum": 3
+        },
+        {
+          "name": "Linear G roughness / B metallic map",
+          "mean_absolute_rgb_difference": 122.04058159722223,
+          "minimum": 3
+        },
+        {
+          "name": "sRGB emissive survives absent illumination",
+          "mean_absolute_rgb_difference": 62.556640625,
+          "minimum": 3
+        },
+        {
+          "name": "Authored point light",
+          "mean_absolute_rgb_difference": 186.50455729166666,
+          "minimum": 3
+        },
+        {
+          "name": "World -Z spot direction and cone",
+          "mean_absolute_rgb_difference": 82.2255859375,
+          "minimum": 3
+        },
+        {
+          "name": "Opaque ignores alpha while mask cuts holes",
+          "mean_absolute_rgb_difference": 55.46044921875,
+          "minimum": 3
+        },
+        {
+          "name": "Mask holes reach receiver-only shadow pixels",
+          "mean_absolute_rgb_difference": 81.63044444444445,
+          "minimum": 2
+        },
+        {
+          "name": "Sorted transparent depth and opaque occlusion",
+          "passed": true
+        },
+        {
+          "name": "Embedded four-map tangent material follows GPU skinning",
+          "mean_absolute_rgb_difference": 29.351725260416668,
+          "minimum": 3
+        },
+        {
+          "name": "Asset release also releases all material bindings",
+          "passed": true
+        }
+      ],
+      "cache_release_assertions": {
+        "meshes": 0,
+        "textures": 0,
+        "tracked_texture_bytes": 0,
+        "material_bindings": 0
+      }
+    }
+  ],
+  "source_checks": {
+    "native_renderer_tests": {
+      "passed": true,
+      "count": 38,
+      "evidence": {
+        "path": "test-results/materials-browser-03/native-tests.log",
+        "sha256": "c924cd86f9748ae55df13bbf2f0d40ba083446ba9aa56a049de34735ec850b7a"
+      }
+    },
+    "native_all_target_strict_clippy": {
+      "path": "test-results/materials-browser-03/native-clippy.log",
+      "sha256": "17d359882b1adf5dfd9668b69287a8a1abc994f6f572b9bc18deb1cd57a93c16"
+    },
+    "wasm_strict_clippy": {
+      "path": ".engine/scratch/development-wasm-clippy.log",
+      "sha256": "598bc52d7a619fd1d83e36e94004110222be6749eb5a9bf320b84419bbfd2278"
+    },
+    "all_shader_entrypoints_webgl_translation": {
+      "path": "test-results/materials-browser-03/shader-validation.log",
+      "sha256": "5cff221fd08cde79099966e4c2cf3cb6fd08e323526b4076d7ea3bdc0a00e3c9"
+    }
+  },
+  "history": [
+    {
+      "run": "01",
+      "report": {
+        "path": "test-results/materials-browser-01/report.json",
+        "sha256": "bc3ffa25979f10a7cfb1e462063cf5a7da809699d7c8c4b78d15454fa3a219f5"
+      },
+      "passed": false,
+      "failure": "Both backends rejected the normal-map comparison with zero pixel difference. Screen-space derivative tangent magnitude fell below an absolute cutoff. Fixed by dividing by UV determinant with a relative degeneracy guard; the same empirical gate then passed."
+    },
+    {
+      "run": "02",
+      "report": {
+        "path": "test-results/materials-browser-02/report.json",
+        "sha256": "3f7f01232f77ee9ccb99c2c569fa6d763aa7300ca94306c9a1645ed81618f996"
+      },
+      "passed": true,
+      "harness": {
+        "path": "test-results/materials-browser-02/harness-used.mjs",
+        "sha256": "f6258a46716b94266554a1af37058946fd6ab5e9712d04014a89c7c709dc1fb6"
+      },
+      "review_note": {
+        "path": "test-results/materials-browser-02/visual-review-addendum.json",
+        "sha256": "b2450d22f7dba9f6d34330cfb9e639c64e6eb393c09d4497879b7960c512a557"
+      },
+      "review_correction": {
+        "path": "test-results/materials-browser-02/visual-review-correction.json",
+        "sha256": "9e7bfddf16b4d88d48051f9b48c7b3afea4d7357558a23192dc4f6d3e7d047ef"
+      },
+      "interpretation": "An initial image-viewer interpretation of a blank reference was wrong. Direct PNG decoding showed RGB 198 gray reference pixels. The raw automated pass remains valid; no runtime startup defect established."
+    },
+    {
+      "run": "03",
+      "passed": true,
+      "interpretation": "Same material gates, with an additional retained bootstrap capture and explicit visible-reference assertion. No engine change after run 02."
+    }
+  ],
+  "limits": [
+    "At most 16 enabled point/spot lights; no local-light shadows.",
+    "Blend uses sorted primitive centers, opaque depth test, no depth writes/shadow casting; no intersecting-triangle OIT.",
+    "Picking remains geometric and ignores alpha pixels.",
+    "UV0 only; occlusion, extensions, external image URIs and morphs rejected.",
+    "Each image currently stores sRGB and linear GPU representations; both count toward 128 MiB cache.",
+    "Gallery captures exercise renderer directly; Studio authoring, full exported-player lifecycle and human artistic enjoyment are outside this harness."
+  ]
+}

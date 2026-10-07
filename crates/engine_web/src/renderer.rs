@@ -13,6 +13,12 @@ use wgpu::util::DeviceExt;
 mod camera;
 #[path = "renderer_gltf.rs"]
 mod glb;
+#[path = "renderer_lighting.rs"]
+mod lighting;
+#[path = "renderer_material.rs"]
+mod material;
+#[path = "renderer_material_gpu.rs"]
+mod material_gpu;
 #[path = "renderer_primitives.rs"]
 mod primitives;
 #[path = "renderer_sprites.rs"]
@@ -38,6 +44,7 @@ struct Vertex {
     uv: [f32; 2],
     joints: [u16; 4],
     weights: [f32; 4],
+    tangent: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -77,6 +84,8 @@ struct Uniforms {
     ambient_exposure: [f32; 4],
     fog_color_density: [f32; 4],
     settings: [f32; 4],
+    lights_info: [f32; 4],
+    lights: [lighting::LightUniform; lighting::MAX_LIGHTS],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -98,6 +107,10 @@ struct Mesh {
     roughness: f32,
     metallic: f32,
     color_texture: Option<usize>,
+    normal_texture: Option<usize>,
+    metallic_roughness_texture: Option<usize>,
+    emissive_texture: Option<usize>,
+    features: material::Values,
     has_uv: bool,
 }
 struct Asset {
@@ -108,7 +121,7 @@ struct Asset {
     max: Vec3,
     bytes: usize,
     resident_bytes: usize,
-    textures: BTreeMap<usize, wgpu::BindGroup>,
+    textures: BTreeMap<usize, GpuTexture>,
     texture_bytes: usize,
 }
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -123,8 +136,18 @@ enum TextureKey {
     External(String),
     Embedded(String, usize),
 }
+struct GpuTexture {
+    srgb: wgpu::TextureView,
+    linear: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+}
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct MaterialKey {
+    textures: [TextureKey; 4],
+    parameters: [u32; 8],
+}
 struct TextureAsset {
-    group: wgpu::BindGroup,
+    maps: GpuTexture,
     sprite_nearest: wgpu::BindGroup,
     sprite_linear: wgpu::BindGroup,
     bytes: usize,
@@ -135,7 +158,8 @@ struct SkinBinding {
 }
 struct Batch {
     skin: Option<usize>,
-    texture: TextureKey,
+    material: MaterialKey,
+    blended: bool,
     geometry: Geometry,
     start: u32,
     end: u32,
@@ -149,6 +173,7 @@ pub struct ArenaRenderer {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     pipeline: wgpu::RenderPipeline,
+    blend_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
@@ -170,7 +195,9 @@ pub struct ArenaRenderer {
     skin_draws: usize,
     skin_vertices: usize,
     texture_layout: wgpu::BindGroupLayout,
-    white_texture: wgpu::BindGroup,
+    white_texture: GpuTexture,
+    material_layout: wgpu::BindGroupLayout,
+    materials: BTreeMap<MaterialKey, wgpu::BindGroup>,
     textures: BTreeMap<String, TextureAsset>,
     instance_buffer: wgpu::Buffer,
     instance_capacity: usize,
@@ -186,6 +213,7 @@ pub struct ArenaRenderer {
     last_interpolation_alpha: f32,
     fault: Arc<Mutex<Option<String>>>,
     frame_count: u32,
+    light_count: usize,
     max_dimension: u32,
     shadow_size: u32,
     grid: bool,
@@ -379,27 +407,27 @@ impl ArenaRenderer {
         let identity_skin = skin_binding(&device, &skin_layout, &[Mat4::IDENTITY; 64]);
         let texture_layout = texture_gpu::layout(&device);
         let white_image = texture::from_rgba(1, 1, vec![255; 4]);
-        let white_view = texture_gpu::upload(&device, &queue, &white_image);
-        let white_texture = texture_gpu::bind(
-            &device,
-            &texture_layout,
-            &white_view,
-            texture::Sampler::default(),
-        );
+        let white_texture = GpuTexture {
+            srgb: texture_gpu::upload(&device, &queue, &white_image),
+            linear: texture_gpu::upload_encoded(&device, &queue, &white_image, false),
+            sampler: texture_gpu::create_sampler(&device, texture::Sampler::default()),
+        };
+        let material_layout = material_gpu::layout(&device);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Scene PBR and editor overlays"),
             source: wgpu::ShaderSource::Wgsl(include_str!("arena.wgsl").into()),
         });
-        let material_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Scene material pipeline"),
-            bind_group_layouts: &[
-                Some(&camera_layout),
-                Some(&shadow_layout),
-                Some(&texture_layout),
-                Some(&skin_layout),
-            ],
-            immediate_size: 0,
-        });
+        let material_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Scene material pipeline"),
+                bind_group_layouts: &[
+                    Some(&camera_layout),
+                    Some(&shadow_layout),
+                    Some(&material_layout),
+                    Some(&skin_layout),
+                ],
+                immediate_size: 0,
+            });
         let simple_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Shadow and editor pipeline"),
             bind_group_layouts: &[Some(&camera_layout)],
@@ -408,17 +436,38 @@ impl ArenaRenderer {
         let shadow_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Shadow skin pipeline"),
-                bind_group_layouts: &[Some(&camera_layout), None, None, Some(&skin_layout)],
+                bind_group_layouts: &[
+                    Some(&camera_layout),
+                    None,
+                    Some(&material_layout),
+                    Some(&skin_layout),
+                ],
                 immediate_size: 0,
             });
         let scene_format = sprites_gpu::SCENE_FORMAT;
-        let pipeline = geometry_pipeline(&device, &shader, &material_layout, scene_format, false);
+        let pipeline = geometry_pipeline(
+            &device,
+            &shader,
+            &material_pipeline_layout,
+            scene_format,
+            false,
+            false,
+        );
+        let blend_pipeline = geometry_pipeline(
+            &device,
+            &shader,
+            &material_pipeline_layout,
+            scene_format,
+            false,
+            true,
+        );
         let shadow_pipeline = geometry_pipeline(
             &device,
             &shader,
             &shadow_pipeline_layout,
             config.format,
             true,
+            false,
         );
         let line_pipeline = line_pipeline(&device, &shader, &simple_layout, scene_format, false);
         let overlay_pipeline =
@@ -470,16 +519,16 @@ impl ArenaRenderer {
             "renderer":"Rust / wgpu 30.0.1", "profile":"scene renderer",
             "max_texture_dimension":max_dimension, "instancing":true, "depth_buffer":true,
             "meshes":["box","sphere","GLB static triangle primitives","GLB weighted skinned primitives"],
-            "lighting":"GGX metallic/roughness + directional + ambient",
+            "lighting":"GGX metallic/roughness + directional + ambient + 16 authored point/spot lights",
             "shadows":true, "shadow_map_size":shadow_size, "shadow_filter":"four-tap comparison PCF",
             "tone_mapping":"ACES approximation", "fog":"exponential squared",
             "camera":["perspective","orthographic","orbit","pan","zoom"],
             "selection":"deformed ray/triangle mesh picking + world bounds and axis gizmo",
-            "mesh_limitations":["base-color PNG/JPEG UV0 textures only","no morph targets","opaque materials only","skinned singular blends rejected"],
+            "mesh_limitations":["UV0 PNG/JPEG maps only; no occlusion/extensions/morphs","sorted primitive transparency, no intersecting-triangle OIT","point/spot lights unshadowed; blend surfaces do not cast shadows","geometric picking ignores alpha pixels","skinned singular blends rejected"],
             "textures":{
                 "formats":["PNG 8-bit","JPEG 8-bit"],
-                "color_space":"sRGB decoded to linear before filtering and factors",
-                "mipmaps":"linear-light box filtering", "external_sampler":"repeat / trilinear",
+                "color_space":"sRGB color/emissive and linear normal/metallic-roughness",
+                "mipmaps":"role-specific linear-light color or linear data box filtering", "external_sampler":"repeat / trilinear",
                 "max_dimension":texture::MAX_DIMENSION, "max_decoded_bytes":texture::MAX_DECODED_BYTES,
                 "cache_budget_bytes":texture::MAX_TEXTURE_CACHE_BYTES
             },
@@ -492,6 +541,7 @@ impl ArenaRenderer {
             queue,
             config,
             pipeline,
+            blend_pipeline,
             shadow_pipeline,
             line_pipeline,
             overlay_pipeline,
@@ -514,6 +564,8 @@ impl ArenaRenderer {
             skin_vertices: 0,
             texture_layout,
             white_texture,
+            material_layout,
+            materials: BTreeMap::new(),
             textures: BTreeMap::new(),
             instance_buffer,
             instance_capacity,
@@ -529,6 +581,7 @@ impl ArenaRenderer {
             last_interpolation_alpha: 1.,
             fault,
             frame_count: 0,
+            light_count: 0,
             max_dimension,
             shadow_size,
             grid: true,
@@ -572,6 +625,7 @@ impl ArenaRenderer {
             .sum::<usize>()
             .into();
         value["shadow_enabled"] = self.shadows.into();
+        value["materials"] = serde_json::json!({"maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb"],"alpha":["opaque","mask","blend"],"transparent_order":"far-to-near primitive center in view space, stable ties","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
         value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS,"blend":"straight alpha in linear-light sRGB render target","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"rectangle or occupied tile, no alpha mask","compositing":"2D overlays after opaque3D"});
         value["scene_color_bytes"] =
             (u64::from(self.config.width) * u64::from(self.config.height) * 4).into();
@@ -891,7 +945,7 @@ impl ArenaRenderer {
             ));
         }
         let parsed = glb::parse(bytes).map_err(error)?;
-        let texture_bytes: usize = parsed.images.values().map(texture::Image::bytes).sum();
+        let texture_bytes: usize = parsed.images.values().map(|image| image.bytes() * 2).sum();
         self.check_texture_budget(texture_bytes, parsed.textures.len())?;
         if parsed.images.values().any(|image| {
             image.levels[0].width > self.max_dimension
@@ -947,10 +1001,25 @@ impl ArenaRenderer {
             "textures":parsed.textures.len(), "images":parsed.images.len(),
             "texture_gpu_bytes":texture_bytes, "warnings":parsed.warnings
         }).to_string();
-        let views: BTreeMap<usize, wgpu::TextureView> = parsed
+        // A decoded image may be used in both color and data roles. Their mip chains
+        // differ, so upload/account both encodings rather than reinterpreting sRGB data.
+        let views: BTreeMap<usize, (wgpu::TextureView, wgpu::TextureView)> = parsed
             .images
             .iter()
-            .map(|(id, image)| (*id, texture_gpu::upload(&self.device, &self.queue, image)))
+            .map(|(id, image)| {
+                (
+                    *id,
+                    (
+                        texture_gpu::upload(&self.device, &self.queue, image),
+                        texture_gpu::upload_encoded(
+                            &self.device,
+                            &self.queue,
+                            &texture::linear_image(image),
+                            false,
+                        ),
+                    ),
+                )
+            })
             .collect();
         let textures = parsed
             .textures
@@ -958,12 +1027,11 @@ impl ArenaRenderer {
             .map(|(id, descriptor)| {
                 (
                     id,
-                    texture_gpu::bind(
-                        &self.device,
-                        &self.texture_layout,
-                        &views[&descriptor.image],
-                        descriptor.sampler,
-                    ),
+                    GpuTexture {
+                        srgb: views[&descriptor.image].0.clone(),
+                        linear: views[&descriptor.image].1.clone(),
+                        sampler: texture_gpu::create_sampler(&self.device, descriptor.sampler),
+                    },
                 )
             })
             .collect();
@@ -983,6 +1051,10 @@ impl ArenaRenderer {
                 part.source_world = p.source_world;
                 part.double_sided = p.double_sided;
                 part.color_texture = p.color_texture;
+                part.normal_texture = p.normal_texture;
+                part.metallic_roughness_texture = p.metallic_roughness_texture;
+                part.emissive_texture = p.emissive_texture;
+                part.features = p.features;
                 part.has_uv = p.has_uv;
                 part
             })
@@ -1001,9 +1073,10 @@ impl ArenaRenderer {
                 texture_bytes,
             },
         );
+        self.materials.clear();
         Ok(metadata)
     }
-    /// Import one PNG/JPEG base-color image. Upload is atomic with respect to the existing cache.
+    /// Import one PNG/JPEG image in color and data representations. Replacement is atomic.
     pub fn import_texture(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, JsValue> {
         if asset_id.len() != 64
             || !asset_id
@@ -1015,19 +1088,23 @@ impl ArenaRenderer {
             ));
         }
         let image = texture::decode(bytes).map_err(error)?;
-        self.check_texture_budget(image.bytes(), 3)?;
+        self.check_texture_budget(image.bytes() * 2, 3)?;
         let first = &image.levels[0];
         if first.width > self.max_dimension || first.height > self.max_dimension {
             return Err(error("Texture exceeds this adapter's maximum dimension"));
         }
-        let metadata = serde_json::json!({"asset_id":asset_id,"width":first.width,"height":first.height,"mip_levels":image.levels.len(),"gpu_bytes":image.bytes(),"color_space":"sRGB","has_alpha":image.has_alpha,"warnings":if image.has_alpha { vec!["Alpha is ignored by opaque materials"] } else { vec![] }}).to_string();
+        let metadata = serde_json::json!({"asset_id":asset_id,"width":first.width,"height":first.height,"mip_levels":image.levels.len(),"gpu_bytes":image.bytes() * 2,"color_space":"sRGB color + linear data copies","has_alpha":image.has_alpha,"warnings":[]}).to_string();
         let view = texture_gpu::upload(&self.device, &self.queue, &image);
-        let group = texture_gpu::bind(
-            &self.device,
-            &self.texture_layout,
-            &view,
-            texture::Sampler::default(),
-        );
+        let maps = GpuTexture {
+            srgb: view.clone(),
+            linear: texture_gpu::upload_encoded(
+                &self.device,
+                &self.queue,
+                &texture::linear_image(&image),
+                false,
+            ),
+            sampler: texture_gpu::create_sampler(&self.device, texture::Sampler::default()),
+        };
         let sampler = |linear| texture::Sampler {
             u: texture::Wrap::Clamp,
             v: texture::Wrap::Clamp,
@@ -1043,12 +1120,13 @@ impl ArenaRenderer {
         self.textures.insert(
             asset_id.into(),
             TextureAsset {
-                group,
+                maps,
                 sprite_nearest,
                 sprite_linear,
-                bytes: image.bytes(),
+                bytes: image.bytes() * 2,
             },
         );
+        self.materials.clear();
         Ok(metadata)
     }
     /// Reference sets let the host retain old + candidate assets during admission,
@@ -1061,6 +1139,15 @@ impl ArenaRenderer {
             .flat_map(|e| {
                 [
                     e.color_texture.as_ref(),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.normal_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.metallic_roughness_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.emissive_texture.as_ref()),
                     e.sprite.as_ref().map(|s| &s.texture),
                     e.tilemap.as_ref().map(|m| &m.texture),
                 ]
@@ -1094,12 +1181,14 @@ impl ArenaRenderer {
         {
             return Err(error("Invalid content-addressed asset reference"));
         }
+        self.materials.clear();
         self.assets.retain(|id, _| references.meshes.contains(id));
         self.textures
             .retain(|id, _| references.textures.contains(id));
         Ok(())
     }
     pub fn remove_texture(&mut self, asset_id: &str) {
+        self.materials.clear();
         self.textures.remove(asset_id);
     }
     pub fn missing_textures(&self, simulation: &WasmSimulation) -> String {
@@ -1111,6 +1200,15 @@ impl ArenaRenderer {
             .flat_map(|e| {
                 [
                     e.color_texture.as_ref(),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.normal_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.metallic_roughness_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.emissive_texture.as_ref()),
                     e.sprite.as_ref().map(|s| &s.texture),
                     e.tilemap.as_ref().map(|m| &m.texture),
                 ]
@@ -1123,6 +1221,7 @@ impl ArenaRenderer {
         serde_json::json!(missing).to_string()
     }
     pub fn remove_mesh(&mut self, asset_id: &str) {
+        self.materials.clear();
         self.assets.remove(asset_id);
     }
     pub fn missing_assets(&self, simulation: &WasmSimulation) -> String {
@@ -1365,12 +1464,68 @@ impl ArenaRenderer {
             None => Ok(TextureKey::White),
         }
     }
-    fn texture_group(&self, key: &TextureKey) -> &wgpu::BindGroup {
+    fn texture_maps(&self, key: &TextureKey) -> &GpuTexture {
         match key {
             TextureKey::White => &self.white_texture,
-            TextureKey::External(id) => &self.textures[id].group,
+            TextureKey::External(id) => &self.textures[id].maps,
             TextureKey::Embedded(id, index) => &self.assets[id].textures[index],
         }
+    }
+    fn admit_materials(&mut self, batches: &[Batch]) -> Result<(), JsValue> {
+        let used: BTreeSet<_> = batches.iter().map(|b| b.material.clone()).collect();
+        if used.len() > 2048 {
+            return Err(error("Draw exceeds 2,048 distinct material bindings"));
+        }
+        self.materials.retain(|key, _| used.contains(key));
+        for key in used {
+            if self.materials.contains_key(&key) {
+                continue;
+            }
+            let maps = std::array::from_fn(|index| {
+                let map = self.texture_maps(&key.textures[index]);
+                (
+                    if index == 1 || index == 2 {
+                        &map.linear
+                    } else {
+                        &map.srgb
+                    },
+                    &map.sampler,
+                )
+            });
+            let values = key.parameters.map(f32::from_bits);
+            let binding = material_gpu::bind(
+                &self.device,
+                &self.material_layout,
+                maps,
+                material_gpu::Parameters {
+                    emissive_normal: values[..4].try_into().unwrap(),
+                    alpha: values[4..].try_into().unwrap(),
+                },
+            );
+            self.materials.insert(key, binding);
+        }
+        Ok(())
+    }
+    fn authored_material(
+        &self,
+        e: &RenderEntity,
+    ) -> Result<(material::Values, MaterialKey), JsValue> {
+        let features = e.material_features.as_ref();
+        let values = features.map(material::Values::authored).unwrap_or_default();
+        let textures = [
+            self.external_texture(e.color_texture.as_deref())?,
+            self.external_texture(features.and_then(|f| f.normal_texture.as_deref()))?,
+            self.external_texture(features.and_then(|f| f.metallic_roughness_texture.as_deref()))?,
+            self.external_texture(features.and_then(|f| f.emissive_texture.as_deref()))?,
+        ];
+        let parameters = values.parameters(textures[1] != TextureKey::White);
+        Ok((
+            values,
+            MaterialKey {
+                textures,
+                parameters,
+            },
+        ))
     }
 
     fn aspect(&self) -> f32 {
@@ -1565,8 +1720,11 @@ impl ArenaRenderer {
             self.queue
                 .write_buffer(&self.sprite_buffer, 0, bytemuck::cast_slice(&instances));
         }
-        let mut groups: BTreeMap<(Geometry, TextureKey, Option<usize>), Vec<Instance>> =
+        let mut groups: BTreeMap<(Geometry, MaterialKey, Option<usize>), Vec<Instance>> =
             BTreeMap::new();
+        let mut transparent = Vec::new();
+        let mut admitted_instances = 0;
+        let view_direction = (self.camera.target - self.camera.eye()).normalize();
         let mut skin_bindings = Vec::new();
         self.skin_draws = 0;
         self.skin_vertices = 0;
@@ -1593,7 +1751,11 @@ impl ArenaRenderer {
                         e.mesh_node.is_none_or(|node| p.node == Some(node as usize))
                     })
                 {
+                    admitted_instances =
+                        material::admit_instances(admitted_instances, 1).map_err(error)?;
                     let model = self.part_model(e, part);
+                    let mut draw_center =
+                        model.transform_point3((part.local_bounds.0 + part.local_bounds.1) * 0.5);
                     if palette.is_some() {
                         self.skin_vertices += part.cpu_vertices.len();
                         if self.skin_vertices > skin::MAX_DEFORMED_VERTICES {
@@ -1601,8 +1763,11 @@ impl ArenaRenderer {
                                 "Skinned CPU bounds/picking exceeds 2,000,000 vertices per frame",
                             ));
                         }
-                        skin::positions(&part.cpu_vertices, palette.as_ref(), model)
+                        let deformed = skin::positions(&part.cpu_vertices, palette.as_ref(), model)
                             .map_err(error)?;
+                        if let Some((min, max)) = skin::bounds(deformed) {
+                            draw_center = (min + max) * 0.5;
+                        }
                         self.skin_draws += 1;
                     }
                     let (color, roughness, metallic) = if e.material_override {
@@ -1610,25 +1775,55 @@ impl ArenaRenderer {
                     } else {
                         (part.color, part.roughness, part.metallic)
                     };
-                    let texture = if e.material_override {
-                        self.external_texture(e.color_texture.as_deref())?
+                    let (features, material) = if e.material_override {
+                        self.authored_material(e)?
                     } else {
-                        part.color_texture
-                            .map(|i| TextureKey::Embedded(id.clone(), i))
-                            .unwrap_or(TextureKey::White)
+                        let textures = [
+                            part.color_texture,
+                            part.normal_texture,
+                            part.metallic_roughness_texture,
+                            part.emissive_texture,
+                        ]
+                        .map(|texture| {
+                            texture
+                                .map(|i| TextureKey::Embedded(id.clone(), i))
+                                .unwrap_or(TextureKey::White)
+                        });
+                        let parameters = part.features.parameters(textures[1] != TextureKey::White);
+                        (
+                            part.features,
+                            MaterialKey {
+                                textures,
+                                parameters,
+                            },
+                        )
                     };
-                    if texture != TextureKey::White && !part.has_uv {
+                    if material
+                        .textures
+                        .iter()
+                        .any(|key| *key != TextureKey::White)
+                        && !part.has_uv
+                    {
                         return Err(error(format!(
-                            "Mesh {id} primitive {index} has no UV0 coordinates for the assigned texture"
+                            "Mesh {id} primitive {index} has no UV0 coordinates for its material maps"
                         )));
                     }
                     let mut instance = Instance::with_model(model, color, roughness, metallic);
+                    instance.color[3] = features.opacity;
                     instance.material[2] = if palette.is_some() { 1. } else { 0. };
-                    instance.material[3] += if part.double_sided { 1. } else { 0. };
-                    groups
-                        .entry((Geometry::Asset(id.clone(), index), texture, palette_index))
-                        .or_default()
-                        .push(instance);
+                    instance.material[3] += if features.double_sided { 1. } else { 0. };
+                    let geometry = Geometry::Asset(id.clone(), index);
+                    if features.blended() {
+                        transparent.push((
+                            (draw_center - self.camera.eye()).dot(view_direction),
+                            (geometry, material, palette_index, instance),
+                        ));
+                    } else {
+                        groups
+                            .entry((geometry, material, palette_index))
+                            .or_default()
+                            .push(instance);
+                    }
                 }
             } else {
                 let key = match e.kind.as_str() {
@@ -1636,29 +1831,54 @@ impl ArenaRenderer {
                     "sphere" => Geometry::Sphere,
                     _ => continue,
                 };
-                groups
-                    .entry((
-                        key,
-                        self.external_texture(e.color_texture.as_deref())?,
-                        None,
-                    ))
-                    .or_default()
-                    .push(Instance::new(e, e.color, e.roughness, e.metallic));
+                admitted_instances =
+                    material::admit_instances(admitted_instances, 1).map_err(error)?;
+                let (features, material) = self.authored_material(e)?;
+                let mut instance = Instance::new(e, e.color, e.roughness, e.metallic);
+                instance.color[3] = features.opacity;
+                instance.material[3] += if features.double_sided { 1. } else { 0. };
+                if features.blended() {
+                    let center = entity_matrix(e).transform_point3(Vec3::ZERO);
+                    transparent.push((
+                        (center - self.camera.eye()).dot(view_direction),
+                        (key, material, None, instance),
+                    ));
+                } else {
+                    groups
+                        .entry((key, material, None))
+                        .or_default()
+                        .push(instance);
+                }
             }
         }
         let mut instances = Vec::new();
         let mut batches = Vec::new();
-        for ((geometry, texture, skin), group) in groups {
+        for ((geometry, material, skin), group) in groups {
             let start = instances.len() as u32;
             instances.extend(group);
             batches.push(Batch {
                 skin,
-                texture,
+                material,
+                blended: false,
                 geometry,
                 start,
                 end: instances.len() as u32,
             });
         }
+        material::sort_transparent(&mut transparent);
+        for (_, (geometry, material, skin, instance)) in transparent {
+            let start = instances.len() as u32;
+            instances.push(instance);
+            batches.push(Batch {
+                geometry,
+                material,
+                skin,
+                blended: true,
+                start,
+                end: start + 1,
+            });
+        }
+        self.admit_materials(&batches)?;
         if instances.len() > 50_000 {
             return Err(error(
                 "Renderer exceeds the 50,000 primitive-instance budget",
@@ -1684,7 +1904,11 @@ impl ArenaRenderer {
         let light_projection =
             Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, radius * 4. + 20.)
                 * Mat4::look_at_rh(light_eye, center, light_up);
+        let (lights, light_count) = lighting::extract(entities).map_err(error)?;
+        self.light_count = light_count;
         let uniforms = Uniforms {
+            lights_info: [light_count as f32, 0., 0., 0.],
+            lights,
             view_projection: self.view_projection.to_cols_array_2d(),
             light_projection: light_projection.to_cols_array_2d(),
             eye: self.camera.eye().extend(1.).to_array(),
@@ -1758,7 +1982,8 @@ impl ArenaRenderer {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-                for batch in &batches {
+                for batch in batches.iter().filter(|batch| !batch.blended) {
+                    pass.set_bind_group(2, &self.materials[&batch.material], &[]);
                     pass.set_bind_group(
                         3,
                         &batch
@@ -1815,7 +2040,12 @@ impl ArenaRenderer {
             pass.set_bind_group(1, &self.shadow_group, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
             for batch in &batches {
-                pass.set_bind_group(2, self.texture_group(&batch.texture), &[]);
+                pass.set_pipeline(if batch.blended {
+                    &self.blend_pipeline
+                } else {
+                    &self.pipeline
+                });
+                pass.set_bind_group(2, &self.materials[&batch.material], &[]);
                 pass.set_bind_group(
                     3,
                     &batch
@@ -2126,6 +2356,10 @@ fn mesh(
         roughness,
         metallic,
         color_texture: None,
+        normal_texture: None,
+        metallic_roughness_texture: None,
+        emissive_texture: None,
+        features: material::Values::default(),
         has_uv: true,
     }
 }
@@ -2161,13 +2395,14 @@ fn geometry_pipeline(
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
     shadow: bool,
+    blended: bool,
 ) -> wgpu::RenderPipeline {
     let targets = [Some(wgpu::ColorTargetState {
         format,
-        blend: None,
+        blend: blended.then_some(wgpu::BlendState::ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
     })];
-    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x2,12=>Uint16x4,13=>Float32x4];
+    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x2,12=>Uint16x4,13=>Float32x4,14=>Float32x4];
     let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if shadow {
@@ -2197,16 +2432,16 @@ fn geometry_pipeline(
                 }),
             ],
         },
-        fragment: if shadow {
-            None
-        } else {
-            Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some("fragment_main"),
-                compilation_options: Default::default(),
-                targets: &targets,
-            })
-        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(if shadow {
+                "fragment_shadow"
+            } else {
+                "fragment_main"
+            }),
+            compilation_options: Default::default(),
+            targets: if shadow { &[] } else { &targets },
+        }),
         primitive: wgpu::PrimitiveState {
             cull_mode: None,
             ..Default::default()
@@ -2217,7 +2452,7 @@ fn geometry_pipeline(
             } else {
                 wgpu::TextureFormat::Depth24Plus
             },
-            depth_write_enabled: Some(true),
+            depth_write_enabled: Some(!blended),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: Default::default(),
             bias: if shadow {

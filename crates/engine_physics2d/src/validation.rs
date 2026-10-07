@@ -1,0 +1,140 @@
+use crate::{COLLIDER2D, Collider2d, MAX_BODIES2D, RIGID_BODY2D, geometry};
+use engine_core::Transform;
+use engine_model::{Diagnostic, Scene};
+use glam::{Mat4, Quat, Vec3};
+use std::collections::BTreeSet;
+
+const TRANSFORM: &str = "engine.transform3d@1";
+const PHYSICAL: [&str; 3] = [RIGID_BODY2D, "engine.rigid_body@1", "engine.body@1"];
+
+/// Cross-component checks are registered with the model, so authoring and every
+/// runtime validation call enforce the same ownership contract.
+pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let count = scene
+        .entities
+        .values()
+        .filter(|e| e.components.contains_key(RIGID_BODY2D))
+        .count();
+    if count > MAX_BODIES2D {
+        errors.push(Diagnostic::new(
+            "physics2d_capacity",
+            "/entities",
+            format!("At most {MAX_BODIES2D} 2D bodies are supported"),
+        ));
+    }
+    for (id, entity) in &scene.entities {
+        let is_2d = entity.components.contains_key(RIGID_BODY2D);
+        if entity.components.contains_key(COLLIDER2D) && !is_2d {
+            errors.push(Diagnostic::new(
+                "physics2d_components",
+                format!("/entities/{id}/components"),
+                "2D collider requires a 2D rigid body",
+            ));
+        }
+        if !is_2d
+            && !PHYSICAL[1..]
+                .iter()
+                .any(|name| entity.components.contains_key(*name))
+        {
+            continue;
+        }
+        let result = (|| {
+            if is_2d {
+                if PHYSICAL[1..]
+                    .iter()
+                    .any(|name| entity.components.contains_key(*name))
+                    || entity.components.contains_key("engine.collider@1")
+                    || entity.components.contains_key("engine.joint@1")
+                {
+                    return Err("2D bodies cannot share transform authority with 3D/legacy physics or rig joints".into());
+                }
+                if entity
+                    .components
+                    .get("engine.animation@1")
+                    .and_then(|v| v.get("tracks"))
+                    .and_then(|v| v.as_array())
+                    .is_some_and(|tracks| {
+                        tracks.iter().any(|t| {
+                            matches!(
+                                t.get("property").and_then(|p| p.as_str()),
+                                Some("translation" | "rotation" | "scale")
+                            )
+                        })
+                    })
+                {
+                    return Err(
+                        "2D body transforms cannot also be driven by timeline animation".into(),
+                    );
+                }
+            }
+            let mut parent = entity.parent.as_deref();
+            let mut seen = BTreeSet::new();
+            let mut ancestry = Vec::new();
+            while let Some(parent_id) = parent {
+                if !seen.insert(parent_id) {
+                    return Err("Cyclic physics ancestry".into());
+                }
+                let ancestor = scene
+                    .entities
+                    .get(parent_id)
+                    .ok_or("Missing physics ancestor")?;
+                if PHYSICAL
+                    .iter()
+                    .any(|name| ancestor.components.contains_key(*name))
+                    && (is_2d || ancestor.components.contains_key(RIGID_BODY2D))
+                {
+                    return Err("2D bodies cannot have physical ancestors or physical 3D descendants; use nonphysical anchors".into());
+                }
+                if is_2d && let Some(value) = ancestor.components.get(TRANSFORM) {
+                    let transform: Transform =
+                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    geometry::validate_transform(&transform)?;
+                    ancestry.push(transform);
+                }
+                parent = ancestor.parent.as_deref();
+            }
+            if !is_2d {
+                return Ok(());
+            }
+            let local: Transform = serde_json::from_value(
+                entity
+                    .components
+                    .get(TRANSFORM)
+                    .ok_or("2D body requires transform")?
+                    .clone(),
+            )
+            .map_err(|e| e.to_string())?;
+            let collider: Collider2d = serde_json::from_value(
+                entity
+                    .components
+                    .get(COLLIDER2D)
+                    .ok_or("2D body requires collider")?
+                    .clone(),
+            )
+            .map_err(|e| e.to_string())?;
+            let mut matrix = Mat4::IDENTITY;
+            for transform in ancestry.iter().rev() {
+                matrix *= Mat4::from_scale_rotation_translation(
+                    Vec3::from_array(transform.scale),
+                    Quat::from_array(transform.rotation),
+                    Vec3::from_array(transform.translation),
+                );
+            }
+            geometry::validate_parent(matrix)?;
+            let pose = geometry::world_transform(
+                &local,
+                entity.parent.as_ref().map(|_| matrix.to_cols_array_2d()),
+            )?;
+            geometry::validate_shape(&collider, &pose)
+        })();
+        if let Err(message) = result {
+            errors.push(Diagnostic::new(
+                "physics2d_authority",
+                format!("/entities/{id}/components"),
+                message,
+            ));
+        }
+    }
+    errors
+}

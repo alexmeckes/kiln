@@ -356,6 +356,7 @@ fn visit(
                     uv,
                     joints: [0; 4],
                     weights: [1., 0., 0., 0.],
+                    tangent: [0., 0., 0., 1.],
                     position: position.to_array(),
                     normal: if normal.length_squared() > 0.0 {
                         normal.to_array()

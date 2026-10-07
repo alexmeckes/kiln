@@ -19,7 +19,9 @@ pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub const CORE_VERSION: &str = "generic-kernel-v2";
+mod material;
 mod presentation2d;
+pub use material::{AlphaMode, Light, LightKind, Material, RenderLight, RenderMaterialFeatures};
 pub mod profiling;
 mod skin;
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
@@ -64,15 +66,6 @@ pub struct Mesh {
 }
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct Material {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub color_texture: Option<String>,
-    pub color: [f32; 3],
-    pub roughness: f32,
-    pub metallic: f32,
-}
-#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
 pub struct Presentation {
     pub active: bool,
     pub role: String,
@@ -114,6 +107,10 @@ pub struct RenderEntity {
     pub material_override: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color_texture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_features: Option<RenderMaterialFeatures>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<RenderLight>,
     /// Exact composed column-major matrix; TRS fields are inspection conveniences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_matrix: Option<[[f32; 4]; 4]>,
@@ -296,6 +293,7 @@ impl EngineBuilder {
         out.bind_component::<Mesh>("engine.mesh@1").unwrap();
         skin::register(&mut out).expect("builtin skin registration");
         out.bind_component::<Material>("engine.material@1").unwrap();
+        out.bind_component::<Light>("engine.light@1").unwrap();
         out.bind_component::<Sprite>("engine.sprite@1").unwrap();
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
@@ -1135,6 +1133,8 @@ impl EngineWorld {
                     metallic: material.map_or(0., |m| m.metallic),
                     material_override: material.is_some(),
                     color_texture: material.and_then(|m| m.color_texture.clone()),
+                    material_features: material.and_then(Material::features),
+                    light: self.get::<Light>(id).map(|light| light.0.clone()),
                     world_matrix: Some(self.world_matrix(id)?.to_cols_array_2d()),
                     sprite: self.get::<Sprite>(id).cloned(),
                     tilemap: self.get::<Tilemap>(id).cloned(),

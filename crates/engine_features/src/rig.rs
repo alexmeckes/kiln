@@ -67,7 +67,7 @@ pub struct RigBlend {
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 96 && !name.chars().any(char::is_control)
 }
-fn validate_pose(pose: &Transform) -> Result<(), String> {
+pub(crate) fn validate_pose(pose: &Transform) -> Result<(), String> {
     if pose
         .translation
         .iter()
@@ -315,7 +315,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
     }
     errors
 }
-fn joints(world: &EngineWorld, rig_id: &str) -> BTreeMap<String, (String, Transform)> {
+pub(crate) fn joints(world: &EngineWorld, rig_id: &str) -> BTreeMap<String, (String, Transform)> {
     world
         .query::<Joint>()
         .into_iter()
@@ -326,6 +326,9 @@ fn joints(world: &EngineWorld, rig_id: &str) -> BTreeMap<String, (String, Transf
         .collect()
 }
 fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if world.get::<crate::AnimationBlendGraph>(id).is_some() {
+        return Err("Rig playback is owned by its animation blend graph".into());
+    }
     if world.get::<RigState>(id).is_none() {
         let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
         let state = RigState {
@@ -338,7 +341,7 @@ fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     }
     Ok(())
 }
-fn blend_pose(from: &Transform, to: &Transform, amount: f32) -> Transform {
+pub(crate) fn blend_pose(from: &Transform, to: &Transform, amount: f32) -> Transform {
     if amount == 0. {
         return from.clone();
     }
@@ -360,37 +363,51 @@ fn blend_pose(from: &Transform, to: &Transform, amount: f32) -> Transform {
             .to_array(),
     }
 }
+/// Shared clip sampler for legacy playback and blend graphs. Missing tracks use
+/// the same authored rest pose; no controller writes or clock advances happen here.
+pub(crate) fn sample_clip_poses(
+    rest: &BTreeMap<String, Transform>,
+    clip: &RigClip,
+    tick: u32,
+) -> Result<BTreeMap<String, Transform>, String> {
+    let mut poses = rest.clone();
+    for track in &clip.tracks {
+        let pose = poses
+            .get_mut(&track.joint)
+            .ok_or("Rig track names a missing joint")?;
+        let value = crate::animation::sample_keyframes(track.property, &track.keys, tick);
+        match track.property {
+            AnimationProperty::Translation => pose.translation = value.try_into().unwrap(),
+            AnimationProperty::Rotation => pose.rotation = value.try_into().unwrap(),
+            AnimationProperty::Scale => pose.scale = value.try_into().unwrap(),
+            _ => return Err("Rig clips only animate transforms".into()),
+        }
+    }
+    Ok(poses)
+}
 /// Evaluate a local pose without advancing time. Untracked channels use rest values.
 pub fn sample_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if world.get::<crate::AnimationBlendGraph>(id).is_some() {
+        return Err("Rig playback is owned by its animation blend graph".into());
+    }
     let rig = world.get::<Rig>(id).ok_or("Entity has no rig")?;
     let state = world
         .get::<RigState>(id)
         .ok_or("Rig state has not been initialized")?
         .clone();
-    let mut poses = joints(world, id);
+    let joints = joints(world, id);
+    let mut poses: BTreeMap<_, _> = joints
+        .iter()
+        .map(|(name, (_, rest))| (name.clone(), rest.clone()))
+        .collect();
     if let Some(name) = &state.clip {
         let clip = rig
             .clips
             .get(name)
             .ok_or("Rig state names an unknown clip")?;
-        for track in &clip.tracks {
-            let (_, pose) = poses
-                .get_mut(&track.joint)
-                .ok_or("Rig track names a missing joint")?;
-            let value = crate::animation::sample_keyframes(
-                track.property,
-                &track.keys,
-                state.position_ticks,
-            );
-            match track.property {
-                AnimationProperty::Translation => pose.translation = value.try_into().unwrap(),
-                AnimationProperty::Rotation => pose.rotation = value.try_into().unwrap(),
-                AnimationProperty::Scale => pose.scale = value.try_into().unwrap(),
-                _ => return Err("Rig clips only animate transforms".into()),
-            }
-        }
+        poses = sample_clip_poses(&poses, clip, state.position_ticks)?;
     }
-    for (name, (joint_id, mut pose)) in poses {
+    for (name, mut pose) in poses {
         if let Some(blend) = &state.blend {
             let from = blend
                 .from_pose
@@ -403,7 +420,7 @@ pub fn sample_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
             );
         }
         *world
-            .get_mut::<Transform>(&joint_id)
+            .get_mut::<Transform>(&joints[&name].0)
             .ok_or("Joint transform is missing")? = pose;
     }
     Ok(())
@@ -508,12 +525,18 @@ pub fn seek_rig(world: &mut EngineWorld, id: &str, tick: u32) -> Result<(), Stri
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<Rig>() {
+        if world.get::<crate::AnimationBlendGraph>(&id).is_some() {
+            continue;
+        }
         ensure_state(world, &id)?;
     }
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<Rig>() {
+        if world.get::<crate::AnimationBlendGraph>(&id).is_some() {
+            continue;
+        }
         ensure_state(world, &id)?;
         let mut state = world.get::<RigState>(&id).unwrap().clone();
         if !state.playing {

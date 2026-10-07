@@ -40,6 +40,9 @@ still include the vendored code.
 | Inspect UI through agent tools | `crates/engine_cli/src/ui.rs`, `WasmSimulation::ui_layout` | Project/CLI/HTTP/MCP parity test in `project_service.rs`; native/Wasm UI conformance |
 | Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `crates/engine_features/tests/prefabs.rs`; persistence tests if source writes change |
 | Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `crates/engine_cli/tests/project_service.rs` |
+| Change dedicated 2D physics | `crates/engine_physics2d/src/{types,simulation,state,queries,validation}.rs` | Crate tests, `crates/engine_physics2d/examples/verify_physics2d.mjs`, Engine Lab physics scenario; see [2D contracts](physics2d.md) |
+| Change animation blend graphs | `crates/engine_features/src/animation_blend{,_eval}.rs` | `tests/animation_blend.rs`, `examples/verify_animation_blend.mjs`, Engine Lab animation scenario; see [blend contracts](animation-blending.md) |
+| Change PBR maps, alpha or local lights | `crates/engine_model/src/material.rs`, `crates/engine_assets/src/geometry.rs`, `crates/engine_web/src/renderer_{material,material_gpu,lighting}.rs` | Material/asset tests, shader tests, Wasm Clippy, both GPU backends; see [material contracts](materials-lighting.md) |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
 | Add or control jointed mechanisms | `crates/engine_physics/src/{joints,joints_backend}.rs` | `crates/engine_physics/tests/joints.rs`, `examples/physics-joints.scenario.json`, full native/Wasm physics conformance; see [joint contracts](physics-joints.md) |
 | Change capsule locomotion or static mesh collision | `crates/engine_physics/src/{character,geometry}.rs` | `crates/engine_physics/tests/character.rs`, Signal Run traversal/checkpoint comparison |

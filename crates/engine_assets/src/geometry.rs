@@ -51,6 +51,7 @@ pub(crate) fn read(
                     gltf::Semantic::Positions | gltf::Semantic::Normals => {
                         accessor.dimensions() == Dimensions::Vec3 && float
                     }
+                    gltf::Semantic::Tangents => accessor.dimensions() == Dimensions::Vec4 && float,
                     gltf::Semantic::TexCoords(0) => {
                         accessor.dimensions() == Dimensions::Vec2
                             && (float || unsigned && accessor.normalized())
@@ -78,6 +79,7 @@ pub(crate) fn read(
                 match semantic {
                     gltf::Semantic::Positions
                     | gltf::Semantic::Normals
+                    | gltf::Semantic::Tangents
                     | gltf::Semantic::TexCoords(0)
                     | gltf::Semantic::Joints(0)
                     | gltf::Semantic::Weights(0) => {}
@@ -86,7 +88,7 @@ pub(crate) fn read(
                             "unsupported_vertex_attribute",
                             format!("{path}/attributes"),
                             format!(
-                                "Unsupported attribute {semantic:?}; export positions, normals, UV0 and at most four joint influences"
+                                "Unsupported attribute {semantic:?}; export positions, normals, tangents, UV0 and at most four joint influences"
                             ),
                         ));
                     }
@@ -114,6 +116,7 @@ pub(crate) fn read(
             }
             for semantic in [
                 gltf::Semantic::Normals,
+                gltf::Semantic::Tangents,
                 gltf::Semantic::TexCoords(0),
                 gltf::Semantic::Joints(0),
                 gltf::Semantic::Weights(0),
@@ -173,11 +176,11 @@ pub(crate) fn read(
             }
             let material = material(primitive.material(), &path)?;
             let has_uv = primitive.get(&gltf::Semantic::TexCoords(0)).is_some();
-            if material.color_texture.is_some() && !has_uv {
+            if material.texture_indices().next().is_some() && !has_uv {
                 return Err(Diagnostic::new(
                     "missing_uv",
                     &path,
-                    "A base-color texture requires TEXCOORD_0",
+                    "Every sampled material map requires TEXCOORD_0",
                 ));
             }
             let uvs: Vec<_> = if has_uv {
@@ -213,6 +216,15 @@ pub(crate) fn read(
                 normals
             };
             let skin = node.skin().map(|s| s.index());
+            let has_tangents = primitive.get(&gltf::Semantic::Tangents).is_some();
+            let tangents: Vec<_> = if has_tangents {
+                reader
+                    .read_tangents()
+                    .ok_or_else(|| Diagnostic::new("tangent_data", &path, "Cannot read tangents"))?
+                    .collect()
+            } else {
+                vec![[0., 0., 0., 1.]; count]
+            };
             let has_joints = primitive.get(&gltf::Semantic::Joints(0)).is_some();
             let has_weights = primitive.get(&gltf::Semantic::Weights(0)).is_some();
             if skin.is_some() != has_joints || skin.is_some() != has_weights {
@@ -260,6 +272,20 @@ pub(crate) fn read(
             for i in 0..count {
                 let position = Vec3::from_array(positions[i]);
                 let normal = normals[i];
+                let tangent = tangents[i];
+                if has_tangents
+                    && (tangent.iter().any(|v| !v.is_finite())
+                        || (Vec3::new(tangent[0], tangent[1], tangent[2]).length_squared() - 1.)
+                            .abs()
+                            > 0.0001
+                        || !matches!(tangent[3], -1. | 1.))
+                {
+                    return Err(Diagnostic::new(
+                        "tangent_values",
+                        format!("{path}/vertices/{i}/tangent"),
+                        "Tangent requires finite unit XYZ and handedness -1 or 1",
+                    ));
+                }
                 let sum: f32 = weights[i].iter().sum();
                 if !position.is_finite()
                     || position.abs().max_element() > 100_000.
@@ -299,6 +325,7 @@ pub(crate) fn read(
                 vertices.push(Vertex {
                     position: positions[i],
                     normal: normal.to_array(),
+                    tangent,
                     uv: uvs[i],
                     joints: joints[i],
                     weights: weights[i].map(|w| w / sum),
@@ -328,23 +355,29 @@ pub(crate) fn read(
 
 fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
     let pbr = material.pbr_metallic_roughness();
-    if pbr.metallic_roughness_texture().is_some()
-        || material.normal_texture().is_some()
-        || material.emissive_texture().is_some()
-        || material.occlusion_texture().is_some()
-        || material.emissive_factor().iter().any(|v| *v != 0.)
-    {
+    if material.occlusion_texture().is_some() {
         return Err(Diagnostic::new(
             "unsupported_material_map",
-            format!("{path}/material"),
-            "Only base-color textures and metallic/roughness scalar factors are supported",
+            format!("{path}/material/occlusionTexture"),
+            "Occlusion maps are not supported",
         ));
     }
-    if material.alpha_mode() != gltf::material::AlphaMode::Opaque {
+    let normal = material.normal_texture();
+    let normal_scale = normal.as_ref().map_or(1., |t| t.scale());
+    let emissive = material.emissive_factor();
+    let alpha_cutoff = material.alpha_cutoff().unwrap_or(0.5);
+    if !normal_scale.is_finite()
+        || !(0.0..=16.0).contains(&normal_scale)
+        || emissive
+            .iter()
+            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+        || !alpha_cutoff.is_finite()
+        || !(0.0..=1.0).contains(&alpha_cutoff)
+    {
         return Err(Diagnostic::new(
-            "unsupported_alpha_mode",
+            "material_factors",
             format!("{path}/material"),
-            "Only opaque materials are supported",
+            "Normal scale must be in [0,16], emissive RGB and alpha cutoff in [0,1]",
         ));
     }
     let factor = pbr.base_color_factor();
@@ -359,11 +392,19 @@ fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
             "Material factors must lie within [0,1]",
         ));
     }
-    if pbr.base_color_texture().is_some_and(|t| t.tex_coord() != 0) {
+    if pbr.base_color_texture().is_some_and(|t| t.tex_coord() != 0)
+        || pbr
+            .metallic_roughness_texture()
+            .is_some_and(|t| t.tex_coord() != 0)
+        || normal.as_ref().is_some_and(|t| t.tex_coord() != 0)
+        || material
+            .emissive_texture()
+            .is_some_and(|t| t.tex_coord() != 0)
+    {
         return Err(Diagnostic::new(
             "unsupported_uv_set",
             format!("{path}/material"),
-            "Base-color textures must use TEXCOORD_0",
+            "All material textures must use TEXCOORD_0",
         ));
     }
     Ok(Material {
@@ -371,6 +412,20 @@ fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
         roughness: pbr.roughness_factor(),
         metallic: pbr.metallic_factor(),
         color_texture: pbr.base_color_texture().map(|t| t.texture().index()),
+        opacity: factor[3],
+        alpha_mode: match material.alpha_mode() {
+            gltf::material::AlphaMode::Opaque => AlphaMode::Opaque,
+            gltf::material::AlphaMode::Mask => AlphaMode::Mask,
+            gltf::material::AlphaMode::Blend => AlphaMode::Blend,
+        },
+        alpha_cutoff,
+        normal_texture: normal.as_ref().map(|t| t.texture().index()),
+        normal_scale,
+        metallic_roughness_texture: pbr
+            .metallic_roughness_texture()
+            .map(|t| t.texture().index()),
+        emissive,
+        emissive_texture: material.emissive_texture().map(|t| t.texture().index()),
         double_sided: material.double_sided(),
     })
 }

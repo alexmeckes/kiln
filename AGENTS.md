@@ -8,6 +8,7 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 - `engine_model`: authored scenes, UUIDs, schemas, validation and source revisions.
 - `engine_core`: generic typed components/resources, plugins, logical actions, serial systems, hierarchy, snapshots and checkpoints. No `game.*` dependencies.
 - `engine_physics`: reusable Rapier plugin. Physical bodies may descend from nonphysical anchors with positive uniform composed scale and no shear; nested rigid-body authority is rejected.
+- `engine_physics2d`: dedicated XY Rapier plugin, planar hierarchy validation, filtered queries and complete solver checkpoints. Keep 2D and 3D transform authority separate.
 - `engine_features`: prefabs, timeline animation, audio transport, UI/resource bindings, input maps and bounded grid navigation.
 - `game_arena`: the example game's rules. Put game behavior here or in another plugin, not in core/rendering.
 - `engine_runtime`: application factory composition, world sessions, prepared scene admission and save envelopes. `engine.toml` projects compile one matching native/Wasm game factory.
@@ -17,6 +18,8 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 Use `docs/code-map.md` for entrypoints, state identities and the shortest relevant verification path. Read `docs/implementation-status.md` before assuming a proposed feature in `docs/design.md` exists. `README.md` gives the current launch and verification commands. `docs/debugger.md` defines isolated runtime experiments and `docs/performance.md` records measurement methods and limits.
 
 `docs/characters.md` describes character inspect/prepare/apply. Preparation is read-only; persist its fragment through guarded scene operations. Keep imported source node indices, joint UUIDs and skin palette order distinct. Export carries a project's bounded `CREDITS.md` attribution file.
+
+`docs/physics2d.md`, `docs/animation-blending.md` and `docs/materials-lighting.md` define the lab systems and their bounds. Blend graphs exclusively own their rig and emit no clip markers. Texture roles determine linear/sRGB interpretation; picking remains geometric for alpha materials.
 
 ## Build and run
 
@@ -62,6 +65,9 @@ python3 scripts/check-debug-world-workflow.py
 python3 scripts/check-project-workflow.py
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs
+node crates/engine_features/examples/verify_animation_blend.mjs
+node crates/engine_physics2d/examples/verify_physics2d.mjs
+node scripts/check-engine-lab.mjs
 python3 scripts/check-agent-workflow.py
 ```
 

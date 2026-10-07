@@ -35,7 +35,13 @@ fn default_seed() -> u64 {
 pub struct Assertion {
     pub path: String,
     pub op: Operator,
-    #[serde(default, deserialize_with = "present_value")]
+    // Factory dispatch reserializes requests. Keep an omitted operand distinct
+    // from explicit null (which is meaningful for equality assertions).
+    #[serde(
+        default,
+        deserialize_with = "present_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub value: Option<Value>,
 }
 fn present_value<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Value>, D::Error> {
@@ -535,6 +541,21 @@ pub(crate) fn semantic_equal(actual: &Value, expected: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn factory_dispatch_preserves_missing_operands_and_explicit_null() {
+        for authored in [
+            json!({"path":"/tick","op":"exists"}),
+            json!({"path":"/missing","op":"exists","value":false}),
+            json!({"path":"/fault","op":"eq","value":null}),
+        ] {
+            let assertion: Assertion = serde_json::from_value(authored.clone()).unwrap();
+            let wire = serde_json::to_value(assertion).unwrap();
+            assert_eq!(wire, authored);
+            let dispatched: Assertion = serde_json::from_value(wire).unwrap();
+            assert!(validate_assertions(&[dispatched]).is_ok());
+        }
+    }
+
     #[test]
     fn equality_matches_numeric_semantics_recursively_without_tolerance() {
         assert!(semantic_equal(&json!(-2.0), &json!(-2)));

@@ -135,6 +135,16 @@ pub(super) fn decode_with_budget(bytes: &[u8], budget: usize) -> Result<Image, S
 }
 
 pub(super) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Image {
+    from_rgba_with_encoding(width, height, rgba, true)
+}
+
+/// Data maps must be averaged as linear channel values, not decoded as sRGB.
+pub(super) fn linear_image(image: &Image) -> Image {
+    let base = &image.levels[0];
+    from_rgba_with_encoding(base.width, base.height, base.rgba.clone(), false)
+}
+
+fn from_rgba_with_encoding(width: u32, height: u32, rgba: Vec<u8>, srgb: bool) -> Image {
     let has_alpha = rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255);
     let mut levels = vec![Mip {
         width,
@@ -143,7 +153,9 @@ pub(super) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Image {
     }];
     let linear: [f32; 256] = std::array::from_fn(|v| {
         let x = v as f32 / 255.;
-        if x <= 0.04045 {
+        if !srgb {
+            x
+        } else if x <= 0.04045 {
             x / 12.92
         } else {
             ((x + 0.055) / 1.055).powf(2.4)
@@ -171,12 +183,14 @@ pub(super) fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Image {
                 let offset = ((y * width + x) * 4) as usize;
                 for c in 0..3 {
                     let value = sum[c] / count;
-                    let srgb = if value <= 0.0031308 {
+                    let encoded = if !srgb {
+                        value
+                    } else if value <= 0.0031308 {
                         value * 12.92
                     } else {
                         1.055 * value.powf(1. / 2.4) - 0.055
                     };
-                    rgba[offset + c] = (srgb * 255.).round().clamp(0., 255.) as u8;
+                    rgba[offset + c] = (encoded * 255.).round().clamp(0., 255.) as u8;
                 }
                 rgba[offset + 3] = (sum[3] / count * 255.).round() as u8;
             }

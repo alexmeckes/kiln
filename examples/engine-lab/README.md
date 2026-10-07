@@ -1,0 +1,49 @@
+# Engine Lab
+
+A separate Rust application exercising reusable 2D physics, animation blending,
+and 3D material/light plugins. Its only game code translates logical input actions
+into physics impulses and animation parameters.
+
+From the SDK root:
+
+```sh
+cargo build -p engine_cli --locked
+target/debug/engine build --project examples/engine-lab --profile dev
+target/debug/engine test --project examples/engine-lab
+target/debug/engine serve --project examples/engine-lab --port 4180 --web web
+```
+
+Select scenes in Studio, then enter Play:
+
+- **01 · 2D physics playground** — Arrow Left/Right push the gold capsule; Space
+  applies upward thrust. Push stacked boxes into bouncing circles and a sensor.
+  Camera, sprites and dedicated XY physics share ordinary authored transforms.
+- **02 · Animation blend laboratory** — Hold W for walk, R for run, and Space
+  to layer a wave on the right arm while legs retain locomotion. Inspect the rig's
+  `engine.animation_blend_state@1` for all clip clocks and local node weights.
+- **Materials and local lights** — Independent color, normal, metallic/roughness
+  and emissive maps; masked shadows, two transparent surfaces, a skinned GLB,
+  and point/spot illumination. Studio's editor camera can inspect the gallery.
+
+The checked-in scenes and assets are ready to use. To deliberately regenerate them,
+run `python3 examples/engine-lab/tools/author.py` after the native build. It imports
+original procedural textures/GLB through public operations and publishes all three
+scenes in one revision-guarded transaction. Conflicts are returned without retrying
+with newer guards. Scene UUIDs remain stable when regenerated.
+
+Scenarios use the compiled game factory and assert observable simulation state.
+For exact native/Wasm proofs of the reusable systems, see the SDK's
+`verify_physics2d.mjs` and `verify_animation_blend.mjs` helpers.
+
+Browser acceptance uses isolated test pages with the compiled game factory:
+
+```sh
+node scripts/check-engine-lab.mjs
+node scripts/check-lab-browser.mjs --project examples/engine-lab --output test-results/lab-check --backend all
+node scripts/check-material-browser.mjs --project examples/engine-lab --output test-results/material-check --backend all
+```
+
+Choose fresh output directories for each browser run. These checks retain complete
+state, actual backend identity and screenshots; they do not measure mobile or
+production frame-time readiness. The [milestone evidence](../../docs/development-milestone-acceptance.json)
+records native/Wasm parity, browser checks and the remaining engine limits.

@@ -670,6 +670,41 @@ fn texture_and_audio_assets_serve_by_content_id_and_export_with_their_references
 }
 
 #[test]
+fn each_additional_material_map_is_an_independent_export_dependency() {
+    let hex = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8efa0f01f000600025f34cd40c00000000049454e44ae426082";
+    let bytes: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    for field in [
+        "normal_texture",
+        "metallic_roughness_texture",
+        "emissive_texture",
+    ] {
+        let fixture = Fixture::new();
+        let texture = fixture.project.import_asset(&bytes).unwrap();
+        let mut material = json!({"color":[1,1,1],"roughness":0.5,"metallic":0});
+        material[field] = texture["asset_id"].clone();
+        let operations = vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{
+            "label":"Mapped surface","parent":null,"components":{"engine.material@1":material}
+        }})];
+        fixture.apply(fixture.request(field, operations)).unwrap();
+        let output = fixture.root.join(format!("exports/{field}"));
+        fixture
+            .project
+            .export("scenes/test.scene.json", &fixture.web, &output)
+            .unwrap();
+        let index: Value =
+            serde_json::from_slice(&fs::read(output.join("assets.index.json")).unwrap()).unwrap();
+        assert_eq!(index.as_array().unwrap().len(), 1, "{field} was omitted");
+        assert_eq!(
+            fs::read(output.join(texture["path"].as_str().unwrap())).unwrap(),
+            bytes
+        );
+    }
+}
+
+#[test]
 fn game_scaffold_records_confined_manifest_paths_and_custom_sources() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path().join("new-game");
@@ -1108,11 +1143,20 @@ fn asset_kind_mismatch_rejects_scene_edits_atomically() {
     let fixture = Fixture::new();
     let imported = fixture.project.import_asset(&triangle_glb()).unwrap();
     let before = fixture.inspected();
-    let request = fixture.request("wrong-asset-kind", vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Wrong texture","parent":null,"components":{"engine.material@1":{"color":[1.0,1.0,1.0],"roughness":0.5,"metallic":0.0,"color_texture":imported["asset_id"]}}}})]);
-    assert_eq!(
-        fixture.apply(request).unwrap_err().code,
-        "asset_kind_mismatch"
-    );
+    for field in [
+        "color_texture",
+        "normal_texture",
+        "metallic_roughness_texture",
+        "emissive_texture",
+    ] {
+        let mut material = json!({"color":[1.0,1.0,1.0],"roughness":0.5,"metallic":0.0});
+        material[field] = imported["asset_id"].clone();
+        let request = fixture.request(&format!("wrong-{field}"), vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Wrong texture","parent":null,"components":{"engine.material@1":material}}})]);
+        assert_eq!(
+            fixture.apply(request).unwrap_err().code,
+            "asset_kind_mismatch"
+        );
+    }
     assert_eq!(
         fixture.inspected()["document_revision"],
         before["document_revision"]

@@ -86,7 +86,11 @@ fn skin_palette_and_unsupported_features_have_structured_errors() {
     let mut material = Fixture::new();
     material.document["materials"] = json!([{"alphaMode":"BLEND"}]);
     material.document["meshes"][0]["primitives"][0]["material"] = json!(0);
-    assert_eq!(error(material), "unsupported_alpha_mode");
+    let imported = CharacterAsset::parse(&material.bytes()).unwrap();
+    assert_eq!(
+        imported.primitives[0].material.alpha_mode,
+        engine_assets::AlphaMode::Blend
+    );
     let mut extra = Fixture::new();
     extra.document["meshes"][0]["primitives"][0]["attributes"]["JOINTS_1"] = json!(2);
     let errors = CharacterAsset::parse(&extra.bytes()).unwrap_err();

@@ -1,5 +1,5 @@
 //! Shared asset validation; GPU-specific texture mip generation stays in this adapter.
-use super::{Vertex, texture};
+use super::{Vertex, material, texture};
 use glam::{Mat4, Vec3};
 use std::collections::BTreeMap;
 #[path = "renderer_gltf_legacy.rs"]
@@ -14,6 +14,10 @@ pub(super) struct ImportedPrimitive {
     pub roughness: f32,
     pub metallic: f32,
     pub color_texture: Option<usize>,
+    pub normal_texture: Option<usize>,
+    pub metallic_roughness_texture: Option<usize>,
+    pub emissive_texture: Option<usize>,
+    pub features: material::Values,
     pub has_uv: bool,
     pub double_sided: bool,
 }
@@ -82,6 +86,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
                         uv: v.uv,
                         joints: v.joints,
                         weights: v.weights,
+                        tangent: v.tangent,
                     })
                     .collect(),
                 indices: p.indices,
@@ -89,6 +94,10 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
                 roughness: p.material.roughness,
                 metallic: p.material.metallic,
                 color_texture: p.material.color_texture,
+                normal_texture: p.material.normal_texture,
+                metallic_roughness_texture: p.material.metallic_roughness_texture,
+                emissive_texture: p.material.emissive_texture,
+                features: material::Values::imported(&p.material),
                 double_sided: p.material.double_sided,
                 has_uv: p.has_uv,
             })
@@ -134,6 +143,8 @@ fn from_legacy(asset: legacy::ImportedAsset) -> ImportedAsset {
             node:0,source_world:Mat4::IDENTITY,vertices:p.vertices,indices:p.indices,
             color:p.color,roughness:p.roughness,metallic:p.metallic,color_texture:p.color_texture,
             has_uv:p.has_uv,double_sided:true,
+            normal_texture:None,metallic_roughness_texture:None,emissive_texture:None,
+            features:material::Values { double_sided:true,..Default::default() },
         }).collect(),
         nodes:Vec::new(),skins:Vec::new(),animated:false,min:asset.min,max:asset.max,
         warnings:asset.warnings.into_iter().chain(["Legacy static node transforms are baked; node selection and character preparation require the shared character contract".into()]).collect(),

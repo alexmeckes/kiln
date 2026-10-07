@@ -1,0 +1,599 @@
+{
+  "entities": {
+    "73000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.24,
+            0.27,
+            0.32
+          ],
+          "metallic": 0,
+          "roughness": 0.5
+        },
+        "engine.shape@1": {
+          "color": [
+            0.24,
+            0.27,
+            0.32
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            19,
+            0.5,
+            12
+          ],
+          "translation": [
+            0,
+            -0.25,
+            0
+          ]
+        }
+      },
+      "label": "Neutral plinth",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000010": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "color_texture": "c297f9ca5013dcbc934f72383acfb36e76d2a215e4c6a94c69b880ddeb3851ac",
+          "metallic": 0,
+          "roughness": 0.5
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2.2,
+            2.2,
+            2.2
+          ],
+          "translation": [
+            -6,
+            1.3,
+            0
+          ]
+        }
+      },
+      "label": "Color map",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000011": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "metallic": 0,
+          "normal_scale": 1.4,
+          "normal_texture": "1981136c16e72d1f5f2773523b976c45580bbe59739ea4675705ca15a65e4cf7",
+          "roughness": 0.5
+        },
+        "engine.shape@1": {
+          "color": [
+            0.7,
+            0.7,
+            0.7
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2.2,
+            2.2,
+            2.2
+          ],
+          "translation": [
+            -2,
+            1.3,
+            0
+          ]
+        }
+      },
+      "label": "Normal map",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000012": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.8,
+            0.6,
+            0.25
+          ],
+          "metallic": 1,
+          "metallic_roughness_texture": "f132002f165f2f2d50875adf967454960c93441e8105bdd11c65723c470f23c1",
+          "roughness": 1
+        },
+        "engine.shape@1": {
+          "color": [
+            0.8,
+            0.6,
+            0.25
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2.2,
+            2.2,
+            2.2
+          ],
+          "translation": [
+            2,
+            1.3,
+            0
+          ]
+        }
+      },
+      "label": "Metallic roughness G B",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000013": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.05,
+            0.05,
+            0.05
+          ],
+          "emissive": [
+            3,
+            1,
+            0.5
+          ],
+          "emissive_texture": "c34de322afcfe95d8983284f83432e42a613738824a08085f264bff8d4e32556",
+          "metallic": 0,
+          "roughness": 0.5
+        },
+        "engine.shape@1": {
+          "color": [
+            0.05,
+            0.05,
+            0.05
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2.2,
+            2.2,
+            2.2
+          ],
+          "translation": [
+            6,
+            1.3,
+            0
+          ]
+        }
+      },
+      "label": "Emissive map",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000020": {
+      "components": {
+        "engine.material@1": {
+          "alpha_mode": "mask",
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "color_texture": "153dd5ce189f14a913db37c947734013fd6b926cd55320852666a8e2520f6a55",
+          "double_sided": true,
+          "metallic": 0,
+          "roughness": 0.5
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            1,
+            1
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            3,
+            0.15
+          ],
+          "translation": [
+            -4,
+            1.8,
+            3
+          ]
+        }
+      },
+      "label": "Alpha mask and directional shadow",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000021": {
+      "components": {
+        "engine.material@1": {
+          "alpha_mode": "blend",
+          "color": [
+            1,
+            0.35,
+            0.03
+          ],
+          "metallic": 0,
+          "opacity": 0.45,
+          "roughness": 0.5
+        },
+        "engine.shape@1": {
+          "color": [
+            1,
+            0.35,
+            0.03
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            3,
+            0.1
+          ],
+          "translation": [
+            1,
+            1.8,
+            3.5
+          ]
+        }
+      },
+      "label": "Transparent amber near",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000022": {
+      "components": {
+        "engine.material@1": {
+          "alpha_mode": "blend",
+          "color": [
+            0.03,
+            0.65,
+            1
+          ],
+          "metallic": 0,
+          "opacity": 0.45,
+          "roughness": 0.5
+        },
+        "engine.shape@1": {
+          "color": [
+            0.03,
+            0.65,
+            1
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            3,
+            0.1
+          ],
+          "translation": [
+            1.5,
+            1.8,
+            2.8
+          ]
+        }
+      },
+      "label": "Transparent cyan far",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000030": {
+      "components": {
+        "engine.mesh@1": {
+          "asset": "90c3c49af6b00dd8978ab6f6bf533633da980fbce6e78e3e86114a437c646fcd",
+          "node_index": 0
+        },
+        "engine.skin@1": {
+          "joints": [
+            "73000000-0000-4000-8000-000000000031"
+          ],
+          "skin_index": 0
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            6,
+            1.8,
+            3
+          ]
+        }
+      },
+      "label": "Weighted GLB, four embedded maps",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000031": {
+      "components": {
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            6,
+            1.8,
+            3
+          ]
+        }
+      },
+      "label": "Weighted map joint",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000040": {
+      "components": {
+        "engine.light@1": {
+          "color": [
+            1,
+            0.3,
+            0.08
+          ],
+          "intensity": 35,
+          "kind": "point",
+          "range": 9
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -4,
+            4,
+            2
+          ]
+        }
+      },
+      "label": "Warm point",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000041": {
+      "components": {
+        "engine.light@1": {
+          "color": [
+            0.1,
+            0.4,
+            1
+          ],
+          "inner_cone": 0.2,
+          "intensity": 100,
+          "kind": "spot",
+          "outer_cone": 0.65,
+          "range": 12
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            -0.7071067811865476,
+            0,
+            0,
+            0.7071067811865476
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            4,
+            6,
+            1
+          ]
+        }
+      },
+      "label": "Cool spot",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000050": {
+      "components": {
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            1,
+            1
+          ]
+        }
+      },
+      "label": "Camera target",
+      "parent": null
+    },
+    "73000000-0000-4000-8000-000000000051": {
+      "components": {
+        "engine.follow_camera@1": {
+          "distance": 23,
+          "follow_factor": 1,
+          "fov_y": 0.85,
+          "offset": [
+            0,
+            0,
+            0
+          ],
+          "pitch": 0.55,
+          "target": "73000000-0000-4000-8000-000000000050",
+          "yaw": 0.1
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Material gallery camera",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000009001": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.85
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 22,
+          "rect": [
+            20,
+            18,
+            620,
+            34
+          ],
+          "text": "3D / MATERIALS & LIGHT"
+        }
+      },
+      "label": "Lab instructions",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000009002": {
+      "components": {
+        "engine.ui@1": {
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.85
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            20,
+            56,
+            620,
+            34
+          ],
+          "text": "Back row: color · normal · metallic/roughness · emission"
+        }
+      },
+      "label": "Lab instructions",
+      "parent": null
+    }
+  },
+  "id": "73000000-0000-4000-8000-000000000001",
+  "label": "Materials and local lights",
+  "schema_version": 1
+}

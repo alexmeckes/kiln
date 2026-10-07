@@ -1,0 +1,272 @@
+//! Bounded 3D material and local-light authoring contracts, independent of GPU APIs.
+use crate::{ComponentRegistry, Diagnostic};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AlphaMode {
+    #[default]
+    Opaque,
+    Mask,
+    Blend,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LightKind {
+    #[default]
+    Point,
+    Spot,
+}
+
+/// Additional material channels. Color/emissive images are sRGB; normal and
+/// metallic-roughness images are linear data. Every map uses TEXCOORD_0.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct MaterialFeatures {
+    pub opacity: f32,
+    pub alpha_mode: AlphaMode,
+    pub alpha_cutoff: f32,
+    pub normal_texture: Option<String>,
+    pub normal_scale: f32,
+    pub metallic_roughness_texture: Option<String>,
+    pub emissive: [f32; 3],
+    pub emissive_texture: Option<String>,
+    pub double_sided: bool,
+}
+impl Default for MaterialFeatures {
+    fn default() -> Self {
+        Self {
+            opacity: 1.,
+            alpha_mode: AlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            normal_texture: None,
+            normal_scale: 1.,
+            metallic_roughness_texture: None,
+            emissive: [0.; 3],
+            emissive_texture: None,
+            double_sided: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LightDefinition {
+    pub kind: LightKind,
+    pub color: [f32; 3],
+    pub intensity: f32,
+    pub range: f32,
+    #[serde(default)]
+    pub inner_cone: f32,
+    #[serde(default = "default_outer_cone")]
+    pub outer_cone: f32,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+pub fn default_outer_cone() -> f32 {
+    std::f32::consts::FRAC_PI_4
+}
+pub fn enabled() -> bool {
+    true
+}
+impl LightDefinition {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.color.iter().any(|v| !bounded(*v, 0., 1.))
+            || !bounded(self.intensity, 0., 100_000.)
+            || !bounded(self.range, 0.01, 10_000.)
+            || !bounded(self.inner_cone, 0., std::f32::consts::FRAC_PI_2)
+            || !bounded(self.outer_cone, 0., std::f32::consts::FRAC_PI_2)
+            || self.inner_cone > self.outer_cone
+        {
+            return Err("Light requires finite RGB[0,1], intensity[0,100000], range[0.01,10000] and 0 <= inner_cone <= outer_cone <= pi/2 radians".into());
+        }
+        Ok(())
+    }
+}
+
+fn bounded(value: f32, low: f32, high: f32) -> bool {
+    value.is_finite() && (low..=high).contains(&value)
+}
+fn asset(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+/// Validate authored numbers before f32 conversion so out-of-range values cannot
+/// become valid through rounding. Field paths let authoring agents repair one value.
+fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
+    let Some(object) = value.as_object() else {
+        return vec![Diagnostic::new(
+            "invalid_material",
+            path,
+            "Material must be an object",
+        )];
+    };
+    let mut errors = Vec::new();
+    let fields = [
+        "color",
+        "roughness",
+        "metallic",
+        "color_texture",
+        "normal_texture",
+        "metallic_roughness_texture",
+        "emissive_texture",
+        "emissive",
+        "normal_scale",
+        "opacity",
+        "alpha_mode",
+        "alpha_cutoff",
+        "double_sided",
+    ];
+    for name in object
+        .keys()
+        .filter(|name| !fields.contains(&name.as_str()))
+    {
+        errors.push(Diagnostic::new(
+            "unknown_field",
+            format!("{path}/{name}"),
+            "Unknown material field",
+        ));
+    }
+    for (name, maximum, required) in [("color", 1., true), ("emissive", 100., false)] {
+        if !required && !object.contains_key(name) {
+            continue;
+        }
+        let valid = object
+            .get(name)
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|channels| {
+                channels.len() == 3 && channels.iter().all(|v| number_in(v, 0., maximum))
+            });
+        if !valid {
+            errors.push(Diagnostic::new(
+                "invalid_material_channel",
+                format!("{path}/{name}"),
+                format!("Expected three finite numbers in [0,{maximum}]"),
+            ));
+        }
+    }
+    for (name, maximum, required) in [
+        ("roughness", 1., true),
+        ("metallic", 1., true),
+        ("opacity", 1., false),
+        ("alpha_cutoff", 1., false),
+        ("normal_scale", 16., false),
+    ] {
+        if !required && !object.contains_key(name) {
+            continue;
+        }
+        if !object.get(name).is_some_and(|v| number_in(v, 0., maximum)) {
+            errors.push(Diagnostic::new(
+                "invalid_material_channel",
+                format!("{path}/{name}"),
+                format!("Expected a finite number in [0,{maximum}]"),
+            ));
+        }
+    }
+    for name in [
+        "color_texture",
+        "normal_texture",
+        "metallic_roughness_texture",
+        "emissive_texture",
+    ] {
+        if let Some(value) = object.get(name)
+            && !value.is_null()
+            && !value.as_str().is_some_and(asset)
+        {
+            errors.push(Diagnostic::new(
+                "invalid_asset_reference",
+                format!("{path}/{name}"),
+                "Expected a lowercase SHA256 content ID or null",
+            ));
+        }
+    }
+    if let Some(value) = object.get("alpha_mode")
+        && !matches!(value.as_str(), Some("opaque" | "mask" | "blend"))
+    {
+        errors.push(Diagnostic::new(
+            "invalid_material_channel",
+            format!("{path}/alpha_mode"),
+            "Expected opaque, mask or blend",
+        ));
+    }
+    if let Some(value) = object.get("double_sided")
+        && !value.is_boolean()
+    {
+        errors.push(Diagnostic::new(
+            "invalid_material_channel",
+            format!("{path}/double_sided"),
+            "Expected a boolean",
+        ));
+    }
+    errors
+}
+fn number_in(value: &serde_json::Value, low: f64, high: f64) -> bool {
+    value
+        .as_f64()
+        .is_some_and(|v| v.is_finite() && (low..=high).contains(&v))
+}
+
+pub(crate) fn register(registry: &mut ComponentRegistry) {
+    registry.register_raw("engine.material@1", json!({
+        "description":"UV0 metallic-roughness material. Color/emissive textures are sRGB, normal/MR are linear. MR uses green roughness and blue metallic. Blended surfaces have geometric picking and no shadow casting.",
+        "fields": {
+            "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
+            "roughness":{"type":"number","minimum":0,"maximum":1},
+            "metallic":{"type":"number","minimum":0,"maximum":1},
+            "color_texture":{"type":"string_or_null","format":"sha256","optional":true},
+            "normal_texture":{"type":"string_or_null","format":"sha256","optional":true},
+            "metallic_roughness_texture":{"type":"string_or_null","format":"sha256","optional":true},
+            "emissive_texture":{"type":"string_or_null","format":"sha256","optional":true},
+            "emissive":{"type":"number_array","length":3,"minimum":0,"maximum":100,"default":[0,0,0]},
+            "normal_scale":{"type":"number","minimum":0,"maximum":16,"default":1},
+            "opacity":{"type":"number","minimum":0,"maximum":1,"default":1},
+            "alpha_mode":{"enum":["opaque","mask","blend"],"default":"opaque"},
+            "alpha_cutoff":{"type":"number","minimum":0,"maximum":1,"default":0.5},
+            "double_sided":{"type":"boolean","default":false}
+        }
+    }), validate_material).expect("unique material registration");
+    registry.register::<LightDefinition>("engine.light@1", json!({
+        "requires":["engine.transform3d@1"],
+        "description":"Unshadowed point/spot light. Position and -Z spot axis follow the world transform; scale does not change range. At most sixteen enabled, presented local lights per scene.",
+        "fields":{
+            "kind":{"enum":["point","spot"]},
+            "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
+            "intensity":{"type":"number","minimum":0,"maximum":100000},
+            "range":{"type":"number","minimum":0.01,"maximum":10000},
+            "inner_cone":{"type":"number","minimum":0,"maximum":std::f32::consts::FRAC_PI_2,"default":0},
+            "outer_cone":{"type":"number","minimum":0,"maximum":std::f32::consts::FRAC_PI_2,"default":std::f32::consts::FRAC_PI_4},
+            "enabled":{"type":"boolean","default":true}
+        }
+    }), LightDefinition::validate).expect("unique light registration");
+    registry
+        .register_scene_validator("engine.light.capacity@1", |scene| {
+            let active =
+                scene
+                    .entities
+                    .values()
+                    .filter(|entity| {
+                        entity.components.get("engine.light@1").is_some_and(|v| {
+                            v.get("enabled").and_then(|x| x.as_bool()) != Some(false)
+                        }) && entity
+                            .components
+                            .get("engine.presentation@1")
+                            .is_none_or(|v| {
+                                v.get("active").and_then(|x| x.as_bool()) != Some(false)
+                            })
+                    })
+                    .count();
+            if active > 16 {
+                vec![Diagnostic::new(
+                    "light_capacity",
+                    "/entities",
+                    "At most sixteen enabled presented local lights are supported",
+                )]
+            } else {
+                Vec::new()
+            }
+        })
+        .expect("unique light capacity validator");
+}
