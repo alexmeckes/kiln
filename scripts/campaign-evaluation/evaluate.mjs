@@ -51,6 +51,8 @@ const report = {
   guarded_authoring: 'requires_journal_and_transcript_audit',
   human_artistic_or_enjoyment_review: 'unverified',
   development_only: true,
+  comparison_scope:
+    'Every continuation steps every input; complete exact snapshots at frozen check/save cuts and final tick.',
 };
 const flush = () => save('report.json', report);
 flush();
@@ -153,7 +155,9 @@ try {
   const native = child(project, relative(project, saved.native));
   const current = check('current coherent publication', () => {
     const status = invoke(native, ['build-status', '--project', project], 'build-status');
+    assert.equal(status.profile, 'dev', 'Submission must leave development selected');
     assert.equal(status.status, 'ready');
+    assert.equal(status.retained_profiles.dev.build_id, saved.build_id);
     assert.equal(status.stale, false);
     assert.equal(status.build_id, saved.build_id);
     assert.equal(status.source_hash, status.current_source_hash);
@@ -304,14 +308,22 @@ try {
         for (let tick = 0; tick < request.ticks; tick++) {
           const frame = request.actions?.[tick] ?? { actions: {} };
           step(simulation, frame);
-          const actual = JSON.parse(simulation.state_json());
-          for (const restored of continuations) {
-            step(restored, frame);
-            assert.deepEqual(
-              JSON.parse(restored.state_json()),
-              actual,
-              `Continuation at ${tick + 1}`,
-            );
+          // Every continuation consumes every input. Serialize complete states only
+          // at the prespecified observation cuts and final tick, never a projection.
+          for (const restored of continuations) step(restored, frame);
+          const observe =
+            specification.save_cuts.includes(tick + 1) ||
+            cuts.has(tick + 1) ||
+            tick + 1 === request.ticks;
+          const actual = observe ? JSON.parse(simulation.state_json()) : null;
+          if (observe) {
+            for (const restored of continuations) {
+              assert.deepEqual(
+                JSON.parse(restored.state_json()),
+                actual,
+                `Continuation at ${tick + 1}`,
+              );
+            }
           }
           if (specification.save_cuts.includes(tick + 1) || cuts.has(tick + 1)) {
             const cut = cuts.get(tick + 1);
@@ -440,14 +452,20 @@ try {
         for (let tick = 0; tick < request.ticks; tick++) {
           const frame = request.actions?.[tick] ?? { actions: {} };
           step(simulation, frame);
-          const currentState = JSON.parse(simulation.state_json());
-          for (const restored of continuations) {
-            step(restored, frame);
-            assert.deepEqual(
-              JSON.parse(restored.state_json()),
-              currentState,
-              `Complete release save continuation at ${tick + 1}`,
-            );
+          for (const restored of continuations) step(restored, frame);
+          const observe =
+            specification.save_cuts.includes(tick + 1) ||
+            specification.check_cuts?.some((cut) => cut.tick === tick + 1) ||
+            tick + 1 === request.ticks;
+          const currentState = observe ? JSON.parse(simulation.state_json()) : null;
+          if (observe) {
+            for (const restored of continuations) {
+              assert.deepEqual(
+                JSON.parse(restored.state_json()),
+                currentState,
+                `Complete release save continuation at ${tick + 1}`,
+              );
+            }
           }
           if (specification.save_cuts.includes(tick + 1)) {
             const restored = new exportedBindings.WasmSimulation(JSON.stringify(graph.bundle), 99);

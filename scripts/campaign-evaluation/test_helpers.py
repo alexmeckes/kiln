@@ -121,6 +121,25 @@ class HelperTests(unittest.TestCase):
                 support.readonly_authoring_admission(project, [])
             self.assertEqual(support.inventory(project), before)
 
+    def test_selected_development_admission_never_changes_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".engine").mkdir()
+            dev = {"profile": "dev", "status": "ready", "stale": False,
+                   "build_id": "dev-id", "source_hash": "dev-source", "native": "/dev/native", "web": "/dev/web"}
+            support.write_new(root / ".engine/build-status-dev.json", dev)
+            selected = root / ".engine/build-status.json"
+            support.write_new(selected, dev)
+            self.assertEqual(support.require_selected_development(root)["build_id"], "dev-id")
+            for defect, message in [({**dev, "profile": "release"}, "development publication"),
+                                    ({**dev, "build_id": "different"}, "differs"),
+                                    ({**dev, "stale": True}, "development publication")]:
+                selected.write_text(json.dumps(defect))
+                before = support.inventory(root)
+                with self.assertRaisesRegex(ValueError, message):
+                    support.require_selected_development(root)
+                self.assertEqual(support.inventory(root), before)
+
     def test_draft_cannot_score_or_launch(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "draft.json"

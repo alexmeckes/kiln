@@ -130,6 +130,20 @@ def readonly_authoring_admission(project, scene_paths):
             raise ValueError(f"Missing scene observation metadata: {name}; scorer will not create it")
 
 
+def require_selected_development(project):
+    """Inspect publication metadata without selecting, building or opening scenes."""
+    project = Path(project)
+    selected = read(project / ".engine/build-status.json")
+    development = read(project / ".engine/build-status-dev.json")
+    for publication in (selected, development):
+        if publication.get("profile") != "dev" or publication.get("status") != "ready" or publication.get("stale") is not False:
+            raise ValueError("Submission must leave a current development publication selected")
+    for field in ("build_id", "source_hash", "native", "web"):
+        if not selected.get(field) or selected[field] != development.get(field):
+            raise ValueError(f"Selected publication differs from retained development {field}")
+    return {key: selected[key] for key in ("profile", "build_id", "source_hash")}
+
+
 def verify_submission_freeze(path, project, exported):
     value = read(path)
     if value.get("format") != "agent-campaign-submission-freeze-v1":

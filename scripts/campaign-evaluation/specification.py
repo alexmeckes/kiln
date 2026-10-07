@@ -96,7 +96,10 @@ Discover the current public project, schema, transaction and session-debugger AP
 Check scenario result.passed, not only transport ok. Use mode:session for campaign
 scenarios/debugging. Keep original campaign behavior, add a regression scenario,
 and publish a current development native/Wasm pair and a fresh release world
-export through the public toolchain. Run public project discovery before finishing
+export through the public toolchain. Leave the current development profile selected
+at submission (export normally preserves it); if needed run the public dev build
+command again. The grader will reject another selected profile without changing it.
+Run public project discovery before finishing
 so every authored scene has been observed, and resolve any pending authored
 decision yourself; the grader cannot recover or initialize submission metadata.
 At completion, state the exact project path,

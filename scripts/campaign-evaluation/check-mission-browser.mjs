@@ -1,6 +1,7 @@
 // Private development evaluator: observe the added mission through real Studio UI.
 // No builds, persisted edits, runtime state injection, or shared browser profile.
 import assert from 'node:assert/strict';
+import { assertLoadedApplicationIdentity } from '../browser-runtime-identity.mjs';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
@@ -153,6 +154,8 @@ try {
       status.result.stale === false &&
       status.result.retained_profiles.release.stale === false,
   );
+  assert.equal(status.result.profile, 'dev', 'Submission must leave development selected');
+  assert.equal(status.result.retained_profiles.dev.build_id, build.build_id);
   const manifest = await json(join(exported, 'export-manifest.json'));
   assert.equal(
     manifest.application_build.build_id,
@@ -246,6 +249,10 @@ try {
       assert.equal(
         await page.evaluate(() => engineStudio.capabilities().renderer.backend),
         backend === 'webgpu' ? 'BrowserWebGpu' : 'Gl',
+      );
+      run.loaded_application = assertLoadedApplicationIdentity(
+        await page.evaluate(() => engineStudio.catalog().application_identity),
+        build,
       );
       const button = page.locator('button[data-action="mission_canal"]');
       async function visibleButton(target = button) {

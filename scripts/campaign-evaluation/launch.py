@@ -37,6 +37,8 @@ EXECUTABLE_PATHS = {
     "delivery_classifier": SDK / "scripts/browser-stream-evidence.mjs",
     "delivery_controls": SDK / "scripts/check-world-host.mjs",
     "browser_support": SDK / "scripts/performance-browser.mjs",
+    "runtime_identity": SDK / "scripts/browser-runtime-identity.mjs",
+    "observation_tests": SDK / "scripts/check-player-observation-contract.mjs",
     "player_contract": SDK / "scripts/player-observation-contract.mjs",
     "package_lock": SDK / "package-lock.json",
 }

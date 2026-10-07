@@ -4,7 +4,7 @@ import argparse
 from pathlib import Path
 
 from launch import EXECUTABLE_PATHS
-from support import SDK, digest, protected, read, run_owned, runner, write_new, readonly_authoring_admission, verify_submission_freeze
+from support import SDK, digest, protected, read, run_owned, runner, write_new, readonly_authoring_admission, verify_submission_freeze, require_selected_development
 
 
 def validate_fixture(path):
@@ -47,6 +47,7 @@ def main():
     before = None
     try:
         fixture = validate_fixture(args.fixture)
+        report["selected_development"] = require_selected_development(project)
         readonly_authoring_admission(project, fixture["scene_paths"])
         if fixture["status"] == "frozen" and args.submission_freeze is None:
             raise ValueError("Frozen participant scoring requires a retained post-task submission manifest")

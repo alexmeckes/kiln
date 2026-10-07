@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import {
   assertPlayerProfileContract,
   observePlayerProfileContract,
@@ -66,3 +67,18 @@ for (const mutate of mutations) {
 console.log(
   'Player observation contract: bounded telemetry, unchanged state/clock, and no mutation bridge',
 );
+
+const development = { source_hash: 'a'.repeat(64), build_id: 'b'.repeat(64) };
+assert.equal(
+  assertLoadedApplicationIdentity('a'.repeat(64), development).application_identity,
+  development.source_hash,
+);
+assert.throws(
+  () => assertLoadedApplicationIdentity('c'.repeat(64), development),
+  /Loaded Studio factory differs/,
+);
+assert.throws(
+  () => assertLoadedApplicationIdentity(undefined, development),
+  /Loaded Studio factory differs/,
+);
+console.log('Browser identity: correct live factory admitted; release/missing identity rejected');

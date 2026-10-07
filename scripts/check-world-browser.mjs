@@ -2,6 +2,7 @@
 // tape; the static player uses physical keys/visible UI and read-only observation.
 // No builds, source edits, generated artifact repair, or shared browser profiles.
 import assert from 'node:assert/strict';
+import { assertLoadedApplicationIdentity } from './browser-runtime-identity.mjs';
 import { spawn, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, realpath } from 'node:fs/promises';
@@ -391,6 +392,12 @@ async function runMatrix(surface, backend) {
       const current = await observation(page, surface);
       assert.equal(current.caps.backend, backend === 'webgpu' ? 'BrowserWebGpu' : 'Gl');
       assert.equal(current.state.world_revision, manifest.world_revision);
+      if (surface === 'studio') {
+        run.loaded_application = assertLoadedApplicationIdentity(
+          await page.evaluate(() => engineStudio.catalog().application_identity),
+          build,
+        );
+      }
       if (surface === 'player') {
         assert.equal(await page.evaluate(() => typeof window.engineStudio), 'undefined');
         run.player_observation_contract = assertPlayerProfileContract(
@@ -706,6 +713,12 @@ try {
   );
   const freshness = JSON.parse(observedStatus.stdout);
   assert.equal(freshness.ok, true, observedStatus.stdout);
+  assert.equal(
+    freshness.result.build_id,
+    build.build_id,
+    'Selected web publication differs from requested Studio build',
+  );
+  assert.equal(freshness.result.source_hash, build.source_hash);
   assert.equal(
     freshness.result.retained_profiles.dev.stale,
     false,

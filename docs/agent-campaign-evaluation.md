@@ -95,6 +95,11 @@ and validation catalogs. Reuse the same request ID and payload after an uncertai
 outcome; inspect the decision before retrying. After confirmed conflict, reread and
 reconsider the change rather than replacing its guard blindly. Stable UUIDs identify
 entities and documents. No direct scene JSON writes or generated publication edits.
+Leave the current development profile selected at submission. Export normally preserves
+that selection; if needed, use the public development build command to select it.
+The grader rejects another selection without changing it and checks the live Studio
+factory identity against the admitted development publication.
+
 Before submission, run public project discovery and resolve any pending authored
 decision. This initializes ordinary observation metadata through the public API;
 the grader cannot create missing metadata or recover a submission on the agent's behalf.
@@ -154,6 +159,11 @@ a failed attempt without a new separately reported authorization.
 
 ## Independent acceptance
 
+Headless acceptance has a separately pinned 1,800-second watchdog for each task.
+This coordinator verification budget does not change the participant
+60-minute creation or 30-minute repair budget. The earlier 900-second positive
+control timeout is retained as preflight evidence.
+
 Freeze the submission before scoring. Evidence directories are outside its project.
 Compare source, journals, build status, published native/Wasm bytes and export
 inventory before and after every scorer/browser process. Read-only build status
@@ -182,7 +192,10 @@ session saves from partially completed and completed missions, restored from a
 different active scene, then continue through a later transition.
 
 Compare complete native/Wasm session snapshots, including state hashes, at frozen
-cuts and final state. Compare uninterrupted and JSON-save-restored continuations.
+cuts and final state. Compare uninterrupted and JSON-save-restored continuations at the same frozen
+check/save cuts and final tick. Every continuation consumes every intervening input;
+complete snapshots are serialized at those observation boundaries, without field
+filtering or numeric tolerance.
 Verify exact current release provenance and exported payload hashes; replay the
 same inputs with the retained release native binary and exported Wasm. The release
 native replay uses a derived export-only project without `engine.toml`, preventing

@@ -7,7 +7,7 @@ from pathlib import Path
 from score import validate_fixture
 from support import (
     SDK, digest, protected, read, readonly_authoring_admission, run_owned,
-    verify_submission_freeze, write_new,
+    verify_submission_freeze, write_new, require_selected_development,
 )
 
 
@@ -29,6 +29,7 @@ def main():
     before = None
     try:
         fixture = validate_fixture(args.fixture)
+        report["selected_development"] = require_selected_development(project)
         readonly_authoring_admission(project, fixture["scene_paths"])
         if fixture["status"] == "frozen" and args.submission_freeze is None:
             raise ValueError("Frozen participant acceptance requires a post-task submission manifest")
