@@ -19,6 +19,13 @@ Use `docs/code-map.md` for entrypoints, state identities and the shortest releva
 
 `docs/characters.md` describes character inspect/prepare/apply. Preparation is read-only; persist its fragment through guarded scene operations. Keep imported source node indices, joint UUIDs and skin palette order distinct. Export carries a project's bounded `CREDITS.md` attribution file.
 
+`docs/physics2d.md` defines swept capsule motors and fixed tile collision. Motor
+inputs belong before `physics2d.step`; button edges belong in the game plugin.
+`docs/animation-blending.md` defines override/additive pose layers and
+`docs/root-motion.md` defines translation extraction. Root-motion deltas are
+read-only intent: one scheduled consumer converts/applies them to its movement
+system. The extractor never writes the rig owner's physical transform.
+
 `docs/physics2d.md`, `docs/animation-blending.md` and `docs/materials-lighting.md` define the lab systems and their bounds. Blend graphs exclusively own their rig and emit no clip markers. Texture roles determine linear/sRGB interpretation; picking remains geometric for alpha materials.
 
 ## Build and run
@@ -66,6 +73,7 @@ python3 scripts/check-project-workflow.py
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs
 node crates/engine_features/examples/verify_animation_blend.mjs
+node crates/engine_features/examples/verify_root_motion.mjs
 node crates/engine_physics2d/examples/verify_physics2d.mjs
 node scripts/check-engine-lab.mjs
 python3 scripts/check-agent-workflow.py

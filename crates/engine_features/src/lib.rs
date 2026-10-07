@@ -9,6 +9,7 @@ pub mod grid;
 pub mod input;
 pub mod prefab;
 pub mod rig;
+pub mod root_motion;
 pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
@@ -25,6 +26,7 @@ pub use grid::*;
 pub use input::*;
 pub use prefab::*;
 pub use rig::*;
+pub use root_motion::*;
 use serde_json::{Value, json};
 pub use ui::*;
 pub use ui_control::*;
@@ -309,6 +311,7 @@ impl Plugin for FeaturesTypesPlugin {
         rig::register(builder)?;
         animation_machine::register(builder)?;
         animation_blend::register(builder)?;
+        root_motion::register(builder)?;
         camera::register(builder)?;
         world::register(builder)?;
         builder.register_component::<AnimationClip>(
@@ -479,6 +482,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(AUDIO_STATE)
                 .writes(RIG_STATE)
                 .writes(ANIMATION_BLEND_STATE)
+                .writes(ROOT_MOTION_STATE)
                 .writes(FOLLOW_CAMERA_STATE),
             initialize,
         )?;
@@ -511,7 +515,9 @@ impl Plugin for FeaturesPlugin {
                 .reads(ANIMATION_PARAMETERS)
                 .reads(RIG)
                 .reads(JOINT)
+                .reads(ROOT_MOTION)
                 .writes(ANIMATION_BLEND_STATE)
+                .writes(ROOT_MOTION_STATE)
                 .writes("engine.transform3d@1"),
             animation_blend::update,
         )?;
@@ -565,6 +571,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     rig::validate_world(world)?;
     animation_machine::validate_world(world)?;
     animation_blend::validate_world(world)?;
+    root_motion::validate_world(world)?;
     camera::validate_world(world)?;
     audio::validate_world(world)?;
     ui::validate_actions(world)?;

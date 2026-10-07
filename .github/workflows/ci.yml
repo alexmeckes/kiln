@@ -87,6 +87,9 @@ jobs:
       - run: node crates/engine_core/examples/verify_motion.mjs
       - run: node crates/engine_features/examples/verify_features.mjs
       - run: node crates/engine_features/examples/verify_rig_camera.mjs
+      - run: node crates/engine_features/examples/verify_animation_blend.mjs
+      - run: node crates/engine_features/examples/verify_root_motion.mjs
+      - run: node crates/engine_physics2d/examples/verify_physics2d.mjs
       - name: Independent generated project and cache isolation
         run: python3 scripts/check-project-workflow.py
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
@@ -110,7 +113,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        game: [workshop-game, tactics-game, action-game]
+        game: [workshop-game, tactics-game, action-game, engine-lab]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
@@ -164,7 +167,16 @@ jobs:
                   assert result['result']['passed'], result
           PY
       - name: Native and Wasm game conformance
+        if: matrix.game != 'engine-lab'
         run: node examples/${{ matrix.game }}/tools/check_conformance.mjs
+      - name: Engine Lab native and Wasm conformance
+        if: matrix.game == 'engine-lab'
+        run: node scripts/check-engine-lab.mjs
+      - name: Engine Lab physical controls, root motion and save continuation
+        if: matrix.game == 'engine-lab'
+        run: >-
+          node scripts/check-lab-browser.mjs --project examples/engine-lab
+          --output test-results/lab-browser --backend webgl --software
       - name: Campaign session native and Wasm conformance
         if: matrix.game == 'action-game'
         run: node examples/action-game/tools/check_campaign_conformance.mjs

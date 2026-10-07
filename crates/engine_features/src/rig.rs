@@ -177,7 +177,7 @@ pub fn validate_rig_state(state: &RigState) -> Result<(), String> {
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<Rig>(RIG, json!({
         "requires": ["engine.transform3d@1"],
-        "description": "Engine-native skeletal timeline: named descendant joints animate local transforms and may drive rigid parts or engine.skin palettes. GLB import prepares these same tracks through project character operations. No root-motion extraction or IK. Untracked channels use joint rest poses. At most 32 rigs per scene, 128 joints per rig.",
+        "description": "Engine-native skeletal timeline: named descendant joints animate local transforms and may drive rigid parts or engine.skin palettes. GLB import prepares these same tracks through project character operations. Graph-owned rigs may opt into translation root motion through engine.root_motion@1; standalone playback has no extraction or IK. Untracked channels use joint rest poses. At most 32 rigs per scene, 128 joints per rig.",
         "fields": {
             "autoplay": {"type":"string_or_null","default":null},
             "clips": {

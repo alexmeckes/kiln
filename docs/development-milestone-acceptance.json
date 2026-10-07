@@ -246,12 +246,16 @@
   "limits": [
     "Functional desktop evidence, not performance or physical-mobile support.",
     "Animation graph markers are disabled; no additive layers, 2D blend spaces, IK, retargeting or root motion.",
-    "2D physics has no joints, CCD, character controller, polygon collision or tile collider baking.",
+    "2D physics has no joints, character controller, polygon collision or tile collider baking.",
     "Local lights have no shadows; alpha uses primitive sorting and geometric picking.",
     "The lab demonstrates engine mechanics with primitive/procedural fixtures, not production art quality or Godot feature parity."
   ],
   "materials": {
     "path": "docs/materials-lighting-acceptance.json",
     "sha256": "0480aae5fa604fe9456fb26bd1a84cb0ba77b76b197a837f5d4d67a549790a1a"
+  },
+  "documentation_correction": {
+    "date": "2026-10-07",
+    "detail": "The original 2D limitations mistakenly listed CCD as absent. Rigid-body creation already enabled CCD in this milestone. Character/tile/additive/root-motion limits below describe this historical milestone; current support is recorded in implementation-status.md."
   }
 }

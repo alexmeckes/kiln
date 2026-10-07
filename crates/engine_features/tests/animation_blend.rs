@@ -201,7 +201,20 @@ fn invalid_graphs_and_mapping_are_rejected_before_startup() {
             }
             "autoplay" => component(&mut scene, RIG)["autoplay"] = json!("idle"),
             "machine" => {
-                scene.entities.get_mut(demo::ROOT).unwrap().components.insert(ANIMATION_MACHINE.into(),json!({"initial":"idle","states":{"idle":{"clip":"idle"}},"transitions":[],"blend_ticks":0}));
+                scene
+                    .entities
+                    .get_mut(demo::ROOT)
+                    .unwrap()
+                    .components
+                    .insert(
+                        ANIMATION_MACHINE.into(),
+                        json!({
+                            "initial": "idle",
+                            "states": {"idle": {"clip": "idle"}},
+                            "transitions": [],
+                            "blend_ticks": 0
+                        }),
+                    );
             }
             "state" => {
                 scene
@@ -213,7 +226,7 @@ fn invalid_graphs_and_mapping_are_rejected_before_startup() {
             }
             _ => {
                 component(&mut scene, ANIMATION_BLEND_GRAPH)["nodes"]["output"]["mode"] =
-                    json!("additive")
+                    json!("unsupported")
             }
         }
         let builder = demo::builder().unwrap();
@@ -423,4 +436,426 @@ fn untracked_channels_and_constant_layer_endpoints_preserve_exact_pose() {
     assert_eq!(state(&engine).weights["move"]["idle"], 1.);
     assert_eq!(state(&engine).weights["output"]["action"], 0.);
     assert!(!state(&engine).sampled_parameters.contains_key("upper"));
+}
+
+fn static_additive_scene(
+    rest: Transform,
+    base: Transform,
+    overlay: Transform,
+    weight: f32,
+) -> engine_model::Scene {
+    let mut scene = demo::scene();
+    let hand = scene.entities.get_mut(demo::HAND).unwrap();
+    hand.components
+        .insert("engine.transform3d@1".into(), json!(rest));
+    hand.components.get_mut(JOINT).unwrap()["rest"] = json!(rest);
+    let clip = |pose: Transform| {
+        json!({
+            "duration_ticks": 4,
+            "tracks": [
+                {"joint": "hand", "property": "translation", "keys": [{"tick": 0, "value": pose.translation}]},
+                {"joint": "hand", "property": "rotation", "keys": [{"tick": 0, "value": pose.rotation}]},
+                {"joint": "hand", "property": "scale", "keys": [{"tick": 0, "value": pose.scale}]}
+            ]
+        })
+    };
+    *component(&mut scene, RIG) = json!({"clips": {"base": clip(base), "overlay": clip(overlay)}});
+    *component(&mut scene, ANIMATION_BLEND_GRAPH) = json!({
+        "root": "output",
+        "nodes": {
+            "base": {"kind": "clip", "clip": "base"},
+            "overlay": {"kind": "clip", "clip": "overlay"},
+            "output": {
+                "kind": "layer", "base": "base", "overlay": "overlay",
+                "mask": ["hand"], "mode": "additive",
+                "weight": {"kind": "constant", "value": weight}
+            }
+        }
+    });
+    scene
+}
+fn hand_pose(scene: engine_model::Scene) -> Transform {
+    demo::builder()
+        .unwrap()
+        .build(scene, 9)
+        .unwrap()
+        .world()
+        .get::<Transform>(demo::HAND)
+        .unwrap()
+        .clone()
+}
+#[test]
+fn additive_translation_scale_and_local_rotation_use_nonidentity_rest() {
+    let rest_rotation = glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+    let rest = Transform {
+        translation: [2., 3., 4.],
+        rotation: rest_rotation.to_array(),
+        scale: [2., 4., 8.],
+    };
+    let base = Transform {
+        translation: [10., 20., 30.],
+        rotation: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(),
+        scale: [3., 6., 12.],
+    };
+    let overlay = Transform {
+        translation: [4., 1., 8.],
+        rotation: (rest_rotation * glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
+            .to_array(),
+        scale: [4., 2., 16.],
+    };
+    let scene = static_additive_scene(rest, base, overlay, 0.5);
+    let engine = demo::builder().unwrap().build(scene, 9).unwrap();
+    let hand = engine.world().get::<Transform>(demo::HAND).unwrap();
+    assert_eq!(hand.translation, [11., 19., 32.]);
+    assert_eq!(hand.scale, [4.5, 4.5, 18.]);
+    // Local +Z first turns 45° about local X, then 90° about base Y. A
+    // premultiplied/world-space delta would produce a different direction.
+    let direction = glam::Quat::from_array(hand.rotation) * glam::Vec3::Z;
+    let expected = glam::Vec3::new(
+        std::f32::consts::FRAC_1_SQRT_2,
+        -std::f32::consts::FRAC_1_SQRT_2,
+        0.,
+    );
+    assert!((direction - expected).length() < 1e-6, "{direction:?}");
+    assert_eq!(state(&engine).weights["output"]["base"], 1.);
+    assert_eq!(state(&engine).weights["output"]["overlay"], 0.5);
+    assert_eq!(
+        engine
+            .world()
+            .get::<Transform>(demo::HIP)
+            .unwrap()
+            .translation,
+        [0., 1., 0.]
+    );
+}
+#[test]
+fn additive_zero_and_neutral_overlays_preserve_base_exactly() {
+    let base = Transform {
+        translation: [-0., 1.25, -3.5],
+        rotation: [0., 0., 0., 0.99999],
+        scale: [0.1, 12., 3.],
+    };
+    let rest = Transform {
+        rotation: glam::Quat::from_rotation_y(1.).to_array(),
+        scale: [2., 3., 4.],
+        ..Default::default()
+    };
+    let overlay = Transform {
+        translation: [42.; 3],
+        scale: [100.; 3],
+        ..Default::default()
+    };
+    let zero = hand_pose(static_additive_scene(
+        rest.clone(),
+        base.clone(),
+        overlay,
+        0.,
+    ));
+    // Compare floating-point bits, not only PartialEq (which equates ±0).
+    for (actual, expected) in zero
+        .translation
+        .into_iter()
+        .chain(zero.rotation)
+        .chain(zero.scale)
+        .zip(
+            base.translation
+                .into_iter()
+                .chain(base.rotation)
+                .chain(base.scale),
+        )
+    {
+        assert_eq!(actual.to_bits(), expected.to_bits());
+    }
+    let mut neutral = rest.clone();
+    neutral.rotation = neutral.rotation.map(|value| -value);
+    assert_eq!(
+        hand_pose(static_additive_scene(rest, base.clone(), neutral, 1.)),
+        base
+    );
+}
+#[test]
+fn additive_antipodal_quaternions_and_half_turn_tie_have_identical_results() {
+    for rest_rotation in [
+        [0., 0., 0., 1.],
+        glam::Quat::from_rotation_z(0.8).to_array(),
+    ] {
+        for delta in [
+            [1., 0., 0., 0.],
+            glam::Quat::from_rotation_x(0.7).to_array(),
+        ] {
+            let rest = Transform {
+                rotation: rest_rotation,
+                ..Default::default()
+            };
+            let overlay = Transform {
+                rotation: (glam::Quat::from_array(rest_rotation) * glam::Quat::from_array(delta))
+                    .to_array(),
+                ..Default::default()
+            };
+            let mut negated = overlay.clone();
+            negated.rotation = negated.rotation.map(|v| -v);
+            let base = Transform {
+                rotation: glam::Quat::from_rotation_y(0.9).to_array(),
+                ..Default::default()
+            };
+            let expected = hand_pose(static_additive_scene(
+                rest.clone(),
+                base.clone(),
+                overlay,
+                0.5,
+            ));
+            assert_eq!(
+                hand_pose(static_additive_scene(
+                    rest.clone(),
+                    base.clone(),
+                    negated.clone(),
+                    0.5
+                )),
+                expected
+            );
+            let mut negative_rest = rest;
+            negative_rest.rotation = negative_rest.rotation.map(|v| -v);
+            assert_eq!(
+                hand_pose(static_additive_scene(negative_rest, base, negated, 0.5)),
+                expected
+            );
+            assert!(expected.rotation.into_iter().all(f32::is_finite));
+        }
+    }
+}
+#[test]
+fn additive_pose_bounds_reject_amplification_instead_of_clamping() {
+    for (rest, base, overlay) in [
+        (
+            Transform {
+                scale: [0.001; 3],
+                ..Default::default()
+            },
+            Transform {
+                scale: [1000.; 3],
+                ..Default::default()
+            },
+            Transform {
+                scale: [1000.; 3],
+                ..Default::default()
+            },
+        ),
+        (
+            Transform {
+                translation: [-100000.; 3],
+                ..Default::default()
+            },
+            Transform {
+                translation: [100000.; 3],
+                ..Default::default()
+            },
+            Transform {
+                translation: [100000.; 3],
+                ..Default::default()
+            },
+        ),
+        (
+            Transform {
+                scale: [1000.; 3],
+                ..Default::default()
+            },
+            Transform {
+                scale: [0.001; 3],
+                ..Default::default()
+            },
+            Transform {
+                scale: [0.001; 3],
+                ..Default::default()
+            },
+        ),
+    ] {
+        assert!(
+            demo::builder()
+                .unwrap()
+                .build(
+                    static_additive_scene(rest.clone(), base.clone(), overlay.clone(), 1.),
+                    9
+                )
+                .is_err()
+        );
+        assert!(
+            demo::builder()
+                .unwrap()
+                .build(static_additive_scene(rest, base, overlay, 0.), 9)
+                .is_ok()
+        );
+    }
+}
+#[test]
+fn nested_additive_override_pause_and_restore_have_exact_continuation() {
+    let mut engine = demo::builder()
+        .unwrap()
+        .build(demo::additive_scene(), 29)
+        .unwrap();
+    engine
+        .advance(
+            7,
+            demo::input(&[("speed", 0.7), ("upper", 0.25), ("additive", 0.9)]),
+        )
+        .unwrap();
+    engine.step(demo::input(&[("pause", 1.)])).unwrap();
+    let paused = state(&engine).clone();
+    engine.advance(3, demo::input(&[("additive", 1.)])).unwrap();
+    assert_eq!(state(&engine), &paused);
+    let checkpoint =
+        serde_json::from_str(&serde_json::to_string(&engine.checkpoint().unwrap()).unwrap())
+            .unwrap();
+    let finish = |engine: &mut Engine| {
+        engine
+            .step(demo::input(&[("sample", 1.), ("additive", 0.3)]))
+            .unwrap();
+        engine
+            .step(demo::input(&[("seek", 1.), ("additive", 0.75)]))
+            .unwrap();
+        engine
+            .advance(
+                13,
+                demo::input(&[
+                    ("resume", 1.),
+                    ("restart", 1.),
+                    ("speed", 0.6),
+                    ("upper", 0.8),
+                    ("additive", 0.4),
+                ]),
+            )
+            .unwrap();
+    };
+    finish(&mut engine);
+    let expected = engine.snapshot().unwrap();
+    engine.restore(checkpoint).unwrap();
+    finish(&mut engine);
+    assert_eq!(engine.snapshot().unwrap(), expected);
+    assert!(engine.world().events().is_empty());
+}
+#[test]
+fn additive_checkpoint_rejects_forged_base_coefficient_and_rotation() {
+    let mut engine = demo::builder()
+        .unwrap()
+        .build(demo::additive_scene(), 29)
+        .unwrap();
+    engine
+        .advance(
+            3,
+            demo::input(&[("speed", 0.7), ("upper", 0.25), ("additive", 0.6)]),
+        )
+        .unwrap();
+    let original = engine.snapshot().unwrap();
+    for change_weight in [true, false] {
+        let mut checkpoint = engine.checkpoint().unwrap();
+        if change_weight {
+            component(&mut checkpoint.scene, ANIMATION_BLEND_STATE)["weights"]["additive_output"]
+                ["output"] = json!(0.4);
+        } else {
+            checkpoint
+                .scene
+                .entities
+                .get_mut(demo::HAND)
+                .unwrap()
+                .components
+                .get_mut("engine.transform3d@1")
+                .unwrap()["rotation"] = json!([0, 0, 0, 1]);
+        }
+        checkpoint.checksum = engine_core::canonical_hash(&(
+            checkpoint.format,
+            &checkpoint.engine,
+            &checkpoint.catalog_hash,
+            &checkpoint.scene_revision,
+            checkpoint.tick,
+            checkpoint.seed,
+            &checkpoint.scene,
+            &checkpoint.resources,
+            &checkpoint.events,
+        ))
+        .unwrap();
+        assert!(engine.restore(checkpoint).is_err());
+        assert_eq!(engine.snapshot().unwrap(), original);
+    }
+}
+
+#[test]
+fn malformed_live_inputs_return_errors_before_sampler_or_clock_arithmetic() {
+    fn corrupt(
+        world: &mut engine_core::EngineWorld,
+        context: &engine_core::TickContext,
+    ) -> Result<(), String> {
+        match (context.input.action("corrupt") * 10.).round() as u32 {
+            1 => {
+                world
+                    .get_mut::<Rig>(demo::ROOT)
+                    .unwrap()
+                    .clips
+                    .get_mut("run")
+                    .unwrap()
+                    .duration_ticks = 0
+            }
+            2 => world
+                .get_mut::<Rig>(demo::ROOT)
+                .unwrap()
+                .clips
+                .get_mut("run")
+                .unwrap()
+                .tracks[0]
+                .keys
+                .clear(),
+            3 => {
+                world
+                    .get_mut::<Rig>(demo::ROOT)
+                    .unwrap()
+                    .clips
+                    .get_mut("run")
+                    .unwrap()
+                    .tracks[0]
+                    .keys[0]
+                    .value = vec![1., 2.]
+            }
+            4 => {
+                world
+                    .get_mut::<AnimationBlendState>(demo::ROOT)
+                    .unwrap()
+                    .clips
+                    .get_mut("run")
+                    .unwrap()
+                    .position_ticks = u32::MAX
+            }
+            5 => world.get_mut::<Joint>(demo::HAND).unwrap().rest.scale = [0.; 3],
+            _ => unreachable!(),
+        }
+        Ok(())
+    }
+    for (corruption, control) in [
+        (0.1, "seek"),
+        (0.2, "sample"),
+        (0.3, "sample"),
+        (0.4, "speed"),
+        (0.5, "sample"),
+    ] {
+        let mut builder = demo::builder().unwrap();
+        builder
+            .register_action("corrupt", "Deliberately corrupt live data", 0., 1.)
+            .unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("test.corrupt").before("blend_demo.controls"),
+                corrupt,
+            )
+            .unwrap();
+        let mut engine = builder.build(demo::additive_scene(), 29).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.step(demo::input(&[("corrupt", corruption), (control, 1.)]))
+        }));
+        assert!(result.is_ok(), "corruption {corruption} panicked");
+        assert!(
+            result.unwrap().is_err(),
+            "corruption {corruption} was accepted"
+        );
+        assert!(
+            engine.step(InputState::default()).is_err(),
+            "fault must quarantine runtime"
+        );
+    }
 }

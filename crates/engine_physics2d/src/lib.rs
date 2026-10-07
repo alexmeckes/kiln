@@ -2,15 +2,19 @@
 //! transforms; complete pinned Rapier2D solver state lives in a registered resource.
 #[cfg(test)]
 extern crate self as engine_physics2d;
+mod character;
 mod geometry;
 mod queries;
 mod simulation;
 mod state;
+mod tiles;
 mod types;
 mod validation;
 
+pub use character::*;
 pub use queries::{RayHit2d, RayQuery2d, ray_cast};
 pub use simulation::{apply_impulse, set_velocity};
+pub use tiles::*;
 pub use types::*;
 
 use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
@@ -20,6 +24,8 @@ pub struct Physics2dTypesPlugin;
 impl Plugin for Physics2dTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         types::register(builder)?;
+        character::register(builder)?;
+        tiles::register(builder)?;
         builder
             .model_registry_mut()
             .register_scene_validator("engine.physics2d.scene@1", validation::scene)?;
@@ -44,6 +50,9 @@ impl Plugin for Physics2dPlugin {
         builder.add_startup_system(
             SystemDescriptor::new("physics2d.initialize")
                 .reads(COLLIDER2D)
+                .reads(TILE_COLLIDER2D)
+                .reads(CHARACTER_CONTROLLER2D)
+                .writes(CHARACTER_MOTOR2D)
                 .reads(PHYSICS2D_SETTINGS)
                 .writes(RIGID_BODY2D)
                 .writes("engine.transform3d@1")
@@ -53,6 +62,9 @@ impl Plugin for Physics2dPlugin {
         builder.add_system(
             SystemDescriptor::new("physics2d.step")
                 .reads(COLLIDER2D)
+                .reads(TILE_COLLIDER2D)
+                .reads(CHARACTER_CONTROLLER2D)
+                .writes(CHARACTER_MOTOR2D)
                 .reads(PHYSICS2D_SETTINGS)
                 .writes(RIGID_BODY2D)
                 .writes("engine.transform3d@1")

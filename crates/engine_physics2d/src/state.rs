@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) const BACKEND: &str =
-    "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1";
+    "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-character-tiles-v2";
 type Pair = (String, String);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -20,6 +20,9 @@ pub(crate) struct BodyLink {
     pub world_template: Transform,
     pub last_local: Transform,
     pub parent_matrix: Option<[[f32; 4]; 4]>,
+    pub tiles: Option<crate::TileCollider2d>,
+    pub character: Option<crate::CharacterController2d>,
+    pub motor: Option<crate::CharacterMotor2d>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,7 +87,10 @@ mod world_bytes {
         postcard::from_bytes(&bytes).map_err(serde::de::Error::custom)
     }
 }
-pub(crate) fn body_kind(config: &RigidBody2d) -> RigidBodyType {
+pub(crate) fn body_kind(config: &RigidBody2d, character: bool) -> RigidBodyType {
+    if character {
+        return RigidBodyType::KinematicPositionBased;
+    }
     match config.kind {
         BodyKind2d::Dynamic => RigidBodyType::Dynamic,
         BodyKind2d::Fixed => RigidBodyType::Fixed,
@@ -133,9 +139,33 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         if let Some(matrix) = link.parent_matrix {
             geometry::validate_parent(glam::Mat4::from_cols_array_2d(&matrix))?;
         }
-        let expected = geometry::shape(&link.collider_config, &link.world_template)
-            .mass(link.config.mass)
-            .build();
+        if let Some(tile) = &link.tiles {
+            crate::tiles::validate_geometry(
+                tile,
+                &link.config,
+                &link.collider_config,
+                &link.world_template,
+            )?;
+        }
+        if link.character.is_some() != link.motor.is_some() {
+            return Err("2D character state membership mismatch".into());
+        }
+        if let Some(character) = &link.character {
+            crate::character::validate_geometry(
+                character,
+                &link.config,
+                &link.collider_config,
+                &link.world_template,
+            )?;
+            crate::character::validate_motor(link.motor.as_ref().unwrap())?;
+        }
+        let expected = geometry::collision_shape(
+            &link.collider_config,
+            &link.world_template,
+            link.tiles.as_ref(),
+        )
+        .mass(link.config.mass)
+        .build();
         let same_shape = postcard::to_allocvec(expected.shared_shape())
             .map_err(|e| e.to_string())?
             == postcard::to_allocvec(collider.shared_shape()).map_err(|e| e.to_string())?;
@@ -146,7 +176,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             || (body.rotation().length_squared() - 1.).abs() > 0.001
             || body.linvel().to_array() != link.config.velocity
             || body.angvel() != link.config.angular_velocity
-            || body.body_type() != body_kind(&link.config)
+            || body.body_type() != body_kind(&link.config, link.character.is_some())
             || body.locked_axes() != locked_axes(&link.config)
             || body.gravity_scale() != link.config.gravity_scale
             || body.linear_damping() != 0.
@@ -226,6 +256,9 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         if world.get::<RigidBody2d>(&id) != Some(&link.config)
             || world.get::<Collider2d>(&id) != Some(&link.collider_config)
             || world.get::<Transform>(&id) != Some(&link.last_local)
+            || world.get::<crate::TileCollider2d>(&id) != link.tiles.as_ref()
+            || world.get::<crate::CharacterController2d>(&id) != link.character.as_ref()
+            || world.get::<crate::CharacterMotor2d>(&id) != link.motor.as_ref()
             || geometry::parent(world, &id)? != link.parent_matrix
         {
             return Err("2D physics checkpoint components disagree; schedule pose/config edits before physics2d.step".into());
@@ -266,6 +299,11 @@ pub(crate) fn pairs(state: &PhysicsState) -> (BTreeSet<Pair>, BTreeSet<Pair>) {
 #[cfg(test)]
 #[path = "../examples/support/fixture.rs"]
 mod fixture;
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../examples/support/movement.rs"]
+mod movement;
 
 #[cfg(test)]
 mod tests {
@@ -363,5 +401,84 @@ mod tests {
             assert!(run.restore(cp).is_err());
             assert_eq!(run.snapshot().unwrap(), before);
         }
+    }
+    #[test]
+    fn character_and_tile_tampering_rejects_without_replacing_live_world() {
+        let mutations: [fn(&mut PhysicsState); 6] = [
+            |s| {
+                s.links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap()
+                    .vertical_velocity = 5.;
+            },
+            |s| {
+                s.links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .character
+                    .as_mut()
+                    .unwrap()
+                    .skin_width = 0.03;
+            },
+            |s| {
+                s.links
+                    .get_mut(movement::TILES)
+                    .unwrap()
+                    .tiles
+                    .as_mut()
+                    .unwrap()
+                    .cells[0] = false;
+            },
+            |s| {
+                let h = s.links[movement::TILES].collider;
+                s.world.colliders[h].set_shape(SharedShape::cuboid(50., 50.));
+            },
+            |s| {
+                let h = s.links[movement::PLAYER].body;
+                s.world.bodies[h].set_body_type(RigidBodyType::KinematicVelocityBased, false);
+            },
+            |s| {
+                s.links.get_mut(movement::PLAYER).unwrap().motor = None;
+            },
+        ];
+        for mutate in mutations {
+            let mut run = movement::builder()
+                .unwrap()
+                .build(movement::scene(), 17)
+                .unwrap();
+            run.advance(60, InputState::default()).unwrap();
+            let before = run.checkpoint().unwrap();
+            let mut cp = before.clone();
+            let mut backend: PhysicsState =
+                serde_json::from_value(cp.resources[PHYSICS2D_STATE].clone()).unwrap();
+            mutate(&mut backend);
+            cp.resources.insert(
+                PHYSICS2D_STATE.into(),
+                serde_json::to_value(backend).unwrap(),
+            );
+            resign(&mut cp);
+            assert!(run.restore(cp).is_err());
+            assert_eq!(run.checkpoint().unwrap(), before);
+        }
+        let mut run = movement::builder()
+            .unwrap()
+            .build(movement::scene(), 17)
+            .unwrap();
+        run.advance(20, InputState::default()).unwrap();
+        let before = run.checkpoint().unwrap();
+        let mut cp = before.clone();
+        cp.scene
+            .entities
+            .get_mut(movement::PLAYER)
+            .unwrap()
+            .components
+            .get_mut(crate::CHARACTER_MOTOR2D)
+            .unwrap()["desired_velocity"] = serde_json::json!(19.);
+        resign(&mut cp);
+        assert!(run.restore(cp).is_err());
+        assert_eq!(run.checkpoint().unwrap(), before);
     }
 }

@@ -23,9 +23,41 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             format!("At most {MAX_BODIES2D} 2D bodies are supported"),
         ));
     }
+    let characters = scene
+        .entities
+        .values()
+        .filter(|e| e.components.contains_key(crate::CHARACTER_CONTROLLER2D))
+        .count();
+    let tile_cells: usize = scene
+        .entities
+        .values()
+        .filter_map(|e| {
+            e.components
+                .get(crate::TILE_COLLIDER2D)?
+                .get("cells")?
+                .as_array()
+        })
+        .map(Vec::len)
+        .sum();
+    if characters > crate::MAX_CHARACTERS2D || tile_cells > crate::MAX_SCENE_TILE_CELLS2D {
+        errors.push(Diagnostic::new(
+            "physics2d_capacity",
+            "/entities",
+            "At most64 characters and16384 tile cells per scene",
+        ));
+    }
     for (id, entity) in &scene.entities {
         let is_2d = entity.components.contains_key(RIGID_BODY2D);
-        if entity.components.contains_key(COLLIDER2D) && !is_2d {
+        if [
+            COLLIDER2D,
+            crate::TILE_COLLIDER2D,
+            crate::CHARACTER_CONTROLLER2D,
+            crate::CHARACTER_MOTOR2D,
+        ]
+        .iter()
+        .any(|key| entity.components.contains_key(*key))
+            && !is_2d
+        {
             errors.push(Diagnostic::new(
                 "physics2d_components",
                 format!("/entities/{id}/components"),
@@ -39,7 +71,7 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
         {
             continue;
         }
-        let result = (|| {
+        let result: Result<(), String> = (|| {
             if is_2d {
                 if PHYSICAL[1..]
                     .iter()
@@ -126,7 +158,24 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                 &local,
                 entity.parent.as_ref().map(|_| matrix.to_cols_array_2d()),
             )?;
-            geometry::validate_shape(&collider, &pose)
+            geometry::validate_shape(&collider, &pose)?;
+            let body: crate::RigidBody2d =
+                serde_json::from_value(entity.components[RIGID_BODY2D].clone())
+                    .map_err(|e| e.to_string())?;
+            if let Some(value) = entity.components.get(crate::TILE_COLLIDER2D) {
+                let tile = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                crate::tiles::validate_geometry(&tile, &body, &collider, &pose)?;
+            }
+            let character = entity.components.get(crate::CHARACTER_CONTROLLER2D);
+            let motor = entity.components.get(crate::CHARACTER_MOTOR2D);
+            if character.is_some() != motor.is_some() {
+                return Err("2D character controller and motor require each other".into());
+            }
+            if let Some(value) = character {
+                let config = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                crate::character::validate_geometry(&config, &body, &collider, &pose)?;
+            }
+            Ok(())
         })();
         if let Err(message) = result {
             errors.push(Diagnostic::new(

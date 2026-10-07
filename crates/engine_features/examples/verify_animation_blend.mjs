@@ -47,15 +47,22 @@ const wasm = JSON.parse(
 );
 assert.equal(native.ok, true);
 assert.deepEqual(wasm, native);
+assert.equal(native.result.override.checkpoint_roundtrip, true);
+assert.equal(native.result.additive.checkpoint_roundtrip, true);
 const result = {
   ok: true,
   comparison:
-    'entire parsed native and Wasm result: catalog, seven complete state/presentation/event frames, local weights, clocks, pause/seek/restart and checkpoint continuation',
-  tick: native.result.frames.at(-1).tick,
-  state_hash: native.result.frames.at(-1).state_hash,
-  checkpoint_roundtrip: native.result.checkpoint_roundtrip,
-  systems: native.result.catalog.systems.map((system) => system.name),
-  actions: native.result.catalog.actions,
+    'entire parsed native and Wasm result: catalog and 14 complete state/presentation/event frames for override and rest-relative additive graphs, local weights, clocks, pause/seek/restart and checkpoint continuation',
+  tick: native.result.override.frames.at(-1).tick,
+  state_hash: native.result.override.frames.at(-1).state_hash,
+  checkpoint_roundtrip: native.result.override.checkpoint_roundtrip,
+  additive: {
+    tick: native.result.additive.frames.at(-1).tick,
+    state_hash: native.result.additive.frames.at(-1).state_hash,
+    checkpoint_roundtrip: native.result.additive.checkpoint_roundtrip,
+  },
+  systems: native.result.override.catalog.systems.map((system) => system.name),
+  actions: native.result.override.catalog.actions,
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });
 writeFileSync(

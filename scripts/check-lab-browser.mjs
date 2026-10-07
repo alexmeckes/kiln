@@ -37,6 +37,7 @@ assert.equal(build.stale, false, 'Build the lab before browser acceptance');
 const sourcePaths = new Map([
   ['physics', resolve(project, 'scenes/main.scene.json')],
   ['animation', resolve(project, 'scenes/animation.scene.json')],
+  ['movement', resolve(project, 'scenes/movement.scene.json')],
 ]);
 const sources = new Map(
   await Promise.all([...sourcePaths].map(async ([name, path]) => [name, await readFile(path)])),
@@ -99,9 +100,9 @@ window.ready = (async () => {
     if (sim.checkpoint_json()!==checkpoint) throw new Error('Draw changed solver/checkpoint bytes');
     return { state:before, renderer:JSON.parse(renderer.capabilities_json()), camera:JSON.parse(renderer.camera_json()) };
   };
-  const advance = async (ticks,actions=null,compareWithoutUpper=false) => {
+  const advance = async (ticks,actions=null,comparisonAction=null) => {
     let baseline;
-    if (compareWithoutUpper) baseline=sim.saved_candidate(sim.save_game('Before physical wave'));
+    if (comparisonAction) baseline=sim.saved_candidate(sim.save_game('Before layer comparison'));
     const mapped=[];
     try {
       for(let tick=0;tick<ticks;tick++) {
@@ -109,12 +110,12 @@ window.ready = (async () => {
         const input=actions===null?host.input(sim):{actions};
         mapped.push(input);
         sim.action_step(1,JSON.stringify(input));
-        if(baseline) baseline.action_step(1,JSON.stringify({actions:{...input.actions,'lab.upper':0}}));
+        if(baseline) baseline.action_step(1,JSON.stringify({actions:{...input.actions,[comparisonAction]:0}}));
         draw();
       }
       const result=drawWithoutMutation();
       result.mapped=mapped;
-      if(baseline) result.without_upper=JSON.parse(baseline.state_json());
+      if(baseline) result.without_layer=JSON.parse(baseline.state_json());
       return result;
     } finally { baseline?.free(); }
   };
@@ -204,7 +205,7 @@ try {
     headed: options.has('headed'),
   });
   report.browser = browser.version();
-  for (const scene of ['physics', 'animation'])
+  for (const scene of sourcePaths.keys())
     for (const selected of backends) {
       const context = await browser.newContext({
         viewport: { width: 1280, height: 800 },
@@ -294,6 +295,44 @@ try {
             window.lab.advance(20, { 'lab.move': -0.5, 'lab.lift': 0.2 }),
           );
           await retain(page, run, 'logical-controls', logical);
+        } else if (scene === 'movement') {
+          const id = Object.keys(initial.state.scene.entities).find(
+            (id) => initial.state.scene.entities[id].components['engine.character_controller2d@1'],
+          );
+          assert.ok(id, 'Lab has a 2D character');
+          const components = (observation) => observation.state.scene.entities[id].components;
+          const position = (observation) =>
+            components(observation)['engine.transform3d@1'].translation;
+          const motor = (observation) => components(observation)['engine.character_motor2d@1'];
+          const settled = await page.evaluate(() => window.lab.advance(60, {}));
+          assert.equal(motor(settled).grounded, true);
+          await page.keyboard.down('ArrowRight');
+          const walked = await page.evaluate(() => window.lab.advance(20));
+          await page.keyboard.up('ArrowRight');
+          assert.ok(walked.mapped.every((input) => input.actions['lab.move'] === 1));
+          assert.ok(position(walked)[0] > position(settled)[0] + 1);
+          await page.keyboard.down('Space');
+          const jumped = await page.evaluate(() => window.lab.advance(15));
+          assert.ok(jumped.mapped.every((input) => input.actions['lab.jump'] === 1));
+          assert.ok(position(jumped)[1] > position(walked)[1] + 0.5);
+          assert.equal(motor(jumped).grounded, false);
+          await retain(page, run, 'physical-jump', jumped);
+          const landed = await page.evaluate(() => window.lab.advance(80));
+          assert.equal(motor(landed).grounded, true, 'Holding Space must not auto-jump on landing');
+          await page.keyboard.up('Space');
+          const wall = await page.evaluate(() => window.lab.advance(180, { 'lab.move': -1 }));
+          assert.ok(
+            position(wall)[0] > -12.7 && position(wall)[0] < -12.3,
+            'Tile wall must stop swept capsule',
+          );
+          assert.equal(motor(wall).grounded, true);
+          await retain(page, run, 'tile-wall', wall);
+          run.checks.push(
+            'physical_character_walk',
+            'physical_grounded_jump',
+            'held_jump_does_not_retrigger',
+            'tile_wall_stops_capsule',
+          );
         } else {
           const id = Object.keys(initial.state.scene.entities).find(
             (id) => initial.state.scene.entities[id].components['engine.animation_blend_graph@1'],
@@ -313,7 +352,7 @@ try {
           assert.ok(running.mapped.every((input) => input.actions['lab.speed'] === 1));
           assert.equal(state(running).weights.locomotion.run, 1);
           await page.keyboard.down('Space');
-          const wave = await page.evaluate(() => window.lab.advance(15, null, true));
+          const wave = await page.evaluate(() => window.lab.advance(15, null, 'lab.upper'));
           await page.keyboard.up('Space');
           await page.keyboard.up('KeyR');
           assert.ok(
@@ -322,6 +361,13 @@ try {
             ),
           );
           assert.equal(state(wave).weights.output.wave, 1);
+          const ownerX = (observation) =>
+            observation.state.scene.entities[id].components['engine.transform3d@1'].translation[0];
+          assert.ok(ownerX(walk) > ownerX(idle) + 0.3, 'Walk must consume root translation');
+          assert.ok(
+            ownerX(wave) > ownerX(running) + 0.7,
+            'Loop seam must preserve forward displacement',
+          );
           const joints = Object.entries(wave.state.scene.entities).filter(
             ([, entity]) => entity.components['engine.joint@1'],
           );
@@ -329,12 +375,19 @@ try {
             const name = entity.components['engine.joint@1'].name;
             const pose = entity.components['engine.transform3d@1'];
             const baseline =
-              wave.without_upper.scene.entities[jointId].components['engine.transform3d@1'];
+              wave.without_layer.scene.entities[jointId].components['engine.transform3d@1'];
             if (name === 'right_arm')
               assert.notDeepEqual(pose, baseline, 'Wave must visibly change its masked joint');
             else assert.deepEqual(pose, baseline, `Masked wave changed ${name}`);
+            if (name === 'hip')
+              assert.equal(pose.translation[0], 0, 'Extracted visual root must stay in place');
           }
-          run.checks.push('physical_idle_walk_run_weights', 'physical_simultaneous_wave_mask');
+          run.checks.push(
+            'physical_idle_walk_run_weights',
+            'physical_simultaneous_wave_mask',
+            'root_motion_moves_owner_through_loop_seam',
+            'extracted_visual_root_stays_in_place',
+          );
           await retain(page, run, 'physical-run-wave', wave);
           const logical = await page.evaluate(() =>
             window.lab.advance(12, { 'lab.speed': 0.75, 'lab.upper': 0.4 }),
@@ -343,13 +396,31 @@ try {
           assert.equal(state(logical).weights.locomotion.run, 0.5);
           run.checks.push('logical_intermediate_blend');
           await retain(page, run, 'logical-blend', logical);
+          await page.keyboard.down('KeyE');
+          const additive = await page.evaluate(() => window.lab.advance(12, null, 'lab.additive'));
+          await page.keyboard.up('KeyE');
+          assert.ok(additive.mapped.every((input) => input.actions['lab.additive'] === 1));
+          assert.equal(state(additive).weights.additive.output, 1);
+          assert.equal(state(additive).weights.additive.lean, 1);
+          for (const [jointId, entity] of joints) {
+            const pose = additive.state.scene.entities[jointId].components['engine.transform3d@1'];
+            const baseline =
+              additive.without_layer.scene.entities[jointId].components['engine.transform3d@1'];
+            if (entity.components['engine.joint@1'].name === 'chest')
+              assert.notDeepEqual(pose, baseline, 'Additive lean must affect the chest');
+            else assert.deepEqual(pose, baseline, 'Additive mask changed another local joint');
+          }
+          run.checks.push('physical_additive_layer_preserves_unmasked_pose');
+          await retain(page, run, 'additive-lean', additive);
         }
         const saved = await page.evaluate(
           (scene) =>
             window.lab.savedRoundtrip(
               scene === 'physics'
                 ? { 'lab.move': 0.3, 'lab.lift': 0.5 }
-                : { 'lab.speed': 0.65, 'lab.upper': 0.7 },
+                : scene === 'movement'
+                  ? { 'lab.move': 0.5, 'lab.jump': 1 }
+                  : { 'lab.speed': 0.65, 'lab.upper': 0.7, 'lab.additive': 0.4 },
             ),
           scene,
         );
@@ -394,7 +465,8 @@ try {
   };
   assert.ok(Object.values(report.integrity).every(Boolean));
   report.passed =
-    report.runs.length === backends.length * 2 && report.runs.every((run) => run.passed);
+    report.runs.length === backends.length * sourcePaths.size &&
+    report.runs.every((run) => run.passed);
 } catch (error) {
   report.failure = String(error.stack || error);
 } finally {

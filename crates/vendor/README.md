@@ -4,11 +4,12 @@ The physics directories below contain upstream Apache-2.0 source, not engine-aut
 
 - Rapier 3D 0.36.0: https://github.com/dimforge/rapier
 - Parry 3D 0.31.1: https://github.com/dimforge/parry
+- Rapier 2D 0.36.0: https://github.com/dimforge/rapier (see [2D provenance and signed-slope fix](rapier2d-0.36.0/ENGINE-PATCH.md))
 
 Source was copied from the exact crates.io packages. Each directory retains its
 upstream README, original manifest, Cargo VCS provenance and Apache-2.0 LICENSE.
 Upstream tests, examples, benches and their manifest entries/dev dependencies are
-omitted. Runtime semantic changes are limited to the angle patches below. Rust source is also
+omitted. Runtime semantic changes are limited to the angle patches below and the linked 2D signed-slope correction. Rust source is also
 normalized with the repository's pinned Rust 1.98.1 formatter; those formatting
 changes do not alter behavior. Rapier's manifest
 points directly to the adjacent Parry package; engine_physics points directly to

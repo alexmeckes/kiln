@@ -13,6 +13,15 @@ mod eval;
 
 pub const ANIMATION_BLEND_GRAPH: &str = "engine.animation_blend_graph@1";
 pub const ANIMATION_BLEND_STATE: &str = "engine.animation_blend_state@1";
+
+pub(crate) fn evaluate_displacement(
+    graph: &AnimationBlendGraph,
+    parameters: &BTreeMap<String, f64>,
+    joint: &str,
+    leaves: &BTreeMap<String, [f32; 3]>,
+) -> Result<[f32; 3], String> {
+    eval::evaluate_displacement(graph, parameters, joint, leaves)
+}
 const MAX_NODES: usize = 64;
 const MAX_LEAVES: usize = 32;
 const MAX_DEPTH: usize = 16;
@@ -58,6 +67,8 @@ pub struct BlendSample {
 #[serde(rename_all = "snake_case")]
 pub enum BlendLayerMode {
     Override,
+    /// Apply the overlay's local difference from each joint's authored rest pose.
+    Additive,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -80,7 +91,8 @@ pub struct AnimationBlendState {
     pub clips: BTreeMap<String, BlendClipState>,
     /// Values at the last pose sample; live parameters may change after sampling.
     pub sampled_parameters: BTreeMap<String, f64>,
-    /// Local child weights, not global skeleton or event contribution weights.
+    /// Local child coefficients, not global skeleton or event contribution weights.
+    /// Additive layers retain a base coefficient of one at every overlay weight.
     pub weights: BTreeMap<String, BTreeMap<String, f32>>,
     pub sampled_tick: u64,
 }
@@ -142,7 +154,7 @@ pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
                     || unique.len() != mask.len()
                     || mask.iter().any(|n| !valid_name(n))
                 {
-                    return Err("Override layers require distinct base/overlay nodes and 1..128 unique explicit joint names".into());
+                    return Err("Layers require distinct base/overlay nodes and 1..128 unique explicit joint names".into());
                 }
                 match weight {
                     BlendWeight::Constant { value }
@@ -380,7 +392,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                                 "base": "Existing node ID",
                                 "overlay": "Existing node ID, different from base",
                                 "mask": "1..128 exact unique joint names; descendants not implicit",
-                                "mode": "override",
+                                "mode": {"enum": ["override", "additive"]},
+                                "additive_reference": "Authored joint rest pose: base translation + weight*(overlay-rest); base scale * lerp(1,overlay/rest,weight); base rotation * shortest normalized identity-to-(inverse(rest)*overlay) delta. Final pose bounds still apply.",
                                 "weight": {
                                     "one_of": [
                                         {"kind": "constant", "value": "Finite number in [0,1]"},
@@ -405,7 +418,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 "playing": {"type": "boolean"},
                 "clips": "Every leaf node ID maps to {clip,position_ticks,cycles}; shared leaves appear once",
                 "sampled_parameters": "Exactly referenced Number parameters at last sample; later live edits are pending",
-                "weights": "Every nonleaf maps to all local child weights, including zeros. Layer weights apply only to its mask; not global skeleton/event contribution",
+                "weights": "Every nonleaf maps to all local child coefficients, including zeros. Override layers use base=1-weight, overlay=weight; additive layers use base=1, overlay=weight. Layer coefficients apply only to its mask; not global skeleton/event contribution",
                 "sampled_tick": {"type": "integer", "maximum": MAX_TICK}
             }
         }),
@@ -423,6 +436,9 @@ fn validate_clocks(
     rig: &Rig,
     state: &AnimationBlendState,
 ) -> Result<(), String> {
+    // Trusted game systems can mutate typed state before the next world-wide
+    // validation. Reject invalid timer bounds before fixed-tick arithmetic.
+    validate_state(state)?;
     let leaves: BTreeMap<_, _> = graph
         .nodes
         .iter()
@@ -492,6 +508,7 @@ fn commit_sample(
     world: &mut EngineWorld,
     id: &str,
     mut state: AnimationBlendState,
+    previous: Option<&AnimationBlendState>,
 ) -> Result<(), String> {
     let graph = world
         .get::<AnimationBlendGraph>(id)
@@ -500,10 +517,16 @@ fn commit_sample(
         return Err("Blend graph has conflicting playback authority".into());
     }
     let rig = world.get::<Rig>(id).ok_or("Blend graph requires Rig")?;
+    // The ordinary end-of-tick validator is too late for malformed live keys:
+    // the shared sampler assumes nonempty, correctly sized validated tracks.
+    crate::rig::validate_rig(rig)?;
     let values = world
         .get::<AnimationParameters>(id)
         .ok_or("Blend graph requires AnimationParameters")?;
     let joints = crate::rig::joints(world, id);
+    for (_, rest) in joints.values() {
+        crate::rig::validate_pose(rest)?;
+    }
     let names = joints.keys().map(String::as_str).collect();
     validate_blend_graph(graph)?;
     validate_mapping(graph, rig, values, &names)?;
@@ -513,10 +536,12 @@ fn commit_sample(
         .iter()
         .map(|(name, (_, rest))| (name.clone(), rest.clone()))
         .collect();
-    let evaluated = eval::evaluate(graph, rig, &rest, &state)?;
+    let mut evaluated = eval::evaluate(graph, rig, &rest, &state)?;
     state.weights = evaluated.weights;
     state.sampled_tick = world.tick();
     validate_state(&state)?;
+    let root_motion =
+        crate::root_motion::prepare_sample(world, id, &state, previous, &mut evaluated.poses)?;
     // Complete validation precedes writes. All target transforms are guaranteed
     // by Joint's required component and checked here for direct helper callers.
     for name in evaluated.poses.keys() {
@@ -525,6 +550,9 @@ fn commit_sample(
         }
     }
     world.insert(id, state)?;
+    if let Some(output) = root_motion {
+        world.insert(id, output)?;
+    }
     for (name, pose) in evaluated.poses {
         *world.get_mut::<Transform>(&joints[&name].0).unwrap() = pose;
     }
@@ -533,7 +561,7 @@ fn commit_sample(
 /// Initialize or reset all leaf clocks and sample current numeric parameters.
 pub fn reset_blend_graph(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     let state = initial_state(world, id)?;
-    commit_sample(world, id, state)
+    commit_sample(world, id, state, None)
 }
 /// Resample without advancing clocks. Useful after a parameter edit while paused.
 pub fn sample_blend_graph(world: &mut EngineWorld, id: &str) -> Result<(), String> {
@@ -542,12 +570,13 @@ pub fn sample_blend_graph(world: &mut EngineWorld, id: &str) -> Result<(), Strin
         world,
         id,
         world.get::<AnimationBlendState>(id).unwrap().clone(),
+        None,
     )
 }
 pub fn pause_blend_graph(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
     world.get_mut::<AnimationBlendState>(id).unwrap().playing = false;
-    Ok(())
+    crate::root_motion::clear_output(world, id)
 }
 pub fn resume_blend_graph(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
@@ -577,7 +606,7 @@ pub fn seek_blend_graph(world: &mut EngineWorld, id: &str, tick: u64) -> Result<
             clock.cycles = 0;
         }
     }
-    commit_sample(world, id, state)
+    commit_sample(world, id, state, None)
 }
 /// Restart one leaf independently without resetting locomotion or changing pause.
 pub fn restart_blend_clip(world: &mut EngineWorld, id: &str, node: &str) -> Result<(), String> {
@@ -589,7 +618,7 @@ pub fn restart_blend_clip(world: &mut EngineWorld, id: &str, node: &str) -> Resu
         .ok_or("Restart requires a clip leaf node ID")?;
     clock.position_ticks = 0;
     clock.cycles = 0;
-    commit_sample(world, id, state)
+    commit_sample(world, id, state, None)
 }
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     for id in world.query::<AnimationBlendGraph>() {
@@ -602,8 +631,10 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         ensure_state(world, &id)?;
         let mut state = world.get::<AnimationBlendState>(&id).unwrap().clone();
         if !state.playing {
+            crate::root_motion::clear_output(world, &id)?;
             continue;
         }
+        let previous = state.clone();
         let rig = world.get::<Rig>(&id).ok_or("Blend graph requires Rig")?;
         validate_clocks(world.get::<AnimationBlendGraph>(&id).unwrap(), rig, &state)?;
         for clock in state.clips.values_mut() {
@@ -620,7 +651,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
                 clock.position_ticks = next.min(clip.duration_ticks);
             }
         }
-        commit_sample(world, &id, state)?;
+        commit_sample(world, &id, state, Some(&previous))?;
     }
     Ok(())
 }
@@ -654,7 +685,8 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .iter()
             .map(|(name, (_, rest))| (name.clone(), rest.clone()))
             .collect();
-        let evaluated = eval::evaluate(graph, rig, &rest, state)?;
+        let mut evaluated = eval::evaluate(graph, rig, &rest, state)?;
+        crate::root_motion::strip_pose(world, &id, &mut evaluated.poses)?;
         if evaluated.weights != state.weights {
             return Err("Blend reported weights disagree with sampled parameters".into());
         }

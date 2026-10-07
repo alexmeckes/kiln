@@ -1,8 +1,9 @@
 # Engine Lab
 
-A separate Rust application exercising reusable 2D physics, animation blending,
-and 3D material/light plugins. Its only game code translates logical input actions
-into physics impulses and animation parameters.
+A separate Rust application exercising reusable 2D physics, character movement,
+animation blending/root motion, and 3D material/light plugins. Its game code maps
+logical actions to engine controls, detects jump button edges and consumes root
+motion. The reusable algorithms remain in engine plugins.
 
 From the SDK root:
 
@@ -10,7 +11,7 @@ From the SDK root:
 cargo build -p engine_cli --locked
 target/debug/engine build --project examples/engine-lab --profile dev
 target/debug/engine test --project examples/engine-lab
-target/debug/engine serve --project examples/engine-lab --port 4180 --web web
+target/debug/engine serve --project examples/engine-lab --port 4181 --web web
 ```
 
 Select scenes in Studio, then enter Play:
@@ -19,15 +20,21 @@ Select scenes in Studio, then enter Play:
   applies upward thrust. Push stacked boxes into bouncing circles and a sensor.
   Camera, sprites and dedicated XY physics share ordinary authored transforms.
 - **02 · Animation blend laboratory** — Hold W for walk, R for run, and Space
-  to layer a wave on the right arm while legs retain locomotion. Inspect the rig's
-  `engine.animation_blend_state@1` for all clip clocks and local node weights.
+  to layer a wave on the right arm. E adds a chest lean over the current pose.
+  Locomotion clips move the rig through extracted root translation while the hip
+  stays in place locally. Inspect `engine.animation_blend_state@1` for leaf clocks
+  and weights, and `engine.root_motion_state@1` for the current displacement.
 - **Materials and local lights** — Independent color, normal, metallic/roughness
   and emissive maps; masked shadows, two transparent surfaces, a skinned GLB,
   and point/spot illumination. Studio's editor camera can inspect the gallery.
+- **04 · Character and tile collision** — Arrow keys walk; pressing Space jumps.
+  A swept capsule collides with a bounded tile grid and a dynamic obstacle. The
+  visual tilemap and collision component use the same authored cell array. Inspect
+  `engine.character_motor2d@1` for grounded state, support normal and actual velocity.
 
 The checked-in scenes and assets are ready to use. To deliberately regenerate them,
 run `python3 examples/engine-lab/tools/author.py` after the native build. It imports
-original procedural textures/GLB through public operations and publishes all three
+original procedural textures/GLB through public operations and publishes all four
 scenes in one revision-guarded transaction. Conflicts are returned without retrying
 with newer guards. Scene UUIDs remain stable when regenerated.
 
@@ -47,3 +54,6 @@ Choose fresh output directories for each browser run. These checks retain comple
 state, actual backend identity and screenshots; they do not measure mobile or
 production frame-time readiness. The [milestone evidence](../../docs/development-milestone-acceptance.json)
 records native/Wasm parity, browser checks and the remaining engine limits.
+The [movement and animation follow-up](../../docs/movement-animation-acceptance.json)
+records the character/tile scene, additive poses, extracted root translation and
+68 browser checks across WebGPU and WebGL2.

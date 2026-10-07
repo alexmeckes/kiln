@@ -60,7 +60,8 @@ kinematic and fixed combinations are enabled explicitly; sensor events describe
 completed-tick overlaps, not guaranteed continuous trigger sweeps through thin
 sensors. Dynamic bodies enable Rapier CCD; this does not change that event contract.
 
-There is one centered collider per entity and at most 2,048 bodies. Supported
+There is one collider per entity and at most 2,048 bodies. Primitive colliders are
+centered; the authored tile compound below uses a top-left grid origin. Supported
 bounds are mass 0.001–100,000, velocity/angular velocity ±1,000, gravity scale ±10,
 friction 0–10, restitution 0–1, world position ±100,000 and positive world scale
 0.001–1,000. `engine.physics2d.settings@1` stores `gravity: [0,-9.81]`, with each
@@ -82,9 +83,9 @@ apply_impulse(world, dynamic_crate_id, [0.0, 3.0])?;
 
 `apply_impulse` changes center-of-mass linear velocity by impulse/mass, accepts
 only dynamic bodies, and rejects results outside the component limits. It has no
-hidden command queue. Angular velocity can be set directly; off-center impulses,
-joints, polygon/tilemap collision and a platform-character controller are not
-implemented in this subsystem.
+hidden command queue. Angular velocity can be set directly. Characters use the motor described below
+instead of `set_velocity`. Off-center impulses, joints and arbitrary polygon
+colliders are not implemented in this subsystem.
 
 An authored pose change teleports the body. A kinematic body's velocity is then
 integrated by Rapier and can push dynamic bodies. Shape, mass, material, filtering
@@ -104,6 +105,104 @@ The plugin emits stable, ordered entity pairs using:
 The pair's lower UUID is `entity_id`, the other is `other_id`. Event history has
 the core's 256-event bound. A contact disappearing because an entity despawned may
 refer to that departed UUID in its exit event.
+
+## Kinematic characters
+
+`engine.character_controller2d@1` and `engine.character_motor2d@1` provide reusable
+capsule movement within `physics2d.step`. A character requires a `kinematic` body
+with `lock_rotation: true`, a nonsensor `capsule` collider and an upright world
+Y axis. Put animated/flipped visuals beneath the physical entity; rotating the
+physical capsule is rejected. At most 64 characters can coexist.
+
+```json
+{
+  "engine.character_controller2d@1": {
+    "max_speed": 12,
+    "jump_speed": 7,
+    "gravity": 20,
+    "max_fall_speed": 50,
+    "max_slope_angle": 0.7853981633974483,
+    "step_height": 0.3,
+    "ground_snap": 0.15,
+    "skin_width": 0.02
+  },
+  "engine.character_motor2d@1": {
+    "desired_velocity": 0,
+    "jump": false,
+    "vertical_velocity": 0,
+    "grounded": false,
+    "ground_normal": [0, 0],
+    "applied_velocity": [0, 0]
+  }
+}
+```
+
+All shown fields have defaults. Games write `CharacterMotor2d.desired_velocity`
+(world X meters/second, clamped to `max_speed`) and `jump` before `physics2d.step`.
+The other fields are checkpointed observed outputs. Jump is a consumed one-tick
+request, including unsuccessful requests while airborne. Games own button edges,
+buffering and cooldowns; writing a held jump every tick deliberately requests
+another jump whenever support is available.
+
+The controller applies its own downward gravity, independent of
+`Physics2dSettings.gravity` and `RigidBody2d.gravity_scale`. Grounded means a
+walkable supporting normal within `max_slope_angle`, never a wall. Airborne ground
+normal is zero. `applied_velocity` is resolved world displacement divided by the
+fixed tick duration, including stepping/snap. The underlying body is a
+position-based kinematic allocation, while ordinary kinematic bodies retain
+velocity-based behavior. The body component publishes Rapier's measured velocity.
+
+Rapier sweeps handle walls, ceilings, sliding and small fixed-obstacle steps;
+collision filters remain mutual and sensors never block movement. Upward motion
+cancels ground snap; ceilings cancel positive vertical velocity. Fresh support
+cancels downward velocity, avoiding numerical stalls on flat floors. Characters
+are processed in stable UUID order and later sweeps see earlier resolved poses.
+No one-way platforms, coyote time, wall jumps, arbitrary up vectors or mass-aware
+character push impulses are provided. Sensor events keep their completed-overlap
+contract, so a thin trigger crossed between endpoints is not guaranteed to fire.
+
+Controller bounds are speed/jump 0–100, gravity/fall speed 0.01–100, slope 0–1.5
+radians, step/snap 0–2 meters and skin 0.001–0.2 meters. Skin must also fit within a
+quarter capsule diameter; step height cannot exceed half capsule height. Motor
+velocities are finite within ±1,000. In-tick invalid motor/config edits return an
+error before entering Rapier; normal quarantine semantics still apply. Events are
+`physics2d.character.jumped` and `physics2d.character.landed` with the character UUID.
+
+## Authored tile collision
+
+`TileCollider2d` (`engine.tile_collider2d@1`) replaces the primitive box shape on a
+fixed body with a deterministic compound of solid rectangles. It is independent
+of visual tilemaps: games may use the same data to author both, but visual tile
+indices do not silently become collision. The entity still requires
+`engine.rigid_body2d@1` with `kind: "fixed"` and `engine.collider2d@1` with
+`shape: "box"`; material, sensor and collision masks come from that collider.
+
+```json
+{
+  "engine.tile_collider2d@1": {
+    "size": [4, 2],
+    "cell_size": [1, 1],
+    "cells": [false, false, false, true, true, true, true, true]
+  }
+}
+```
+
+Cells are row-major with row zero at the top. The entity's local origin is the
+grid's top-left corner, cells extend right (+X) and down (-Y), and transform XY
+scale multiplies cell dimensions. Ordinary planar rotation and supported
+nonphysical parents remain available. Adjacent solids in each row merge into one
+horizontal box; row/run order is stable. The entire grid has one body/collider and
+one entity UUID for ray hits and contact/sensor events, not a UUID per cell.
+
+Each axis is 1–128 cells; a grid has at most 4,096 cells, with exact array length
+and at least one solid. Total declared cells across a scene are capped at 16,384.
+Cell dimensions are 0.01–100 local meters; each resulting grid extent must be
+0.001–100,000 world meters. Empty grids should remove their physical entity rather
+than allocate an empty collider. Slopes can use rotated primitive boxes; solid
+tiles themselves are rectangular. Tile/config edits rebuild collision before the
+next solver step. Changes after that step fail consistency validation, including
+checkpoint restore. No streaming, terrain meshing or arbitrary polygon tile
+shapes are implied by this component.
 
 ## Hierarchy and competing authority
 
@@ -140,16 +239,22 @@ workspaces as nonserialized. The encoded backend is capped at 16 MiB; the engine
 ordinary 8 MiB save-envelope limit still applies. Restore checks backend/version,
 body/collider membership, unique handles, centered collider poses, shapes,
 materials/filtering, velocities, hierarchy correspondence, settings and contact
-pair caches before replacing the live world. Unsupported backend joints and soft
+pair caches before replacing the live world. Character/controller/motor and tile
+configuration are also matched to backend correspondence; shape tampering, wrong
+kinematic authority or mismatched observed motor state is rejected. Unsupported backend joints and soft
 bodies are rejected. Corrupt or inconsistent state leaves the current engine intact.
 
 ## Verification and dependency scope
 
-Rapier2d 0.36.0 and Parry2d 0.31.1 are pinned registry dependencies with
+Rapier2d 0.36.0 is a pinned vendored dependency; Parry2d 0.31.1 remains pinned in
+the registry lockfile. Both use
 `serde-serialize` and `enhanced-determinism`. The latter enables Simba `libm_force`
 and scalar/libm math in glamx. Engine-side transform math also uses the workspace's
 pinned scalar/libm glam. `Rot2` construction and angle extraction call Simba's
 `ComplexField`/`RealField` methods, not host `f32` transcendental functions.
+The 2D controller has a narrowly patched unsigned slope inclination; see
+[`ENGINE-PATCH.md`](../crates/vendor/rapier2d-0.36.0/ENGINE-PATCH.md) for archive
+checksum, source provenance and the failing/passing mirrored-slope regression.
 The vendored 3D mesh-normal/joint-limit patches are not silently reused here:
 this 2D subsystem admits neither triangle meshes nor joints. Extending its shape
 or joint set requires a fresh math-path audit and exact cross-target evidence.
@@ -164,6 +269,8 @@ The conformance helper builds the same Rust workload natively and for Wasm, comp
 entire parsed catalogs, snapshots and backend checkpoints at ticks 0, 1, 30, 83,
 180 and 360, then compares exact restored continuation through tick 480. Its rotating
 box, circle, capsule, moving platform and sensor exercise nontrivial contact state.
+A second full-state workload covers a character, authored tile compound, non-axis
+steep slope, jump/movement inputs, walls and exact restored continuation to tick480.
 It retains both full outputs and a compact report in `target/physics2d-conformance`.
 This is concrete same-build evidence, not a universal determinism guarantee.
 

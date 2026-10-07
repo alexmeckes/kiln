@@ -6,181 +6,211 @@
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     },
     {
       "actions": {
         "lab.speed": 0.75,
-        "lab.upper": 1
+        "lab.upper": 1,
+        "lab.additive": 0.5
       }
     }
   ],
@@ -198,6 +228,26 @@
     {
       "path": "/scene/entities/88000000-0000-4000-8000-000000000100/components/engine.animation_blend_state@1/weights/output/wave",
       "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000100/components/engine.animation_blend_state@1/weights/additive/lean",
+      "op": "eq",
+      "value": 0.5
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000100/components/engine.animation_blend_state@1/weights/additive/output",
+      "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000101/components/engine.transform3d@1/translation/0",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000100/components/engine.transform3d@1/translation/0",
+      "op": "gt",
       "value": 1
     }
   ]

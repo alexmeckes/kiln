@@ -1,5 +1,6 @@
 //! Pure pose evaluation shared by playback and exact restore validation.
 use super::*;
+use glam::{Quat, Vec3};
 type Pose = BTreeMap<String, Transform>;
 pub(super) struct Evaluated {
     pub poses: Pose,
@@ -9,6 +10,167 @@ fn interpolate(a: &Pose, b: &Pose, amount: f32) -> Pose {
     a.iter()
         .map(|(name, pose)| (name.clone(), crate::rig::blend_pose(pose, &b[name], amount)))
         .collect()
+}
+/// Choose one representative for q and -q, including the ambiguous 180-degree
+/// case. Scalar/libm glam math is shared by native and Wasm. Input validation has
+/// already excluded nonfinite or degenerate quaternions.
+fn canonical_rotation(rotation: Quat) -> Quat {
+    let normalized = rotation.normalize();
+    let first = [normalized.w, normalized.x, normalized.y, normalized.z]
+        .into_iter()
+        .find(|component| *component != 0.)
+        .unwrap();
+    if first < 0. { -normalized } else { normalized }
+}
+fn additive_pose(
+    base: &Transform,
+    overlay: &Transform,
+    rest: &Transform,
+    weight: f32,
+) -> Transform {
+    // Preserve the entire base exactly at zero weight; this also avoids changing
+    // a valid near-unit base quaternion merely by normalizing an inactive layer.
+    if weight == 0. {
+        return base.clone();
+    }
+    let mut pose = base.clone();
+    if overlay.translation != rest.translation {
+        pose.translation = (Vec3::from_array(base.translation)
+            + (Vec3::from_array(overlay.translation) - Vec3::from_array(rest.translation))
+                * weight)
+            .to_array();
+    }
+    if overlay.scale != rest.scale {
+        let ratio = Vec3::from_array(overlay.scale) / Vec3::from_array(rest.scale);
+        pose.scale = (Vec3::from_array(base.scale) * Vec3::ONE.lerp(ratio, weight)).to_array();
+    }
+    let rest_rotation = canonical_rotation(Quat::from_array(rest.rotation));
+    let overlay_rotation = canonical_rotation(Quat::from_array(overlay.rotation));
+    if overlay_rotation != rest_rotation {
+        let delta = canonical_rotation(rest_rotation.conjugate() * overlay_rotation);
+        let weighted_delta = if weight == 1. {
+            delta
+        } else {
+            (Quat::IDENTITY * (1. - weight) + delta * weight).normalize()
+        };
+        // The delta is expressed in the joint's local rest frame. Applying it
+        // after the base preserves noncommuting authored/base rotations.
+        pose.rotation = (Quat::from_array(base.rotation).normalize() * weighted_delta)
+            .normalize()
+            .to_array();
+    }
+    pose
+}
+fn blend_selection(samples: &[BlendSample], value: f64) -> Result<(&str, &str, f32), String> {
+    if value <= samples[0].position as f64 {
+        return Ok((&samples[0].node, &samples[0].node, 0.));
+    }
+    let last = samples.last().unwrap();
+    if value >= last.position as f64 {
+        return Ok((&last.node, &last.node, 0.));
+    }
+    let pair = samples
+        .windows(2)
+        .find(|p| value < p[1].position as f64)
+        .ok_or("No 1D blend interval")?;
+    let t = ((value - pair[0].position as f64)
+        / (pair[1].position as f64 - pair[0].position as f64)) as f32;
+    Ok((&pair[0].node, &pair[1].node, t))
+}
+fn layer_weight(weight: &BlendWeight, parameters: &BTreeMap<String, f64>) -> Result<f32, String> {
+    Ok(match weight {
+        BlendWeight::Constant { value } => *value,
+        BlendWeight::Parameter { parameter } => parameters
+            .get(parameter)
+            .ok_or("Missing sampled layer parameter")?
+            .clamp(0., 1.) as f32,
+    })
+}
+
+/// Evaluate per-leaf translation deltas with exactly the pose graph's selection,
+/// mask and coefficient rules. Root-motion callers supply seam-aware clip deltas;
+/// graph parameter changes therefore affect weights, never become displacement.
+pub(super) fn evaluate_displacement(
+    graph: &AnimationBlendGraph,
+    parameters: &BTreeMap<String, f64>,
+    joint: &str,
+    leaves: &BTreeMap<String, [f32; 3]>,
+) -> Result<[f32; 3], String> {
+    fn node(
+        id: &str,
+        graph: &AnimationBlendGraph,
+        parameters: &BTreeMap<String, f64>,
+        joint: &str,
+        leaves: &BTreeMap<String, [f32; 3]>,
+        memo: &mut BTreeMap<String, Vec3>,
+    ) -> Result<Vec3, String> {
+        if let Some(value) = memo.get(id) {
+            return Ok(*value);
+        }
+        let definition = &graph.nodes[id];
+        for child in children(definition) {
+            node(child, graph, parameters, joint, leaves, memo)?;
+        }
+        let value = match definition {
+            BlendNode::Clip { .. } => {
+                Vec3::from_array(*leaves.get(id).ok_or("Missing clip displacement")?)
+            }
+            BlendNode::Blend1d { parameter, samples } => {
+                let (left, right, t) = blend_selection(
+                    samples,
+                    *parameters
+                        .get(parameter)
+                        .ok_or("Missing sampled blend parameter")?,
+                )?;
+                if left == right {
+                    memo[left]
+                } else {
+                    memo[left].lerp(memo[right], t)
+                }
+            }
+            BlendNode::Layer {
+                base,
+                overlay,
+                mask,
+                weight,
+                mode,
+            } => {
+                if mask.iter().any(|name| name == joint) {
+                    let t = layer_weight(weight, parameters)?;
+                    if t == 0. {
+                        memo[base]
+                    } else {
+                        match mode {
+                            BlendLayerMode::Override => {
+                                if t == 1. {
+                                    memo[overlay]
+                                } else {
+                                    memo[base].lerp(memo[overlay], t)
+                                }
+                            }
+                            BlendLayerMode::Additive => memo[base] + memo[overlay] * t,
+                        }
+                    }
+                } else {
+                    memo[base]
+                }
+            }
+        };
+        if !value.is_finite() {
+            return Err("Nonfinite blended root displacement".into());
+        }
+        memo.insert(id.into(), value);
+        Ok(value)
+    }
+    node(
+        &graph.root,
+        graph,
+        parameters,
+        joint,
+        leaves,
+        &mut BTreeMap::new(),
+    )
+    .map(|value| value.to_array())
 }
 pub(super) fn evaluate(
     graph: &AnimationBlendGraph,
@@ -47,26 +209,16 @@ pub(super) fn evaluate(
                         .sampled_parameters
                         .get(parameter)
                         .ok_or("Missing sampled blend parameter")?;
+                    let (left, right, t) = blend_selection(samples, value)?;
                     let mut weights: BTreeMap<_, _> =
                         samples.iter().map(|s| (s.node.clone(), 0.)).collect();
-                    let pose = if value <= samples[0].position as f64 {
-                        weights.insert(samples[0].node.clone(), 1.);
-                        self.poses[&samples[0].node].clone()
-                    } else if value >= samples.last().unwrap().position as f64 {
-                        let sample = samples.last().unwrap();
-                        weights.insert(sample.node.clone(), 1.);
-                        self.poses[&sample.node].clone()
+                    let pose = if left == right {
+                        weights.insert(left.into(), 1.);
+                        self.poses[left].clone()
                     } else {
-                        let pair = samples
-                            .windows(2)
-                            .find(|p| value < p[1].position as f64)
-                            .ok_or("No 1D blend interval")?;
-                        let t = ((value - pair[0].position as f64)
-                            / (pair[1].position as f64 - pair[0].position as f64))
-                            as f32;
-                        weights.insert(pair[0].node.clone(), 1. - t);
-                        weights.insert(pair[1].node.clone(), t);
-                        interpolate(&self.poses[&pair[0].node], &self.poses[&pair[1].node], t)
+                        weights.insert(left.into(), 1. - t);
+                        weights.insert(right.into(), t);
+                        interpolate(&self.poses[left], &self.poses[right], t)
                     };
                     self.weights.insert(id.into(), weights);
                     pose
@@ -76,26 +228,28 @@ pub(super) fn evaluate(
                     overlay,
                     mask,
                     weight,
-                    ..
+                    mode,
                 } => {
-                    let t = match weight {
-                        BlendWeight::Constant { value } => *value,
-                        BlendWeight::Parameter { parameter } => {
-                            self.state
-                                .sampled_parameters
-                                .get(parameter)
-                                .ok_or("Missing sampled layer parameter")?
-                                .clamp(0., 1.) as f32
-                        }
-                    };
+                    let t = layer_weight(weight, &self.state.sampled_parameters)?;
                     let mut pose = self.poses[base].clone();
                     for name in mask {
                         let a = pose.get_mut(name).ok_or("Layer mask names missing joint")?;
-                        *a = crate::rig::blend_pose(a, &self.poses[overlay][name], t);
+                        *a = match mode {
+                            BlendLayerMode::Override => {
+                                crate::rig::blend_pose(a, &self.poses[overlay][name], t)
+                            }
+                            BlendLayerMode::Additive => {
+                                additive_pose(a, &self.poses[overlay][name], &self.rest[name], t)
+                            }
+                        };
                     }
+                    let base_weight = match mode {
+                        BlendLayerMode::Override => 1. - t,
+                        BlendLayerMode::Additive => 1.,
+                    };
                     self.weights.insert(
                         id.into(),
-                        BTreeMap::from([(base.clone(), 1. - t), (overlay.clone(), t)]),
+                        BTreeMap::from([(base.clone(), base_weight), (overlay.clone(), t)]),
                     );
                     pose
                 }

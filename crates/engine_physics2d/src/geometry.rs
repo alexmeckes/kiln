@@ -149,3 +149,14 @@ pub(crate) fn groups(config: &Collider2d) -> InteractionGroups {
         InteractionTestMode::And,
     )
 }
+
+pub(crate) fn collision_shape(
+    config: &Collider2d,
+    transform: &Transform,
+    tile: Option<&crate::TileCollider2d>,
+) -> ColliderBuilder {
+    match tile {
+        Some(tile) => crate::tiles::shape(tile, transform),
+        None => shape(config, transform),
+    }
+}

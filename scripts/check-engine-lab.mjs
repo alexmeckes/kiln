@@ -19,7 +19,7 @@ const { initSync, WasmSimulation } = await import(
 );
 initSync({ module: readFileSync(resolve(status.web, 'pkg/engine_web_bg.wasm')) });
 const reports = [];
-for (const name of ['physics', 'animation']) {
+for (const name of ['physics', 'animation', 'movement']) {
   const requestPath = resolve(project, `tests/${name}.scenario.json`);
   const request = JSON.parse(readFileSync(requestPath, 'utf8'));
   const source = readFileSync(resolve(project, request.path), 'utf8');
@@ -43,7 +43,9 @@ for (const name of ['physics', 'animation']) {
       const actions =
         name === 'physics'
           ? { 'lab.move': 0.5, 'lab.lift': 0.8 }
-          : { 'lab.speed': 0.6, 'lab.upper': 0.7 };
+          : name === 'movement'
+            ? { 'lab.move': 0.5, 'lab.jump': tick < 15 ? 1 : 0 }
+            : { 'lab.speed': 0.6, 'lab.upper': 0.7, 'lab.additive': 0.4 };
       const frame = JSON.stringify({ actions });
       simulation.action_step(1, frame);
       restored.action_step(1, frame);
@@ -55,11 +57,19 @@ for (const name of ['physics', 'animation']) {
     }
     const mapped = JSON.parse(
       simulation.map_input(
-        JSON.stringify({ keys: name === 'physics' ? ['ArrowRight', 'Space'] : ['KeyR', 'Space'] }),
+        JSON.stringify({
+          keys: name === 'animation' ? ['KeyR', 'Space', 'KeyE'] : ['ArrowRight', 'Space'],
+        }),
       ),
     );
-    assert.equal(mapped.actions[name === 'physics' ? 'lab.move' : 'lab.speed'], 1);
-    assert.equal(mapped.actions[name === 'physics' ? 'lab.lift' : 'lab.upper'], 1);
+    assert.equal(mapped.actions[name === 'animation' ? 'lab.speed' : 'lab.move'], 1);
+    assert.equal(
+      mapped.actions[
+        name === 'physics' ? 'lab.lift' : name === 'movement' ? 'lab.jump' : 'lab.upper'
+      ],
+      1,
+    );
+    if (name === 'animation') assert.equal(mapped.actions['lab.additive'], 1);
     reports.push({
       name,
       tick: state.tick,

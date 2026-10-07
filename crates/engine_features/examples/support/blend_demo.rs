@@ -24,6 +24,10 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
         "upper".into(),
         AnimationParameter::Number(context.input.action("upper") as f64),
     );
+    params.values.insert(
+        "additive".into(),
+        AnimationParameter::Number(context.input.action("additive") as f64),
+    );
     if context.input.action("pause") > 0. {
         pause_blend_graph(world, ROOT)?;
     }
@@ -44,7 +48,7 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
 pub fn builder() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     for name in [
-        "speed", "upper", "pause", "resume", "seek", "restart", "sample",
+        "speed", "upper", "additive", "pause", "resume", "seek", "restart", "sample",
     ] {
         builder.register_action(name, "Animation graph conformance input", -1., 1.)?;
     }
@@ -54,6 +58,57 @@ pub fn builder() -> Result<EngineBuilder, String> {
         controls,
     )?;
     Ok(builder)
+}
+
+/// A rest-relative lean layered over the existing override graph. Nonidentity
+/// rest rotation/scale exercise the additive reference in both execution targets.
+pub fn additive_scene() -> Scene {
+    let mut scene = scene();
+    let rest = Transform {
+        translation: [1., 0., 0.],
+        rotation: glam::Quat::from_rotation_y(std::f32::consts::FRAC_PI_2).to_array(),
+        scale: [2., 3., 4.],
+    };
+    let hand = scene.entities.get_mut(HAND).unwrap();
+    hand.components
+        .insert("engine.transform3d@1".into(), json!(rest));
+    hand.components.get_mut(JOINT).unwrap()["rest"] = json!(rest);
+    let components = &mut scene.entities.get_mut(ROOT).unwrap().components;
+    components.get_mut(ANIMATION_PARAMETERS).unwrap()["values"]["additive"] = json!(0);
+    let rotation = (glam::Quat::from_array(rest.rotation)
+        * glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2))
+    .to_array();
+    components.get_mut(RIG).unwrap()["clips"]["lean"] = json!({
+        "duration_ticks": 5,
+        "looped": true,
+        "tracks": [
+            {
+                "joint": "hand", "property": "translation",
+                "keys": [{"tick": 0, "value": rest.translation}, {"tick": 5, "value": [1, 2, 0]}]
+            },
+            {
+                "joint": "hand", "property": "rotation",
+                "keys": [{"tick": 0, "value": rest.rotation}, {"tick": 5, "value": rotation}]
+            },
+            {
+                "joint": "hand", "property": "scale",
+                "keys": [{"tick": 0, "value": rest.scale}, {"tick": 5, "value": [3, 1.5, 8]}]
+            }
+        ],
+        "markers": [{"tick": 2, "name": "silent_additive_marker"}]
+    });
+    let graph = components.get_mut(ANIMATION_BLEND_GRAPH).unwrap();
+    graph["root"] = json!("additive_output");
+    graph["nodes"]["lean"] = json!({"kind": "clip", "clip": "lean"});
+    graph["nodes"]["additive_output"] = json!({
+        "kind": "layer",
+        "base": "output",
+        "overlay": "lean",
+        "mask": ["hand"],
+        "mode": "additive",
+        "weight": {"kind": "parameter", "parameter": "additive"}
+    });
+    scene
 }
 pub fn scene() -> Scene {
     let joint = |name: &str, parent: &str, rest: Transform| EntityDef {

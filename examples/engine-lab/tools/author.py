@@ -88,6 +88,48 @@ def rotation_z(angle):
     return [0, 0, math.sin(angle / 2), math.cos(angle / 2)]
 
 
+def movement_scene(textures):
+    """One cell array drives both visual tiles and engine-owned fixed collision."""
+    columns, rows = 28, 8
+    cells = [False] * (columns * rows)
+    for row in range(rows):
+        for column in range(columns):
+            floor = row == rows - 1
+            walls = column in (0, columns - 1)
+            stairs = (17 <= column <= 19 and row == 6) or (20 <= column <= 22 and row >= 5)
+            platform = 8 <= column <= 12 and row == 4
+            cells[row * columns + column] = floor or walls or stairs or platform
+    entities = {
+        uid(301): entity("Tile terrain — shared visual/collision cells", (-14, 7, 0), **{
+            "engine.tilemap@1": dict(texture=textures["box"], tile_size=[1, 1],
+                atlas_columns=1, atlas_rows=1, columns=columns,
+                tiles=[0 if solid else None for solid in cells], tint=[.12, .28, .4, 1]),
+            "engine.rigid_body2d@1": dict(kind="fixed"),
+            "engine.collider2d@1": dict(shape="box"),
+            "engine.tile_collider2d@1": dict(size=[columns, rows], cell_size=[1, 1], cells=cells),
+        }),
+        uid(302): entity("Character — arrows to walk / Space to jump", (-10, 2, .1), (.8, 1.6, 1), **{
+            "engine.sprite@1": dict(texture=textures["capsule"], tint=[1, .65, .1, 1]),
+            "engine.rigid_body2d@1": dict(kind="kinematic", lock_rotation=True),
+            "engine.collider2d@1": dict(shape="capsule"),
+            "engine.character_controller2d@1": dict(max_speed=6, jump_speed=9, gravity=24),
+            "engine.character_motor2d@1": {},
+        }),
+        uid(303): entity("Dynamic obstacle", (1.5, 1, .1), (1, 1, 1), **{
+            "engine.sprite@1": dict(texture=textures["box"], tint=[.4, .85, .6, 1]),
+            "engine.rigid_body2d@1": dict(kind="dynamic"),
+            "engine.collider2d@1": dict(shape="box"),
+        }),
+        uid(340): entity("Movement camera", (0, 3.5, 0), **{
+            "engine.camera2d@1": dict(height=13, minimum_width=30),
+            "engine.input_map@1": bindings([
+                ("ArrowLeft", "lab.move", -1), ("ArrowRight", "lab.move", 1), ("Space", "lab.jump", 1),
+            ]),
+        }),
+    }
+    return dict(schema_version=1, id=uid(998), label="04 · Character and tile collision", entities=entities)
+
+
 def animation_scene():
     rig = uid(100)
     entities = {rig: entity("Locomotion + upper body blend")}
@@ -121,29 +163,42 @@ def animation_scene():
         return dict(joint=joint, property="rotation", keys=[dict(tick=t, value=rotation_z(angle)) for t, angle in [(0, -amplitude), (15, 0), (30, amplitude), (45, 0), (60, -amplitude)]])
     clips = {}
     for name, amount in [("idle", .03), ("walk", .35), ("run", .7)]:
+        stride = {"idle": 0, "walk": 1.5, "run": 3}[name]
         clips[name] = dict(duration_ticks=60, looped=True, tracks=[
             swing("left_leg", amount), swing("right_leg", -amount),
             swing("left_arm", -amount), swing("right_arm", amount),
-            dict(joint="hip", property="translation", keys=[dict(tick=t, value=[0, 1.8+height, 0]) for t, height in [(0,0), (15,amount*.2), (30,0), (45,amount*.2), (60,0)]]),
+            dict(joint="hip", property="translation", keys=[dict(tick=t, value=[stride*t/60, 1.8+height, 0]) for t, height in [(0,0), (15,amount*.2), (30,0), (45,amount*.2), (60,0)]]),
         ])
     clips["wave"] = dict(duration_ticks=60, looped=True, tracks=[
         dict(joint="right_arm", property="rotation", keys=[dict(tick=t, value=rotation_z(angle)) for t, angle in [(0,2.6),(15,2.1),(30,2.6),(45,3.0),(60,2.6)]])
     ])
+    clips["lean"] = dict(duration_ticks=60, looped=True, tracks=[
+        dict(joint="chest", property="rotation", keys=[
+            dict(tick=t, value=rotation_z(angle)) for t, angle in [(0,.35),(30,.45),(60,.35)]
+        ]),
+    ])
     entities[rig]["components"].update({
         "engine.rig@1": dict(clips=clips),
-        "engine.animation_parameters@1": dict(values=dict(speed=0, upper=0)),
-        "engine.animation_blend_graph@1": dict(root="output", nodes={
+        "engine.root_motion@1": dict(source_joint=uid(101), axes=[True, False, False]),
+        "engine.animation_parameters@1": dict(values=dict(speed=0, upper=0, additive=0)),
+        "engine.animation_blend_graph@1": dict(root="additive", nodes={
             **{name:dict(kind="clip", clip=name) for name in clips},
             "locomotion": dict(kind="blend_1d", parameter="speed", samples=[dict(position=value,node=name) for value,name in [(0,"idle"),(.5,"walk"),(1,"run")]]),
             "output": dict(kind="layer", base="locomotion", overlay="wave", mask=["right_arm"], mode="override", weight=dict(kind="parameter", parameter="upper")),
+            "additive": dict(kind="layer", base="output", overlay="lean", mask=["chest"], mode="additive", weight=dict(kind="parameter", parameter="additive")),
         }),
-        "engine.input_map@1": bindings([("KeyW", "lab.speed", .5), ("KeyR", "lab.speed", 1), ("Space", "lab.upper", 1)]),
+        "engine.input_map@1": bindings([("KeyW", "lab.speed", .5), ("KeyR", "lab.speed", 1), ("Space", "lab.upper", 1), ("KeyE", "lab.additive", 1)]),
     })
     entities[uid(250)] = entity("Follow camera", **{"engine.follow_camera@1": dict(target=rig, offset=[0,1.6,0], distance=9, yaw=.35, pitch=.15)})
-    entities[uid(251)] = entity("Stage", (0,-.18,0), (8,.25,6), **{
+    entities[uid(251)] = entity("Stage", (24,-.18,0), (64,.25,6), **{
         "engine.shape@1":dict(kind="box",color=[.05,.08,.12]),
         "engine.material@1":dict(color=[.05,.08,.12],roughness=.6,metallic=.1),
     })
+    for index in range(28):
+        entities[uid(400+index)] = entity("Distance marker", (index*2-4, -.04, 0), (.03,.02,5.8), **{
+            "engine.shape@1":dict(kind="box",color=[.25,.38,.5]),
+            "engine.material@1":dict(color=[.25,.38,.5],roughness=.8,metallic=0),
+        })
     return dict(schema_version=1, id=uid(999), label="02 · Animation blend laboratory", entities=entities)
 
 
@@ -173,10 +228,11 @@ def publish():
                 material_assets[name] = client.tool("engine_asset_import", {"path":str(source.relative_to(ROOT))})["asset_id"]
             observed = client.tool("engine_inspect", {"path":"scenes/main.scene.json"})
             schema = client.tool("engine_schema")
-            scenes = {"scenes/main.scene.json":physics_scene(observed["document_id"], textures), "scenes/animation.scene.json":animation_scene(), "scenes/materials.scene.json":material_lab_fixture.make_scene(material_assets)}
+            scenes = {"scenes/main.scene.json":physics_scene(observed["document_id"], textures), "scenes/animation.scene.json":animation_scene(), "scenes/materials.scene.json":material_lab_fixture.make_scene(material_assets), "scenes/movement.scene.json":movement_scene(textures)}
             add_legend(scenes["scenes/main.scene.json"], "2D PHYSICS / PLAYGROUND", "Arrow keys to push · Space to lift · Gold capsule is yours")
-            add_legend(scenes["scenes/animation.scene.json"], "ANIMATION / BLEND LAB", "Hold W to walk · R to run · Space to wave while moving")
+            add_legend(scenes["scenes/animation.scene.json"], "ANIMATION / LOCOMOTION LAB", "Hold W to walk · R to run · Space to wave · E for additive lean")
             add_legend(scenes["scenes/materials.scene.json"], "3D / MATERIALS & LIGHT", "Back row: color · normal · metallic/roughness · emission")
+            add_legend(scenes["scenes/movement.scene.json"], "2D / CHARACTER & TILES", "Arrow keys to walk · Press Space to jump · Tile geometry stops your capsule")
             read_set = {}
             for path, scene in scenes.items():
                 if (ROOT/path).exists():

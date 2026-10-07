@@ -1,5 +1,6 @@
 use crate::{
-    BodyKind2d, Collider2d, Physics2dSettings, RigidBody2d, geometry,
+    BodyKind2d, CharacterController2d, CharacterMotor2d, Collider2d, Physics2dSettings,
+    RigidBody2d, TileCollider2d, geometry,
     state::{self, BodyLink, PhysicsState},
 };
 use engine_core::{EngineWorld, TickContext, Transform};
@@ -7,8 +8,30 @@ use rapier2d::prelude::*;
 use std::collections::BTreeSet;
 
 fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    let body_ids = world.query::<RigidBody2d>();
+    let characters = world.query::<CharacterController2d>();
+    let tile_ids = world.query::<TileCollider2d>();
+    if body_ids.len() > crate::MAX_BODIES2D
+        || characters.len() > crate::MAX_CHARACTERS2D
+        || tile_ids
+            .iter()
+            .map(|id| world.get::<TileCollider2d>(id).unwrap().cells.len())
+            .sum::<usize>()
+            > crate::MAX_SCENE_TILE_CELLS2D
+    {
+        return Err("2D physics scene capacity exceeded".into());
+    }
+    for id in characters
+        .iter()
+        .chain(tile_ids.iter())
+        .chain(world.query::<CharacterMotor2d>().iter())
+    {
+        if world.get::<RigidBody2d>(id).is_none() {
+            return Err("2D controller/motor/tile requires a rigid body".into());
+        }
+    }
     let mut desired = Vec::new();
-    for id in world.query::<RigidBody2d>() {
+    for id in body_ids {
         let local = world
             .get::<Transform>(&id)
             .ok_or("2D body requires transform")?
@@ -31,8 +54,27 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             .get::<Collider2d>(&id)
             .ok_or("2D body requires collider")?
             .clone();
+        crate::types::validate_body(&config)?;
+        crate::types::validate_collider(&collider)?;
         geometry::validate_shape(&collider, &transform)?;
-        desired.push((id, local, parent, transform, config, collider));
+        let tiles = world.get::<TileCollider2d>(&id).cloned();
+        let character = world.get::<CharacterController2d>(&id).cloned();
+        let motor = world.get::<CharacterMotor2d>(&id).cloned();
+        if character.is_some() != motor.is_some() {
+            return Err("2D character controller and motor require each other".into());
+        }
+        if let Some(motor) = &motor {
+            crate::character::validate_motor(motor)?;
+        }
+        if let Some(tile) = &tiles {
+            crate::tiles::validate_geometry(tile, &config, &collider, &transform)?;
+        }
+        if let Some(control) = &character {
+            crate::character::validate_geometry(control, &config, &collider, &transform)?;
+        }
+        desired.push((
+            id, local, parent, transform, config, collider, tiles, character, motor,
+        ));
     }
     let ids: BTreeSet<_> = desired.iter().map(|(id, ..)| id.clone()).collect();
     let state = world
@@ -48,7 +90,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         let old = state.links.remove(&id).unwrap();
         state.world.remove_body(old.body);
     }
-    for (id, local, parent, transform, config, collider) in desired {
+    for (id, local, parent, transform, config, collider, tiles, character, motor) in desired {
         let previous = state.links.get(&id);
         let rebuild = previous.is_none_or(|l| {
             l.config.kind != config.kind
@@ -56,6 +98,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || l.config.gravity_scale != config.gravity_scale
                 || l.config.lock_rotation != config.lock_rotation
                 || l.collider_config != collider
+                || l.tiles != tiles
+                || l.character.is_some() != character.is_some()
                 || l.world_template.scale != transform.scale
         });
         let pose_changed =
@@ -69,14 +113,14 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             if let Some(old) = state.links.remove(&id) {
                 state.world.remove_body(old.body);
             }
-            let body = RigidBodyBuilder::new(state::body_kind(&config))
+            let body = RigidBodyBuilder::new(state::body_kind(&config, character.is_some()))
                 .pose(pose)
                 .linvel(Vector::from_array(config.velocity))
                 .angvel(config.angular_velocity)
                 .locked_axes(state::locked_axes(&config))
                 .gravity_scale(config.gravity_scale)
                 .ccd_enabled(true);
-            let shape = geometry::shape(&collider, &transform)
+            let shape = geometry::collision_shape(&collider, &transform, tiles.as_ref())
                 .mass(config.mass)
                 .friction(collider.friction)
                 .restitution(collider.restitution)
@@ -94,6 +138,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     world_template: transform,
                     last_local: local,
                     parent_matrix: parent,
+                    tiles,
+                    character,
+                    motor,
                 },
             );
         } else {
@@ -108,6 +155,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             if link.config.angular_velocity != config.angular_velocity {
                 body.set_angvel(config.angular_velocity, true);
             }
+            link.tiles = tiles;
+            link.character = character;
+            link.motor = motor;
             link.config = config;
             link.last_local = local;
             link.parent_matrix = parent;
@@ -117,9 +167,18 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     Ok(())
 }
 fn publish(world: &mut EngineWorld) -> Result<(), String> {
+    let motors: std::collections::BTreeMap<_, _> = world
+        .query::<CharacterMotor2d>()
+        .into_iter()
+        .map(|id| {
+            let motor = world.get::<CharacterMotor2d>(&id).unwrap().clone();
+            (id, motor)
+        })
+        .collect();
     let state = world.resource_mut::<PhysicsState>().unwrap();
     let mut updates = Vec::with_capacity(state.links.len());
     for (id, link) in &mut state.links {
+        link.motor = motors.get(id).cloned();
         let body = &state.world.bodies[link.body];
         link.last_local =
             geometry::local_from_pose(body.position(), &link.world_template, link.parent_matrix);
@@ -138,21 +197,26 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    reconcile(world)?;
-    let gravity = world
+fn validated_gravity(world: &EngineWorld) -> Result<[f32; 2], String> {
+    let settings = world
         .resource::<Physics2dSettings>()
-        .ok_or("Missing2D settings")?
-        .gravity;
+        .ok_or("Missing 2D settings")?;
+    crate::types::validate_settings(settings)?;
+    Ok(settings.gravity)
+}
+
+pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    let gravity = validated_gravity(world)?;
+    reconcile(world)?;
     world.resource_mut::<PhysicsState>().unwrap().world.gravity = Vector::from_array(gravity);
     publish(world)
 }
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    // Trusted systems may use resource_mut/get_mut. Revalidate inputs before any
+    // solver mutation, not only during the completed-world consistency check.
+    let gravity = validated_gravity(world)?;
     reconcile(world)?;
-    let gravity = world
-        .resource::<Physics2dSettings>()
-        .ok_or("Missing2D settings")?
-        .gravity;
+    crate::character::step(world, context)?;
     let mut events = Vec::new();
     {
         let state = world.resource_mut::<PhysicsState>().unwrap();
@@ -188,6 +252,9 @@ pub fn set_velocity(
     velocity: [f32; 2],
     angular_velocity: f32,
 ) -> Result<(), String> {
+    if world.get::<CharacterController2d>(id).is_some() {
+        return Err("Use CharacterMotor2d to control character velocity".into());
+    }
     let mut body = world
         .get::<RigidBody2d>(id)
         .ok_or("Unknown2D body")?

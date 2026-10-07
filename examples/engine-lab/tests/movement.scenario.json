@@ -1,0 +1,18 @@
+{
+  "path": "scenes/movement.scene.json",
+  "seed": 17,
+  "ticks": 120,
+  "assertions": [
+    { "path": "/tick", "op": "eq", "value": 120 },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000302/components/engine.character_motor2d@1/grounded",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "path": "/scene/entities/88000000-0000-4000-8000-000000000301/components/engine.tile_collider2d@1/size",
+      "op": "eq",
+      "value": [28, 8]
+    }
+  ]
+}

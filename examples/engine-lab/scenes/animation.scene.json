@@ -4,8 +4,25 @@
       "components": {
         "engine.animation_blend_graph@1": {
           "nodes": {
+            "additive": {
+              "base": "output",
+              "kind": "layer",
+              "mask": [
+                "chest"
+              ],
+              "mode": "additive",
+              "overlay": "lean",
+              "weight": {
+                "kind": "parameter",
+                "parameter": "additive"
+              }
+            },
             "idle": {
               "clip": "idle",
+              "kind": "clip"
+            },
+            "lean": {
+              "clip": "lean",
               "kind": "clip"
             },
             "locomotion": {
@@ -52,10 +69,11 @@
               "kind": "clip"
             }
           },
-          "root": "output"
+          "root": "additive"
         },
         "engine.animation_parameters@1": {
           "values": {
+            "additive": 0,
             "speed": 0,
             "upper": 0
           }
@@ -77,6 +95,12 @@
             {
               "action": "lab.upper",
               "code": "Space",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.additive",
+              "code": "KeyE",
               "kind": "keyboard",
               "value": 1
             }
@@ -340,6 +364,45 @@
                 }
               ]
             },
+            "lean": {
+              "duration_ticks": 60,
+              "looped": true,
+              "tracks": [
+                {
+                  "joint": "chest",
+                  "keys": [
+                    {
+                      "tick": 0,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    },
+                    {
+                      "tick": 30,
+                      "value": [
+                        0,
+                        0,
+                        0.22310636213174545,
+                        0.9747941070689433
+                      ]
+                    },
+                    {
+                      "tick": 60,
+                      "value": [
+                        0,
+                        0,
+                        0.17410813759359595,
+                        0.9847265389049334
+                      ]
+                    }
+                  ],
+                  "property": "rotation"
+                }
+              ]
+            },
             "run": {
               "duration_ticks": 60,
               "looped": true,
@@ -562,7 +625,7 @@
                     {
                       "tick": 15,
                       "value": [
-                        0,
+                        0.75,
                         1.94,
                         0
                       ]
@@ -570,7 +633,7 @@
                     {
                       "tick": 30,
                       "value": [
-                        0,
+                        1.5,
                         1.8,
                         0
                       ]
@@ -578,7 +641,7 @@
                     {
                       "tick": 45,
                       "value": [
-                        0,
+                        2.25,
                         1.94,
                         0
                       ]
@@ -586,7 +649,7 @@
                     {
                       "tick": 60,
                       "value": [
-                        0,
+                        3,
                         1.8,
                         0
                       ]
@@ -818,7 +881,7 @@
                     {
                       "tick": 15,
                       "value": [
-                        0,
+                        0.375,
                         1.87,
                         0
                       ]
@@ -826,7 +889,7 @@
                     {
                       "tick": 30,
                       "value": [
-                        0,
+                        0.75,
                         1.8,
                         0
                       ]
@@ -834,7 +897,7 @@
                     {
                       "tick": 45,
                       "value": [
-                        0,
+                        1.125,
                         1.87,
                         0
                       ]
@@ -842,7 +905,7 @@
                     {
                       "tick": 60,
                       "value": [
-                        0,
+                        1.5,
                         1.8,
                         0
                       ]
@@ -910,6 +973,14 @@
               ]
             }
           }
+        },
+        "engine.root_motion@1": {
+          "axes": [
+            true,
+            false,
+            false
+          ],
+          "source_joint": "88000000-0000-4000-8000-000000000101"
         },
         "engine.transform3d@1": {
           "rotation": [
@@ -1604,18 +1675,1166 @@
             1
           ],
           "scale": [
-            8,
+            64,
             0.25,
             6
           ],
           "translation": [
-            0,
+            24,
             -0.18,
             0
           ]
         }
       },
       "label": "Stage",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000400": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            -4,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000401": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            -2,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000402": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            0,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000403": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            2,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000404": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            4,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000405": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            6,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000406": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            8,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000407": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            10,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000408": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            12,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000409": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            14,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000410": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            16,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000411": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            18,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000412": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            20,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000413": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            22,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000414": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            24,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000415": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            26,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000416": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            28,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000417": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            30,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000418": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            32,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000419": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            34,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000420": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            36,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000421": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            38,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000422": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            40,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000423": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            42,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000424": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            44,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000425": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            46,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000426": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            48,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "88000000-0000-4000-8000-000000000427": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "metallic": 0,
+          "roughness": 0.8
+        },
+        "engine.shape@1": {
+          "color": [
+            0.25,
+            0.38,
+            0.5
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            0.02,
+            5.8
+          ],
+          "translation": [
+            50,
+            -0.04,
+            0
+          ]
+        }
+      },
+      "label": "Distance marker",
       "parent": null
     },
     "88000000-0000-4000-8000-000000009001": {
@@ -1641,7 +2860,7 @@
             620,
             34
           ],
-          "text": "ANIMATION / BLEND LAB"
+          "text": "ANIMATION / LOCOMOTION LAB"
         }
       },
       "label": "Lab instructions",
@@ -1670,7 +2889,7 @@
             620,
             34
           ],
-          "text": "Hold W to walk · R to run · Space to wave while moving"
+          "text": "Hold W to walk · R to run · Space to wave · E for additive lean"
         }
       },
       "label": "Lab instructions",
