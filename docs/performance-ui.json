@@ -1,0 +1,4069 @@
+{
+  "format": "engine-responsive-ui-performance-v1",
+  "scope": "Measured component and campaign comparison of retained responsive UI release against allocation/DOM optimizations. Historical failures remain unchanged; corrected clock verification is a separate supplemental cohort.",
+  "identities": {
+    "before": {
+      "directory": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/exports/responsive-ui-ready-20261007",
+      "build_id": "cf92e87de6f93b08f2dace60f37e296815f2755f95acc8638f31a9676cb2d4c3",
+      "manifest_sha256": "69f5ab67b075d605d80d734681158c17081178f59c9c1ff855a0c87197605b52",
+      "wasm_sha256": "ef1518daec7cfa8491ec1f8ee6fb48ebc454ea45944ed0fcfa6c191d1ae71d69",
+      "bindings_sha256": "9f7a5647819c3eb238636d2489de24704defa0ebd7c7d743f7654594f90bf643",
+      "world_sha256": "d2aaf15bd7e8704cc5b8ce4cfa13e5b1192069b4e3b3f6c7070834dba6591a53"
+    },
+    "after": {
+      "directory": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/exports/performance-ui-20261007",
+      "build_id": "4afdce66c7e4500fc5237c9ec91bb61021bd94e7c31ada822f539084827348e0",
+      "manifest_sha256": "526298ed4087a96c1de1608105492ac55a7631b36b9c7d244013227001d43c4a",
+      "wasm_sha256": "fa25af7a307739f503430446d14f6ee844114fe5fef7c5229db277b6344c864e",
+      "bindings_sha256": "7e675fd9a036c1a9694376cd4b45e885de96f7fc69230a7055423bcde5ececad",
+      "world_sha256": "d2aaf15bd7e8704cc5b8ce4cfa13e5b1192069b4e3b3f6c7070834dba6591a53"
+    },
+    "workload_sha256": "f2c9f368c5393361128e2409d414b36e71102ab2306e8bbdb3241a7485dd9330"
+  },
+  "machine": {
+    "cpu": "Apple M5 Pro",
+    "logical_cpus": 18,
+    "memory_bytes": 51539607552,
+    "platform": "darwin",
+    "release": "25.6.0",
+    "power": "Now drawing from 'AC Power'\n -InternalBattery-0 (id=22806627)\t71%; charging; 2:49 remaining present: true\n"
+  },
+  "isolation": "Owned compilers/tests/browser checks stopped for each measured window. Independent Chrome processes and a loopback static service were closed after each cohort. Unrelated human applications were not stopped; per-run process snapshots are retained. This is not a quiet-device guarantee.",
+  "components": {
+    "before": {
+      "path": "test-results/performance-ui/before-components-01/report.json",
+      "sha256": "7f86c9ae2b54e0c6a58fe9db48a0e8775eb9f146dceee5965466b926eb1f2899",
+      "bytes": 524030
+    },
+    "after": {
+      "path": "test-results/performance-ui/after-components-01/report.json",
+      "sha256": "d8643c6f876a953c2d54b469ed9c2ffcb4647bbab208887991520e774341fcee",
+      "bytes": 526589
+    },
+    "configuration": {
+      "batches": 30,
+      "calls_per_batch": 100,
+      "warmup_calls": 100,
+      "mutation_calls": 50
+    },
+    "reproduction": {
+      "performance-ui.mjs": "e85a30f69b7604a4b74033a33af2c0d7963e0e2fc7e6044fdbae3753f0704e08",
+      "performance-ui-probe.mjs": "2606c2d392ee11a271786d77740b0dffd24ab495d35e1b3f96ce6b4ad78edde2",
+      "performance-browser.mjs": "b92e4f866332646f05390cde12009394cc3aeaa6500cf3d30d6aa30b18423969"
+    },
+    "viewports": [
+      [
+        1920,
+        1080
+      ],
+      [
+        320,
+        568
+      ],
+      [
+        740,
+        390
+      ]
+    ],
+    "passed": true,
+    "aggregate": {
+      "ui_layout": {
+        "before_ms": 0.24,
+        "after_ms": 0.115,
+        "scope": "Unweighted median across nine case medians of 30 batch averages; not an individual-call percentile."
+      },
+      "layout_json_parse": {
+        "before_ms": 0.009000000953674316,
+        "after_ms": 0.01,
+        "scope": "Unweighted median across nine case medians of 30 batch averages; not an individual-call percentile."
+      },
+      "game_host_state_json": {
+        "before_ms": 0.545,
+        "after_ms": 0.4390000009536743,
+        "scope": "Unweighted median across nine case medians of 30 batch averages; not an individual-call percentile."
+      },
+      "host_json_parse": {
+        "before_ms": 0.09,
+        "after_ms": 0.08900000095367432,
+        "scope": "Unweighted median across nine case medians of 30 batch averages; not an individual-call percentile."
+      },
+      "map_ui_input": {
+        "before_ms": 0.10099999904632569,
+        "after_ms": 0.0059999990463256835,
+        "scope": "Unweighted median across nine case medians of 30 batch averages; not an individual-call percentile."
+      },
+      "host_update": {
+        "before_ms": 0.35799999952316286,
+        "after_ms": 0.14100000143051147,
+        "scope": "Unweighted median across nine case medians of 30 batch averages; not an individual-call percentile."
+      }
+    },
+    "cases": [
+      {
+        "name": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53-1920x1080",
+        "passed": true,
+        "exact_equal": true,
+        "before_exact": {
+          "path": "test-results/performance-ui/before-components-01/378d981f-2ef4-4b2c-b7b2-81ecf40a1b53-1920x1080.exact.json",
+          "sha256": "d7dd60c100c8ce728c57c7fdd872a02291efa830a0d9a6e2a522cff48632a810",
+          "bytes": 5604046
+        },
+        "after_exact": {
+          "path": "test-results/performance-ui/after-components-01/378d981f-2ef4-4b2c-b7b2-81ecf40a1b53-1920x1080.exact.json",
+          "sha256": "d7dd60c100c8ce728c57c7fdd872a02291efa830a0d9a6e2a522cff48632a810",
+          "bytes": 5604046
+        },
+        "timer_resolution_ms": {
+          "before": 0.09999990463256836,
+          "after": 0.09999990463256836
+        },
+        "mutations": {
+          "before": {
+            "calls": 50,
+            "attributes": 6550,
+            "characterData": 0,
+            "childList": 800,
+            "added_nodes": 800,
+            "removed_nodes": 800,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          },
+          "after": {
+            "calls": 50,
+            "attributes": 0,
+            "characterData": 0,
+            "childList": 0,
+            "added_nodes": 0,
+            "removed_nodes": 0,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          }
+        }
+      },
+      {
+        "name": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53-320x568",
+        "passed": true,
+        "exact_equal": true,
+        "before_exact": {
+          "path": "test-results/performance-ui/before-components-01/378d981f-2ef4-4b2c-b7b2-81ecf40a1b53-320x568.exact.json",
+          "sha256": "743fdfefe765387bd609c3aab4a37d2f9fd370aab17ea46c4b5b2efd3b67beeb",
+          "bytes": 5604465
+        },
+        "after_exact": {
+          "path": "test-results/performance-ui/after-components-01/378d981f-2ef4-4b2c-b7b2-81ecf40a1b53-320x568.exact.json",
+          "sha256": "743fdfefe765387bd609c3aab4a37d2f9fd370aab17ea46c4b5b2efd3b67beeb",
+          "bytes": 5604465
+        },
+        "timer_resolution_ms": {
+          "before": 0.09999990463256836,
+          "after": 0.09999990463256836
+        },
+        "mutations": {
+          "before": {
+            "calls": 50,
+            "attributes": 6550,
+            "characterData": 0,
+            "childList": 800,
+            "added_nodes": 800,
+            "removed_nodes": 800,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          },
+          "after": {
+            "calls": 50,
+            "attributes": 0,
+            "characterData": 0,
+            "childList": 0,
+            "added_nodes": 0,
+            "removed_nodes": 0,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          }
+        }
+      },
+      {
+        "name": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53-740x390",
+        "passed": true,
+        "exact_equal": true,
+        "before_exact": {
+          "path": "test-results/performance-ui/before-components-01/378d981f-2ef4-4b2c-b7b2-81ecf40a1b53-740x390.exact.json",
+          "sha256": "1c5e470f1e2736f7e138dcc55c0e0e963fdcfdeb3c2284055c35a2ad68b1e211",
+          "bytes": 5605326
+        },
+        "after_exact": {
+          "path": "test-results/performance-ui/after-components-01/378d981f-2ef4-4b2c-b7b2-81ecf40a1b53-740x390.exact.json",
+          "sha256": "1c5e470f1e2736f7e138dcc55c0e0e963fdcfdeb3c2284055c35a2ad68b1e211",
+          "bytes": 5605326
+        },
+        "timer_resolution_ms": {
+          "before": 0.09999990463256836,
+          "after": 0.09999990463256836
+        },
+        "mutations": {
+          "before": {
+            "calls": 50,
+            "attributes": 6650,
+            "characterData": 0,
+            "childList": 800,
+            "added_nodes": 800,
+            "removed_nodes": 800,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          },
+          "after": {
+            "calls": 50,
+            "attributes": 0,
+            "characterData": 0,
+            "childList": 0,
+            "added_nodes": 0,
+            "removed_nodes": 0,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          }
+        }
+      },
+      {
+        "name": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a-1920x1080",
+        "passed": true,
+        "exact_equal": true,
+        "before_exact": {
+          "path": "test-results/performance-ui/before-components-01/3ecc7d77-0a94-441e-be3a-8aec14e9b66a-1920x1080.exact.json",
+          "sha256": "c5ee9ba2ff83b0541c9fd5509331aa72beed7f69318c5d84d11f79c6985bf992",
+          "bytes": 5349525
+        },
+        "after_exact": {
+          "path": "test-results/performance-ui/after-components-01/3ecc7d77-0a94-441e-be3a-8aec14e9b66a-1920x1080.exact.json",
+          "sha256": "c5ee9ba2ff83b0541c9fd5509331aa72beed7f69318c5d84d11f79c6985bf992",
+          "bytes": 5349525
+        },
+        "timer_resolution_ms": {
+          "before": 0.09999990463256836,
+          "after": 0.09999990463256836
+        },
+        "mutations": {
+          "before": {
+            "calls": 50,
+            "attributes": 6550,
+            "characterData": 0,
+            "childList": 800,
+            "added_nodes": 800,
+            "removed_nodes": 800,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          },
+          "after": {
+            "calls": 50,
+            "attributes": 0,
+            "characterData": 0,
+            "childList": 0,
+            "added_nodes": 0,
+            "removed_nodes": 0,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          }
+        }
+      },
+      {
+        "name": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a-320x568",
+        "passed": true,
+        "exact_equal": true,
+        "before_exact": {
+          "path": "test-results/performance-ui/before-components-01/3ecc7d77-0a94-441e-be3a-8aec14e9b66a-320x568.exact.json",
+          "sha256": "193d347a4061b9f6b628f5fb4917d61d820a0bfe7464a5b03b3fc633d68cfb07",
+          "bytes": 5349944
+        },
+        "after_exact": {
+          "path": "test-results/performance-ui/after-components-01/3ecc7d77-0a94-441e-be3a-8aec14e9b66a-320x568.exact.json",
+          "sha256": "193d347a4061b9f6b628f5fb4917d61d820a0bfe7464a5b03b3fc633d68cfb07",
+          "bytes": 5349944
+        },
+        "timer_resolution_ms": {
+          "before": 0.09999990463256836,
+          "after": 0.09999990463256836
+        },
+        "mutations": {
+          "before": {
+            "calls": 50,
+            "attributes": 6550,
+            "characterData": 0,
+            "childList": 800,
+            "added_nodes": 800,
+            "removed_nodes": 800,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          },
+          "after": {
+            "calls": 50,
+            "attributes": 0,
+            "characterData": 0,
+            "childList": 0,
+            "added_nodes": 0,
+            "removed_nodes": 0,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          }
+        }
+      },
+      {
+        "name": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a-740x390",
+        "passed": true,
+        "exact_equal": true,
+        "before_exact": {
+          "path": "test-results/performance-ui/before-components-01/3ecc7d77-0a94-441e-be3a-8aec14e9b66a-740x390.exact.json",
+          "sha256": "5c03cdbfa8cddef49da2e7bc92a703bbca58669f4aa81bc2ca2c30715121c1c3",
+          "bytes": 5350805
+        },
+        "after_exact": {
+          "path": "test-results/performance-ui/after-components-01/3ecc7d77-0a94-441e-be3a-8aec14e9b66a-740x390.exact.json",
+          "sha256": "5c03cdbfa8cddef49da2e7bc92a703bbca58669f4aa81bc2ca2c30715121c1c3",
+          "bytes": 5350805
+        },
+        "timer_resolution_ms": {
+          "before": 0.09999990463256836,
+          "after": 0.09999990463256836
+        },
+        "mutations": {
+          "before": {
+            "calls": 50,
+            "attributes": 6650,
+            "characterData": 0,
+            "childList": 800,
+            "added_nodes": 800,
+            "removed_nodes": 800,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          },
+          "after": {
+            "calls": 50,
+            "attributes": 0,
+            "characterData": 0,
+            "childList": 0,
+            "added_nodes": 0,
+            "removed_nodes": 0,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          }
+        }
+      },
+      {
+        "name": "e4917b6f-6026-4631-acb8-f5a2f70a2530-1920x1080",
+        "passed": true,
+        "exact_equal": true,
+        "before_exact": {
+          "path": "test-results/performance-ui/before-components-01/e4917b6f-6026-4631-acb8-f5a2f70a2530-1920x1080.exact.json",
+          "sha256": "529c9d2e09c07002abccfeeb2132556b69080af3905bab242bbf47357699527d",
+          "bytes": 5036517
+        },
+        "after_exact": {
+          "path": "test-results/performance-ui/after-components-01/e4917b6f-6026-4631-acb8-f5a2f70a2530-1920x1080.exact.json",
+          "sha256": "529c9d2e09c07002abccfeeb2132556b69080af3905bab242bbf47357699527d",
+          "bytes": 5036517
+        },
+        "timer_resolution_ms": {
+          "before": 0.09999990463256836,
+          "after": 0.09999990463256836
+        },
+        "mutations": {
+          "before": {
+            "calls": 50,
+            "attributes": 2350,
+            "characterData": 0,
+            "childList": 350,
+            "added_nodes": 350,
+            "removed_nodes": 350,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          },
+          "after": {
+            "calls": 50,
+            "attributes": 0,
+            "characterData": 0,
+            "childList": 0,
+            "added_nodes": 0,
+            "removed_nodes": 0,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          }
+        }
+      },
+      {
+        "name": "e4917b6f-6026-4631-acb8-f5a2f70a2530-320x568",
+        "passed": true,
+        "exact_equal": true,
+        "before_exact": {
+          "path": "test-results/performance-ui/before-components-01/e4917b6f-6026-4631-acb8-f5a2f70a2530-320x568.exact.json",
+          "sha256": "4f4fa169d387272844095fbf67af3b8ec9d58498cf8d4d16e21aa00657908b6d",
+          "bytes": 5036499
+        },
+        "after_exact": {
+          "path": "test-results/performance-ui/after-components-01/e4917b6f-6026-4631-acb8-f5a2f70a2530-320x568.exact.json",
+          "sha256": "4f4fa169d387272844095fbf67af3b8ec9d58498cf8d4d16e21aa00657908b6d",
+          "bytes": 5036499
+        },
+        "timer_resolution_ms": {
+          "before": 0.09999990463256836,
+          "after": 0.09999990463256836
+        },
+        "mutations": {
+          "before": {
+            "calls": 50,
+            "attributes": 2350,
+            "characterData": 0,
+            "childList": 350,
+            "added_nodes": 350,
+            "removed_nodes": 350,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          },
+          "after": {
+            "calls": 50,
+            "attributes": 0,
+            "characterData": 0,
+            "childList": 0,
+            "added_nodes": 0,
+            "removed_nodes": 0,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          }
+        }
+      },
+      {
+        "name": "e4917b6f-6026-4631-acb8-f5a2f70a2530-740x390",
+        "passed": true,
+        "exact_equal": true,
+        "before_exact": {
+          "path": "test-results/performance-ui/before-components-01/e4917b6f-6026-4631-acb8-f5a2f70a2530-740x390.exact.json",
+          "sha256": "1e8fd47b0b6211a7a79d016af83f78b2f88b6b8378f74196decdb0d96cdd541f",
+          "bytes": 5040508
+        },
+        "after_exact": {
+          "path": "test-results/performance-ui/after-components-01/e4917b6f-6026-4631-acb8-f5a2f70a2530-740x390.exact.json",
+          "sha256": "1e8fd47b0b6211a7a79d016af83f78b2f88b6b8378f74196decdb0d96cdd541f",
+          "bytes": 5040508
+        },
+        "timer_resolution_ms": {
+          "before": 0.09999990463256836,
+          "after": 0.09999990463256836
+        },
+        "mutations": {
+          "before": {
+            "calls": 50,
+            "attributes": 2350,
+            "characterData": 0,
+            "childList": 350,
+            "added_nodes": 350,
+            "removed_nodes": 350,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          },
+          "after": {
+            "calls": 50,
+            "attributes": 0,
+            "characterData": 0,
+            "childList": 0,
+            "added_nodes": 0,
+            "removed_nodes": 0,
+            "scope": "Separate untimed MutationObserver phase; records are actual browser DOM mutation notifications."
+          }
+        }
+      }
+    ],
+    "scope": "Static retained single-scene startup states; real retained Wasm/shared DOM host, no renderer or gameplay RAF. host_update is composite input-map scanning, layout/query parsing and DOM application. Mutation observer is absent from all timed batches.",
+    "correctness": "Complete authoritative state, layout, mapped controls, DOM and UI observations equal. Untimed resize/scroll and three ordinary logical input ticks also match exactly. No fields removed or numeric tolerances.",
+    "limits": "One sequential before/after sample; order is not randomized. Very small empty control calls can be below timer resolution. No individual-call tail, mobile-hardware or frame-rate claim."
+  },
+  "original_campaign": {
+    "before": {
+      "command": [
+        "node",
+        "scripts/performance-campaign.mjs",
+        "--export",
+        "examples/action-game/exports/responsive-ui-ready-20261007",
+        "--scenario",
+        "examples/action-game/tests/campaign.scenario.json",
+        "--backend",
+        "all",
+        "--mode",
+        "both",
+        "--runs",
+        "1",
+        "--instrumented-runs",
+        "1",
+        "--seconds",
+        "120",
+        "--output",
+        "test-results/performance-ui/before-campaign-01"
+      ],
+      "evidence": {
+        "raw": {
+          "path": "test-results/performance-ui/before-campaign-01/report.json",
+          "sha256": "9ba725cdc402ca9e56cc5d74ec4a17e64a3edd0b98149c258e9c0765c60e15e9",
+          "bytes": 118475555
+        },
+        "summary": {
+          "path": "test-results/performance-ui/before-campaign-01/summary.json",
+          "sha256": "b64a9a5e70805c2843d8e569a779fcde50b1f4f72fc11705dcf49983d3cabc4e",
+          "bytes": 241460
+        },
+        "acceptance": {
+          "path": "test-results/performance-ui/before-campaign-01/offline-acceptance.json",
+          "sha256": "187986a83d737f00689597057a0abb06bcee33ec32ac4107bc111614850a21c2",
+          "bytes": 5414
+        }
+      },
+      "started_at": "2026-10-07T07:01:24.970Z",
+      "completed_at": "2026-10-07T07:10:03.252Z",
+      "configuration": {
+        "seconds": 120,
+        "runs": 1,
+        "instrumentedRuns": 1,
+        "negativeControl": "none",
+        "backend": "all",
+        "mode": "both",
+        "width": 1920,
+        "canvas_height": 1080,
+        "dpr": 1,
+        "warmup_ms": 2000,
+        "budget": {
+          "p95_interval_ms": 17,
+          "max_interval_ms_exclusive": 100,
+          "fraction_above_33_4_ms_exclusive": 0.01,
+          "dropped_seconds": 0,
+          "wasm_bytes": 134217728,
+          "tracked_gpu_bytes": 134217728
+        }
+      },
+      "reproduction": {
+        "performance-campaign.mjs": {
+          "bytes": 20389,
+          "sha256": "e28c60c5206f008a4cedfe1422d67d4afe0e9afa911a0acfaddc9202fe1d06fc"
+        },
+        "performance-campaign-probe.mjs": {
+          "bytes": 9960,
+          "sha256": "96295dfe957a4c4d62f79ddaf438cc421a1b937383e2ceb955497c57b97c24bd"
+        },
+        "performance-campaign-metrics.mjs": {
+          "bytes": 5182,
+          "sha256": "aa3e8d7cd3a82a9e7a83bbf457e2a50dc21c05d4f4066eb2919efada2c98717c"
+        },
+        "performance-campaign-acceptance.mjs": {
+          "bytes": 5739,
+          "sha256": "92b7e6a90be07c2b94e9bcbb8e0b552bb996c54db4cbcbf4bcd181aa0772e85e"
+        },
+        "performance-browser.mjs": {
+          "bytes": 6619,
+          "sha256": "b92e4f866332646f05390cde12009394cc3aeaa6500cf3d30d6aa30b18423969"
+        },
+        "browser-stream-evidence.mjs": {
+          "bytes": 10660,
+          "sha256": "4f12a3af76af7a6892c7dd7623d88f09eae7de65536077f37405065396a72840"
+        },
+        "performance-milestone.md": {
+          "bytes": 16752,
+          "sha256": "5ae7b4ebdee8ccfe460b25b84cd1252b3cd2d5f81d88c17ac1db84f9b0795872"
+        }
+      },
+      "workload": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/tests/campaign.scenario.json",
+        "sha256": "f2c9f368c5393361128e2409d414b36e71102ab2306e8bbdb3241a7485dd9330",
+        "ticks": 1813
+      },
+      "cohort_complete": true,
+      "workload_valid": true,
+      "overall_passed": false,
+      "runs": [
+        {
+          "name": "webgpu-ordinary-1",
+          "backend": "webgpu",
+          "mode": "ordinary",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "BrowserWebGpu",
+            "requested_backend": "webgpu",
+            "adapter": "",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7240,
+          "active_raf_ms": {
+            "count": 14396,
+            "min": 6.2999999999883585,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 18.30000000000291
+          },
+          "inclusive_raf_ms": {
+            "count": 14595,
+            "min": 6.2999999999883585,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 83.40000000000146
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": true
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": true,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.67650000014731,
+              "simulated_ticks": 7240,
+              "consumed_seconds": 120.66666666666667,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.2578999990940036,
+              "reset_count": 50
+            },
+            "progress_error_ticks": -0.590000008838615,
+            "independent_pacing_evidence": null,
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -0.9800000000000182,
+            "independent_segment_error_max_ticks": 1.5180000000002565,
+            "failed_independent_segments": []
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 48889856,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "4": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 459.09999990463257,
+            "first_logical_input": 460.89999985694885,
+            "legacy_marks": null
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 589.0999999046326
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 409.5
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 410.2999999523163
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 435.39999985694885
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 404.39999985694885
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_query_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_update_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "camera_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "render_submit_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "total_cpu_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            }
+          },
+          "instrumented_lifecycle": {},
+          "transport_events_clean": true,
+          "explained_delivery_events": 0,
+          "unexplained_delivery_events": 0,
+          "error": null
+        },
+        {
+          "name": "webgpu-instrumented-1",
+          "backend": "webgpu",
+          "mode": "instrumented",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "BrowserWebGpu",
+            "requested_backend": "webgpu",
+            "adapter": "",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7242,
+          "active_raf_ms": {
+            "count": 14388,
+            "min": 6.19999999999709,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 24.09999999999127
+          },
+          "inclusive_raf_ms": {
+            "count": 14614,
+            "min": 5.100000000005821,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 76.70000000000073
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": false
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": false,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.70670000009817,
+              "simulated_ticks": 7242,
+              "consumed_seconds": 120.7,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.339899999904634,
+              "reset_count": 50
+            },
+            "progress_error_ticks": -0.40200000588993134,
+            "independent_pacing_evidence": null,
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -1.0299999999999727,
+            "independent_segment_error_max_ticks": 2.022000000000844,
+            "failed_independent_segments": [
+              {
+                "first_frame": 10985,
+                "last_frame": 13083,
+                "elapsed_ms": 17516.29999999999,
+                "start_ticks": 5443,
+                "end_ticks": 6496,
+                "observed_ticks": 1053,
+                "expected_ticks": 1050.9779999999992,
+                "error_ticks": 2.022000000000844,
+                "passed": false
+              }
+            ]
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 48889856,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "4": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 399.7999999523163,
+            "first_logical_input": 401.5,
+            "legacy_marks": {
+              "navigation_start": 0,
+              "module_start": 88.20000004768372,
+              "glue_ready": 88.40000009536743,
+              "wasm_ready": 205.5,
+              "renderer_ready": 213.59999990463257,
+              "assets_ready": 395.40000009536743,
+              "first_frame_submitted": 399.7999999523163
+            }
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 531.5
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 425.5
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 432.5
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 375.0
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 432.90000009536743
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 14839,
+              "cumulative_total_ms": 60140.39998912811,
+              "cumulative_mean_ms": 4.052860704166596,
+              "cumulative_max_ms": 65.39999985694885
+            },
+            "host_query_ms": {
+              "observed": 14839,
+              "cumulative_total_ms": 14632.599996805191,
+              "cumulative_mean_ms": 0.9860907067056535,
+              "cumulative_max_ms": 1.6000001430511475
+            },
+            "host_update_ms": {
+              "observed": 14839,
+              "cumulative_total_ms": 7918.299991607666,
+              "cumulative_mean_ms": 0.5336141243754745,
+              "cumulative_max_ms": 2.1000001430511475
+            },
+            "camera_ms": {
+              "observed": 14839,
+              "cumulative_total_ms": 68.50000786781311,
+              "cumulative_mean_ms": 0.0046162145608068675,
+              "cumulative_max_ms": 0.2999999523162842
+            },
+            "render_submit_ms": {
+              "observed": 14839,
+              "cumulative_total_ms": 5326.699986934662,
+              "cumulative_mean_ms": 0.35896623673661715,
+              "cumulative_max_ms": 1.7999999523162842
+            },
+            "total_cpu_ms": {
+              "observed": 14839,
+              "cumulative_total_ms": 88719.59997367859,
+              "cumulative_mean_ms": 5.978812586675557,
+              "cumulative_max_ms": 67.79999995231628
+            }
+          },
+          "instrumented_lifecycle": {
+            "load.candidate_construct": {
+              "observed": 5,
+              "failures": 0,
+              "retained": 5,
+              "cumulative_total_ms": 383.69999980926514,
+              "cumulative_mean_ms": 76.73999996185303,
+              "cumulative_max_ms": 102.29999995231628,
+              "p50_ms": 70.40000009536743,
+              "p95_ms": 102.29999995231628
+            },
+            "load.assets": {
+              "observed": 6,
+              "failures": 0,
+              "retained": 6,
+              "cumulative_total_ms": 71.89999985694885,
+              "cumulative_mean_ms": 11.983333309491476,
+              "cumulative_max_ms": 71.59999990463257,
+              "p50_ms": 0.09999990463256836,
+              "p95_ms": 71.59999990463257
+            },
+            "save.serialize": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 27.800000190734863,
+              "cumulative_mean_ms": 27.800000190734863,
+              "cumulative_max_ms": 27.800000190734863,
+              "p50_ms": 27.800000190734863,
+              "p95_ms": 27.800000190734863
+            },
+            "save.storage": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 14.799999952316284,
+              "cumulative_mean_ms": 14.799999952316284,
+              "cumulative_max_ms": 14.799999952316284,
+              "p50_ms": 14.799999952316284,
+              "p95_ms": 14.799999952316284
+            },
+            "load.storage": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 9.199999809265137,
+              "cumulative_mean_ms": 9.199999809265137,
+              "cumulative_max_ms": 9.199999809265137,
+              "p50_ms": 9.199999809265137,
+              "p95_ms": 9.199999809265137
+            },
+            "load.saved_candidate": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 32.90000009536743,
+              "cumulative_mean_ms": 32.90000009536743,
+              "cumulative_max_ms": 32.90000009536743,
+              "p50_ms": 32.90000009536743,
+              "p95_ms": 32.90000009536743
+            },
+            "load.first_draw_submission": {
+              "observed": 5,
+              "failures": 0,
+              "retained": 5,
+              "cumulative_total_ms": 1.4000003337860107,
+              "cumulative_mean_ms": 0.2800000667572021,
+              "cumulative_max_ms": 0.3000001907348633,
+              "p50_ms": 0.2999999523162842,
+              "p95_ms": 0.3000001907348633
+            }
+          },
+          "transport_events_clean": false,
+          "explained_delivery_events": 1,
+          "unexplained_delivery_events": 0,
+          "error": null
+        },
+        {
+          "name": "webgl-ordinary-1",
+          "backend": "webgl",
+          "mode": "ordinary",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "Gl",
+            "requested_backend": "webgl",
+            "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7247,
+          "active_raf_ms": {
+            "count": 14328,
+            "min": 6.299999999995634,
+            "median": 8.30000000000291,
+            "p95": 9.700000000000273,
+            "p99": 10.299999999999272,
+            "max": 18.30000000000291
+          },
+          "inclusive_raf_ms": {
+            "count": 14545,
+            "min": 6.299999999995634,
+            "median": 8.30000000000291,
+            "p95": 9.799999999995634,
+            "p99": 10.399999999997817,
+            "max": 83.89999999999418
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": true
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": true,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.7909999996688,
+              "simulated_ticks": 7247,
+              "consumed_seconds": 120.78333333333333,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.3400000014781837,
+              "reset_count": 50
+            },
+            "progress_error_ticks": -0.45999998012757715,
+            "independent_pacing_evidence": null,
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -0.9819999999999709,
+            "independent_segment_error_max_ticks": 0.5439999999996559,
+            "failed_independent_segments": []
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 49217536,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                },
+                "4": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 427.60000014305115,
+            "first_logical_input": 429,
+            "legacy_marks": null
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 524.1999998092651
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 433.5
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 463.30000019073486
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 490.7999999523163
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 432.2000000476837
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_query_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_update_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "camera_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "render_submit_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "total_cpu_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            }
+          },
+          "instrumented_lifecycle": {},
+          "transport_events_clean": true,
+          "explained_delivery_events": 0,
+          "unexplained_delivery_events": 0,
+          "error": null
+        },
+        {
+          "name": "webgl-instrumented-1",
+          "backend": "webgl",
+          "mode": "instrumented",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "Gl",
+            "requested_backend": "webgl",
+            "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7245,
+          "active_raf_ms": {
+            "count": 14391,
+            "min": 7.199999999998909,
+            "median": 8.30000000000291,
+            "p95": 9.299999999988358,
+            "p99": 9.30000000000291,
+            "max": 17.39999999999418
+          },
+          "inclusive_raf_ms": {
+            "count": 14616,
+            "min": 7.199999999998909,
+            "median": 8.30000000000291,
+            "p95": 9.299999999995634,
+            "p99": 9.39999999999418,
+            "max": 83.30000000000291
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": true
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": true,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.7505999998138,
+              "simulated_ticks": 7245,
+              "consumed_seconds": 120.75,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.4315000007629215,
+              "reset_count": 50
+            },
+            "progress_error_ticks": -0.03599998882782529,
+            "independent_pacing_evidence": null,
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -1.0160000000003038,
+            "independent_segment_error_max_ticks": 0.5019999999998248,
+            "failed_independent_segments": []
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 45154304,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "4": {
+                  "min": 45154304,
+                  "max": 45154304
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 45088768,
+                  "max": 45088768
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 424.7999999523163,
+            "first_logical_input": 427.40000009536743,
+            "legacy_marks": {
+              "navigation_start": 0,
+              "module_start": 38.40000009536743,
+              "glue_ready": 38.700000047683716,
+              "wasm_ready": 165.10000014305115,
+              "renderer_ready": 220,
+              "assets_ready": 414.60000014305115,
+              "first_frame_submitted": 424.90000009536743
+            }
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 578.5999999046326
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 414.40000009536743
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 435.59999990463257
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 444.59999990463257
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 405.40000009536743
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 14841,
+              "cumulative_total_ms": 61757.69999957085,
+              "cumulative_mean_ms": 4.161289670478461,
+              "cumulative_max_ms": 67.89999985694885
+            },
+            "host_query_ms": {
+              "observed": 14841,
+              "cumulative_total_ms": 14781.899983406067,
+              "cumulative_mean_ms": 0.9960177874406082,
+              "cumulative_max_ms": 1.5
+            },
+            "host_update_ms": {
+              "observed": 14841,
+              "cumulative_total_ms": 7936.400013685226,
+              "cumulative_mean_ms": 0.534761809425593,
+              "cumulative_max_ms": 1.2000000476837158
+            },
+            "camera_ms": {
+              "observed": 14841,
+              "cumulative_total_ms": 74.59999871253967,
+              "cumulative_mean_ms": 0.005026615370429194,
+              "cumulative_max_ms": 0.3000001907348633
+            },
+            "render_submit_ms": {
+              "observed": 14841,
+              "cumulative_total_ms": 7119.399981498718,
+              "cumulative_mean_ms": 0.47971160848316946,
+              "cumulative_max_ms": 8.299999952316284
+            },
+            "total_cpu_ms": {
+              "observed": 14841,
+              "cumulative_total_ms": 92288.49998021126,
+              "cumulative_mean_ms": 6.218482580702868,
+              "cumulative_max_ms": 71
+            }
+          },
+          "instrumented_lifecycle": {
+            "load.candidate_construct": {
+              "observed": 5,
+              "failures": 0,
+              "retained": 5,
+              "cumulative_total_ms": 384.5,
+              "cumulative_mean_ms": 76.9,
+              "cumulative_max_ms": 103.29999995231628,
+              "p50_ms": 71.70000004768372,
+              "p95_ms": 103.29999995231628
+            },
+            "load.assets": {
+              "observed": 6,
+              "failures": 0,
+              "retained": 6,
+              "cumulative_total_ms": 80.19999980926514,
+              "cumulative_mean_ms": 13.366666634877523,
+              "cumulative_max_ms": 79.79999995231628,
+              "p50_ms": 0.09999990463256836,
+              "p95_ms": 79.79999995231628
+            },
+            "save.serialize": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 29.09999990463257,
+              "cumulative_mean_ms": 29.09999990463257,
+              "cumulative_max_ms": 29.09999990463257,
+              "p50_ms": 29.09999990463257,
+              "p95_ms": 29.09999990463257
+            },
+            "save.storage": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 40.299999952316284,
+              "cumulative_mean_ms": 40.299999952316284,
+              "cumulative_max_ms": 40.299999952316284,
+              "p50_ms": 40.299999952316284,
+              "p95_ms": 40.299999952316284
+            },
+            "load.storage": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 6.900000095367432,
+              "cumulative_mean_ms": 6.900000095367432,
+              "cumulative_max_ms": 6.900000095367432,
+              "p50_ms": 6.900000095367432,
+              "p95_ms": 6.900000095367432
+            },
+            "load.saved_candidate": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 32.799999952316284,
+              "cumulative_mean_ms": 32.799999952316284,
+              "cumulative_max_ms": 32.799999952316284,
+              "p50_ms": 32.799999952316284,
+              "p95_ms": 32.799999952316284
+            },
+            "load.first_draw_submission": {
+              "observed": 5,
+              "failures": 0,
+              "retained": 5,
+              "cumulative_total_ms": 2.299999952316284,
+              "cumulative_mean_ms": 0.45999999046325685,
+              "cumulative_max_ms": 0.5,
+              "p50_ms": 0.5,
+              "p95_ms": 0.5
+            }
+          },
+          "transport_events_clean": false,
+          "explained_delivery_events": 1,
+          "unexplained_delivery_events": 0,
+          "error": null
+        }
+      ]
+    },
+    "after": {
+      "command": [
+        "node",
+        "scripts/performance-campaign.mjs",
+        "--export",
+        "examples/action-game/exports/performance-ui-20261007",
+        "--scenario",
+        "examples/action-game/tests/campaign.scenario.json",
+        "--backend",
+        "all",
+        "--mode",
+        "both",
+        "--runs",
+        "1",
+        "--instrumented-runs",
+        "1",
+        "--seconds",
+        "120",
+        "--output",
+        "test-results/performance-ui/after-campaign-01"
+      ],
+      "evidence": {
+        "raw": {
+          "path": "test-results/performance-ui/after-campaign-01/report.json",
+          "sha256": "c35fa1c5d7773891538d2bef1102333edab81ba880356c47de96496690d3d2ed",
+          "bytes": 118651173
+        },
+        "summary": {
+          "path": "test-results/performance-ui/after-campaign-01/summary.json",
+          "sha256": "c499c99409a72f301ae4ca1e37e736301260000708569a5063e781dca3245cdf",
+          "bytes": 246409
+        },
+        "acceptance": {
+          "path": "test-results/performance-ui/after-campaign-01/offline-acceptance.json",
+          "sha256": "2b37820ff927e41828278f540b678cd9c2baee0521f2e94d17356148425b2787",
+          "bytes": 5417
+        }
+      },
+      "started_at": "2026-10-07T07:22:35.365Z",
+      "completed_at": "2026-10-07T07:31:14.443Z",
+      "configuration": {
+        "seconds": 120,
+        "runs": 1,
+        "instrumentedRuns": 1,
+        "negativeControl": "none",
+        "backend": "all",
+        "mode": "both",
+        "width": 1920,
+        "canvas_height": 1080,
+        "dpr": 1,
+        "warmup_ms": 2000,
+        "budget": {
+          "p95_interval_ms": 17,
+          "max_interval_ms_exclusive": 100,
+          "fraction_above_33_4_ms_exclusive": 0.01,
+          "dropped_seconds": 0,
+          "wasm_bytes": 134217728,
+          "tracked_gpu_bytes": 134217728
+        }
+      },
+      "reproduction": {
+        "performance-campaign.mjs": {
+          "bytes": 20389,
+          "sha256": "e28c60c5206f008a4cedfe1422d67d4afe0e9afa911a0acfaddc9202fe1d06fc"
+        },
+        "performance-campaign-probe.mjs": {
+          "bytes": 9960,
+          "sha256": "96295dfe957a4c4d62f79ddaf438cc421a1b937383e2ceb955497c57b97c24bd"
+        },
+        "performance-campaign-metrics.mjs": {
+          "bytes": 5182,
+          "sha256": "aa3e8d7cd3a82a9e7a83bbf457e2a50dc21c05d4f4066eb2919efada2c98717c"
+        },
+        "performance-campaign-acceptance.mjs": {
+          "bytes": 5739,
+          "sha256": "92b7e6a90be07c2b94e9bcbb8e0b552bb996c54db4cbcbf4bcd181aa0772e85e"
+        },
+        "performance-browser.mjs": {
+          "bytes": 6619,
+          "sha256": "b92e4f866332646f05390cde12009394cc3aeaa6500cf3d30d6aa30b18423969"
+        },
+        "browser-stream-evidence.mjs": {
+          "bytes": 10660,
+          "sha256": "4f12a3af76af7a6892c7dd7623d88f09eae7de65536077f37405065396a72840"
+        },
+        "performance-milestone.md": {
+          "bytes": 16752,
+          "sha256": "5ae7b4ebdee8ccfe460b25b84cd1252b3cd2d5f81d88c17ac1db84f9b0795872"
+        }
+      },
+      "workload": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/tests/campaign.scenario.json",
+        "sha256": "f2c9f368c5393361128e2409d414b36e71102ab2306e8bbdb3241a7485dd9330",
+        "ticks": 1813
+      },
+      "cohort_complete": true,
+      "workload_valid": true,
+      "overall_passed": false,
+      "runs": [
+        {
+          "name": "webgpu-ordinary-1",
+          "backend": "webgpu",
+          "mode": "ordinary",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "BrowserWebGpu",
+            "requested_backend": "webgpu",
+            "adapter": "",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7239,
+          "active_raf_ms": {
+            "count": 14393,
+            "min": 6.2000000000116415,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 25.19999999999709
+          },
+          "inclusive_raf_ms": {
+            "count": 14631,
+            "min": 6.2000000000116415,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.39999999999418,
+            "max": 92
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": false
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": false,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.64730000009767,
+              "simulated_ticks": 7239,
+              "consumed_seconds": 120.65,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.4219999994277703,
+              "reset_count": 50
+            },
+            "progress_error_ticks": 0.16199999413947808,
+            "independent_pacing_evidence": null,
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -1.0040000000004738,
+            "independent_segment_error_max_ticks": 2.019999999999982,
+            "failed_independent_segments": [
+              {
+                "first_frame": 11005,
+                "last_frame": 13102,
+                "elapsed_ms": 17533,
+                "start_ticks": 5442,
+                "end_ticks": 6496,
+                "observed_ticks": 1054,
+                "expected_ticks": 1051.98,
+                "error_ticks": 2.019999999999982,
+                "passed": false
+              }
+            ]
+          },
+          "observed_memory": {
+            "samples": 154,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 48889856,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "3": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "4": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "3": {
+                  "min": 44761088,
+                  "max": 44761088
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 44761088,
+                  "max": 44761088
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 401.7999999523163,
+            "first_logical_input": 407.5,
+            "legacy_marks": null
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 565.5
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 423.39999985694885
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 391.7999999523163
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 324.39999985694885
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 443.5
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_query_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_update_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "camera_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "render_submit_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "total_cpu_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            }
+          },
+          "instrumented_lifecycle": {},
+          "transport_events_clean": false,
+          "explained_delivery_events": 1,
+          "unexplained_delivery_events": 0,
+          "error": null
+        },
+        {
+          "name": "webgpu-instrumented-1",
+          "backend": "webgpu",
+          "mode": "instrumented",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "BrowserWebGpu",
+            "requested_backend": "webgpu",
+            "adapter": "",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7245,
+          "active_raf_ms": {
+            "count": 14399,
+            "min": 6.19999999999709,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 18.19999999999709
+          },
+          "inclusive_raf_ms": {
+            "count": 14622,
+            "min": 6.19999999999709,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 83.40000000000873
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": true
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": true,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.74450000014883,
+              "simulated_ticks": 7245,
+              "consumed_seconds": 120.75,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.4211999982834027,
+              "reset_count": 50
+            },
+            "progress_error_ticks": 0.32999999107050826,
+            "independent_pacing_evidence": null,
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -0.5539999999996326,
+            "independent_segment_error_max_ticks": 0.5180000000002565,
+            "failed_independent_segments": []
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 48889856,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "4": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 384,
+            "first_logical_input": 386.2999999523163,
+            "legacy_marks": {
+              "navigation_start": 0,
+              "module_start": 51.299999952316284,
+              "glue_ready": 51.5,
+              "wasm_ready": 146.70000004768372,
+              "renderer_ready": 161,
+              "assets_ready": 379.2999999523163,
+              "first_frame_submitted": 384.09999990463257
+            }
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 609.6000001430511
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 429.7000000476837
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 436.10000014305115
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 421.89999985694885
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 429.7000000476837
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 14849,
+              "cumulative_total_ms": 62711.800015211105,
+              "cumulative_mean_ms": 4.223301233430608,
+              "cumulative_max_ms": 70.59999990463257
+            },
+            "host_query_ms": {
+              "observed": 14849,
+              "cumulative_total_ms": 13274.999985694885,
+              "cumulative_mean_ms": 0.8939995949690137,
+              "cumulative_max_ms": 1.5
+            },
+            "host_update_ms": {
+              "observed": 14849,
+              "cumulative_total_ms": 3989.000006914139,
+              "cumulative_mean_ms": 0.26863761916049156,
+              "cumulative_max_ms": 1
+            },
+            "camera_ms": {
+              "observed": 14849,
+              "cumulative_total_ms": 69.2000002861023,
+              "cumulative_mean_ms": 0.004660246500511974,
+              "cumulative_max_ms": 0.2999999523162842
+            },
+            "render_submit_ms": {
+              "observed": 14849,
+              "cumulative_total_ms": 5447.699993848801,
+              "cumulative_mean_ms": 0.3668731896995623,
+              "cumulative_max_ms": 2.200000047683716
+            },
+            "total_cpu_ms": {
+              "observed": 14849,
+              "cumulative_total_ms": 85804.39999890327,
+              "cumulative_mean_ms": 5.778463196100968,
+              "cumulative_max_ms": 72.90000009536743
+            }
+          },
+          "instrumented_lifecycle": {
+            "load.candidate_construct": {
+              "observed": 5,
+              "failures": 0,
+              "retained": 5,
+              "cumulative_total_ms": 418.3999996185303,
+              "cumulative_mean_ms": 83.67999992370605,
+              "cumulative_max_ms": 134.09999990463257,
+              "p50_ms": 71.09999990463257,
+              "p95_ms": 134.09999990463257
+            },
+            "load.assets": {
+              "observed": 6,
+              "failures": 0,
+              "retained": 6,
+              "cumulative_total_ms": 75.59999990463257,
+              "cumulative_mean_ms": 12.599999984105429,
+              "cumulative_max_ms": 75.59999990463257,
+              "p50_ms": 0,
+              "p95_ms": 75.59999990463257
+            },
+            "save.serialize": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 31.799999952316284,
+              "cumulative_mean_ms": 31.799999952316284,
+              "cumulative_max_ms": 31.799999952316284,
+              "p50_ms": 31.799999952316284,
+              "p95_ms": 31.799999952316284
+            },
+            "save.storage": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 36.59999990463257,
+              "cumulative_mean_ms": 36.59999990463257,
+              "cumulative_max_ms": 36.59999990463257,
+              "p50_ms": 36.59999990463257,
+              "p95_ms": 36.59999990463257
+            },
+            "load.storage": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 6.200000047683716,
+              "cumulative_mean_ms": 6.200000047683716,
+              "cumulative_max_ms": 6.200000047683716,
+              "p50_ms": 6.200000047683716,
+              "p95_ms": 6.200000047683716
+            },
+            "load.saved_candidate": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 34.299999952316284,
+              "cumulative_mean_ms": 34.299999952316284,
+              "cumulative_max_ms": 34.299999952316284,
+              "p50_ms": 34.299999952316284,
+              "p95_ms": 34.299999952316284
+            },
+            "load.first_draw_submission": {
+              "observed": 5,
+              "failures": 0,
+              "retained": 5,
+              "cumulative_total_ms": 1.4000000953674316,
+              "cumulative_mean_ms": 0.2800000190734863,
+              "cumulative_max_ms": 0.40000009536743164,
+              "p50_ms": 0.2999999523162842,
+              "p95_ms": 0.40000009536743164
+            }
+          },
+          "transport_events_clean": false,
+          "explained_delivery_events": 1,
+          "unexplained_delivery_events": 0,
+          "error": null
+        },
+        {
+          "name": "webgl-ordinary-1",
+          "backend": "webgl",
+          "mode": "ordinary",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "Gl",
+            "requested_backend": "webgl",
+            "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7246,
+          "active_raf_ms": {
+            "count": 14398,
+            "min": 6.2999999999883585,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 16.69999999999709
+          },
+          "inclusive_raf_ms": {
+            "count": 14636,
+            "min": 6.2999999999883585,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 83.40000000000873
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": true
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": true,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.75800000024353,
+              "simulated_ticks": 7246,
+              "consumed_seconds": 120.76666666666667,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.5425999982357155,
+              "reset_count": 50
+            },
+            "progress_error_ticks": 0.5199999853884947,
+            "independent_pacing_evidence": null,
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -1.066000000000031,
+            "independent_segment_error_max_ticks": 0.49599999999941247,
+            "failed_independent_segments": []
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 49217536,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                },
+                "4": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 49217536
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 405.5,
+            "first_logical_input": 407.09999990463257,
+            "legacy_marks": null
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 561.5999999046326
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 390.59999990463257
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 456.19999980926514
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 440.09999990463257
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 491.2000000476837
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_query_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_update_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "camera_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "render_submit_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "total_cpu_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            }
+          },
+          "instrumented_lifecycle": {},
+          "transport_events_clean": false,
+          "explained_delivery_events": 1,
+          "unexplained_delivery_events": 0,
+          "error": null
+        },
+        {
+          "name": "webgl-instrumented-1",
+          "backend": "webgl",
+          "mode": "instrumented",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "Gl",
+            "requested_backend": "webgl",
+            "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7235,
+          "active_raf_ms": {
+            "count": 14395,
+            "min": 6.19999999999709,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 25
+          },
+          "inclusive_raf_ms": {
+            "count": 14615,
+            "min": 6.19999999999709,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.39999999999418,
+            "max": 91.60000000000582
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": false
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": false,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.58089999952468,
+              "simulated_ticks": 7235,
+              "consumed_seconds": 120.58333333333333,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.3921000023365178,
+              "reset_count": 50
+            },
+            "progress_error_ticks": 0.14600002851966565,
+            "independent_pacing_evidence": null,
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -1.0839999999999463,
+            "independent_segment_error_max_ticks": 2.117999999999256,
+            "failed_independent_segments": [
+              {
+                "first_frame": 11002,
+                "last_frame": 13100,
+                "elapsed_ms": 17514.70000000001,
+                "start_ticks": 5443,
+                "end_ticks": 6496,
+                "observed_ticks": 1053,
+                "expected_ticks": 1050.8820000000007,
+                "error_ticks": 2.117999999999256,
+                "passed": false
+              },
+              {
+                "first_frame": 14646,
+                "last_frame": 14834,
+                "elapsed_ms": 1598.699999999997,
+                "start_ticks": 7256,
+                "end_ticks": 7354,
+                "observed_ticks": 98,
+                "expected_ticks": 95.92199999999983,
+                "error_ticks": 2.0780000000001735,
+                "passed": false
+              }
+            ]
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 49217536,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                },
+                "4": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 49217536
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 401.60000014305115,
+            "first_logical_input": 403.90000009536743,
+            "legacy_marks": {
+              "navigation_start": 0,
+              "module_start": 33.90000009536743,
+              "glue_ready": 34.10000014305115,
+              "wasm_ready": 129.70000004768372,
+              "renderer_ready": 183.70000004768372,
+              "assets_ready": 391.7000000476837,
+              "first_frame_submitted": 401.60000014305115
+            }
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 566.7999999523163
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 393.7999999523163
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 413.7999999523163
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 346.2999999523163
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 300.7000000476837
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 14838,
+              "cumulative_total_ms": 60514.900010347366,
+              "cumulative_mean_ms": 4.078373096801952,
+              "cumulative_max_ms": 71.19999980926514
+            },
+            "host_query_ms": {
+              "observed": 14838,
+              "cumulative_total_ms": 12965.300003767014,
+              "cumulative_mean_ms": 0.8737902684840958,
+              "cumulative_max_ms": 1.6000001430511475
+            },
+            "host_update_ms": {
+              "observed": 14838,
+              "cumulative_total_ms": 3981.1999962329865,
+              "cumulative_mean_ms": 0.268311092885361,
+              "cumulative_max_ms": 0.8999998569488525
+            },
+            "camera_ms": {
+              "observed": 14838,
+              "cumulative_total_ms": 71.19999885559082,
+              "cumulative_mean_ms": 0.0047984902854556425,
+              "cumulative_max_ms": 0.20000004768371582
+            },
+            "render_submit_ms": {
+              "observed": 14838,
+              "cumulative_total_ms": 7038.900010585785,
+              "cumulative_mean_ms": 0.4743833407862101,
+              "cumulative_max_ms": 8
+            },
+            "total_cpu_ms": {
+              "observed": 14838,
+              "cumulative_total_ms": 84893.9000172615,
+              "cumulative_mean_ms": 5.721384284759503,
+              "cumulative_max_ms": 74.29999995231628
+            }
+          },
+          "instrumented_lifecycle": {
+            "load.candidate_construct": {
+              "observed": 5,
+              "failures": 0,
+              "retained": 5,
+              "cumulative_total_ms": 392,
+              "cumulative_mean_ms": 78.4,
+              "cumulative_max_ms": 115.09999990463257,
+              "p50_ms": 70.59999990463257,
+              "p95_ms": 115.09999990463257
+            },
+            "load.assets": {
+              "observed": 6,
+              "failures": 0,
+              "retained": 6,
+              "cumulative_total_ms": 81.29999995231628,
+              "cumulative_mean_ms": 13.549999992052713,
+              "cumulative_max_ms": 81.20000004768372,
+              "p50_ms": 0,
+              "p95_ms": 81.20000004768372
+            },
+            "save.serialize": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 30.799999952316284,
+              "cumulative_mean_ms": 30.799999952316284,
+              "cumulative_max_ms": 30.799999952316284,
+              "p50_ms": 30.799999952316284,
+              "p95_ms": 30.799999952316284
+            },
+            "save.storage": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 37.10000014305115,
+              "cumulative_mean_ms": 37.10000014305115,
+              "cumulative_max_ms": 37.10000014305115,
+              "p50_ms": 37.10000014305115,
+              "p95_ms": 37.10000014305115
+            },
+            "load.storage": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 7.700000047683716,
+              "cumulative_mean_ms": 7.700000047683716,
+              "cumulative_max_ms": 7.700000047683716,
+              "p50_ms": 7.700000047683716,
+              "p95_ms": 7.700000047683716
+            },
+            "load.saved_candidate": {
+              "observed": 1,
+              "failures": 0,
+              "retained": 1,
+              "cumulative_total_ms": 34.799999952316284,
+              "cumulative_mean_ms": 34.799999952316284,
+              "cumulative_max_ms": 34.799999952316284,
+              "p50_ms": 34.799999952316284,
+              "p95_ms": 34.799999952316284
+            },
+            "load.first_draw_submission": {
+              "observed": 5,
+              "failures": 0,
+              "retained": 5,
+              "cumulative_total_ms": 2.000000238418579,
+              "cumulative_mean_ms": 0.40000004768371583,
+              "cumulative_max_ms": 0.5,
+              "p50_ms": 0.40000009536743164,
+              "p95_ms": 0.5
+            }
+          },
+          "transport_events_clean": true,
+          "explained_delivery_events": 0,
+          "unexplained_delivery_events": 0,
+          "error": null
+        }
+      ]
+    }
+  },
+  "corrected_clock_verification": {
+    "before": {
+      "command": [
+        "node",
+        "scripts/performance-campaign.mjs",
+        "--export",
+        "examples/action-game/exports/responsive-ui-ready-20261007",
+        "--scenario",
+        "examples/action-game/tests/campaign.scenario.json",
+        "--backend",
+        "all",
+        "--mode",
+        "ordinary",
+        "--runs",
+        "1",
+        "--seconds",
+        "120",
+        "--output",
+        "test-results/performance-ui/before-campaign-clock-02"
+      ],
+      "evidence": {
+        "raw": {
+          "path": "test-results/performance-ui/before-campaign-clock-02/report.json",
+          "sha256": "f5d71f1614fea864ee4652b288a7e5ff2bb9b818a4cae7e6cfe6c0f7c1ef4201",
+          "bytes": 64760168
+        },
+        "summary": {
+          "path": "test-results/performance-ui/before-campaign-clock-02/summary.json",
+          "sha256": "e23db6b7f6d15c31ba060dcaa7e90ea3c54996273915354422b330ca2940351f",
+          "bytes": 145622
+        },
+        "acceptance": {
+          "path": "test-results/performance-ui/before-campaign-clock-02/offline-acceptance.json",
+          "sha256": "0ab57c96cbb01544fc9a7f8fde08c9853a2851cf52d94ae76db63a1c8453c714",
+          "bytes": 3091
+        }
+      },
+      "started_at": "2026-10-07T07:41:38.305Z",
+      "completed_at": "2026-10-07T07:45:57.327Z",
+      "configuration": {
+        "seconds": 120,
+        "runs": 1,
+        "instrumentedRuns": 1,
+        "negativeControl": "none",
+        "backend": "all",
+        "mode": "ordinary",
+        "width": 1920,
+        "canvas_height": 1080,
+        "dpr": 1,
+        "warmup_ms": 2000,
+        "budget": {
+          "p95_interval_ms": 17,
+          "max_interval_ms_exclusive": 100,
+          "fraction_above_33_4_ms_exclusive": 0.01,
+          "dropped_seconds": 0,
+          "wasm_bytes": 134217728,
+          "tracked_gpu_bytes": 134217728
+        }
+      },
+      "reproduction": {
+        "performance-campaign.mjs": {
+          "bytes": 20617,
+          "sha256": "f96c39598a1602f546e03691fc3efddc8af5fa3a84780373ec0087e42978acb7"
+        },
+        "performance-campaign-probe.mjs": {
+          "bytes": 11300,
+          "sha256": "c531497fc93c5653c63b51eac3f8f4b0ce1ec0b1ee2d51fbb23025839a896e02"
+        },
+        "performance-campaign-raf.mjs": {
+          "bytes": 1300,
+          "sha256": "519dfe35f561b7d79a7c3a70c4e9310e233ae7799a2a1f01e6f562b74ba5ec86"
+        },
+        "performance-campaign-metrics.mjs": {
+          "bytes": 6063,
+          "sha256": "b5de2e4f0c959704ab40cdf4e3046a053e4127bb3dd3b1c79b07d845cd98f57b"
+        },
+        "performance-campaign-acceptance.mjs": {
+          "bytes": 5739,
+          "sha256": "92b7e6a90be07c2b94e9bcbb8e0b552bb996c54db4cbcbf4bcd181aa0772e85e"
+        },
+        "performance-browser.mjs": {
+          "bytes": 6619,
+          "sha256": "b92e4f866332646f05390cde12009394cc3aeaa6500cf3d30d6aa30b18423969"
+        },
+        "browser-stream-evidence.mjs": {
+          "bytes": 10660,
+          "sha256": "4f12a3af76af7a6892c7dd7623d88f09eae7de65536077f37405065396a72840"
+        },
+        "performance-milestone.md": {
+          "bytes": 16752,
+          "sha256": "5ae7b4ebdee8ccfe460b25b84cd1252b3cd2d5f81d88c17ac1db84f9b0795872"
+        }
+      },
+      "workload": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/tests/campaign.scenario.json",
+        "sha256": "f2c9f368c5393361128e2409d414b36e71102ab2306e8bbdb3241a7485dd9330",
+        "ticks": 1813
+      },
+      "cohort_complete": true,
+      "workload_valid": true,
+      "overall_passed": true,
+      "runs": [
+        {
+          "name": "webgpu-ordinary-1",
+          "backend": "webgpu",
+          "mode": "ordinary",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "BrowserWebGpu",
+            "requested_backend": "webgpu",
+            "adapter": "",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7241,
+          "active_raf_ms": {
+            "count": 14381,
+            "min": 6.2999999999883585,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 25
+          },
+          "inclusive_raf_ms": {
+            "count": 14609,
+            "min": 6.2999999999883585,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 83.19999999999709
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": true
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": true,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.68709999990803,
+              "simulated_ticks": 7241,
+              "consumed_seconds": 120.68333333333334,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.359500001096734,
+              "reset_count": 50
+            },
+            "progress_error_ticks": -0.22599999448175367,
+            "independent_pacing_evidence": {
+              "schema": "post-player-raf-v1",
+              "complete": true,
+              "frame_count": 14834,
+              "scope": "Post-player callback tick endpoints and independent native RAF timestamps. No fallback to earlier observer-frame alignment."
+            },
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -0.5299999999999727,
+            "independent_segment_error_max_ticks": 0.4760000000001128,
+            "failed_independent_segments": []
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 48889856,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "4": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 569.6000001430511,
+            "first_logical_input": 572.2999999523163,
+            "legacy_marks": null
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 582.8000001907349
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 351.7000000476837
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 423.2999999523163
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 422.2000000476837
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 405.2000000476837
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_query_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_update_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "camera_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "render_submit_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "total_cpu_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            }
+          },
+          "instrumented_lifecycle": {},
+          "transport_events_clean": true,
+          "explained_delivery_events": 0,
+          "unexplained_delivery_events": 0,
+          "error": null
+        },
+        {
+          "name": "webgl-ordinary-1",
+          "backend": "webgl",
+          "mode": "ordinary",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "Gl",
+            "requested_backend": "webgl",
+            "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7242,
+          "active_raf_ms": {
+            "count": 14399,
+            "min": 6.19999999999709,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 16.09999999999127
+          },
+          "inclusive_raf_ms": {
+            "count": 14636,
+            "min": 6.19999999999709,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 83.30000000000291
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": true
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": true,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.68600000000323,
+              "simulated_ticks": 7242,
+              "consumed_seconds": 120.7,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.4217999984264504,
+              "reset_count": 50
+            },
+            "progress_error_ticks": 0.8399999998064231,
+            "independent_pacing_evidence": {
+              "schema": "post-player-raf-v1",
+              "complete": true,
+              "frame_count": 14859,
+              "scope": "Post-player callback tick endpoints and independent native RAF timestamps. No fallback to earlier observer-frame alignment."
+            },
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -0.4880000000001701,
+            "independent_segment_error_max_ticks": 0.9420000000000073,
+            "failed_independent_segments": []
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 49217536,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                },
+                "4": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 49217536
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 365.59999990463257,
+            "first_logical_input": 367.5,
+            "legacy_marks": null
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 546.0
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 400.90000009536743
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 431.0
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 416.10000014305115
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 427.2000000476837
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_query_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_update_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "camera_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "render_submit_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "total_cpu_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            }
+          },
+          "instrumented_lifecycle": {},
+          "transport_events_clean": false,
+          "explained_delivery_events": 1,
+          "unexplained_delivery_events": 0,
+          "error": null
+        }
+      ]
+    },
+    "after": {
+      "command": [
+        "node",
+        "scripts/performance-campaign.mjs",
+        "--export",
+        "examples/action-game/exports/performance-ui-20261007",
+        "--scenario",
+        "examples/action-game/tests/campaign.scenario.json",
+        "--backend",
+        "all",
+        "--mode",
+        "ordinary",
+        "--runs",
+        "1",
+        "--seconds",
+        "120",
+        "--output",
+        "test-results/performance-ui/after-campaign-clock-02"
+      ],
+      "evidence": {
+        "raw": {
+          "path": "test-results/performance-ui/after-campaign-clock-02/report.json",
+          "sha256": "d4baf9a1d9ee874d0fb5615f3b4d47f4395b0ec1e82c78b47b43c372f2d76fce",
+          "bytes": 64788812
+        },
+        "summary": {
+          "path": "test-results/performance-ui/after-campaign-clock-02/summary.json",
+          "sha256": "3643e1fc50843b331d9ee55efcb44a927c4d38ecba0eb2b13daef187e256b74e",
+          "bytes": 143398
+        },
+        "acceptance": {
+          "path": "test-results/performance-ui/after-campaign-clock-02/offline-acceptance.json",
+          "sha256": "b665d63839438cfbc0866f1a6a4b995ed0796ddddf73b502a4586657d16ebde9",
+          "bytes": 3090
+        }
+      },
+      "started_at": "2026-10-07T07:46:49.530Z",
+      "completed_at": "2026-10-07T07:51:09.062Z",
+      "configuration": {
+        "seconds": 120,
+        "runs": 1,
+        "instrumentedRuns": 1,
+        "negativeControl": "none",
+        "backend": "all",
+        "mode": "ordinary",
+        "width": 1920,
+        "canvas_height": 1080,
+        "dpr": 1,
+        "warmup_ms": 2000,
+        "budget": {
+          "p95_interval_ms": 17,
+          "max_interval_ms_exclusive": 100,
+          "fraction_above_33_4_ms_exclusive": 0.01,
+          "dropped_seconds": 0,
+          "wasm_bytes": 134217728,
+          "tracked_gpu_bytes": 134217728
+        }
+      },
+      "reproduction": {
+        "performance-campaign.mjs": {
+          "bytes": 20617,
+          "sha256": "f96c39598a1602f546e03691fc3efddc8af5fa3a84780373ec0087e42978acb7"
+        },
+        "performance-campaign-probe.mjs": {
+          "bytes": 11300,
+          "sha256": "c531497fc93c5653c63b51eac3f8f4b0ce1ec0b1ee2d51fbb23025839a896e02"
+        },
+        "performance-campaign-raf.mjs": {
+          "bytes": 1300,
+          "sha256": "519dfe35f561b7d79a7c3a70c4e9310e233ae7799a2a1f01e6f562b74ba5ec86"
+        },
+        "performance-campaign-metrics.mjs": {
+          "bytes": 6063,
+          "sha256": "b5de2e4f0c959704ab40cdf4e3046a053e4127bb3dd3b1c79b07d845cd98f57b"
+        },
+        "performance-campaign-acceptance.mjs": {
+          "bytes": 5739,
+          "sha256": "92b7e6a90be07c2b94e9bcbb8e0b552bb996c54db4cbcbf4bcd181aa0772e85e"
+        },
+        "performance-browser.mjs": {
+          "bytes": 6619,
+          "sha256": "b92e4f866332646f05390cde12009394cc3aeaa6500cf3d30d6aa30b18423969"
+        },
+        "browser-stream-evidence.mjs": {
+          "bytes": 10660,
+          "sha256": "4f12a3af76af7a6892c7dd7623d88f09eae7de65536077f37405065396a72840"
+        },
+        "performance-milestone.md": {
+          "bytes": 16752,
+          "sha256": "5ae7b4ebdee8ccfe460b25b84cd1252b3cd2d5f81d88c17ac1db84f9b0795872"
+        }
+      },
+      "workload": {
+        "path": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/action-game/tests/campaign.scenario.json",
+        "sha256": "f2c9f368c5393361128e2409d414b36e71102ab2306e8bbdb3241a7485dd9330",
+        "ticks": 1813
+      },
+      "cohort_complete": true,
+      "workload_valid": true,
+      "overall_passed": true,
+      "runs": [
+        {
+          "name": "webgpu-ordinary-1",
+          "backend": "webgpu",
+          "mode": "ordinary",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "BrowserWebGpu",
+            "requested_backend": "webgpu",
+            "adapter": "",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7238,
+          "active_raf_ms": {
+            "count": 14397,
+            "min": 6.2999999999883585,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 25
+          },
+          "inclusive_raf_ms": {
+            "count": 14626,
+            "min": 6.2999999999883585,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 92
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": true
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": true,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.6397999999561,
+              "simulated_ticks": 7238,
+              "consumed_seconds": 120.63333333333333,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.3752000013828156,
+              "reset_count": 50
+            },
+            "progress_error_ticks": -0.3879999973660233,
+            "independent_pacing_evidence": {
+              "schema": "post-player-raf-v1",
+              "complete": true,
+              "frame_count": 14843,
+              "scope": "Post-player callback tick endpoints and independent native RAF timestamps. No fallback to earlier observer-frame alignment."
+            },
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -0.5080000000000382,
+            "independent_segment_error_max_ticks": 0.5740000000000691,
+            "failed_independent_segments": []
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 48889856,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "4": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 35586048,
+                  "max": 35586048
+                },
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                },
+                "2": {
+                  "min": 48889856,
+                  "max": 48889856
+                },
+                "3": {
+                  "min": 48889856,
+                  "max": 48889856
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 44761088,
+                  "max": 44761088
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 283.2000000476837,
+            "first_logical_input": 285.10000014305115,
+            "legacy_marks": null
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 583.2999999523163
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 396.0
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 419.2000000476837
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 306.5
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 419.59999990463257
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_query_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_update_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "camera_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "render_submit_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "total_cpu_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            }
+          },
+          "instrumented_lifecycle": {},
+          "transport_events_clean": true,
+          "explained_delivery_events": 0,
+          "unexplained_delivery_events": 0,
+          "error": null
+        },
+        {
+          "name": "webgl-ordinary-1",
+          "backend": "webgl",
+          "mode": "ordinary",
+          "browser": "154.0.8037.98",
+          "backend_capabilities": {
+            "backend": "Gl",
+            "requested_backend": "webgl",
+            "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+            "renderer": "Rust / wgpu 30.0.1"
+          },
+          "workload_valid": true,
+          "complete_cycles": 4,
+          "observed_ticks": 7242,
+          "active_raf_ms": {
+            "count": 14393,
+            "min": 6.200000000004366,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 18.400000000001455
+          },
+          "inclusive_raf_ms": {
+            "count": 14619,
+            "min": 6.200000000004366,
+            "median": 8.30000000000291,
+            "p95": 10,
+            "p99": 10.30000000000291,
+            "max": 91.60000000000582
+          },
+          "fraction_active_above_33_4_ms": 0,
+          "checks": {
+            "p95": true,
+            "active_stalls": true,
+            "pacing": true,
+            "discarded": true,
+            "progress": true,
+            "clock_matches_actual_steps": true,
+            "clock_conservation": true,
+            "independent_segments": true
+          },
+          "inclusive_stalls_passed": true,
+          "overall_passed": true,
+          "clock": {
+            "delta": {
+              "wall_accepted_seconds": 120.70630000019524,
+              "simulated_ticks": 7242,
+              "consumed_seconds": 120.7,
+              "clamp_discarded_seconds": 0,
+              "overload_discarded_seconds": 0,
+              "reset_discarded_seconds": 0,
+              "excluded_wall_seconds": 3.454699999666233,
+              "reset_count": 50
+            },
+            "progress_error_ticks": -0.37800001171490294,
+            "independent_pacing_evidence": {
+              "schema": "post-player-raf-v1",
+              "complete": true,
+              "frame_count": 14843,
+              "scope": "Post-player callback tick endpoints and independent native RAF timestamps. No fallback to earlier observer-frame alignment."
+            },
+            "independent_segment_count": 10,
+            "independent_segment_error_min_ticks": -0.498000000000161,
+            "independent_segment_error_max_ticks": 0.02200000000084401,
+            "failed_independent_segments": []
+          },
+          "observed_memory": {
+            "samples": 155,
+            "incomplete_samples": 0,
+            "wasm_peak_bytes": 49217536,
+            "tracked_render_peak_bytes": 14374189,
+            "limit_bytes": 134217728,
+            "passed": true,
+            "scope": "Observed snapshots only, not between-sample peaks. Tracked render sum is mesh CPU/GPU residency + texture storage + scene color target; it excludes unreported GPU allocations and is not physical GPU residency."
+          },
+          "retention": {
+            "restart_history": "completed_restarts_observed",
+            "observed_completed_restarts": 4,
+            "scene_wasm_ranges_by_restart": {
+              "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                },
+                "4": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "3ecc7d77-0a94-441e-be3a-8aec14e9b66a": {
+                "0": {
+                  "min": 40108032,
+                  "max": 40108032
+                },
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "3": {
+                  "min": 49217536,
+                  "max": 49217536
+                }
+              },
+              "e4917b6f-6026-4631-acb8-f5a2f70a2530": {
+                "1": {
+                  "min": 45088768,
+                  "max": 45088768
+                },
+                "2": {
+                  "min": 45088768,
+                  "max": 49217536
+                }
+              }
+            }
+          },
+          "startup_ms": {
+            "first_draw_submitted": 389.59999990463257,
+            "first_logical_input": 391.2999999523163,
+            "legacy_marks": null
+          },
+          "operation_wall_ms": [
+            {
+              "kind": "save_pause_boundary",
+              "complete": true,
+              "ms": 0.09999990463256836
+            },
+            {
+              "kind": "save_restore",
+              "complete": true,
+              "ms": 551.9000000953674
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 374.7000000476837
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 424.90000009536743
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0.0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 450.2000000476837
+            },
+            {
+              "kind": "cycle_pause_boundary",
+              "complete": true,
+              "ms": 0
+            },
+            {
+              "kind": "campaign_restart",
+              "complete": true,
+              "ms": 475.59999990463257
+            }
+          ],
+          "instrumented_cumulative_elapsed": {
+            "simulation_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_query_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "host_update_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "camera_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "render_submit_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            },
+            "total_cpu_ms": {
+              "observed": 0,
+              "cumulative_total_ms": 0,
+              "cumulative_mean_ms": null,
+              "cumulative_max_ms": null
+            }
+          },
+          "instrumented_lifecycle": {},
+          "transport_events_clean": true,
+          "explained_delivery_events": 0,
+          "unexplained_delivery_events": 0,
+          "error": null
+        }
+      ]
+    }
+  },
+  "correctness": {
+    "complete_replay_passed": true,
+    "compared_ticks": 1813,
+    "serialization_differences": 0,
+    "evidence": [
+      {
+        "path": "test-results/performance-ui/export-replay-01.json",
+        "sha256": "9abb444ffce363e04e6716bf3b6f4d10e2290470bdc5bb88a51968d40c4550d3",
+        "bytes": 1722
+      },
+      {
+        "path": "test-results/performance-ui/functional-ui-01/report.json",
+        "sha256": "51a07aeaead6fc8824c2d5d3838e75c4ad9581be663f7dedc6766c313cbb31b0",
+        "bytes": 8276
+      },
+      {
+        "path": "test-results/performance-ui/functional-ui-01/assistant-technical-review-01.json",
+        "sha256": "f7974274e802843b89246f5c5ec44c4843402dff3d74c11bd180978d2518a5cb",
+        "bytes": 13556
+      },
+      {
+        "path": "test-results/performance-ui/host-verification-observation.json",
+        "sha256": "1e469ee15b80fba639fb453901a85e24eef19719e18d2ec8561e7934f5e076ab",
+        "bytes": 1818
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/workspace-tests.log",
+        "sha256": "48b2ff038b96bb1f5268f9da6fcb3912944ce14602d29f85c69e5d41da5db929",
+        "bytes": 40510
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/clippy-native.log",
+        "sha256": "88ac3587bfc52dc88507cf3f4c9110038f980c75467f1fa0b49407bd3e4508a8",
+        "bytes": 1300
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/clippy-wasm.log",
+        "sha256": "b8367245b993f2678b34f0b7ed21977b1236703b2b163b627777c0d8a3e3ae6a",
+        "bytes": 495
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/ui-conformance.log",
+        "sha256": "d0cad8cb22abaaf7fe712f908ef2720430583e73fbc8eb98609fe5676bf9c68c",
+        "bytes": 28237
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/host-view.log",
+        "sha256": "68b0e85848092afe8dde271e428e223f59172371e8872698a0c4e005efd5347d",
+        "bytes": 544
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/format.log",
+        "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178",
+        "bytes": 231
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/raf-endpoint-diagnosis.json",
+        "sha256": "77965e9cf0505edcf361c3cd292d8554e03390f7e27bcc7d6553c45f35cb0b28",
+        "bytes": 9660
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/raf-endpoints-red-02.log",
+        "sha256": "99e4d2315414d78bc637b1bd565a90929e038373bf6bf2b81784a8be257f5521",
+        "bytes": 643
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/raf-endpoints-green.log",
+        "sha256": "563f70296228f5a95ecc86762d64e550903b65c918aaf7f5a9f0463d88c459f4",
+        "bytes": 194
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/raf-acceptance-green.log",
+        "sha256": "9bcd9412e4cf07ffc8ea73398501db75a9b36c27b67e9999361e4822f5564ba5",
+        "bytes": 103
+      },
+      {
+        "path": ".engine/scratch/performance-ui-pass/raf-summary-green.log",
+        "sha256": "cde91ab106dbc3ed2576e304ebafac7f964ea7b6ff5d361b3365ce373f24d3ac",
+        "bytes": 1132
+      },
+      {
+        "path": ".engine/scratch/responsive-ui/typed-ui-tests.log",
+        "sha256": "a2199c7a1cc8a9e3382a90a775a506f993ecff0982b1c8fd07e24e840b1f26f8",
+        "bytes": 2344
+      },
+      {
+        "path": ".engine/scratch/responsive-ui/typed-ui-clippy.log",
+        "sha256": "8d11da2a5d6d497bf56ce00c5e1494eabd4a752fb65eed4869452151eca362ce",
+        "bytes": 236
+      },
+      {
+        "path": "examples/workshop-game/.engine/scratch/performance-ui-pass/report.json",
+        "sha256": "8416dfb7f13eaf3de6f4bf3cc08dbfb4c9cf34ea64592c2917947c26f73a055c",
+        "bytes": 3731
+      },
+      {
+        "path": "examples/tactics-game/.engine/scratch/performance-ui-pass/report.json",
+        "sha256": "29195c903a262c0cacf7050f596ae0844638d848e9d35655c2907948f26006ee",
+        "bytes": 3712
+      },
+      {
+        "path": "examples/action-game/.engine/scratch/performance-ui-pass/report.json",
+        "sha256": "800262965feb2cffc4265f2e522b98896e1df655645c0333cf4b9d82d84daaff",
+        "bytes": 4336
+      }
+    ]
+  },
+  "limits": [
+    "The original eight runs remain failed overall cohorts due independent timestamp/tick endpoint mismatch; supplemental measurements do not replace them.",
+    "One ordinary and one instrumented run per backend per original build is descriptive paired evidence, not a confidence interval or generalized speedup claim.",
+    "Instrumented cumulative means divide each span total by its own observed frames over the complete enabled interval, including warmup and boundary frames. Total elapsed overlaps subspans; do not add it to them. Retained 240-frame quantiles are not whole-run percentiles.",
+    "Campaign uses logical input on real RAF; it measures dynamic UI presentation but not physical touch input latency. DOM/control microbench is separate.",
+    "Observed finite memory is sampled counters, not between-sample peak or complete physical GPU residency. Repeated transitions do not prove indefinite retention plateau.",
+    "Exact reader-bound status/EOF/byte/hash evidence can establish delivered payload despite CDP abort; raw transport events remain unclean when present.",
+    "Functional UI review is assistant technical image review, not human artistic/enjoyment evaluation. Host-verification-observation.json is explicitly retrospective, not reconstructed raw stdout."
+  ]
+}

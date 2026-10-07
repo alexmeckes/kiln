@@ -1,6 +1,7 @@
 // Served only by performance-campaign.mjs alongside an immutable player export.
 // This adapter supplies logical inputs; it never owns a simulation/render loop.
 import { GameHost } from './game-host.js';
+import { observePlayerRAF, postPlayerPacingFrame } from './performance-campaign-raf.mjs';
 import { ArenaRenderer, WasmSimulation, default as initialize } from './pkg/engine_web.js';
 
 export async function startCampaignProbe(config) {
@@ -18,6 +19,10 @@ export async function startCampaignProbe(config) {
     saving: false,
     saved: false,
     frames: [],
+    pacingFrames: [],
+    pacingFrameSchema: 'post-player-raf-v1',
+    pacingFrameScope:
+      'Native RAF timestamps paired with completed ticks immediately after the player callback. Supplied callback timestamps are retained separately; observer frames remain unchanged.',
     resources: [],
     boundaries: [],
     cycleSnapshots: [],
@@ -31,6 +36,7 @@ export async function startCampaignProbe(config) {
     hidden: false,
   };
   let host, simulation, renderer, memory;
+  let previousPlayerFrame = null;
   let previous = null,
     previousRunning = false,
     previousScene = null;
@@ -121,6 +127,32 @@ export async function startCampaignProbe(config) {
       });
       pauseRequested = false;
     });
+  }
+  function observePlayerCallback(nativeTimestamp, playerTimestamp) {
+    if (!state.ready || state.done) return;
+    try {
+      if (state.pacingFrames.length >= 100000)
+        throw new Error('Player pacing frame bound exceeded');
+      const frame = postPlayerPacingFrame(
+        previousPlayerFrame,
+        {
+          now_ms: nativeTimestamp,
+          player_timestamp_ms: playerTimestamp,
+          completed_ticks: state.completedTicks,
+          measured: nativeTimestamp >= warmupEnd,
+          running: state.running,
+          saving: state.saving,
+          cursor: state.cursor,
+          cycle: state.cycles,
+          scene: state.scene,
+        },
+        [...state.transitionSpans, ...state.operations],
+      );
+      state.pacingFrames.push(frame);
+      previousPlayerFrame = frame;
+    } catch (error) {
+      stopWithError(error);
+    }
   }
   function resource() {
     if (!renderer || !simulation) return null;
@@ -272,15 +304,17 @@ export async function startCampaignProbe(config) {
     }),
     snapshot: () => JSON.parse(simulation.state_json()),
   };
-  if (config.negativeControl === 'half-rate') {
-    let origin = null;
-    window.requestAnimationFrame = (callback) =>
-      externalRAF((timestamp) => {
-        origin ??= timestamp;
-        state.negativeControlApplied = true;
-        callback(origin + (timestamp - origin) * 0.5);
-      });
-  }
+  let timestampOrigin = null;
+  window.requestAnimationFrame = observePlayerRAF(
+    externalRAF,
+    observePlayerCallback,
+    (timestamp) => {
+      if (config.negativeControl !== 'half-rate') return timestamp;
+      timestampOrigin ??= timestamp;
+      state.negativeControlApplied = true;
+      return timestampOrigin + (timestamp - timestampOrigin) * 0.5;
+    },
+  );
   externalRAF(observe);
   await import('./player.js');
   window.enginePlayer?.setProfiling?.(config.instrumented);

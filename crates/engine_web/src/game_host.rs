@@ -1,67 +1,94 @@
 //! A device-facing projection. Complete authoring/state/checkpoint observations
 //! remain separate; browser UI/audio/input never need to copy a rig's clip data.
 use engine_core::{Engine, GameEvent, RenderEntity};
-use engine_features::{
-    AUDIO_SOURCE, AUDIO_STATE, AudioSource, AudioState, INPUT_MAP, InputMap, UI, UI_CONTROL,
-    UI_LAYOUT, UI_STATE, UiControl, UiElement, UiLayout, UiState,
-};
+use engine_features::{AudioSource, AudioState, InputMap, UiControl, UiElement, UiLayout, UiState};
 use serde::Serialize;
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 #[derive(Serialize)]
 pub(crate) struct GameHostState<'a> {
     tick: u64,
-    scene: GameHostScene,
-    entities: Vec<RenderEntity>,
+    scene: GameHostScene<'a>,
+    entities: &'a [RenderEntity],
     events: &'a [GameEvent],
 }
 
 /// This is a projection for GameHost, not an authored Scene or save format.
 #[derive(Serialize)]
-struct GameHostScene {
-    entities: BTreeMap<String, GameHostEntity>,
+struct GameHostScene<'a> {
+    entities: BTreeMap<String, GameHostEntity<'a>>,
 }
 #[derive(Serialize)]
-struct GameHostEntity {
-    components: BTreeMap<&'static str, Value>,
+struct GameHostEntity<'a> {
+    components: DeviceComponents<'a>,
 }
 
-pub(crate) fn observe(engine: &Engine) -> Result<GameHostState<'_>, String> {
+/// Borrow typed device data until the single wire-value projection. Building an
+/// intermediate JSON value for each component would copy those values again
+/// when the outer host report normalizes f32 values for JavaScript transport.
+#[derive(Serialize)]
+struct DeviceComponents<'a> {
+    #[serde(rename = "engine.input_map@1", skip_serializing_if = "Option::is_none")]
+    input_map: Option<&'a InputMap>,
+    #[serde(rename = "engine.ui@1", skip_serializing_if = "Option::is_none")]
+    ui: Option<&'a UiElement>,
+    #[serde(rename = "engine.ui_state@1", skip_serializing_if = "Option::is_none")]
+    ui_state: Option<&'a UiState>,
+    #[serde(rename = "engine.ui_layout@1", skip_serializing_if = "Option::is_none")]
+    ui_layout: Option<&'a UiLayout>,
+    #[serde(
+        rename = "engine.ui_control@1",
+        skip_serializing_if = "Option::is_none"
+    )]
+    ui_control: Option<&'a UiControl>,
+    #[serde(
+        rename = "engine.audio_source@1",
+        skip_serializing_if = "Option::is_none"
+    )]
+    audio_source: Option<&'a AudioSource>,
+    #[serde(
+        rename = "engine.audio_state@1",
+        skip_serializing_if = "Option::is_none"
+    )]
+    audio_state: Option<&'a AudioState>,
+}
+impl DeviceComponents<'_> {
+    fn is_empty(&self) -> bool {
+        self.input_map.is_none()
+            && self.ui.is_none()
+            && self.ui_state.is_none()
+            && self.ui_layout.is_none()
+            && self.ui_control.is_none()
+            && self.audio_source.is_none()
+            && self.audio_state.is_none()
+    }
+}
+
+pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
     let world = engine.world();
     let mut entities = BTreeMap::new();
     for id in world.ids() {
-        let mut components = BTreeMap::new();
-        insert(&mut components, INPUT_MAP, world.get::<InputMap>(&id))?;
-        insert(&mut components, UI, world.get::<UiElement>(&id))?;
-        insert(&mut components, UI_STATE, world.get::<UiState>(&id))?;
-        insert(&mut components, UI_LAYOUT, world.get::<UiLayout>(&id))?;
-        insert(&mut components, UI_CONTROL, world.get::<UiControl>(&id))?;
-        insert(&mut components, AUDIO_SOURCE, world.get::<AudioSource>(&id))?;
-        insert(&mut components, AUDIO_STATE, world.get::<AudioState>(&id))?;
+        let components = DeviceComponents {
+            input_map: world.get::<InputMap>(&id),
+            ui: world.get::<UiElement>(&id),
+            ui_state: world.get::<UiState>(&id),
+            ui_layout: world.get::<UiLayout>(&id),
+            ui_control: world.get::<UiControl>(&id),
+            audio_source: world.get::<AudioSource>(&id),
+            audio_state: world.get::<AudioState>(&id),
+        };
         if !components.is_empty() {
             entities.insert(id, GameHostEntity { components });
         }
     }
-    Ok(GameHostState {
+    GameHostState {
         tick: engine.tick(),
         scene: GameHostScene { entities },
-        entities: engine.presentation(),
+        // This observation is serialized before the immutable engine borrow ends.
+        // Preserve every presentation field without cloning skin palettes first.
+        entities: engine.presentation_ref(),
         events: world.events(),
-    })
-}
-fn insert<T: Serialize>(
-    components: &mut BTreeMap<&'static str, Value>,
-    name: &'static str,
-    value: Option<&T>,
-) -> Result<(), String> {
-    if let Some(value) = value {
-        components.insert(
-            name,
-            serde_json::to_value(value).map_err(|error| error.to_string())?,
-        );
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -69,6 +96,9 @@ mod tests {
     use super::*;
     use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext};
     use engine_features::FeaturesTypesPlugin;
+    use engine_features::{
+        AUDIO_SOURCE, AUDIO_STATE, INPUT_MAP, UI, UI_CONTROL, UI_LAYOUT, UI_STATE,
+    };
     use engine_model::{EntityDef, Scene};
     use serde_json::json;
     const ID: &str = "50000000-0000-4000-8000-000000000001";
@@ -83,6 +113,14 @@ mod tests {
                     components: BTreeMap::from([
                         (INPUT_MAP.into(), json!({"bindings":[]})),
                         (UI.into(), json!({"text":"Initial", "font_size":13.5})),
+                        (
+                            UI_LAYOUT.into(),
+                            json!({"width":{"kind":"percent","value":31.3}}),
+                        ),
+                        (
+                            UI_CONTROL.into(),
+                            json!({"kind":"hold","action":"test.hold","value":0.37}),
+                        ),
                         (
                             UI_STATE.into(),
                             json!({"text":"Live value", "visible":false}),
@@ -112,6 +150,9 @@ mod tests {
         let mut builder = EngineBuilder::new();
         builder.add_plugin(FeaturesTypesPlugin).unwrap();
         builder
+            .register_action("test.hold", "Test virtual control", -1.0, 1.0)
+            .unwrap();
+        builder
             .add_system(SystemDescriptor::new("test.devices"), device_lifecycle)
             .unwrap();
         let scene = Scene::from_json_with_registry(&json!({
@@ -128,7 +169,7 @@ mod tests {
         engine.step(InputState::default()).unwrap();
         let before = serde_json::to_value(engine.snapshot().unwrap()).unwrap();
         let full_scene = engine.world().scene().unwrap();
-        let view = serde_json::to_value(observe(&engine).unwrap()).unwrap();
+        let view = serde_json::to_value(observe(&engine)).unwrap();
         assert_eq!(view["scene"]["entities"].as_object().unwrap().len(), 1);
         assert_eq!(
             view["scene"]["entities"][ID]["components"],
@@ -152,13 +193,13 @@ mod tests {
             "Complete scene retains unrelated entities"
         );
         engine.step(InputState::default()).unwrap();
-        let view = serde_json::to_value(observe(&engine).unwrap()).unwrap();
+        let view = serde_json::to_value(observe(&engine)).unwrap();
         assert_eq!(
             view["scene"]["entities"][ID]["components"][UI_STATE]["text"],
             "Changed"
         );
         engine.step(InputState::default()).unwrap();
-        let view = serde_json::to_value(observe(&engine).unwrap()).unwrap();
+        let view = serde_json::to_value(observe(&engine)).unwrap();
         assert!(view["scene"]["entities"].as_object().unwrap().is_empty());
     }
 }

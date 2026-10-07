@@ -90,7 +90,15 @@ export function evaluateCampaign(observation) {
       clock.overload_discarded_seconds +
       clock.reset_discarded_seconds
     : null;
-  const segments = independentSegments(observation.frames);
+  // Observer RAF callbacks can precede the player in the same browser frame.
+  // Their timestamps cannot label already-completed player work. Require the
+  // explicitly paired post-callback evidence; old reports keep their recorded
+  // verdicts, but this current evaluator never falls back to the old endpoints.
+  const pacingEvidence =
+    observation.pacingFrameSchema === 'post-player-raf-v1' &&
+    Array.isArray(observation.pacingFrames) &&
+    observation.pacingFrames.length > 1;
+  const segments = independentSegments(pacingEvidence ? observation.pacingFrames : []);
   const conservation = {
     start: clockConservation(observation.clockStart?.clock),
     end: clockConservation(observation.clockEnd?.clock),
@@ -118,6 +126,13 @@ export function evaluateCampaign(observation) {
       global_boundary_proxy_scope:
         'Diagnostic only: whole-frame exclusions do not allocate initiating transition ticks.',
       independent_segments: segments,
+      independent_pacing_evidence: {
+        schema: observation.pacingFrameSchema ?? null,
+        complete: pacingEvidence,
+        frame_count: pacingEvidence ? observation.pacingFrames.length : 0,
+        scope:
+          'Post-player callback tick endpoints and independent native RAF timestamps. No fallback to earlier observer-frame alignment.',
+      },
       conservation,
       total_discarded_seconds: discarded,
     },

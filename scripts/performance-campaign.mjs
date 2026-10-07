@@ -66,6 +66,7 @@ await mkdir(join(output, 'reproduction'));
 for (const path of [
   './performance-campaign.mjs',
   './performance-campaign-probe.mjs',
+  './performance-campaign-raf.mjs',
   './performance-campaign-metrics.mjs',
   './performance-campaign-acceptance.mjs',
   './performance-browser.mjs',
@@ -138,6 +139,13 @@ const bootstrap = `import {startCampaignProbe} from './__campaign-probe.js';awai
 const server = await staticServer(exported, {
   verifyAssetHashes: true,
   routes: new Map([
+    [
+      '/performance-campaign-raf.mjs',
+      {
+        body: await readFile(new URL('./performance-campaign-raf.mjs', import.meta.url)),
+        type: 'text/javascript',
+      },
+    ],
     ['/', { body: html, type: 'text/html' }],
     ['/__campaign-start.js', { body: bootstrap, type: 'text/javascript' }],
     ['/__campaign-probe.js', { body: probeBytes, type: 'text/javascript' }],

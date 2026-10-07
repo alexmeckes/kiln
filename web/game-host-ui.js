@@ -22,7 +22,12 @@ export class GameHostUi {
     this.unlock = unlock;
     this.onError = onError;
     this.nodes = new Map();
+    // Cache only values this adapter has written, never authored/layout state.
+    // Every render still obtains a fresh Rust report, including at the same tick.
+    this.nodeValues = new WeakMap();
     this.controlSignatures = new Map();
+    this.focusIds = new Set();
+    this.scrollTargets = new Map();
     this.pointers = new Map();
     this.pending = new Map();
     this.keyHolds = new Map();
@@ -63,7 +68,10 @@ export class GameHostUi {
     this.clearInput();
     for (const node of this.nodes.values()) node.remove();
     this.nodes.clear();
+    this.nodeValues = new WeakMap();
     this.controlSignatures.clear();
+    this.focusIds.clear();
+    this.scrollTargets.clear();
     this.scroll = {};
     this.report = emptyReport();
     this.scene = null;
@@ -80,7 +88,11 @@ export class GameHostUi {
     };
   }
   render(scene, simulation) {
-    if (this.scene && this.scene.id !== scene.id) this.reset();
+    if (
+      (this.scene && this.scene.id !== scene.id) ||
+      (this.simulation && this.simulation !== simulation)
+    )
+      this.reset();
     this.scene = scene;
     this.simulation = simulation;
     this.scroll = Object.fromEntries(
@@ -104,6 +116,8 @@ export class GameHostUi {
           ),
         )
       : emptyReport();
+    this.focusIds = new Set(this.report.focus_order);
+    this.scrollTargets.clear();
     const alive = new Set();
     for (const [id, resolved] of Object.entries(this.report.elements)) {
       const entity = scene.entities[id],
@@ -129,40 +143,38 @@ export class GameHostUi {
         this.layer.append(node);
       }
       const state = entity.components['engine.ui_state@1'];
-      node.className = `game-ui-element game-ui-${ui.kind}${control ? ` game-ui-control game-ui-${control.kind}` : ''}`;
-      node.hidden = !resolved.visible;
-      node.textContent = state?.text ?? ui.text;
-      node.dataset.action = ui.action || '';
-      node.dataset.control = control?.kind || '';
-      node.dataset.focused = String(this.focused === id);
-      node.tabIndex = this.enabled && this.report.focus_order.includes(id) ? 0 : -1;
+      this.write(
+        node,
+        'property',
+        'className',
+        `game-ui-element game-ui-${ui.kind}${control ? ` game-ui-control game-ui-${control.kind}` : ''}`,
+      );
+      this.write(node, 'property', 'hidden', !resolved.visible);
+      this.write(node, 'property', 'textContent', state?.text ?? ui.text);
+      this.write(node, 'dataset', 'action', ui.action || '');
+      this.write(node, 'dataset', 'control', control?.kind || '');
+      this.write(node, 'dataset', 'focused', String(this.focused === id));
+      this.write(node, 'property', 'tabIndex', this.enabled && this.focusIds.has(id) ? 0 : -1);
       if (tag === 'BUTTON') {
-        node.type = 'button';
-        node.disabled = !this.enabled || !resolved.interactive;
+        this.write(node, 'property', 'type', 'button');
+        this.write(node, 'property', 'disabled', !this.enabled || !resolved.interactive);
       }
-      const [x, y, w, h] = resolved.rect,
-        [cx, cy, cw, ch] = resolved.clip;
-      Object.assign(node.style, {
-        left: `${x}px`,
-        top: `${y}px`,
-        width: `${w}px`,
-        height: `${h}px`,
-        right: 'auto',
-        bottom: 'auto',
-        transform: '',
-        // Rust supplies both rectangles. CSS only applies that clipping result.
-        clipPath: `inset(${Math.max(0, cy - y)}px ${Math.max(0, x + w - cx - cw)}px ${Math.max(0, y + h - cy - ch)}px ${Math.max(0, cx - x)}px)`,
-        color: rgba(ui.color),
-        background: rgba(ui.background),
-        fontSize: `${ui.font_size}px`,
-        zIndex: String(resolved.z_index),
-        pointerEvents:
-          this.enabled && resolved.visible && (resolved.interactive || this.scrollTarget(id))
-            ? 'auto'
-            : 'none',
-      });
+      this.writeGeometry(node, resolved);
+      this.writeColor(node, 'color', ui.color);
+      this.writeColor(node, 'background', ui.background);
+      this.write(node, 'style', 'fontSize', `${ui.font_size}px`);
+      this.write(node, 'style', 'zIndex', String(resolved.z_index));
+      const scrollTarget = this.scrollTarget(id);
+      this.write(
+        node,
+        'style',
+        'pointerEvents',
+        this.enabled && resolved.visible && (resolved.interactive || scrollTarget)
+          ? 'auto'
+          : 'none',
+      );
       if (entity.components[LAYOUT]?.overflow === 'scroll') this.scroll[id] = [...resolved.scroll];
-      if (!resolved.visible || (!resolved.interactive && !this.scrollTarget(id)))
+      if (!resolved.visible || (!resolved.interactive && !scrollTarget))
         this.cancelEntity(id, true);
     }
     for (const [id, node] of this.nodes)
@@ -173,7 +185,53 @@ export class GameHostUi {
         this.controlSignatures.delete(id);
         delete this.scroll[id];
       }
-    if (this.focused && !this.report.focus_order.includes(this.focused)) this.focus(null);
+    if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
+  }
+  values(node) {
+    let values = this.nodeValues.get(node);
+    if (!values) {
+      values = { property: {}, dataset: {}, style: {}, colors: {}, geometry: null };
+      this.nodeValues.set(node, values);
+    }
+    return values;
+  }
+  write(node, group, key, value) {
+    const previous = this.values(node)[group];
+    if (Object.hasOwn(previous, key) && previous[key] === value) return;
+    if (group === 'style' && key.startsWith('--')) node.style.setProperty?.(key, value);
+    else (group === 'property' ? node : node[group])[key] = value;
+    previous[key] = value;
+  }
+  writeColor(node, key, color) {
+    const colors = this.values(node).colors;
+    if (colors[key]?.every((value, index) => value === color[index])) return;
+    this.write(node, 'style', key, rgba(color));
+    // Keep primitive copies: callers may mutate the same component arrays.
+    colors[key] = [...color];
+  }
+  writeGeometry(node, resolved) {
+    const values = this.values(node);
+    if (
+      values.geometry &&
+      resolved.rect.every((v, i) => v === values.geometry[i]) &&
+      resolved.clip.every((v, i) => v === values.geometry[i + 4])
+    )
+      return;
+    const [x, y, w, h] = resolved.rect,
+      [cx, cy, cw, ch] = resolved.clip;
+    const style = {
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${w}px`,
+      height: `${h}px`,
+      right: 'auto',
+      bottom: 'auto',
+      transform: '',
+      // Rust supplies both rectangles. CSS only applies that clipping result.
+      clipPath: `inset(${Math.max(0, cy - y)}px ${Math.max(0, x + w - cx - cw)}px ${Math.max(0, y + h - cy - ch)}px ${Math.max(0, cx - x)}px)`,
+    };
+    for (const [key, value] of Object.entries(style)) this.write(node, 'style', key, value);
+    values.geometry = [...resolved.rect, ...resolved.clip];
   }
   createNode(id, tag) {
     const node = document.createElement(tag);
@@ -234,15 +292,25 @@ export class GameHostUi {
   }
   // UI ancestry is authored explicitly, independently of the scene transform tree.
   scrollTarget(id) {
+    if (this.scrollTargets.has(id)) return this.scrollTargets.get(id);
     const seen = new Set();
+    let target = null;
     while (id && !seen.has(id)) {
+      if (this.scrollTargets.has(id)) {
+        target = this.scrollTargets.get(id);
+        break;
+      }
       seen.add(id);
       const element = this.report.elements[id];
       const layout = this.scene?.entities[id]?.components[LAYOUT];
-      if (element?.scrollable || (layout?.overflow === 'scroll' && element)) return id;
+      if (element?.scrollable || (layout?.overflow === 'scroll' && element)) {
+        target = id;
+        break;
+      }
       id = layout?.parent;
     }
-    return null;
+    for (const visited of seen) this.scrollTargets.set(visited, target);
+    return target;
   }
   scrollBy(id, dx, dy) {
     const current = this.report.elements[id]?.scroll || [0, 0];
@@ -304,8 +372,11 @@ export class GameHostUi {
     ];
     // Only device normalization here; radial deadzone and action mapping are Rust.
     if (!owner.value.every(Number.isFinite)) owner.value = [0, 0];
-    this.nodes.get(owner.entity)?.style.setProperty?.('--stick-x', String(owner.value[0]));
-    this.nodes.get(owner.entity)?.style.setProperty?.('--stick-y', String(-owner.value[1]));
+    const node = this.nodes.get(owner.entity);
+    if (node) {
+      this.write(node, 'style', '--stick-x', String(owner.value[0]));
+      this.write(node, 'style', '--stick-y', String(-owner.value[1]));
+    }
   }
   pointerMove(event) {
     consume(event);
@@ -337,8 +408,10 @@ export class GameHostUi {
   }
   resetStick(id) {
     const node = this.nodes.get(id);
-    node?.style.setProperty?.('--stick-x', '0');
-    node?.style.setProperty?.('--stick-y', '0');
+    if (node) {
+      this.write(node, 'style', '--stick-x', '0');
+      this.write(node, 'style', '--stick-y', '0');
+    }
   }
   cancelEntity(id, preserveScroll = false) {
     for (const [pointer, owner] of this.pointers)
@@ -391,17 +464,17 @@ export class GameHostUi {
     this.keyHolds.clear();
   }
   focus(id, moveDom = true) {
-    if (id && !this.report.focus_order.includes(id)) return;
+    if (id && !this.focusIds.has(id)) return;
     const previous = this.focused;
     this.focused = id;
     if (id) this.navigationScroll = this.scrollTarget(id);
     if (previous) {
       const node = this.nodes.get(previous);
-      if (node) node.dataset.focused = 'false';
+      if (node && previous !== id) this.write(node, 'dataset', 'focused', 'false');
     }
     const node = this.nodes.get(id);
     if (node) {
-      node.dataset.focused = 'true';
+      this.write(node, 'dataset', 'focused', 'true');
       if (moveDom && document.activeElement !== node) node.focus?.({ preventScroll: true });
     } else if (moveDom && this.nodes.get(previous) === document.activeElement)
       this.nodes.get(previous)?.blur?.();

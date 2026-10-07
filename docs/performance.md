@@ -4,6 +4,99 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Responsive UI and device observation — 2026-10-07
+
+Live layout and virtual-control queries now borrow typed components for one
+immutable call instead of serializing a UI scene and decoding it again. Both
+authored and live adapters use the same solver and validators. Device reports
+borrow their components and presentation until one JSON-value projection;
+per-frame asset queries also borrow presentation instead of cloning skin palettes.
+The browser still queries current layout on every render, but only writes changed
+DOM properties. There is no tick-based observation cache or relaxed validation.
+
+A component comparison on the same Apple M5 Pro/macOS machine used retained
+release `cf92e87d…` and candidate `4afdce66…`, headed Chrome 154.0.8037.98, and the
+same three Signal Run scenes at three viewports. Each case used 100 warmup calls
+and 30 batches of 100 calls. The table reports the median across nine case medians
+of batch-average milliseconds per call; it is not individual-call tail latency.
+
+| Component operation | Before | After |
+| --- | ---: | ---: |
+| Rust layout query, including wire output | 0.240 ms | 0.115 ms |
+| Device-state query, including wire output | 0.545 ms | 0.439 ms |
+| Virtual-control mapping, including wire output | 0.101 ms | 0.006 ms |
+| Shared host update, including layout/query parsing and DOM application | 0.358 ms | 0.141 ms |
+
+Layout costs fell 52–58% and host-update costs 59–68% across these cases. A separate
+untimed observer saw 2,350–6,650 attribute mutations and 350–800 child-list mutations
+per 50 unchanged host updates before, and zero after. Empty control samples can
+fall below timer resolution; a measured zero is not zero computation cost. These
+component measurements contain no renderer or game frame loop.
+
+All nine cases matched complete state, query/action results and normalized DOM
+exactly, including untimed input, resize and scrolling checks. The old and new
+exports also produced byte-identical complete snapshots at initialization and
+every tick of the 1,813-tick campaign. No fields were omitted. The 356-test Rust
+workspace suite, strict native/Wasm Clippy, 48 exact native/Wasm UI cases, three
+games' replay/save checks and real WebGPU/WebGL2 touch/focus/scroll checks passed.
+All ten UI laboratory screenshots matched the prior images byte-for-byte.
+
+The original sustained comparison ran one ordinary and one instrumented
+120-active-second campaign on each backend, per build. Instrumented cumulative
+elapsed-time totals divided by all observed frames (including warmup and
+boundaries, approximately 14,840 frames per trial) produced:
+
+| Backend / complete enabled interval | Before mean | After mean |
+| --- | ---: | ---: |
+| WebGPU host update | 0.534 ms | 0.269 ms |
+| WebGPU total CPU frame | 5.979 ms | 5.778 ms |
+| WebGL2 host update | 0.535 ms | 0.268 ms |
+| WebGL2 total CPU frame | 6.218 ms | 5.721 ms |
+
+These paired observations show about half the host-update time and 3–8% lower
+total CPU frame time. They are one instrumented trial per backend/build, not a
+confidence interval or an isolated causal estimate: for example, WebGPU simulation
+time increased from 4.053 to 4.223 ms while WebGL2 decreased from 4.161 to 4.078 ms.
+Total CPU overlaps its component spans; do not add them together. The profiler's
+240-frame ring does not provide whole-run tail percentiles. Both original cohorts
+peaked at 46.94 MiB observed Wasm memory and 13.71 MiB tracked render allocation.
+
+The original campaign reports retain failed independent-pacing gates. Their RAF
+observer ran before the player and paired the prior callback's completed ticks
+with the current interval; a catch-up burst following a restart could therefore
+be charged to the next, shorter interval. Complete host-ledger conservation,
+actual-step agreement and zero-discard checks passed. The endpoint diagnosis does
+not change those recorded failures. Some runs also retain request-abort events
+with exact consumed body/EOF/hash evidence; they are not labeled transport-clean.
+
+The corrected probe records completed ticks immediately after each player RAF
+callback and pairs them with the same callback's unmodified browser timestamp.
+The original active/inclusive frame observations remain separate and unchanged.
+The independent gate still allows at most two ticks of endpoint error, requires
+the new paired evidence, and rejects missing data. Registration-order, irregular
+catch-up, lifecycle, half-rate and foreground-freeze regression checks passed.
+
+With that correction, four supplemental ordinary 120-active-second runs (one per
+backend and retained build) all passed workload, active pacing, clock and observed
+memory gates. Active RAF p95 was 10.0 ms in each; independent segment errors ranged
+from −0.530 to +0.942 ticks, with zero discarded time. Worst inclusive intervals
+were 83.2/83.3 ms before and 92.0/91.6 ms after for WebGPU/WebGL2. The candidate's
+longer lifecycle intervals remain visible; this pass does not establish a startup
+or lifecycle latency improvement. Peak sampled Wasm and tracked render allocation
+were unchanged by backend. The baseline WebGL2 run retained one explained delivery
+event; the other three were transport-clean, with no unexplained delivery failures.
+
+The [portable evidence](performance-ui.json) records exact builds, workload,
+harness and raw-report hashes. Reproduce component measurements with
+`node scripts/performance-ui.mjs --export BEFORE --output FRESH_BEFORE`, then
+`node scripts/performance-ui.mjs --export AFTER --output FRESH_AFTER --reference FRESH_BEFORE`.
+For full-state parity, use `node scripts/check-export-replay.mjs --before BEFORE --after AFTER --scenario examples/action-game/tests/campaign.scenario.json --output FRESH_REPORT.json`.
+For supplemental clock verification on each retained export, use
+`node scripts/performance-campaign.mjs --export EXPORT --scenario examples/action-game/tests/campaign.scenario.json --backend all --mode ordinary --runs 1 --seconds 120 --output FRESH_DIRECTORY`.
+Run these separately from compilation and other benchmarks. Shared OS caches,
+unrelated applications and uncontrolled power/thermal conditions remain; these
+results do not establish physical-mobile, GPU-completion or internet-loading performance.
+
 ## Campaign profiling and interpolation — 2026-10-06
 
 The [profiling API](performance-api.md) exposes the normal simulation schedule to

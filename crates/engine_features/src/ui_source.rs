@@ -1,0 +1,151 @@
+//! Transient adapters for the shared UI algorithms. Authored JSON is decoded on
+//! demand; live components are borrowed for one immutable world observation.
+//! There is no retained cache or lifecycle/invalidation state here.
+use crate::{UI, UI_CONTROL, UI_LAYOUT, UiControl, UiElement, UiLayout, UiState};
+use engine_core::{Component, EngineWorld};
+use engine_model::Scene;
+use serde::{Serialize, de::DeserializeOwned};
+use std::borrow::Cow;
+
+#[derive(Clone, Copy)]
+pub(crate) enum UiSource<'a> {
+    Scene(&'a Scene),
+    World(&'a EngineWorld),
+}
+
+impl<'a> UiSource<'a> {
+    pub(crate) fn ids(self) -> Box<dyn Iterator<Item = Cow<'a, str>> + 'a> {
+        match self {
+            Self::Scene(scene) => {
+                Box::new(scene.entities.keys().map(|id| Cow::Borrowed(id.as_str())))
+            }
+            Self::World(world) => Box::new(world.query::<UiElement>().into_iter().map(Cow::Owned)),
+        }
+    }
+
+    pub(crate) fn contains(self, id: &str) -> bool {
+        match self {
+            Self::Scene(scene) => scene.entities.contains_key(id),
+            // Match ui_scene's compatibility projection: only UI-bearing
+            // entities are present, even when inspecting a faulted world.
+            Self::World(world) => world.get::<UiElement>(id).is_some(),
+        }
+    }
+
+    pub(crate) fn has_ui(self, id: &str) -> bool {
+        match self {
+            Self::Scene(scene) => scene
+                .entities
+                .get(id)
+                .is_some_and(|entity| entity.components.contains_key(UI)),
+            Self::World(world) => world.get::<UiElement>(id).is_some(),
+        }
+    }
+
+    pub(crate) fn has_layout_or_control(self, id: &str) -> bool {
+        match self {
+            Self::Scene(scene) => scene.entities.get(id).is_some_and(|entity| {
+                entity.components.contains_key(UI_LAYOUT)
+                    || entity.components.contains_key(UI_CONTROL)
+            }),
+            Self::World(world) => {
+                world.get::<UiLayout>(id).is_some() || world.get::<UiControl>(id).is_some()
+            }
+        }
+    }
+
+    pub(crate) fn component<T: UiComponent>(
+        self,
+        id: &str,
+        name: &str,
+    ) -> Result<Option<Cow<'a, T>>, String> {
+        match self {
+            Self::Scene(scene) => scene
+                .entities
+                .get(id)
+                .and_then(|entity| entity.components.get(name))
+                .map(|value| {
+                    T::deserialize(value)
+                        .map(Cow::Owned)
+                        .map_err(|error| error.to_string())
+                })
+                .transpose(),
+            Self::World(world) => {
+                if !self.contains(id) {
+                    return Ok(None);
+                }
+                world
+                    .get::<T>(id)
+                    .map(|value| {
+                        if value.numbers_are_finite() {
+                            Ok(Cow::Borrowed(value))
+                        } else {
+                            // The previous world -> JSON -> typed path represented
+                            // NaN/Infinity as null and rejected it during decoding.
+                            // Preserve that failure, including its error text, when
+                            // callers inspect trusted code's invalid intermediate
+                            // or faulted state. Valid data never takes this path.
+                            let encoded =
+                                serde_json::to_value(value).map_err(|error| error.to_string())?;
+                            serde_json::from_value(encoded)
+                                .map(Cow::Owned)
+                                .map_err(|error| error.to_string())
+                        }
+                    })
+                    .transpose()
+            }
+        }
+    }
+}
+
+/// These are exactly the UI components formerly carried by ui_scene. The finite
+/// check preserves JSON representability; semantic validation remains in the
+/// shared solver/input mapper, with its existing order and scope.
+pub(crate) trait UiComponent: Component + Clone + Serialize + DeserializeOwned {
+    fn numbers_are_finite(&self) -> bool;
+}
+
+impl UiComponent for UiElement {
+    fn numbers_are_finite(&self) -> bool {
+        self.rect
+            .iter()
+            .chain(&self.color)
+            .chain(&self.background)
+            .all(|value| value.is_finite())
+            && self.font_size.is_finite()
+    }
+}
+impl UiComponent for UiLayout {
+    fn numbers_are_finite(&self) -> bool {
+        self.min_size
+            .iter()
+            .chain(&self.max_size)
+            .chain(&self.padding)
+            .all(|value| value.is_finite())
+            && self.gap.is_finite()
+            && [self.width, self.height]
+                .into_iter()
+                .flatten()
+                .all(|length| length.value.is_finite())
+    }
+}
+impl UiComponent for UiState {
+    fn numbers_are_finite(&self) -> bool {
+        true
+    }
+}
+impl UiComponent for UiControl {
+    fn numbers_are_finite(&self) -> bool {
+        match self {
+            Self::Hold { value, .. } => value.is_finite(),
+            Self::Stick {
+                x_scale,
+                y_scale,
+                deadzone,
+                ..
+            } => [x_scale, y_scale, deadzone]
+                .iter()
+                .all(|value| value.is_finite()),
+        }
+    }
+}

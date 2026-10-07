@@ -1,6 +1,7 @@
 // Negative controls for the accounting gate; independent of a browser or game.
 import assert from 'node:assert/strict';
-import { evaluateCampaign } from './performance-campaign-metrics.mjs';
+import { evaluateCampaign, independentSegments } from './performance-campaign-metrics.mjs';
+import { observePlayerRAF, postPlayerPacingFrame } from './performance-campaign-raf.mjs';
 
 function observation(ticks = 600, stall = 0) {
   const zero = {
@@ -24,6 +25,8 @@ function observation(ticks = 600, stall = 0) {
   if (stall) frames[300].interval_ms = stall;
   return {
     frames,
+    pacingFrameSchema: 'post-player-raf-v1',
+    pacingFrames: frames.map((frame) => ({ ...frame })),
     clockStart: { clock: zero, completed_ticks: 0 },
     clockEnd: {
       clock: { ...zero, wall_accepted_seconds: 10, simulated_ticks: 600, consumed_seconds: 10 },
@@ -63,6 +66,113 @@ assert.equal(evaluateCampaign(unbalanced).active_budget_passed, false);
 const unknown = observation();
 unknown.clockStart = null;
 assert.equal(evaluateCampaign(unknown).active_budget_passed, false);
+
+// Simulate actual registration order: the independent observer queues first,
+// observes the preceding completed player frame, and then the player runs.
+// A 50ms boundary frame followed by ordinary high-refresh frames exposes the
+// old pairing's >2-tick error even though player time/ticks are exactly 60Hz.
+function registrationOrderFixture(halfRate = false) {
+  let queue = [];
+  let sequence = 0;
+  let completed = 0;
+  let previousObserver = null;
+  let previousPlayer = null;
+  let index = 0;
+  const frames = [];
+  const pacingFrames = [];
+  const spans = [{ start_ms: 0, end_ms: 50 }];
+  const nativeRAF = (callback) => {
+    queue.push(callback);
+    return ++sequence;
+  };
+  const observedRAF = observePlayerRAF(
+    nativeRAF,
+    (now, supplied) => {
+      const frame = postPlayerPacingFrame(
+        previousPlayer,
+        {
+          now_ms: now,
+          player_timestamp_ms: supplied,
+          completed_ticks: completed,
+          measured: index >= 2,
+          running: true,
+          saving: false,
+        },
+        spans,
+      );
+      pacingFrames.push(frame);
+      previousPlayer = frame;
+    },
+    (now) => (halfRate ? now / 2 : now),
+  );
+  function observer(now) {
+    frames.push({
+      now_ms: now,
+      interval_ms: previousObserver === null ? 0 : now - previousObserver,
+      completed_ticks: completed,
+      active: index >= 2,
+      measured: index >= 2,
+    });
+    previousObserver = now;
+    nativeRAF(observer);
+  }
+  function player(now) {
+    completed = Math.floor(now * 0.06);
+    observedRAF(player);
+  }
+  nativeRAF(observer);
+  assert.equal(observedRAF(player), 2, 'RAF request IDs are preserved');
+  const timestamps = [0, 50, ...Array.from({ length: 241 }, (_, i) => 75 + i * (1000 / 120))];
+  for (const now of timestamps) {
+    const callbacks = queue;
+    queue = [];
+    for (const callback of callbacks) callback(now);
+    index++;
+  }
+  return { ...observation(), frames, pacingFrames };
+}
+const registered = registrationOrderFixture();
+assert.equal(
+  independentSegments(registered.frames)[0].passed,
+  false,
+  'The old observer endpoint alignment reproduces the reported false failure',
+);
+assert.equal(independentSegments(registered.pacingFrames)[0].passed, true);
+assert.equal(
+  evaluateCampaign(registered).budget.independent_segments,
+  true,
+  'The gate must use matching post-player callback endpoints',
+);
+const independentHalfRate = registrationOrderFixture(true);
+assert.equal(evaluateCampaign(independentHalfRate).budget.independent_segments, false);
+assert.equal(
+  independentHalfRate.pacingFrames[20].now_ms,
+  independentHalfRate.pacingFrames[20].player_timestamp_ms * 2,
+  'Half-rate injection cannot scale the independent clock',
+);
+
+// A paused or loading interval breaks a pacing segment. The first resumed frame
+// is retained but excluded until both endpoints are running. Open transition
+// spans remain suspended; source observation bounds do not erase inclusive RAFs.
+const base = { now_ms: 100, completed_ticks: 6, measured: true, running: true, saving: false };
+const suspended = postPlayerPacingFrame(base, { ...base, now_ms: 110 }, [{ start_ms: 105 }]);
+assert.equal(suspended.active, false);
+assert.equal(suspended.suspended, true);
+const paused = postPlayerPacingFrame(base, { ...base, now_ms: 130, running: false }, []);
+assert.equal(paused.active, false);
+const resumed = postPlayerPacingFrame(paused, { ...base, now_ms: 170 }, []);
+assert.equal(resumed.active, false);
+assert.equal(postPlayerPacingFrame(resumed, { ...base, now_ms: 190 }, []).active, true);
+assert.equal(postPlayerPacingFrame(base, { ...base, now_ms: 120, saving: true }, []).active, false);
+assert.throws(() => postPlayerPacingFrame(base, { ...base, now_ms: 99 }, []), /backward/);
+assert.throws(() => postPlayerPacingFrame(base, { ...base, now_ms: NaN }, []), /nonfinite/);
+for (const patch of [{ pacingFrames: [] }, { pacingFrameSchema: null }, { pacingFrames: null }]) {
+  assert.equal(
+    evaluateCampaign({ ...observation(), ...patch }).budget.independent_segments,
+    false,
+    'Missing current-schema pacing data must never fall back to observer endpoints',
+  );
+}
 console.log(
-  'Campaign performance gate: normal, half-rate, foreground freeze, reset loss, unbalanced ledger and missing accounting controls passed',
+  'Campaign performance gate: registration order, irregular boundary catch-up, lifecycle endpoints, half-rate, foreground freeze, reset loss, unbalanced ledger and missing evidence controls passed',
 );

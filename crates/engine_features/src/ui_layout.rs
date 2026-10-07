@@ -1,11 +1,15 @@
 //! Shared CSS-pixel layout. This is a presentation query over immutable UI data:
 //! no font measurement, simulation step, resource write, or browser dependency.
+use crate::ui_source::UiSource;
 use crate::{UI, UI_CONTROL, UI_STATE, UiControl, UiElement, UiKind, UiState, layout_ui};
-use engine_core::{Component, EngineBuilder};
+use engine_core::{Component, EngineBuilder, EngineWorld};
 use engine_model::{Diagnostic, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 pub const UI_LAYOUT: &str = "engine.ui_layout@1";
 pub const MAX_UI_ELEMENTS: usize = 256;
@@ -178,63 +182,51 @@ pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
     Ok(())
 }
 
-struct Node {
-    ui: UiElement,
-    layout: UiLayout,
+struct Node<'a> {
+    ui: Cow<'a, UiElement>,
+    layout: Cow<'a, UiLayout>,
     has_layout: bool,
     visible: bool,
-    control: Option<UiControl>,
+    control: Option<Cow<'a, UiControl>>,
     children: Vec<String>,
 }
-struct Tree {
-    nodes: BTreeMap<String, Node>,
+struct Tree<'a> {
+    nodes: BTreeMap<String, Node<'a>>,
     roots: Vec<String>,
 }
-impl Tree {
-    fn read(scene: &Scene) -> Result<Self, String> {
+impl<'a> Tree<'a> {
+    fn read(source: UiSource<'a>) -> Result<Self, String> {
         let mut nodes = BTreeMap::new();
-        for (id, entity) in &scene.entities {
-            let Some(value) = entity.components.get(UI) else {
-                if entity.components.contains_key(UI_LAYOUT)
-                    || entity.components.contains_key(UI_CONTROL)
-                {
+        for id in source.ids() {
+            if !source.has_ui(&id) {
+                if source.has_layout_or_control(&id) {
                     return Err(format!("UI layout/control {id} requires {UI}"));
                 }
                 continue;
-            };
+            }
             if nodes.len() == MAX_UI_ELEMENTS {
                 return Err("UI tree exceeds256 elements".into());
             }
-            let ui: UiElement = serde_json::from_value(value.clone())
-                .map_err(|e| format!("UI element {id}: {e}"))?;
+            let ui = source
+                .component::<UiElement>(&id, UI)
+                .map_err(|error| format!("UI element {id}: {error}"))?
+                .expect("UI presence was checked on an immutable source");
             crate::validate_ui(&ui).map_err(|e| format!("UI element {id}: {e}"))?;
-            let layout: Option<UiLayout> = entity
-                .components
-                .get(UI_LAYOUT)
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
+            let layout = source
+                .component::<UiLayout>(&id, UI_LAYOUT)
                 .map_err(|e| format!("UI layout {id}: {e}"))?;
             let has_layout = layout.is_some();
-            let layout = layout.unwrap_or_default();
+            let layout = layout.unwrap_or_else(|| Cow::Owned(UiLayout::default()));
             validate_ui_layout(&layout).map_err(|e| format!("UI layout {id}: {e}"))?;
-            let state: Option<UiState> = entity
-                .components
-                .get(UI_STATE)
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
+            let state = source
+                .component::<UiState>(&id, UI_STATE)
                 .map_err(|e| format!("UI state {id}: {e}"))?;
             if let Some(state) = &state {
                 crate::validate_ui_state(state)?;
             }
             let visible = state.map_or(ui.visible, |state| state.visible);
-            let control: Option<UiControl> = entity
-                .components
-                .get(UI_CONTROL)
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
+            let control = source
+                .component::<UiControl>(&id, UI_CONTROL)
                 .map_err(|e| format!("UI control {id}: {e}"))?;
             if let Some(control) = &control {
                 crate::validate_ui_control(control)?;
@@ -245,7 +237,7 @@ impl Tree {
                 }
             }
             nodes.insert(
-                id.clone(),
+                id.into_owned(),
                 Node {
                     ui,
                     layout,
@@ -526,13 +518,13 @@ fn translated(mut rect: [f32; 4], offset: [f32; 2]) -> [f32; 4] {
     rect
 }
 
-struct Resolver<'a> {
-    tree: &'a Tree,
+struct Resolver<'a, 'data> {
+    tree: &'a Tree<'data>,
     geometry: &'a BTreeMap<String, Geometry>,
     request: &'a UiLayoutRequest,
     report: UiLayoutReport,
 }
-impl Resolver<'_> {
+impl Resolver<'_, '_> {
     fn diagnostic(&mut self, code: &str, entity: &str, related: Option<&str>, message: &str) {
         if self.report.diagnostics.len() < MAX_UI_DIAGNOSTICS - 1 {
             self.report.diagnostics.push(UiLayoutDiagnostic {
@@ -566,8 +558,8 @@ impl Resolver<'_> {
         let visible = ancestor_visible && node.visible && clip[2] > 0. && clip[3] > 0.;
         let actionable = node.ui.kind == UiKind::Button && node.ui.action.is_some();
         let interactive = visible && (actionable || node.control.is_some());
-        let focusable =
-            interactive && (actionable || matches!(&node.control, Some(UiControl::Hold { .. })));
+        let focusable = interactive
+            && (actionable || matches!(node.control.as_deref(), Some(UiControl::Hold { .. })));
         let wanted = self.request.scroll.get(id).copied().unwrap_or([0.; 2]);
         let scrollable = node.layout.overflow == UiOverflow::Scroll;
         let scroll_max = if scrollable {
@@ -646,6 +638,23 @@ pub fn resolve_ui_layout(
     scene: &Scene,
     request: &UiLayoutRequest,
 ) -> Result<UiLayoutReport, String> {
+    resolve_from_source(UiSource::Scene(scene), request)
+}
+
+/// Resolve current typed UI without constructing a JSON scene. Components are
+/// borrowed only for this call; validation and geometry use the same path as
+/// authored scene queries, including current UiState visibility.
+pub fn resolve_world_ui_layout(
+    world: &EngineWorld,
+    request: &UiLayoutRequest,
+) -> Result<UiLayoutReport, String> {
+    resolve_from_source(UiSource::World(world), request)
+}
+
+fn resolve_from_source(
+    source: UiSource<'_>,
+    request: &UiLayoutRequest,
+) -> Result<UiLayoutReport, String> {
     if !request.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
         || request.scroll.len() > MAX_UI_ELEMENTS
     {
@@ -654,7 +663,7 @@ pub fn resolve_ui_layout(
                 .into(),
         );
     }
-    let tree = Tree::read(scene)?;
+    let tree = Tree::read(source)?;
     for (id, scroll) in &request.scroll {
         if tree
             .nodes
@@ -756,7 +765,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder
         .model_registry_mut()
         .register_scene_validator("engine.ui_layout.scene@1", |scene| {
-            match Tree::read(scene) {
+            match Tree::read(UiSource::Scene(scene)) {
                 Ok(_) => Vec::new(),
                 Err(message) => vec![Diagnostic::new("ui_layout_tree", "/entities", message)],
             }

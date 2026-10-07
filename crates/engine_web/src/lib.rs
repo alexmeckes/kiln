@@ -259,7 +259,7 @@ impl WasmSimulation {
     /// Device presentation only: live input maps, UI and audio transport, plus
     /// complete positional presentation/events. Full scene/state APIs are unchanged.
     pub fn game_host_state_json(&self) -> Result<String, JsValue> {
-        let view = game_host::observe(self.simulation().engine()).map_err(error)?;
+        let view = game_host::observe(self.simulation().engine());
         // Match host_state_json's Value-based numeric transport without copying
         // unrelated authored components such as imported animation keyframes.
         let value = serde_json::to_value(view).map_err(error)?;
@@ -273,8 +273,9 @@ impl WasmSimulation {
         }
         let request: engine_features::UiLayoutRequest =
             serde_json::from_str(request_json).map_err(error)?;
-        let scene = engine_features::ui_scene(self.simulation().engine().world()).map_err(error)?;
-        let report = engine_features::resolve_ui_layout(&scene, &request).map_err(error)?;
+        let report =
+            engine_features::resolve_world_ui_layout(self.simulation().engine().world(), &request)
+                .map_err(error)?;
         serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
     }
 
@@ -285,8 +286,9 @@ impl WasmSimulation {
         }
         let sample: engine_features::UiInputSample =
             serde_json::from_str(sample_json).map_err(error)?;
-        let scene = engine_features::ui_scene(self.simulation().engine().world()).map_err(error)?;
-        let input = engine_features::map_ui_input(&scene, &sample).map_err(error)?;
+        let input =
+            engine_features::map_world_ui_input(self.simulation().engine().world(), &sample)
+                .map_err(error)?;
         serde_json::to_string(&serde_json::to_value(input).map_err(error)?).map_err(error)
     }
 

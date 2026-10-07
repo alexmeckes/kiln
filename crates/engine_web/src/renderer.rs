@@ -1105,7 +1105,8 @@ impl ArenaRenderer {
     pub fn missing_textures(&self, simulation: &WasmSimulation) -> String {
         let missing: BTreeSet<String> = simulation
             .simulation()
-            .presentation()
+            .engine()
+            .presentation_ref()
             .iter()
             .flat_map(|e| {
                 [
@@ -1127,7 +1128,8 @@ impl ArenaRenderer {
     pub fn missing_assets(&self, simulation: &WasmSimulation) -> String {
         let missing: BTreeSet<String> = simulation
             .simulation()
-            .presentation()
+            .engine()
+            .presentation_ref()
             .iter()
             .filter_map(|e| e.mesh_id.as_ref())
             .filter(|id| !self.assets.contains_key(*id))

@@ -11,6 +11,7 @@ pub mod rig;
 pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
+mod ui_source;
 pub mod world;
 pub use animation::*;
 pub use animation_machine::*;

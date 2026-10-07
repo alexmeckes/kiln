@@ -5,6 +5,13 @@ are resolved in Rust. The browser applies that report to DOM nodes and collects
 device input. Native tools and Wasm therefore share the same layout and action
 semantics; JavaScript does not reimplement the solver.
 
+Live queries borrow typed components for one immutable observation through
+`resolve_world_ui_layout` and `map_world_ui_input`. Authored Scene queries use
+the same algorithms and validators. The browser still requests a fresh report
+on every render, including when ticks repeat; it only skips DOM writes whose
+values are unchanged. Resize, scrolling, restore and runtime replacement do not
+depend on a tick-based cache.
+
 `engine.ui@1` still supplies text, resource binding, color, font, anchor and the
 legacy rectangle. Existing scenes without a layout component retain that layout.
 `engine.ui_state@1` supplies current bound text and visibility. Layout and device

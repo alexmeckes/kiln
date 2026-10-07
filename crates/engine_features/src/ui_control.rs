@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::ui_source::UiSource;
 use crate::{UI, UI_LAYOUT, UI_STATE, UiElement, UiLayout, UiState};
 
 pub const UI_CONTROL: &str = "engine.ui_control@1";
@@ -114,6 +115,21 @@ pub struct UiControlSample {
 /// Map a sample against current UI data. No browser coordinates or layout math
 /// enter the simulation; only the returned named actions may be submitted.
 pub fn map_ui_input(scene: &Scene, sample: &UiInputSample) -> Result<InputState, String> {
+    map_from_source(UiSource::Scene(scene), sample)
+}
+
+/// Map controls from live typed components without serializing all UI entities.
+/// Only the same sampled controls and ancestors as the Scene adapter are read.
+/// No result survives this immutable call, so restore/replacement needs no cache
+/// invalidation and same-tick visibility or binding edits are observed directly.
+pub fn map_world_ui_input(
+    world: &EngineWorld,
+    sample: &UiInputSample,
+) -> Result<InputState, String> {
+    map_from_source(UiSource::World(world), sample)
+}
+
+fn map_from_source(source: UiSource<'_>, sample: &UiInputSample) -> Result<InputState, String> {
     if sample.controls.len() > 10 {
         return Err("At most ten virtual controls may be sampled at once".into());
     }
@@ -128,28 +144,22 @@ pub fn map_ui_input(scene: &Scene, sample: &UiInputSample) -> Result<InputState,
         {
             return Err("UI input has duplicate entities or values outside [-1,1]".into());
         }
-        let entity = scene
-            .entities
-            .get(&sampled.entity)
-            .ok_or("UI input entity is absent")?;
-        let control: UiControl = serde_json::from_value(
-            entity
-                .components
-                .get(UI_CONTROL)
-                .ok_or("UI input entity has no control")?
-                .clone(),
-        )
-        .map_err(|e| e.to_string())?;
+        if !source.contains(&sampled.entity) {
+            return Err("UI input entity is absent".into());
+        }
+        let control = source
+            .component::<UiControl>(&sampled.entity, UI_CONTROL)?
+            .ok_or("UI input entity has no control")?;
         validate_ui_control(&control)?;
-        let visible = visible_in_tree(scene, &sampled.entity)?;
-        match control {
+        let visible = visible_in_tree(source, &sampled.entity)?;
+        match control.as_ref() {
             UiControl::Hold { action, value } => {
                 if sampled.value[0] < 0.0 || sampled.value[1] != 0.0 {
                     return Err(
                         "Hold samples require [pressure,0] with pressure within [0,1]".into(),
                     );
                 }
-                *actions.entry(action).or_default() += if visible {
+                *actions.entry(action.clone()).or_default() += if visible {
                     value * sampled.value[0]
                 } else {
                     0.0
@@ -164,13 +174,13 @@ pub fn map_ui_input(scene: &Scene, sample: &UiInputSample) -> Result<InputState,
             } => {
                 let [x, y] = sampled.value;
                 let length = (x * x + y * y).sqrt();
-                let scale = if !visible || length <= deadzone {
+                let scale = if !visible || length <= *deadzone {
                     0.0
                 } else {
                     (length.min(1.0) - deadzone) / ((1.0 - deadzone) * length)
                 };
-                *actions.entry(x_action).or_default() += x * scale * x_scale;
-                *actions.entry(y_action).or_default() += y * scale * y_scale;
+                *actions.entry(x_action.clone()).or_default() += x * scale * x_scale;
+                *actions.entry(y_action.clone()).or_default() += y * scale * y_scale;
             }
         }
     }
@@ -182,40 +192,25 @@ pub fn map_ui_input(scene: &Scene, sample: &UiInputSample) -> Result<InputState,
     Ok(input)
 }
 
-fn visible_in_tree(scene: &Scene, id: &str) -> Result<bool, String> {
+fn visible_in_tree(source: UiSource<'_>, id: &str) -> Result<bool, String> {
     let mut current = Some(id.to_owned());
     let mut visited = BTreeSet::new();
     while let Some(id) = current {
         if visited.len() >= 32 || !visited.insert(id.clone()) {
             return Err("UI ancestry is cyclic or exceeds 32 levels".into());
         }
-        let entity = scene.entities.get(&id).ok_or("UI ancestor is absent")?;
-        let ui: UiElement = serde_json::from_value(
-            entity
-                .components
-                .get(UI)
-                .ok_or("UI control ancestry requires UI elements")?
-                .clone(),
-        )
-        .map_err(|e| e.to_string())?;
-        let state: Option<UiState> = entity
-            .components
-            .get(UI_STATE)
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|e| e.to_string())?;
+        if !source.contains(&id) {
+            return Err("UI ancestor is absent".into());
+        }
+        let ui = source
+            .component::<UiElement>(&id, UI)?
+            .ok_or("UI control ancestry requires UI elements")?;
+        let state = source.component::<UiState>(&id, UI_STATE)?;
         if !state.map_or(ui.visible, |state| state.visible) {
             return Ok(false);
         }
-        let layout: Option<UiLayout> = entity
-            .components
-            .get(UI_LAYOUT)
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        current = layout.and_then(|layout| layout.parent);
+        let layout = source.component::<UiLayout>(&id, UI_LAYOUT)?;
+        current = layout.and_then(|layout| layout.parent.clone());
     }
     Ok(true)
 }

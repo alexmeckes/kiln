@@ -7,12 +7,31 @@ class Node {
   constructor(tag = 'DIV') {
     this.tagName = tag;
     this.listeners = {};
-    this.dataset = {};
-    this.style = {
+    this.writes = [];
+    const observed = (group, object) =>
+      new Proxy(object, {
+        set: (target, key, value) => {
+          this.writes.push({ group, key, value });
+          target[key] = value;
+          return true;
+        },
+      });
+    for (const key of ['className', 'hidden', 'textContent', 'tabIndex', 'type', 'disabled']) {
+      let value;
+      Object.defineProperty(this, key, {
+        get: () => value,
+        set: (next) => {
+          this.writes.push({ group: 'property', key, value: next });
+          value = next;
+        },
+      });
+    }
+    this.dataset = observed('dataset', {});
+    this.style = observed('style', {
       setProperty(name, value) {
         this[name] = value;
       },
-    };
+    });
     this.children = [];
     this.captures = new Set();
     this.clientWidth = 320;
@@ -197,6 +216,54 @@ try {
   const stick = host.nodes.get('stick'),
     hold = host.nodes.get('hold'),
     button = host.nodes.get('button');
+  const clearWrites = () => {
+    for (const node of host.nodes.values()) node.writes.length = 0;
+  };
+  const writes = () => [...host.nodes.values()].flatMap((node) => node.writes);
+  clearWrites();
+  const queried = requests.length;
+  render();
+  assert.equal(requests.length, queried + 1, 'Every render still observes current Rust layout');
+  assert.deepEqual(writes(), [], 'An unchanged report does not rewrite DOM content or styles');
+
+  // The same scene object and fixed tick can change after restoration or a live
+  // edit. Primitive copies, rather than object identity/tick caches, detect it.
+  scene.entities.button.components['engine.ui_state@1'] = {
+    text: 'Changed at tick zero',
+    visible: true,
+  };
+  scene.entities.button.components['engine.ui@1'].color[0] = 0.5;
+  scene.entities.button.components['engine.ui@1'].font_size = 16;
+  render();
+  assert.equal(button.textContent, 'Changed at tick zero');
+  assert.equal(button.style.color, 'rgba(128,255,255,1)');
+  assert.equal(button.style.fontSize, '16px');
+  assert.deepEqual(
+    writes()
+      .map(({ key }) => key)
+      .sort(),
+    ['color', 'fontSize', 'textContent'],
+  );
+  clearWrites();
+  render();
+  assert.deepEqual(writes(), []);
+  delete scene.entities.button.components['engine.ui_state@1'];
+  scene.entities.button.components['engine.ui@1'].color[0] = 1;
+  scene.entities.button.components['engine.ui@1'].font_size = 14;
+  geometry.button[0] = 196;
+  layer.clientWidth = 360;
+  render();
+  assert.deepEqual(requests.at(-1).viewport, [360, 480]);
+  assert.equal(button.style.left, '196px', 'Fresh resolved geometry is applied immediately');
+  assert.equal(button.textContent, 'click');
+  geometry.button[0] = 200;
+  layer.clientWidth = 320;
+  render();
+  button.focus();
+  clearWrites();
+  render();
+  assert.deepEqual(writes(), [], 'Focus events and rendering share the same written-value cache');
+  host.clearInput();
   const pointer = (pointerId, clientX, clientY) => ({
     pointerId,
     clientX,
@@ -324,6 +391,17 @@ try {
   child.emit('wheel', { deltaX: 0, deltaY: -100, deltaMode: 0 });
   assert.equal(requests.at(-1).scroll.panel[1], 140, 'Next scroll begins at resolved offset');
   assert.equal(host.sample().wheel, 0);
+  scene.entities.child.components['engine.ui_layout@1'].parent = null;
+  render();
+  const detachedQueries = requests.length;
+  child.emit('wheel', { deltaX: 0, deltaY: 20, deltaMode: 0 });
+  assert.equal(
+    requests.length,
+    detachedQueries,
+    'Changed ancestry cannot reuse a prior scroll target',
+  );
+  scene.entities.child.components['engine.ui_layout@1'].parent = 'panel';
+  render();
   child.emit('pointerdown', pointer(30, 60, 70));
   child.emit('pointermove', pointer(30, 60, 20));
   assert.equal(requests.at(-1).scroll.panel[1], 190);
@@ -433,6 +511,34 @@ try {
     'Detached prior-scene node cannot activate a reused UUID',
   );
   assert.throws(() => host.renderUi(scene, {}), /Rust UI layout capability/);
+  render();
+  const oldHold = host.nodes.get('hold');
+  oldHold.emit('pointerdown', pointer(40, 225, 340));
+  const replacement = { ...simulation };
+  host.update(
+    { tick: 0, scene, entities: [] },
+    { simulation: replacement, playing: true, running: true },
+  );
+  assert.equal(oldHold.captures.size, 0, 'A replacement runtime cannot retain old pointer owners');
+  assert.notEqual(host.nodes.get('hold'), oldHold, 'Runtime replacement recreates DOM ownership');
+  assert.equal(
+    host.nodes.get('hold').style.left,
+    '200px',
+    'New nodes receive complete presentation',
+  );
+  oldHold.emit('click');
+  assert.deepEqual(host.input(replacement).actions, {});
+  const oldButton = host.nodes.get('button');
+  scene.entities.button.components['engine.ui@1'].kind = 'panel';
+  scene.entities.button.components['engine.ui@1'].action = null;
+  host.renderUi(scene, replacement);
+  const recreated = host.nodes.get('button');
+  assert.notEqual(recreated, oldButton);
+  assert.equal(recreated.tagName, 'DIV');
+  assert.equal(recreated.textContent, 'click');
+  assert.equal(recreated.style.width, '70px');
+  oldButton.emit('click');
+  assert.deepEqual(host.input(replacement).actions, {}, 'A replaced tag cannot send a stale click');
   assert.deepEqual(errors, []);
   console.log(
     'Rust-resolved DOM/clipping, multitouch/quick taps/cancellation, keyboard/gamepad focus, scroll routing and scene ownership passed',
