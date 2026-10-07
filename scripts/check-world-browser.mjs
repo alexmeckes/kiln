@@ -13,6 +13,10 @@ import {
   assessStreamFailures,
   observeNetwork,
 } from './browser-stream-evidence.mjs';
+import {
+  observePlayerProfileContract,
+  assertPlayerProfileContract,
+} from './player-observation-contract.mjs';
 
 const { values: args } = parseArgs({
   options: {
@@ -52,6 +56,9 @@ const report = {
   harness_sha256: hash(await readFile(new URL(import.meta.url))),
   stream_observer_sha256: hash(
     await readFile(new URL('./browser-stream-evidence.mjs', import.meta.url)),
+  ),
+  player_observation_contract_sha256: hash(
+    await readFile(new URL('./player-observation-contract.mjs', import.meta.url)),
   ),
   runs: [],
   scope: {
@@ -385,12 +392,9 @@ async function runMatrix(surface, backend) {
       assert.equal(current.state.world_revision, manifest.world_revision);
       if (surface === 'player') {
         assert.equal(await page.evaluate(() => typeof window.engineStudio), 'undefined');
-        assert.deepEqual(await page.evaluate(() => Object.keys(enginePlayer).sort()), [
-          'progress',
-          'ready',
-          'report',
-          'snapshot',
-        ]);
+        run.player_observation_contract = assertPlayerProfileContract(
+          await page.evaluate(observePlayerProfileContract),
+        );
       }
       return {
         build_id: surface === 'studio' ? build.build_id : manifest.application_build.build_id,
