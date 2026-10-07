@@ -26,6 +26,24 @@ struct IkTarget {
     origin: [f32; 3],
 }
 
+#[derive(Component, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectionalActor {}
+
+/// Consumption belongs to the game, separate from the engine's read-only intent.
+#[derive(Component, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MotionConsumption {
+    last_consumed_tick: Option<u64>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LocomotionReadout {
+    motion: String,
+    weights: String,
+}
+
 pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     builder.add_plugin(engine_features::FeaturesPlugin)?;
@@ -37,6 +55,36 @@ pub fn build() -> Result<EngineBuilder, String> {
         |_| Ok(()),
     )?;
     builder.register_resource("lab.input_state@1", LabInputState::default(), |_| Ok(()))?;
+    builder.register_component::<DirectionalActor>(
+        "lab.directional_actor@1",
+        json!({"requires":["engine.root_motion@1"], "fields":{}}),
+        |_| Ok(()),
+    )?;
+    builder.register_component::<MotionConsumption>(
+        "lab.motion_consumption@1",
+        json!({
+            "scope":"runtime", "requires":["engine.root_motion@1"],
+            "fields":{"last_consumed_tick":{"type":"integer_or_null","maximum":engine_core::MAX_TICK}}
+        }),
+        |state| {
+            if state.last_consumed_tick.is_some_and(|tick| tick > engine_core::MAX_TICK) {
+                Err("Invalid consumed root-motion tick".into())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
+    builder.register_resource(
+        "lab.locomotion_readout@1",
+        LocomotionReadout::default(),
+        |value| {
+            if value.motion.len() > 512 || value.weights.len() > 512 {
+                Err("Lab locomotion readout exceeds 512 bytes per field".into())
+            } else {
+                Ok(())
+            }
+        },
+    )?;
     builder.register_component::<IkTarget>(
         "lab.ik_target@1",
         json!({"requires":["engine.transform3d@1"], "fields":{"origin":{"type":"number_array","length":3,"minimum":-100,"maximum":100}}}),
@@ -59,6 +107,13 @@ pub fn build() -> Result<EngineBuilder, String> {
         ("lab.target_y", "Move the IK target vertically", -1.),
         ("lab.target_z", "Move the IK target in depth", -1.),
         ("lab.ik_bypass", "Hold to compare the pose before IK", 0.),
+        ("lab.strafe", "Blend left and right locomotion", -1.),
+        ("lab.forward", "Blend forward and backward locomotion", -1.),
+        (
+            "lab.turn",
+            "Extract a left or right turn from animation",
+            -1.,
+        ),
     ] {
         builder.register_action(name, description, minimum, 1.)?;
     }
@@ -68,6 +123,7 @@ pub fn build() -> Result<EngineBuilder, String> {
             .before("features.animation_blend")
             .reads("lab.controlled_body@1")
             .reads("lab.ik_target@1")
+            .reads("lab.directional_actor@1")
             .writes("engine.rigid_body2d@1")
             .writes("engine.character_motor2d@1")
             .writes("lab.input_state@1")
@@ -80,14 +136,18 @@ pub fn build() -> Result<EngineBuilder, String> {
         SystemDescriptor::new("lab.root_motion")
             .after("features.animation_blend")
             .before("features.follow_camera")
+            .before("features.ui")
             .reads("engine.root_motion_state@1")
+            .reads("engine.animation_blend_state@1")
+            .writes("lab.motion_consumption@1")
+            .writes("lab.locomotion_readout@1")
             .writes("engine.transform3d@1"),
         apply_root_motion,
     )?;
     Ok(builder)
 }
 
-/// The visual lab actor consumes translation once per tick in its parent frame.
+/// Visual lab actors consume translation and yaw once per tick in their parent frame.
 /// A physical character game would convert world-space intent into its motor's
 /// desired movement before physics, then use the collision-resolved transform.
 fn apply_root_motion(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
@@ -96,14 +156,59 @@ fn apply_root_motion(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if output.sampled_tick != context.tick {
             continue;
         }
-        let delta = engine_features::root_motion_parent_delta(world, &id)?;
-        let transform = world
+        let delta = output.delta;
+        let yaw = output.delta_yaw;
+        let last = world
+            .get::<MotionConsumption>(&id)
+            .and_then(|state| state.last_consumed_tick);
+        let proposed = engine_features::root_motion_parent_transform(world, &id, last)?;
+        *world
             .get_mut::<Transform>(&id)
-            .ok_or("Lab rig needs Transform")?;
-        for (position, displacement) in transform.translation.iter_mut().zip(delta) {
-            *position += displacement;
+            .ok_or("Lab rig needs Transform")? = proposed.clone();
+        world.insert(
+            &id,
+            MotionConsumption {
+                last_consumed_tick: Some(context.tick),
+            },
+        )?;
+        if world.get::<DirectionalActor>(&id).is_some() {
+            update_locomotion_readout(world, &id, &proposed, delta, yaw)?;
         }
     }
+    Ok(())
+}
+
+fn update_locomotion_readout(
+    world: &mut EngineWorld,
+    id: &str,
+    pose: &Transform,
+    delta: [f32; 3],
+    yaw: f32,
+) -> Result<(), String> {
+    let graph = world
+        .get::<engine_features::AnimationBlendState>(id)
+        .ok_or("Directional actor needs sampled blend state")?;
+    let weights = graph
+        .weights
+        .get("direction")
+        .ok_or("Directional actor needs direction weights")?;
+    let weight = |name: &str| weights.get(name).copied().unwrap_or(0.);
+    let weight_text = format!(
+        "Weights: idle {:.2}  forward {:.2}  back {:.2}  left {:.2}  right {:.2}",
+        weight("idle"),
+        weight("forward"),
+        weight("back"),
+        weight("left"),
+        weight("right"),
+    );
+    let readout = world
+        .resource_mut::<LocomotionReadout>()
+        .ok_or("Missing locomotion readout")?;
+    readout.weights = weight_text;
+    readout.motion = format!(
+        "Position X {:+.2} Z {:+.2}  |  local delta [{:+.3}, {:+.3}]  turn {:+.3} rad/tick",
+        pose.translation[0], pose.translation[2], delta[0], delta[2], yaw,
+    );
     Ok(())
 }
 
@@ -141,7 +246,18 @@ fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String
             motor.desired_velocity = context.input.action("lab.move") * 6.;
             motor.jump = jump_pressed;
         }
+        let directional = world.get::<DirectionalActor>(&id).is_some();
         if let Some(parameters) = world.get_mut::<AnimationParameters>(&id) {
+            if directional {
+                for name in ["strafe", "forward", "turn"] {
+                    parameters.values.insert(
+                        name.into(),
+                        AnimationParameter::Number(
+                            context.input.action(&format!("lab.{name}")) as f64
+                        ),
+                    );
+                }
+            }
             parameters.values.insert(
                 "speed".into(),
                 AnimationParameter::Number(context.input.action("lab.speed") as f64),

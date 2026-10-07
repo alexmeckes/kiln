@@ -10,6 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[path = "animation_blend_eval.rs"]
 mod eval;
+#[path = "animation_blend_space.rs"]
+mod space;
 
 pub const ANIMATION_BLEND_GRAPH: &str = "engine.animation_blend_graph@1";
 pub const ANIMATION_BLEND_STATE: &str = "engine.animation_blend_state@1";
@@ -48,6 +50,12 @@ pub enum BlendNode {
         parameter: String,
         samples: Vec<BlendSample>,
     },
+    #[serde(rename = "blend_2d")]
+    Blend2d {
+        parameters: [String; 2],
+        samples: Vec<BlendSample2d>,
+        triangles: Vec<[usize; 3]>,
+    },
     Layer {
         base: String,
         overlay: String,
@@ -61,6 +69,13 @@ pub enum BlendNode {
 #[serde(deny_unknown_fields)]
 pub struct BlendSample {
     pub position: f32,
+    pub node: String,
+}
+/// Sample indices are part of the interpolation contract; triangles address this array.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlendSample2d {
+    pub position: [f32; 2],
     pub node: String,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +118,7 @@ fn children(node: &BlendNode) -> Vec<&str> {
     match node {
         BlendNode::Clip { .. } => vec![],
         BlendNode::Blend1d { samples, .. } => samples.iter().map(|s| s.node.as_str()).collect(),
+        BlendNode::Blend2d { samples, .. } => samples.iter().map(|s| s.node.as_str()).collect(),
         BlendNode::Layer { base, overlay, .. } => vec![base, overlay],
     }
 }
@@ -140,6 +156,17 @@ pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
                     return Err("1D blends require a named numeric parameter and 2..16 distinct children at strictly ascending finite positions within ±1000000".into());
                 }
             }
+            BlendNode::Blend2d {
+                parameters,
+                samples,
+                triangles,
+            } => {
+                if parameters[0] == parameters[1] || parameters.iter().any(|name| !valid_name(name))
+                {
+                    return Err("2D blends require two distinct named numeric parameters".into());
+                }
+                space::validate(samples, triangles)?;
+            }
             BlendNode::Layer {
                 base,
                 overlay,
@@ -175,6 +202,9 @@ pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
         {
             return Err("Blend graph references a missing node".into());
         }
+    }
+    if parameter_names(graph).len() > 64 {
+        return Err("Blend graph references more than 64 distinct numeric parameters".into());
     }
     if leaves == 0 || leaves > MAX_LEAVES {
         return Err("Blend graph requires 1..32 clip leaves".into());
@@ -212,19 +242,25 @@ pub fn validate_blend_graph(graph: &AnimationBlendGraph) -> Result<(), String> {
     Ok(())
 }
 fn parameter_names(graph: &AnimationBlendGraph) -> BTreeSet<&str> {
-    graph
-        .nodes
-        .values()
-        .filter_map(|node| match node {
+    let mut names = BTreeSet::new();
+    for node in graph.nodes.values() {
+        match node {
             BlendNode::Blend1d { parameter, .. }
             | BlendNode::Layer {
                 weight: BlendWeight::Parameter { parameter },
                 ..
-            } => Some(parameter.as_str()),
-            _ => None,
-        })
-        .collect()
+            } => {
+                names.insert(parameter.as_str());
+            }
+            BlendNode::Blend2d { parameters, .. } => {
+                names.extend(parameters.iter().map(String::as_str));
+            }
+            _ => {}
+        }
+    }
+    names
 }
+
 fn parameters(
     graph: &AnimationBlendGraph,
     values: &AnimationParameters,
@@ -359,6 +395,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 "clip_leaves": 32,
                 "depth": 16,
                 "samples_per_blend": 16,
+                "triangles_per_2d_blend": 32,
+                "distinct_numeric_parameters": 64,
                 "joints_per_mask": 128
             },
             "fields": {
@@ -386,6 +424,22 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                                         "node": "Existing node ID"
                                     }
                                 }
+                            },
+                            {
+                                "kind": "blend_2d",
+                                "parameters": "Two distinct existing Number parameter names [x,y]",
+                                "samples": {
+                                    "type": "array", "min_length": 3, "max_length": 16,
+                                    "items": {
+                                        "position": {"type": "number_array", "length": 2, "minimum": -1000000, "maximum": 1000000},
+                                        "node": "Distinct existing node ID"
+                                    },
+                                    "ordering": "Authored sample index fixes pairwise quaternion interpolation order"
+                                },
+                                "triangles": "1..32 counterclockwise triples of sample indices; one connected conforming convex domain, no holes, crossings, overlaps or unused samples",
+                                "conditioning": "Twice signed triangle area > 1e-8 and > 1e-8 times the longest squared edge",
+                                "outside_domain": "Euclidean nearest boundary point; exact vertex/edge branches",
+                                "interpolation": "Barycentric coefficients; ascending sample-index cumulative pairwise interpolation, zero contributors skipped. Identical ordering and coefficients for pose and root displacement"
                             },
                             {
                                 "kind": "layer",

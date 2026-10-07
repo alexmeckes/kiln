@@ -28,8 +28,8 @@ Keep the base pose separate from solved poses when changing playback or crossfad
 
 `docs/physics2d.md` defines swept capsule motors and fixed tile collision. Motor
 inputs belong before `physics2d.step`; button edges belong in the game plugin.
-`docs/animation-blending.md` defines override/additive pose layers and
-`docs/root-motion.md` defines translation extraction. Root-motion deltas are
+`docs/animation-blending.md` defines explicit 1D/2D blend spaces and override/additive pose layers;
+`docs/root-motion.md` defines translation and optional Y-axis turn extraction. Root-motion deltas are
 read-only intent: one scheduled consumer converts/applies them to its movement
 system. The extractor never writes the rig owner's physical transform.
 

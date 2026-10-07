@@ -13,6 +13,8 @@ const run = (program, args, capture = false) =>
     cwd: root,
     encoding: 'utf8',
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
+    timeout: 600_000,
+    maxBuffer: 32 * 1024 * 1024,
   });
 const native = JSON.parse(
   run(
@@ -49,10 +51,11 @@ assert.equal(native.ok, true);
 assert.deepEqual(wasm, native);
 assert.equal(native.result.override.checkpoint_roundtrip, true);
 assert.equal(native.result.additive.checkpoint_roundtrip, true);
+assert.equal(native.result.blend_2d.checkpoint_roundtrip, true);
 const result = {
   ok: true,
   comparison:
-    'entire parsed native and Wasm result: catalog and 14 complete state/presentation/event frames for override and rest-relative additive graphs, local weights, clocks, pause/seek/restart and checkpoint continuation',
+    'entire parsed native and Wasm result: catalogs, 14 legacy 1D/layer frames plus 9 complete 2D blend snapshots/checkpoints, root displacement, local weights, clocks, pause/seek/restart and exact continuation',
   tick: native.result.override.frames.at(-1).tick,
   state_hash: native.result.override.frames.at(-1).state_hash,
   checkpoint_roundtrip: native.result.override.checkpoint_roundtrip,
@@ -61,10 +64,18 @@ const result = {
     state_hash: native.result.additive.frames.at(-1).state_hash,
     checkpoint_roundtrip: native.result.additive.checkpoint_roundtrip,
   },
+  blend_2d: {
+    ticks: native.result.blend_2d.frames.map((frame) => frame.snapshot.tick),
+    continuation_tick: native.result.blend_2d.continuation.tick,
+    state_hash: native.result.blend_2d.continuation.state_hash,
+    checkpoint_roundtrip: native.result.blend_2d.checkpoint_roundtrip,
+  },
   systems: native.result.override.catalog.systems.map((system) => system.name),
   actions: native.result.override.catalog.actions,
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });
+writeFileSync(resolve(root, 'target/animation-blend-native.json'), JSON.stringify(native));
+writeFileSync(resolve(root, 'target/animation-blend-wasm.json'), JSON.stringify(wasm));
 writeFileSync(
   resolve(root, 'target/animation-blend-conformance.json'),
   JSON.stringify(result, null, 2) + '\n',

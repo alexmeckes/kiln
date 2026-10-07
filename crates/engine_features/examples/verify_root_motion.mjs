@@ -48,10 +48,16 @@ assert.deepEqual(wasm, native);
 const result = {
   ok: true,
   comparison:
-    'Entire parsed result, without field removal or numeric tolerance: catalog, seven complete snapshots, per-leaf clocks, sampled parameters, extracted delta, stripped visual pose, game-consumed displacement, pause/seek/restart and checkpoint continuation',
+    'Entire parsed result, without field removal or numeric tolerance: translation and yaw catalogs/complete snapshots, per-leaf clocks, sampled parameters, body-frame delta/yaw, stripped visual pose, consumed transforms/ticks, pause/seek/restart and checkpoint continuation',
   tick: native.result.frames.at(-1).tick,
   state_hash: native.result.frames.at(-1).state_hash,
   checkpoint_roundtrip: native.result.checkpoint_roundtrip,
+  yaw: {
+    snapshots: native.result.yaw.frames.length,
+    tick: native.result.yaw.frames.at(-1).tick,
+    state_hash: native.result.yaw.frames.at(-1).state_hash,
+    checkpoint_roundtrip: native.result.yaw.checkpoint_roundtrip,
+  },
   systems: native.result.catalog.systems.map((system) => system.name),
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });

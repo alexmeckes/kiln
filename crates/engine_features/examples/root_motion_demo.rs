@@ -1,5 +1,7 @@
 #[path = "support/root_motion_demo.rs"]
 mod demo;
+#[path = "support/root_motion_yaw_demo.rs"]
+mod yaw_demo;
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn run_root_motion_demo() -> String {
@@ -31,9 +33,36 @@ pub fn run_root_motion_demo() -> String {
             return Err("Root-motion checkpoint continuation differs".into());
         }
         frames.push(expected);
+        let mut yaw = yaw_demo::builder()?.build(yaw_demo::scene(), 31)?;
+        let mut yaw_frames = vec![yaw.snapshot()?];
+        for (ticks, speed) in [(1, 1.), (7, 1.), (5, 0.35)] {
+            yaw.advance(ticks, yaw_demo::input(&[("speed", speed)]))?;
+            yaw_frames.push(yaw.snapshot()?);
+        }
+        yaw.step(yaw_demo::input(&[("pause", 1.), ("seek", 1.)]))?;
+        yaw_frames.push(yaw.snapshot()?);
+        let yaw_checkpoint = serde_json::from_str(
+            &serde_json::to_string(&yaw.checkpoint()?).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        let finish_yaw = |engine: &mut engine_core::Engine| -> Result<(), String> {
+            engine.step(yaw_demo::input(&[("sample", 1.), ("speed", 0.8)]))?;
+            engine.step(yaw_demo::input(&[("restart", 1.)]))?;
+            engine.advance(23, yaw_demo::input(&[("resume", 1.), ("speed", 0.8)]))?;
+            Ok(())
+        };
+        finish_yaw(&mut yaw)?;
+        let yaw_expected = yaw.snapshot()?;
+        yaw.restore(yaw_checkpoint)?;
+        finish_yaw(&mut yaw)?;
+        if yaw.snapshot()? != yaw_expected {
+            return Err("Yaw root-motion checkpoint continuation differs".into());
+        }
+        yaw_frames.push(yaw_expected);
         Ok(serde_json::json!({
             "catalog":engine.catalog(), "frames":frames, "checkpoint_roundtrip":true,
             "source_joint":demo::HIP, "unextracted_descendant":demo::HAND,
+            "yaw": {"catalog":yaw.catalog(), "frames":yaw_frames, "checkpoint_roundtrip":true},
         }))
     };
     match execute() {

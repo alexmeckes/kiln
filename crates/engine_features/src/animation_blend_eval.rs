@@ -77,6 +77,51 @@ fn blend_selection(samples: &[BlendSample], value: f64) -> Result<(&str, &str, f
         / (pair[1].position as f64 - pair[0].position as f64)) as f32;
     Ok((&pair[0].node, &pair[1].node, t))
 }
+fn blend_2d_selection(
+    parameters: &[String; 2],
+    samples: &[BlendSample2d],
+    triangles: &[[usize; 3]],
+    values: &BTreeMap<String, f64>,
+) -> Result<space::Selection, String> {
+    let x = *values
+        .get(&parameters[0])
+        .ok_or("Missing sampled 2D blend parameter")?;
+    let y = *values
+        .get(&parameters[1])
+        .ok_or("Missing sampled 2D blend parameter")?;
+    Ok(space::select(samples, triangles, [x, y]))
+}
+/// Incremental normalized interpolation, ordered by authored sample index. This
+/// tends to the same shortest-arc pair blend at a triangle edge; a hemisphere
+/// sum referenced to a vanishing third sample can instead jump by 180 degrees.
+fn blend_2d_pose(
+    selection: &space::Selection,
+    samples: &[BlendSample2d],
+    poses: &BTreeMap<String, Pose>,
+) -> Pose {
+    let (first, mut total) = selection.contributors[0];
+    let mut result = poses[&samples[first].node].clone();
+    for (index, weight) in &selection.contributors[1..] {
+        let next = total + weight;
+        result = interpolate(&result, &poses[&samples[*index].node], weight / next);
+        total = next;
+    }
+    result
+}
+fn blend_2d_displacement(
+    selection: &space::Selection,
+    samples: &[BlendSample2d],
+    values: &BTreeMap<String, Vec3>,
+) -> Vec3 {
+    let (first, mut total) = selection.contributors[0];
+    let mut result = values[&samples[first].node];
+    for (index, weight) in &selection.contributors[1..] {
+        let next = total + weight;
+        result = result.lerp(values[&samples[*index].node], weight / next);
+        total = next;
+    }
+    result
+}
 fn layer_weight(weight: &BlendWeight, parameters: &BTreeMap<String, f64>) -> Result<f32, String> {
     Ok(match weight {
         BlendWeight::Constant { value } => *value,
@@ -127,6 +172,14 @@ pub(super) fn evaluate_displacement(
                 } else {
                     memo[left].lerp(memo[right], t)
                 }
+            }
+            BlendNode::Blend2d {
+                parameters: names,
+                samples,
+                triangles,
+            } => {
+                let selection = blend_2d_selection(names, samples, triangles, parameters)?;
+                blend_2d_displacement(&selection, samples, memo)
             }
             BlendNode::Layer {
                 base,
@@ -220,6 +273,28 @@ pub(super) fn evaluate(
                         weights.insert(right.into(), t);
                         interpolate(&self.poses[left], &self.poses[right], t)
                     };
+                    self.weights.insert(id.into(), weights);
+                    pose
+                }
+                BlendNode::Blend2d {
+                    parameters,
+                    samples,
+                    triangles,
+                } => {
+                    let selection = blend_2d_selection(
+                        parameters,
+                        samples,
+                        triangles,
+                        &self.state.sampled_parameters,
+                    )?;
+                    let mut weights: BTreeMap<_, _> = samples
+                        .iter()
+                        .map(|sample| (sample.node.clone(), 0.))
+                        .collect();
+                    for (index, weight) in &selection.contributors {
+                        weights.insert(samples[*index].node.clone(), *weight);
+                    }
+                    let pose = blend_2d_pose(&selection, samples, &self.poses);
                     self.weights.insert(id.into(), weights);
                     pose
                 }

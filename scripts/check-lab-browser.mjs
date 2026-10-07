@@ -39,6 +39,7 @@ const sourcePaths = new Map([
   ['animation', resolve(project, 'scenes/animation.scene.json')],
   ['movement', resolve(project, 'scenes/movement.scene.json')],
   ['characters', resolve(project, 'scenes/characters.scene.json')],
+  ['locomotion', resolve(project, 'scenes/locomotion.scene.json')],
 ]);
 const sources = new Map(
   await Promise.all([...sourcePaths].map(async ([name, path]) => [name, await readFile(path)])),
@@ -334,6 +335,174 @@ try {
             'held_jump_does_not_retrigger',
             'tile_wall_stops_capsule',
           );
+        } else if (scene === 'locomotion') {
+          const id = Object.keys(initial.state.scene.entities).find(
+            (id) => initial.state.scene.entities[id].components['lab.directional_actor@1'],
+          );
+          assert.ok(id, 'Locomotion lab has a directional actor');
+          const components = (capture) => capture.state.scene.entities[id].components;
+          const pose = (capture) => components(capture)['engine.transform3d@1'];
+          const graph = (capture) => components(capture)['engine.animation_blend_state@1'];
+          const motion = (capture) => components(capture)['engine.root_motion_state@1'];
+          const definition = components(initial)['engine.root_motion@1'];
+          assert.equal(definition.yaw, true);
+          assert.deepEqual(definition.axes, [true, false, true]);
+
+          const assertConsumedAndStripped = (capture) => {
+            const tick = capture.state.tick - 1;
+            assert.equal(motion(capture).sampled_tick, tick);
+            assert.equal(graph(capture).sampled_tick, tick);
+            assert.equal(
+              components(capture)['lab.motion_consumption@1'].last_consumed_tick,
+              tick,
+              'Game must checkpoint consumption of the current root-motion sample',
+            );
+            const source = capture.state.scene.entities[definition.source_joint].components;
+            const visual = source['engine.transform3d@1'];
+            const rest = source['engine.joint@1'].rest;
+            assert.equal(visual.translation[0], rest.translation[0]);
+            assert.equal(visual.translation[2], rest.translation[2]);
+            assert.deepEqual(
+              visual.rotation,
+              rest.rotation,
+              'Pure extracted hip yaw must not also turn the visual root',
+            );
+          };
+          const assertReadout = async (capture) => {
+            const readout = capture.state.resources['lab.locomotion_readout@1'];
+            assert.ok(readout.motion.length > 0 && readout.weights.length > 0);
+            const visible = [];
+            for (const [entityId, entity] of Object.entries(capture.state.scene.entities)) {
+              const binding = entity.components['engine.ui@1']?.binding;
+              if (binding?.resource !== 'lab.locomotion_readout@1') continue;
+              assert.ok(['/motion', '/weights'].includes(binding.pointer));
+              const node = page.locator(`#ui [data-entity-id="${entityId}"]`);
+              assert.equal(await node.isVisible(), true);
+              const text = await node.textContent();
+              assert.equal(text, readout[binding.pointer.slice(1)]);
+              const box = await node.boundingBox();
+              assert.ok(
+                box &&
+                  box.width > 0 &&
+                  box.height > 0 &&
+                  box.x >= 0 &&
+                  box.y >= 0 &&
+                  box.x + box.width <= 1280 &&
+                  box.y + box.height <= 800,
+                'Live readout must be inside the viewport',
+              );
+              visible.push({ entity: entityId, pointer: binding.pointer, text, box });
+            }
+            assert.equal(visible.length, 2);
+            assert.equal(new Set(visible.map((entry) => entry.pointer)).size, 2);
+            const [a, b] = visible.map((entry) => entry.box);
+            assert.ok(
+              a.x + a.width <= b.x ||
+                b.x + b.width <= a.x ||
+                a.y + a.height <= b.y ||
+                b.y + b.height <= a.y,
+              'Motion and weight readouts must not overlap',
+            );
+            capture.live_readout = visible;
+          };
+
+          await page.keyboard.down('KeyW');
+          await page.keyboard.down('KeyD');
+          const diagonal = await page.evaluate(() => window.lab.advance(36));
+          await page.keyboard.up('KeyD');
+          assert.ok(
+            diagonal.mapped.every(
+              (input) => input.actions['lab.forward'] === 1 && input.actions['lab.strafe'] === 1,
+            ),
+          );
+          assert.deepEqual(graph(diagonal).weights.direction, {
+            idle: 0,
+            right: 0.5,
+            forward: 0.5,
+            left: 0,
+            back: 0,
+          });
+          assert.ok(pose(diagonal).translation[0] > pose(initial).translation[0] + 0.8);
+          assert.ok(pose(diagonal).translation[2] < pose(initial).translation[2] - 0.8);
+          assert.deepEqual(pose(diagonal).rotation, pose(initial).rotation);
+          assertConsumedAndStripped(diagonal);
+          await assertReadout(diagonal);
+          run.checks.push(
+            'physical_diagonal_clamps_to_equal_direction_weights',
+            'diagonal_root_motion_moves_owner_without_turning',
+          );
+          await retain(page, run, 'diagonal', diagonal);
+
+          await page.keyboard.down('KeyQ');
+          const midTurn = await page.evaluate(() => window.lab.advance(60));
+          const turned = await page.evaluate(() => window.lab.advance(60));
+          await page.keyboard.up('KeyW');
+          await page.keyboard.up('KeyQ');
+          assert.ok(
+            [...midTurn.mapped, ...turned.mapped].every(
+              (input) => input.actions['lab.forward'] === 1 && input.actions['lab.turn'] === 1,
+            ),
+          );
+          assert.deepEqual(graph(turned).weights.direction, {
+            idle: 0,
+            right: 0,
+            forward: 1,
+            left: 0,
+            back: 0,
+          });
+          assert.equal(graph(turned).weights.turning.turn_left, 1);
+          const yaw = (capture) => {
+            const [x, y, z, w] = pose(capture).rotation;
+            assert.ok(Math.abs(x) < 0.000001 && Math.abs(z) < 0.000001);
+            return 2 * Math.atan2(y, w);
+          };
+          assert.ok(Math.abs(yaw(midTurn) - Math.PI / 4) < 0.01);
+          assert.ok(Math.abs(yaw(turned) - Math.PI / 2) < 0.01);
+          assert.ok(pose(turned).translation[0] < pose(diagonal).translation[0] - 2);
+          assert.ok(pose(turned).translation[2] < pose(diagonal).translation[2] - 2);
+          // A left quarter-turn begins mostly forward and ends mostly left.
+          const firstLeg = [0, 2].map((axis) =>
+            Math.abs(pose(midTurn).translation[axis] - pose(diagonal).translation[axis]),
+          );
+          const secondLeg = [0, 2].map((axis) =>
+            Math.abs(pose(turned).translation[axis] - pose(midTurn).translation[axis]),
+          );
+          assert.ok(firstLeg[1] > firstLeg[0] && secondLeg[0] > secondLeg[1]);
+          assertConsumedAndStripped(midTurn);
+          assertConsumedAndStripped(turned);
+          await assertReadout(turned);
+          turned.turn_midpoint = {
+            tick: midTurn.state.tick,
+            pose: pose(midTurn),
+            yaw: yaw(midTurn),
+          };
+          run.checks.push(
+            'physical_forward_and_turn_curve_in_old_owner_frame',
+            'turning_loop_consumes_quarter_turn_once',
+            'consumed_tick_and_stripped_visual_root_match_sample',
+            'live_motion_and_weight_readouts_are_current_and_separate',
+          );
+          await retain(page, run, 'turn', turned);
+
+          const stopped = await page.evaluate(() => window.lab.advance(15));
+          assert.ok(
+            stopped.mapped.every((input) =>
+              ['lab.forward', 'lab.strafe', 'lab.turn'].every((action) => !input.actions[action]),
+            ),
+          );
+          assert.deepEqual(
+            pose(stopped),
+            pose(turned),
+            'Neutral input must preserve owner pose exactly',
+          );
+          assert.deepEqual(motion(stopped).delta, [0, 0, 0]);
+          assert.equal(motion(stopped).delta_yaw ?? 0, 0);
+          assert.equal(graph(stopped).weights.direction.idle, 1);
+          assert.equal(graph(stopped).weights.turning.turn_idle, 1);
+          assertConsumedAndStripped(stopped);
+          await assertReadout(stopped);
+          run.checks.push('neutral_input_preserves_owner_pose_exactly');
+          await retain(page, run, 'stopped', stopped);
         } else if (scene === 'characters') {
           const modifierId = Object.keys(initial.state.scene.entities).find(
             (id) => initial.state.scene.entities[id].components['engine.two_bone_ik@1'],
@@ -538,14 +707,16 @@ try {
                 ? { 'lab.move': 0.3, 'lab.lift': 0.5 }
                 : scene === 'movement'
                   ? { 'lab.move': 0.5, 'lab.jump': 1 }
-                  : scene === 'characters'
-                    ? {
-                        'lab.target_x': 0.25,
-                        'lab.target_y': -0.15,
-                        'lab.target_z': 0.2,
-                        'lab.ik_bypass': 0.75,
-                      }
-                    : { 'lab.speed': 0.65, 'lab.upper': 0.7, 'lab.additive': 0.4 },
+                  : scene === 'locomotion'
+                    ? { 'lab.strafe': 0.35, 'lab.forward': 0.6, 'lab.turn': -0.4 }
+                    : scene === 'characters'
+                      ? {
+                          'lab.target_x': 0.25,
+                          'lab.target_y': -0.15,
+                          'lab.target_z': 0.2,
+                          'lab.ik_bypass': 0.75,
+                        }
+                      : { 'lab.speed': 0.65, 'lab.upper': 0.7, 'lab.additive': 0.4 },
             ),
           scene,
         );

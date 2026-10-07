@@ -331,7 +331,8 @@ fn graph_root_motion_is_extracted_before_ik_and_still_validated() {
         ROOT_MOTION.into(),
         json!(RootMotion {
             source_joint: UPPER.into(),
-            axes: [true, false, false]
+            axes: [true, false, false],
+            yaw: false,
         }),
     );
     source.entities.get_mut(RIG_ID).unwrap().components.get_mut(RIG).unwrap()["clips"]["sway"]["tracks"].as_array_mut().unwrap().push(json!({"joint":"upper","property":"translation","keys":[{"tick":0,"value":[0,0,0]},{"tick":60,"value":[2,0,0]}]}));

@@ -174,7 +174,7 @@ jobs:
       - name: Engine Lab native and Wasm conformance
         if: matrix.game == 'engine-lab'
         run: node scripts/check-engine-lab.mjs
-      - name: Engine Lab physical controls, root motion and save continuation
+      - name: Engine Lab controls, directional locomotion and save continuation
         if: matrix.game == 'engine-lab'
         run: >-
           node scripts/check-lab-browser.mjs --project examples/engine-lab

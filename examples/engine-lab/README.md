@@ -1,7 +1,7 @@
 # Engine Lab
 
 A separate Rust application exercising reusable 2D physics, character movement,
-animation blending/root motion, retargeting/two-bone IK and 3D material/light plugins. Its game code maps
+directional animation blending/root motion, retargeting/two-bone IK and 3D material/light plugins. Its game code maps
 logical actions to engine controls, detects jump button edges and consumes root
 motion. The reusable algorithms remain in engine plugins.
 
@@ -38,10 +38,17 @@ Select scenes in Studio, then enter Play:
   XY; Q/E move it in depth. Hold Space to see the underlying retargeted pose.
   The cyan marker sets elbow bend direction. Inspect `engine.two_bone_ik_state@1`
   for sampled targets, resolved wrist, residual error and unreachable-target clamp.
+- **06 · Directional locomotion and turning** — W/A/S/D blend forward, backward
+  and sideways travel; Q/E add turns. An explicit triangulated 2D blend space
+  exposes every leaf weight. The readout shows those weights, position, local
+  displacement and yaw per tick. Root extraction keeps the hip centered and
+  consumes travel in the owner's previous heading before applying the turn.
+  `lab.motion_consumption@1` checkpoints which sample the game consumed.
+  This actor demonstrates animation-driven motion without collision response.
 
 The checked-in scenes and assets are ready to use. To deliberately regenerate them,
 run `python3 examples/engine-lab/tools/author.py` after the native build. It imports
-original procedural textures/GLB through public operations and publishes all five
+original procedural textures/GLB through public operations and publishes all six
 scenes in one revision-guarded transaction. Conflicts are returned without retrying
 with newer guards. Scene UUIDs remain stable when regenerated.
 
@@ -68,3 +75,9 @@ records the character/tile scene, additive poses, extracted root translation and
 The [IK and retargeting follow-up](../../docs/ik-retargeting-acceptance.json) records
 explicit animation transfer, reconstructed pose modifiers, 96 browser checks
 across eight contexts and a verified standalone character-scene export.
+
+The [directional locomotion follow-up](../../docs/directional-locomotion-acceptance.json)
+records explicit 2D blend spaces, translation/yaw extraction, five native/Wasm
+scenario endpoints and 124 browser checks across ten contexts. Each scenario also
+compares 60 restored versus uninterrupted Wasm ticks. A standalone locomotion
+export passes a functional player smoke check.

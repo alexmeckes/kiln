@@ -211,6 +211,106 @@ def add_legend(scene, title, instructions):
         })
 
 
+def directional_scene():
+    """A complete directional gait graph; the engine owns all blend/motion math."""
+    scene = animation_scene()
+    scene.update(id=uid(996), label="06 · Directional locomotion and turning")
+    entities = scene["entities"]
+    for key in [uid(251)] + [uid(n) for n in range(400, 428)]:
+        del entities[key]
+    rig = uid(100)
+
+    def rotation(axis, angle):
+        value = [0, 0, 0, math.cos(angle / 2)]
+        value[axis] = math.sin(angle / 2)
+        return value
+
+    def gait(direction, axis, amplitude):
+        tracks = []
+        for joint, sign in [("left_leg", 1), ("right_leg", -1), ("left_arm", -1), ("right_arm", 1)]:
+            tracks.append(dict(joint=joint, property="rotation", keys=[
+                dict(tick=tick, value=rotation(axis, angle * sign))
+                for tick, angle in [(0, 0), (15, amplitude), (30, 0), (45, -amplitude), (60, 0)]
+            ]))
+        tracks.append(dict(joint="hip", property="translation", keys=[
+            dict(tick=tick, value=[direction[0] * tick / 60, 1.8 + lift, direction[1] * tick / 60])
+            for tick, lift in [(0, 0), (15, abs(amplitude)*.15), (30, 0), (45, abs(amplitude)*.15), (60, 0)]
+        ]))
+        return dict(duration_ticks=60, looped=True, tracks=tracks)
+
+    clips = {
+        "idle": gait((0, 0), 0, 0),
+        "forward": gait((0, -3), 0, .45),
+        "back": gait((0, 3), 0, -.3),
+        "left": gait((-3, 0), 2, .35),
+        "right": gait((3, 0), 2, -.35),
+    }
+    for name, sign in [("turn_left", 1), ("turn_idle", 0), ("turn_right", -1)]:
+        clips[name] = dict(duration_ticks=120, looped=True, tracks=[
+            dict(joint="hip", property="rotation", keys=[
+                dict(tick=tick, value=rotation(1, sign * math.pi / 2 * tick / 120))
+                for tick in [0, 30, 60, 90, 120]
+            ]),
+        ])
+    components = entities[rig]["components"]
+    components["engine.rig@1"] = dict(clips=clips)
+    components["engine.root_motion@1"] = dict(source_joint=uid(101), axes=[True, False, True], yaw=True)
+    components["lab.directional_actor@1"] = {}
+    components["engine.animation_parameters@1"] = dict(values=dict(strafe=0, forward=0, turn=0))
+    components["engine.animation_blend_graph@1"] = dict(root="output", nodes={
+        **{name: dict(kind="clip", clip=name) for name in clips},
+        "direction": dict(kind="blend_2d", parameters=["strafe", "forward"], samples=[
+            dict(position=position, node=name) for name, position in [
+                ("idle", [0, 0]), ("right", [1, 0]), ("forward", [0, 1]),
+                ("left", [-1, 0]), ("back", [0, -1]),
+            ]
+        ], triangles=[[0, 1, 2], [0, 2, 3], [0, 3, 4], [0, 4, 1]]),
+        "turning": dict(kind="blend_1d", parameter="turn", samples=[
+            dict(position=value, node=name) for value, name in [(-1, "turn_right"), (0, "turn_idle"), (1, "turn_left")]
+        ]),
+        "output": dict(kind="layer", base="direction", overlay="turning", mask=["hip"],
+            weight=dict(kind="constant", value=1), mode="additive"),
+    })
+    components["engine.input_map@1"] = bindings([
+        ("KeyA", "lab.strafe", -1), ("KeyD", "lab.strafe", 1),
+        ("KeyW", "lab.forward", 1), ("KeyS", "lab.forward", -1),
+        ("KeyQ", "lab.turn", 1), ("KeyE", "lab.turn", -1),
+    ])
+    entities[rig]["label"] = "Directional character / WASD and Q E"
+    entities[uid(250)]["components"]["engine.follow_camera@1"].update(
+        offset=[0, 1.5, 0], distance=11, yaw=.35, pitch=.5,
+    )
+    # Connected torso and an asymmetric face make orientation visible in a turn.
+    for number, label, position, scale, parent, color in [
+        (801, "Neck", (0, .43, 0), (.25, .55, .25), uid(102), [.2, .3, .4]),
+        (802, "Waist", (0, .32, 0), (.7, .22, .42), uid(101), [.2, .3, .4]),
+        (803, "Forward visor", (0, .2, -.33), (.42, .14, .09), uid(103), [1, .9, .6]),
+        (804, "Forward direction marker", (0, .1, -.8), (.09, .035, .55), rig, [1, .7, .1]),
+    ]:
+        entities[uid(number)] = entity(label, position, scale, parent=parent, **{
+            "engine.shape@1": dict(kind="box", color=color),
+        })
+    entities[uid(850)] = entity("Locomotion floor", (0, -.2, 0), (100, .25, 100), **{
+        "engine.shape@1": dict(kind="box", color=[.04, .07, .1]),
+        "engine.material@1": dict(color=[.04, .07, .1], roughness=.8, metallic=0),
+    })
+    for index in range(41):
+        position = (index - 20) * 2
+        for axis in range(2):
+            point = (position, -.065, 0) if axis == 0 else (0, -.065, position)
+            scale = (.025, .015, 100) if axis == 0 else (100, .015, .025)
+            entities[uid(1000 + index*2 + axis)] = entity("World-space grid / 2 metre spacing", point, scale, **{
+                "engine.shape@1": dict(kind="box", color=[.16, .26, .33]),
+            })
+    for number, pointer, y in [(9003, "/motion", 60), (9004, "/weights", 20)]:
+        entities[uid(number)] = dict(label="Live locomotion observation", parent=None, components={
+            "engine.ui@1": dict(text="", rect=[20, y, 880, 34], anchor="bottom_left", font_size=14,
+                color=[.9, .95, 1, 1], background=[.025, .04, .075, .85], fit_viewport=True,
+                binding=dict(resource="lab.locomotion_readout@1", pointer=pointer, format="{value}")),
+        })
+    return scene
+
+
 def characters_scene(client, assets):
     """Prepare both rigs read-only; publish their merged fragment with scene guards."""
     for asset in assets.values():
@@ -301,11 +401,13 @@ def publish():
             schema = client.tool("engine_schema")
             scenes = {"scenes/main.scene.json":physics_scene(observed["document_id"], textures), "scenes/animation.scene.json":animation_scene(), "scenes/materials.scene.json":material_lab_fixture.make_scene(material_assets), "scenes/movement.scene.json":movement_scene(textures)}
             scenes["scenes/characters.scene.json"] = characters_scene(client, character_assets)
+            scenes["scenes/locomotion.scene.json"] = directional_scene()
             add_legend(scenes["scenes/main.scene.json"], "2D PHYSICS / PLAYGROUND", "Arrow keys to push · Space to lift · Gold capsule is yours")
             add_legend(scenes["scenes/animation.scene.json"], "ANIMATION / LOCOMOTION LAB", "Hold W to walk · R to run · Space to wave · E for additive lean")
             add_legend(scenes["scenes/materials.scene.json"], "3D / MATERIALS & LIGHT", "Back row: color · normal · metallic/roughness · emission")
             add_legend(scenes["scenes/movement.scene.json"], "2D / CHARACTER & TILES", "Arrow keys to walk · Press Space to jump · Tile geometry stops your capsule")
             add_legend(scenes["scenes/characters.scene.json"], "CHARACTERS / RETARGET + IK", "Left: source · Right: retarget + IK · Arrows / Q E move target · Space bypasses IK")
+            add_legend(scenes["scenes/locomotion.scene.json"], "LOCOMOTION / DIRECTION + TURN", "W A S D move · Q E turn · Combined directions blend over an explicit 2D domain")
             read_set = {}
             for path, scene in scenes.items():
                 if (ROOT/path).exists():

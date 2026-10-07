@@ -1,0 +1,354 @@
+{
+  "format": "engine-directional-locomotion-acceptance-v1",
+  "date": "2026-10-07",
+  "scope": "Bounded authored 2D animation blend spaces, optional Y-axis root turns and explicit game-owned motion consumption, with a playable directional locomotion lab.",
+  "build_id": "f235bc6006c6c3d93f91f5751e244fdc4af76f1357f426228afc9741f590d8ed",
+  "source_hash": "8d6d0eb4889c4447a24eeeb358ef7357578eaada23eaf0bf4911de04efea473b",
+  "profile": "dev",
+  "publication": {
+    "native": "cee6c6149308ebd35fca4bb4db24226ff8d705176b97c4cf46628f1a3087d06c",
+    "wasm": "dae3331cf642aa9005ef121e87f054a5480df00c7f0b721d1a9bb92283fbf4c5",
+    "bindings": "926bf5e97a0ba29bd392ea31e3e1a6d8fc0b103e511ce39c87be7815e790d794"
+  },
+  "scenes": {
+    "physics": "73394a9ac7aa2b4da15b38dcb0ffedb4ef177cc9f271b2da7f23a2cdf240e668",
+    "animation": "4e5d9b9a04589a46a1e16bbd29103ea71826811806bcbd728c23b85028bee9f7",
+    "movement": "05495c885697a2bfd6ad5b2d9bce5757cfdb31d9f6957bba2913962744df8245",
+    "characters": "664a807fdbc435949bca46f71813447b61fda7a58e269f1063cac327f2132994",
+    "locomotion": "10fba16498e895427ade668851877e5d81cff5688cbc62cd7ddabe1a16dd6d3e"
+  },
+  "authored_transaction": {
+    "status": "committed",
+    "request_id": "4bc5a129-37c1-49d5-8082-3d902d7bb2e5",
+    "transaction_id": "4a7f1a0c-6ad9-493f-8e88-9ec529935f68",
+    "validation_catalog": "5ea180730e6b6e8da23aa0e376215cc3669d6790db4e9d3dcd955abbf6012f59"
+  },
+  "checks": {
+    "workspace": {
+      "command": "cargo test --workspace --locked -- --test-threads=1",
+      "passed": 471,
+      "failed": 0
+    },
+    "focused": {
+      "blend_2d": 10,
+      "yaw_root_motion": 12,
+      "legacy_root_motion": 10,
+      "ik": 15
+    },
+    "quality": "Workspace and engine_web Wasm strict Clippy, focused Features Wasm lint, formatting, host tests, public agent workflow, legacy replay/physics conformance, character assets and host projection passed.",
+    "native_wasm": {
+      "blend_graphs": {
+        "ok": true,
+        "comparison": "entire parsed native and Wasm result: catalogs, 14 legacy 1D/layer frames plus 9 complete 2D blend snapshots/checkpoints, root displacement, local weights, clocks, pause/seek/restart and exact continuation",
+        "tick": 39,
+        "state_hash": "2d1b7848dafa66770c8344bf9849f014dfd8fe1565f861a63af61418375b632a",
+        "checkpoint_roundtrip": true,
+        "additive": {
+          "tick": 39,
+          "state_hash": "406b4b7b3b3d5dbfe8a97acf00f9e5ffa0fb5154e01cf310607d44e67d754e1e",
+          "checkpoint_roundtrip": true
+        },
+        "blend_2d": {
+          "ticks": [
+            0,
+            1,
+            2,
+            8,
+            12,
+            14,
+            16,
+            22,
+            40
+          ],
+          "continuation_tick": 80,
+          "state_hash": "42ab096b1b9724d7e9cc7e436251e23d6227fb81e19982a1f91b8576cd587460",
+          "checkpoint_roundtrip": true
+        },
+        "systems": [
+          "blend_demo.controls",
+          "features.animation",
+          "features.animation_blend",
+          "features.animation_machine",
+          "features.audio",
+          "features.rig",
+          "features.follow_camera",
+          "features.ui"
+        ],
+        "actions": {
+          "additive": {
+            "default": 0,
+            "description": "Animation graph conformance input",
+            "maximum": 1,
+            "minimum": -1
+          },
+          "pause": {
+            "default": 0,
+            "description": "Animation graph conformance input",
+            "maximum": 1,
+            "minimum": -1
+          },
+          "restart": {
+            "default": 0,
+            "description": "Animation graph conformance input",
+            "maximum": 1,
+            "minimum": -1
+          },
+          "resume": {
+            "default": 0,
+            "description": "Animation graph conformance input",
+            "maximum": 1,
+            "minimum": -1
+          },
+          "sample": {
+            "default": 0,
+            "description": "Animation graph conformance input",
+            "maximum": 1,
+            "minimum": -1
+          },
+          "seek": {
+            "default": 0,
+            "description": "Animation graph conformance input",
+            "maximum": 1,
+            "minimum": -1
+          },
+          "speed": {
+            "default": 0,
+            "description": "Animation graph conformance input",
+            "maximum": 1,
+            "minimum": -1
+          },
+          "upper": {
+            "default": 0,
+            "description": "Animation graph conformance input",
+            "maximum": 1,
+            "minimum": -1
+          }
+        }
+      },
+      "root_motion": {
+        "ok": true,
+        "comparison": "Entire parsed result, without field removal or numeric tolerance: translation and yaw catalogs/complete snapshots, per-leaf clocks, sampled parameters, body-frame delta/yaw, stripped visual pose, consumed transforms/ticks, pause/seek/restart and checkpoint continuation",
+        "tick": 38,
+        "state_hash": "9ba02bd27eaa6ab312da4b622473c834849cbbf765eff53474ff2c6f1a423594",
+        "checkpoint_roundtrip": true,
+        "yaw": {
+          "snapshots": 6,
+          "tick": 39,
+          "state_hash": "85f59f46b7b781ed1db2416e0742851a6cd5959e77516194fdcfb3f32588aa4e",
+          "checkpoint_roundtrip": true
+        },
+        "systems": [
+          "blend_demo.controls",
+          "features.animation",
+          "features.animation_blend",
+          "features.animation_machine",
+          "features.audio",
+          "features.ui",
+          "root_motion_demo.consume",
+          "features.rig",
+          "features.follow_camera"
+        ]
+      },
+      "lab_endpoint_comparison": "Complete native/Wasm state equality at each of the five scenario endpoints.",
+      "lab_continuation_comparison": "For each endpoint, 60 further ticks compare restored versus uninterrupted Wasm state. These are not 60 additional native-paired lab ticks.",
+      "lab": [
+        {
+          "name": "physics",
+          "tick": 120,
+          "state_hash": "97859442d19144499ec34858ae8e904fb3230e5321c0d37fe7aa323b76fefb29",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "animation",
+          "tick": 30,
+          "state_hash": "0f3772b803d30fdde9270dcd8dad04d8cb28fe116c3aa143f395487e2a7f9a52",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "movement",
+          "tick": 120,
+          "state_hash": "15384b1bfb0cb9073cc46742889f7cad9e08377b109042744d96c6b29fd543a7",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "characters",
+          "tick": 30,
+          "state_hash": "d01a808cb18eeb6a1ceece23db3647ed8ecea03e4016e12379888fd424a07b31",
+          "restored_continuation_ticks": 60
+        },
+        {
+          "name": "locomotion",
+          "tick": 150,
+          "state_hash": "26f1fd19ab33063b4486dad3279e80307a1baf4cb84c14e38ea265a16f8e39b7",
+          "restored_continuation_ticks": 60
+        }
+      ]
+    },
+    "browser": {
+      "passed": true,
+      "runs": 10,
+      "checks": 124,
+      "screenshots": 36,
+      "browser": "154.0.8037.98",
+      "backends": [
+        "BrowserWebGpu",
+        "Gl"
+      ],
+      "software_forced": false,
+      "errors": 0,
+      "scope": "Private static page using published game Wasm, actual renderer and GameHost. Physical keyboard plus logical actions; complete draw/save/restore invariants. Functional evidence only; not Studio, performance, IndexedDB or human enjoyment acceptance.",
+      "review": {
+        "strict_passed": true,
+        "contexts": 10,
+        "checks": 124,
+        "captures": 36,
+        "verified_image_state_pins": 72,
+        "directly_viewed_new_locomotion_images": 8,
+        "exact_complete_state_backend_pairs": 18,
+        "byte_identical_png_backend_pairs": 14,
+        "locomotion_complete_state_backend_pairs": 4,
+        "exact_backend_save_continuation_pairs": 5,
+        "page_console_request_failures": 0,
+        "no_blocking_visual_defect_observed": true
+      },
+      "pixel_note": "Four locomotion capture pairs differ by 13/5/4/4 pixels out of 1,024,000; all complete authoritative states match exactly. No pixel tolerance was used to change any acceptance gate. All eight new images were directly inspected with no blocking visual defect."
+    },
+    "export": {
+      "passed": true,
+      "release_build_id": "0340d38f57d5e0ebfc1225271521a91261038db2eec6c8e122737e01732208f2",
+      "release_source_hash": "d47d85223be0fdace2e5f8eb965661167d49064413b77a5e2eedcad0c72962ab",
+      "payloads_verified": 10,
+      "assets": 0,
+      "scene_bytes_equal": true,
+      "credits_equal": true,
+      "selected_dev_preserved": true,
+      "served_build_id": "f235bc6006c6c3d93f91f5751e244fdc4af76f1357f426228afc9741f590d8ed",
+      "smoke": "Software WebGL, one run with 30 warmup and 120 measured frames. Functional standalone-player startup/advance smoke only; not a performance SLO or physical-device result."
+    }
+  },
+  "adversarial_fixes": [
+    "Explicit connected convex triangulation rejects holes, overlapping faces, T-junctions and poorly conditioned triangles before playback.",
+    "Cumulative ordered quaternion interpolation approaches shared edges without anchoring hemisphere signs to a vanishing third contributor.",
+    "Factored nearest-boundary distance comparisons preserve small differences at extreme allowed parameter values.",
+    "Two-parameter nodes retain the existing 64 distinct sampled-parameter bound.",
+    "Yaw requires a centered planar locomotion pivot; curved translation is converted through each leaf\u2019s previous heading before graph blending.",
+    "Turn consumption checks positive local scale as well as the composed frame, rejects stale/duplicate samples, translates in the old frame and only then applies yaw.",
+    "HUD bindings run after game consumption and use positive bottom margins to display current nonoverlapping readouts."
+  ],
+  "development_corrections": [
+    "The combined conformance executable includes two independently reusable fixtures. Strict Clippy identified that shared support module inclusion; its narrow documented duplicate_mod allowance does not suppress runtime or algorithm checks.",
+    "An initial negative-scale regression setup was rejected by ordinary authored-transform validation. The final regression checks that rejection and separately injects a trusted live negative scale to exercise the consumer guard.",
+    "A final schema-description edit changed SDK source identity after the first browser-module build. Native/Wasm artifacts and affected parity/lint checks were rebuilt/repeated before lab acceptance."
+  ],
+  "limits": [
+    "2D spaces require explicit convex triangulation and fixed sample-index interpolation order; no automatic topology or phase synchronization.",
+    "Root turning extracts Y-axis twist only, with centered direct-child roots, paired X/Z axes and bounded per-tick turns. No full XYZ extraction or standalone/state-machine root-motion owner.",
+    "The lab actor has no collision response, motion warping or automatic foot planting; procedural gait art is a diagnostic fixture.",
+    "Tick-zero lab readout panels are empty until the first scheduled consumer tick.",
+    "Desktop Chromium functional evidence does not establish mobile/Safari/Firefox support, frame-time readiness, production animation quality or a coding-agent productivity advantage.",
+    "Hosted CI includes these entrypoints; this record describes local runs only."
+  ],
+  "evidence_note": "Ignored local reports are retained with hashes. Reproduce using docs/animation-blending.md, docs/root-motion.md and the Engine Lab README.",
+  "evidence": [
+    {
+      "path": ".engine/scratch/locomotion-workspace.log",
+      "sha256": "dd097813b7ce0ab88915127068e68005a2842b97a79f4bc286f76b070c9bd904"
+    },
+    {
+      "path": ".engine/scratch/locomotion-clippy-final.log",
+      "sha256": "d5756640b9003f05cef6d40d0a4b1118f3c47ca05d6de312b8c05850de24c63f"
+    },
+    {
+      "path": ".engine/scratch/locomotion-wasm-clippy-final.log",
+      "sha256": "75c7704badb7a95ddb54b3090939ced0ea3dffb37c595f1433cb691b182f67fc"
+    },
+    {
+      "path": ".engine/scratch/locomotion-format-final.log",
+      "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178"
+    },
+    {
+      "path": ".engine/scratch/locomotion-host.log",
+      "sha256": "2ce0fe2b553de00bb45cbd8589be7fbb7fdc54ba87e34e79fd8202b4b3ed938a"
+    },
+    {
+      "path": ".engine/scratch/locomotion-agent-workflow.log",
+      "sha256": "47db8942eb549629d10c6f45888647a50d0edb3e119a1a1b29de44f5c0f5505b"
+    },
+    {
+      "path": ".engine/scratch/locomotion-legacy-conformance-final.log",
+      "sha256": "b0c8c3036f8ea278727670e3caa92d16af1d2d51ce1b00e79350db0b9a5b29bc"
+    },
+    {
+      "path": ".engine/scratch/locomotion-physics-conformance-final.log",
+      "sha256": "a7559ccbf308e63565c5017bf22cdd29d24925410edb03075129890c6931d615"
+    },
+    {
+      "path": ".engine/scratch/locomotion-character-assets.log",
+      "sha256": "1a0963d98b907a79e8602ca6dd6a761efb71f879805ecd05a77143c297fe0a3e"
+    },
+    {
+      "path": ".engine/scratch/locomotion-host-view.log",
+      "sha256": "68b0e85848092afe8dde271e428e223f59172371e8872698a0c4e005efd5347d"
+    },
+    {
+      "path": ".engine/scratch/locomotion-blend-conformance.log",
+      "sha256": "99cb34d3260156b3b91aa3343383229bdf143ca75a35eebe5c7a34154b63e41e"
+    },
+    {
+      "path": ".engine/scratch/locomotion-features-wasm-clippy.log",
+      "sha256": "9977bc49a810da93efc4c00535d4de52d4bb0180e9aa086447225c1dd64b825a"
+    },
+    {
+      "path": ".engine/scratch/yaw-root-motion-final-tests.log",
+      "sha256": "8f574aacd55337aa7a20726ab620efe065be6b6e02977ddce302b24c36beb9bd"
+    },
+    {
+      "path": ".engine/scratch/yaw-root-motion-conformance.log",
+      "sha256": "22679ba3f785dd7c4f70a4f56ee4bc5bc9294df1d5be04552f33c1375eb41ba5"
+    },
+    {
+      "path": "target/animation-blend-conformance.json",
+      "sha256": "6894f08a0fe84e37ea1a635568fcb65de842189a2416d5f9d7380a93badb435f"
+    },
+    {
+      "path": "target/root-motion-conformance.json",
+      "sha256": "dd37ba034c4cfbbba35968c5a0a95817bcdf06be0883134f5beb202a9c6c055b"
+    },
+    {
+      "path": ".engine/scratch/locomotion-author.json",
+      "sha256": "8524a272e0a33fc13a25dc6804b8c136dad511e6f69d64f9bee6ee5c9363c3d6"
+    },
+    {
+      "path": ".engine/scratch/locomotion-lab-build.json",
+      "sha256": "2fd5f32513cae86a117beb6749d3db7054ab75650b0f619841060d5f1cb6eb3b"
+    },
+    {
+      "path": ".engine/scratch/locomotion-lab-tests.json",
+      "sha256": "18746034a5568704f4197a31cb049892c2876f671b564ec92c95990108610a21"
+    },
+    {
+      "path": ".engine/scratch/locomotion-lab-conformance.json",
+      "sha256": "69f19947fbc5736d61a723f85bc8a42504cc564d0f26d5540b68c589232fc8d0"
+    },
+    {
+      "path": "test-results/engine-lab/locomotion-01/report.json",
+      "sha256": "3db6e7f47456ccdb8064098d68dd03b3b0556bc7d056da49481c49e2163a0b84"
+    },
+    {
+      "path": ".engine/scratch/locomotion-browser-review.json",
+      "sha256": "f71923f020777820d673d1ac025c51d1d7d9adbbb856fd00ca2c0f927510a118"
+    },
+    {
+      "path": ".engine/scratch/locomotion-export.json",
+      "sha256": "f1101778542fd95d9494e1107f435807f72556cc467de9cd7f63fed3955dd9d9"
+    },
+    {
+      "path": ".engine/scratch/locomotion-export-integrity.json",
+      "sha256": "b7c7e9e06d5716876bb45568cb32f71d06f42774d6bdecb2ced9c116425d554b"
+    },
+    {
+      "path": "test-results/engine-lab/locomotion-player-smoke/report.json",
+      "sha256": "fec9d2820a954b124d59b1888e5f0de74139f7424239bf243f116460c819097b"
+    }
+  ]
+}
