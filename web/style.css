@@ -453,6 +453,19 @@ a {
   outline: none;
   touch-action: none;
 }
+.viewport .navigation-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.navigation-status {
+  color: #a3dce5;
+  font: 10px var(--mono);
+}
+.navigation-overlay[hidden],
+.navigation-status[hidden] {
+  display: none;
+}
 .viewport-top {
   position: absolute;
   top: 13px;

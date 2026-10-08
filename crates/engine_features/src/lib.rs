@@ -9,6 +9,8 @@ pub mod camera;
 pub mod grid;
 pub mod ik;
 pub mod input;
+pub mod navigation;
+pub mod navigation_prepare;
 pub mod prefab;
 pub mod rig;
 pub mod root_motion;
@@ -28,6 +30,8 @@ use engine_model::{Diagnostic, Scene};
 pub use grid::*;
 pub use ik::*;
 pub use input::*;
+pub use navigation::*;
+pub use navigation_prepare::*;
 pub use prefab::*;
 pub use rig::*;
 pub use root_motion::*;
@@ -319,6 +323,7 @@ impl Plugin for FeaturesTypesPlugin {
         animation_controller::register(builder)?;
         root_motion::register(builder)?;
         camera::register(builder)?;
+        navigation::register(builder)?;
         world::register(builder)?;
         builder.register_component::<AnimationClip>(
             ANIMATION,

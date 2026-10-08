@@ -183,6 +183,14 @@ pub fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), St
     world.insert(PLAYER, motor)?;
     let player_position = position(world, PLAYER)?;
     for id in world.query::<Drone>() {
+        // Opted-in sentinels have exactly one movement writer: the engine
+        // navigation follower. Legacy partial scenes retain their old behavior.
+        if world
+            .get::<crate::navigation::DroneNavigation>(&id)
+            .is_some()
+        {
+            continue;
+        }
         let drone = world.get::<Drone>(&id).unwrap();
         let current = position(world, &id)?;
         let difference = player_position - current;

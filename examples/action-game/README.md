@@ -15,7 +15,7 @@ relays and local mission state; completed-sector records remain.
 
 Restore three amber relays and reach the northern extraction beacon. The raised
 terrace has a mesh ramp and stairs. The two districts are separated by a real gap;
-jump across it. Sentinel drones pursue nearby players. Pulse twice to disable a
+jump across it. Sentinel drones patrol, route around fixed obstacles to pursue nearby players, and return home when pursuit ends. Pulse twice to disable a
 drone, or sprint away. Restored relays repair integrity and become fall checkpoints.
 Losing all integrity ends the mission; Restart restores its authored initial state.
 
@@ -134,3 +134,19 @@ report remains evidence for the earlier rigid-part character. Neither report is
 relabeled as campaign acceptance. Independent agent
 trials and edit-to-play measurements remain separate pending gates. Keyboard/gamepad play is the target;
 physical mobile input and performance acceptance remain separate work.
+
+`navigation.rs` supplies sentinel decisions; generic engine navigation owns path
+queries, swept travel, blockage retries and saved route state. Regenerate declared
+walkable surfaces with `python3.11 tools/author_navigation.py` from this directory.
+It prepares raw floor/blocker recipes through public read-only operations and
+publishes all consumed scenes in one guarded project transaction. Run it after
+intentional base scene regeneration to restore navigation components.
+
+The separate `scenes/navigation.scene.json` course stays outside the campaign graph.
+Keys **1**, **2**, **3** request a wall detour, a disconnected island and return home;
+**B** toggles a physical corridor barrier. Enable Studio's **Routes** overlay to
+inspect the planned route and progress. `node scripts/check-signal-navigation.mjs
+--output NEW_DIRECTORY` from the SDK root checks complete native/Wasm snapshots
+and saved route continuation; `scripts/check-navigation-browser.mjs` exercises
+physical controls, both GPU backends and the shipped overlay. See
+[engine navigation contracts](../../docs/navigation.md) for bounds and exclusions.

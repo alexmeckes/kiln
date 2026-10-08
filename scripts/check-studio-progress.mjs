@@ -60,6 +60,7 @@ function fixture() {
     profiler: new BrowserProfiler(),
     document: { hidden: false },
     gameHost: { deviceState: () => ({}), reset() {}, configure() {}, update() {} },
+    navigationOverlay: { update() {}, clear() {} },
     runtimeGeneration: { generation: 0 },
     state,
     performance: { now: () => clock, timeOrigin: 12345 },

@@ -6,6 +6,7 @@ pub use engine_core::{
 };
 use engine_core::{Engine, EngineBuilder, Plugin};
 use engine_model::{ComponentRegistry, Diagnostic, Scene};
+pub use engine_physics::{NavigationAgent, NavigationAgentState, navigation_agent_foot};
 pub use game_arena::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -52,6 +53,7 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
     engine_physics::PhysicsPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dPlugin.build(&mut builder)?;
     engine_features::FeaturesPlugin.build(&mut builder)?;
+    engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
     Ok(builder.catalog())
 }
@@ -133,6 +135,13 @@ impl Simulation {
             game_arena::ArenaTypesPlugin.build(&mut builder)?;
         }
         engine_features::FeaturesPlugin.build(&mut builder)?;
+        if scene
+            .entities
+            .values()
+            .any(|entity| entity.components.contains_key(engine_physics::NAV_AGENT))
+        {
+            engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
+        }
         Ok(builder)
     }
     /// Static editing composition: schema-aware rendering without gameplay systems.

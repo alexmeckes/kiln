@@ -647,6 +647,14 @@ impl ArenaRenderer {
     pub fn camera_json(&self) -> String {
         self.camera.json()
     }
+    /// Bounded world-to-canvas debug projection. Returned X/Y are normalized
+    /// top-left coordinates; Z is clip depth. Null means behind or depth-clipped.
+    /// This observes the render camera only and never reads or writes gameplay.
+    pub fn project_world_points(&self, json: &str) -> Result<String, JsValue> {
+        self.camera
+            .project_points_json(self.aspect(), json)
+            .map_err(error)
+    }
     pub fn set_camera(&mut self, json: &str) -> Result<(), JsValue> {
         self.camera = Camera::parse(json).map_err(error)?;
         self.update_camera();

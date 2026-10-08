@@ -1,0 +1,193 @@
+//! Static world-space navigation over explicitly authored capsule-center surfaces.
+//! Clearance is an author declaration, never inferred from a visual mesh.
+use engine_core::{Component, EngineBuilder};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "navigation_geometry.rs"]
+mod geometry;
+#[path = "navigation_query.rs"]
+mod query;
+pub use geometry::{bake_navigation, navigation_source_hash, validate_navigation_bake};
+pub use query::{project_navigation, route_navigation};
+
+pub const NAVIGATION_MESH: &str = "engine.navigation_mesh@1";
+pub const MAX_NAVIGATION_REGIONS: usize = 512;
+pub const MAX_NAVIGATION_PORTALS: usize = 1024;
+pub const MAX_NAVIGATION_VERTICES: usize = 16;
+pub const MAX_NAVIGATION_VISITED: u32 = 2049;
+/// Geometry admission distance in world metres, not a physics collision margin.
+pub const NAVIGATION_GEOMETRY_EPSILON: f32 = 0.0001;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationClearance {
+    pub radius: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationRegion {
+    /// Convex, coplanar, upward-wound floor points in STATIC WORLD coordinates.
+    /// The polygon already describes permitted capsule-center positions.
+    pub vertices: Vec<[f32; 3]>,
+    /// Author-certified maximum capsule dimensions throughout the region.
+    pub clearance: NavigationClearance,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationPortal {
+    pub from: String,
+    pub to: String,
+    /// Nonzero segment contained in one boundary edge of each incident region.
+    pub endpoints: [[f32; 3]; 2],
+    #[serde(default = "yes")]
+    pub bidirectional: bool,
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationMesh {
+    /// Stable IDs are scoped to this mesh, not references to scene entities.
+    pub regions: BTreeMap<String, NavigationRegion>,
+    pub portals: BTreeMap<String, NavigationPortal>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationBakedRegion {
+    pub vertices: Vec<[f32; 3]>,
+    pub clearance: NavigationClearance,
+    pub normal: [f32; 3],
+    pub slope_degrees: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationBake {
+    pub format: String,
+    pub version: u32,
+    pub source_hash: String,
+    pub regions: BTreeMap<String, NavigationBakedRegion>,
+    pub portals: BTreeMap<String, NavigationPortal>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationQueryProfile {
+    pub radius: f32,
+    pub height: f32,
+    pub max_slope_degrees: f32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationProjection {
+    pub region: String,
+    pub point: [f32; 3],
+    pub distance: f32,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NavigationProjectionStatus {
+    Projected,
+    NoEligibleRegion,
+    OutsideProjectionLimit,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationProjectionReport {
+    pub status: NavigationProjectionStatus,
+    pub projection: Option<NavigationProjection>,
+    /// Distance to the closest eligible point even when the explicit limit rejects it.
+    pub closest_distance: Option<f32>,
+    pub eligible_regions: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationRouteRequest {
+    pub start: [f32; 3],
+    pub goal: [f32; 3],
+    pub profile: NavigationQueryProfile,
+    pub max_projection_distance: f32,
+    pub max_visited: u32,
+    #[serde(default)]
+    pub excluded_regions: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum NavigationRouteStatus {
+    Found,
+    StartNotFound,
+    GoalNotFound,
+    Disconnected,
+    BudgetExceeded,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationRoute {
+    pub source_hash: String,
+    pub request: NavigationRouteRequest,
+    pub status: NavigationRouteStatus,
+    pub reason: String,
+    pub start: NavigationProjectionReport,
+    pub goal: NavigationProjectionReport,
+    /// On success: projected start, each crossed portal midpoint, projected goal.
+    pub waypoints: Vec<[f32; 3]>,
+    /// Region for each successive waypoint segment; length = waypoints.len()-1.
+    pub regions: Vec<String>,
+    pub portals: Vec<String>,
+    pub distance: f32,
+    pub visited: u32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationError {
+    pub code: String,
+    pub path: String,
+    pub message: String,
+}
+impl std::fmt::Display for NavigationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} at {}: {}", self.code, self.path, self.message)
+    }
+}
+impl std::error::Error for NavigationError {}
+impl NavigationError {
+    pub(crate) fn new(code: &str, path: impl Into<String>, message: &str) -> Self {
+        Self {
+            code: code.into(),
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+}
+
+pub fn validate_navigation_mesh(mesh: &NavigationMesh) -> Result<(), String> {
+    bake_navigation(mesh).map(|_| ()).map_err(|e| e.to_string())
+}
+
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<NavigationMesh>(NAVIGATION_MESH, json!({
+        "description": "Static world-space convex capsule-center surfaces and shared-boundary portals. Clearance is explicitly author-certified; no collision/visual-mesh inference. Entity transforms do not transform these world coordinates.",
+        "bounds": {"regions":512,"portals":1024,"vertices_per_region":16,"visited_states":2049},
+        "fields": {
+            "regions": "Canonical UUID to {vertices:[[x,y,z]],clearance:{radius,height}}. Upward convex coplanar floor points, already inset for the declared capsule dimensions.",
+            "portals": "Canonical UUID to {from,to,endpoints:[[x,y,z],[x,y,z]],bidirectional:true}. IDs refer to regions in this mesh. Both endpoints must share a boundary edge of both incident regions; no gaps, jumps or teleports."
+        },
+        "query": "Explicit radius/height/slope/projection-distance/visited budget. Deterministic shortest route within the portal-midpoint graph; not a continuous geodesic. Reports rejected projections, disconnected regions and exhausted budget. Physics remains collision authority.",
+        "geometry_tolerance_metres": NAVIGATION_GEOMETRY_EPSILON
+    }), validate_navigation_mesh).map(|_| ())
+}

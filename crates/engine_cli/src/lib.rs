@@ -4,6 +4,7 @@ pub mod character;
 pub mod content;
 pub mod debug;
 pub mod mcp;
+pub mod navigation;
 pub mod profile;
 pub mod project;
 pub mod scenario;
@@ -36,6 +37,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect, prepare or query bounded static navigation without building or writing.
+    Navigation {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Resolve authored UI rectangles, clipping, focus and input diagnostics.
     UiLayout {
         #[arg(long, default_value = ".")]
@@ -274,6 +282,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "profile_schema": profile::request_schema(),
             "debug_schema": debug::schema::request_schema(),
             "character_schema": character::request_schema(),
+            "navigation_schema": navigation::request_schema(),
             "world_schema": world::request_schema(),
             "ui_layout_schema": ui::request_schema(),
             "transaction_schema": transaction::request_schema(),
@@ -323,6 +332,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "scene.create",
                 "assets.import",
                 "assets.list",
+                "navigation.inspect",
+                "navigation.prepare",
+                "navigation.route",
                 "character.inspect",
                 "character.prepare",
                 "character.retarget",
@@ -371,6 +383,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project::Project::open(&project)?.profile(request)
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
+        Command::Navigation { project, request } => project::Project::open(&project)?.navigation(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
         Command::Character { project, request } => project::Project::open(&project)?.character(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,

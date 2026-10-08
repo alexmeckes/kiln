@@ -93,12 +93,26 @@
           <button id="sound-button">Enable sound</button
           ><button id="save-game-button" disabled>Save game</button
           ><button id="load-game-button" disabled>Load game</button>
+          <button
+            id="navigation-button"
+            aria-pressed="false"
+            title="Read-only routes through walls: white agent, gold next waypoint, colored destination"
+          >
+            Routes
+          </button>
+          <span id="navigation-status" class="navigation-status" hidden></span>
         </div>
         <div class="viewport" id="viewport">
           <canvas
             id="canvas"
             tabindex="0"
             aria-label="3D scene viewport. Right drag to orbit, middle drag to pan, scroll to zoom."
+          ></canvas>
+          <canvas
+            id="navigation-overlay"
+            class="navigation-overlay"
+            aria-hidden="true"
+            hidden
           ></canvas>
           <div id="game-ui" class="game-ui" hidden></div>
           <div class="viewport-top">

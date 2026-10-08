@@ -2,6 +2,7 @@
 //! Generic collision, character movement, animation and cameras live in engine crates.
 pub mod animation;
 pub mod campaign;
+pub mod navigation;
 pub mod rules;
 pub mod view;
 
@@ -151,6 +152,7 @@ impl Plugin for SignalPlugin {
         })?;
         register_relay(builder)?;
         register_drone(builder)?;
+        navigation::register(builder)?;
         builder.register_resource(
             "signal.drone_roster@1",
             DroneRoster::default(),
@@ -238,6 +240,7 @@ fn spawn_registry() -> &'static engine_model::ComponentRegistry {
             .expect("static feature types");
         register_drone(&mut builder).expect("static drone type");
         register_relay(&mut builder).expect("static relay type");
+        navigation::register_types(&mut builder).expect("static navigation game types");
         campaign::register_types(&mut builder).expect("static campaign type");
         builder.model_registry().clone()
     })
@@ -417,6 +420,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
     builder.add_plugin(engine_features::FeaturesPlugin)?;
     builder.add_plugin(engine_physics::PhysicsCameraPlugin)?;
+    builder.add_plugin(engine_physics::PhysicsNavigationPlugin)?;
     builder.add_plugin(SignalPlugin)?;
     Ok(builder)
 }

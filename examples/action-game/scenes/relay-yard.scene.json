@@ -147160,6 +147160,7 @@
           "skin_width": 0.02,
           "step_height": 0.32
         },
+        "engine.character_motion@1": {},
         "engine.character_motor@1": {},
         "engine.collider@1": {
           "sensor": false,
@@ -147173,6 +147174,18 @@
           ],
           "metallic": 0.15,
           "roughness": 0.65
+        },
+        "engine.navigation_agent@1": {
+          "arrival_radius": 0.2,
+          "blocked_ticks": 20,
+          "destination": null,
+          "enabled": true,
+          "excluded_regions": [],
+          "max_replans": 2,
+          "mesh": "30000000-0000-4000-8000-000000000970",
+          "projection_distance": 2.5,
+          "replan_interval": 20,
+          "speed": 2.5
         },
         "engine.rigid_body@1": {
           "friction": 0.6,
@@ -147220,6 +147233,24 @@
             0.6,
             1
           ]
+        },
+        "signal.drone_navigation@1": {
+          "arrival_radius": 0.75,
+          "detection_radius": 9,
+          "patrol": [
+            [
+              -5,
+              0.6,
+              1
+            ],
+            [
+              -5,
+              0.6,
+              3
+            ]
+          ],
+          "patrol_speed": 1.5,
+          "pursuit_speed": 2.5
         }
       },
       "label": "Sentinel 1",
@@ -147237,6 +147268,7 @@
           "skin_width": 0.02,
           "step_height": 0.32
         },
+        "engine.character_motion@1": {},
         "engine.character_motor@1": {},
         "engine.collider@1": {
           "sensor": false,
@@ -147250,6 +147282,18 @@
           ],
           "metallic": 0.15,
           "roughness": 0.65
+        },
+        "engine.navigation_agent@1": {
+          "arrival_radius": 0.2,
+          "blocked_ticks": 20,
+          "destination": null,
+          "enabled": true,
+          "excluded_regions": [],
+          "max_replans": 2,
+          "mesh": "30000000-0000-4000-8000-000000000970",
+          "projection_distance": 2.5,
+          "replan_interval": 20,
+          "speed": 2.5
         },
         "engine.rigid_body@1": {
           "friction": 0.6,
@@ -147297,6 +147341,24 @@
             0.6,
             1
           ]
+        },
+        "signal.drone_navigation@1": {
+          "arrival_radius": 0.75,
+          "detection_radius": 9,
+          "patrol": [
+            [
+              5,
+              0.6,
+              1
+            ],
+            [
+              5,
+              0.6,
+              3
+            ]
+          ],
+          "patrol_speed": 1.5,
+          "pursuit_speed": 2.5
         }
       },
       "label": "Sentinel 2",
@@ -147314,6 +147376,7 @@
           "skin_width": 0.02,
           "step_height": 0.32
         },
+        "engine.character_motion@1": {},
         "engine.character_motor@1": {},
         "engine.collider@1": {
           "sensor": false,
@@ -147327,6 +147390,18 @@
           ],
           "metallic": 0.15,
           "roughness": 0.65
+        },
+        "engine.navigation_agent@1": {
+          "arrival_radius": 0.2,
+          "blocked_ticks": 20,
+          "destination": null,
+          "enabled": true,
+          "excluded_regions": [],
+          "max_replans": 2,
+          "mesh": "30000000-0000-4000-8000-000000000970",
+          "projection_distance": 2.5,
+          "replan_interval": 20,
+          "speed": 2.5
         },
         "engine.rigid_body@1": {
           "friction": 0.6,
@@ -147374,6 +147449,24 @@
             0.6,
             -5
           ]
+        },
+        "signal.drone_navigation@1": {
+          "arrival_radius": 0.75,
+          "detection_radius": 9,
+          "patrol": [
+            [
+              -4,
+              0.6,
+              -5
+            ],
+            [
+              -2,
+              0.6,
+              -5
+            ]
+          ],
+          "patrol_speed": 1.5,
+          "pursuit_speed": 2.5
         }
       },
       "label": "Sentinel 3",
@@ -147391,6 +147484,7 @@
           "skin_width": 0.02,
           "step_height": 0.32
         },
+        "engine.character_motion@1": {},
         "engine.character_motor@1": {},
         "engine.collider@1": {
           "sensor": false,
@@ -147404,6 +147498,18 @@
           ],
           "metallic": 0.15,
           "roughness": 0.65
+        },
+        "engine.navigation_agent@1": {
+          "arrival_radius": 0.2,
+          "blocked_ticks": 20,
+          "destination": null,
+          "enabled": true,
+          "excluded_regions": [],
+          "max_replans": 2,
+          "mesh": "30000000-0000-4000-8000-000000000970",
+          "projection_distance": 2.5,
+          "replan_interval": 20,
+          "speed": 2.5
         },
         "engine.rigid_body@1": {
           "friction": 0.6,
@@ -147451,6 +147557,24 @@
             0.6,
             -5
           ]
+        },
+        "signal.drone_navigation@1": {
+          "arrival_radius": 0.75,
+          "detection_radius": 9,
+          "patrol": [
+            [
+              2,
+              0.6,
+              -5
+            ],
+            [
+              4,
+              0.6,
+              -5
+            ]
+          ],
+          "patrol_speed": 1.5,
+          "pursuit_speed": 2.5
         }
       },
       "label": "Sentinel 4",
@@ -147934,6 +148058,564 @@
         }
       },
       "label": "Campaign travel status",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000970": {
+      "components": {
+        "engine.navigation_mesh@1": {
+          "portals": {
+            "1ea52b6f-86b1-52f8-8afd-fde8acfe1041": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -3.8,
+                  0,
+                  1.75
+                ],
+                [
+                  -3.8,
+                  0,
+                  10.25
+                ]
+              ],
+              "from": "cde9f61b-201c-54ca-a3ae-f33befa05f61",
+              "to": "8edcf194-8184-57be-8d4f-ef52308c3b99"
+            },
+            "284f6dae-373e-52ac-bfab-4e9b8c55a5fa": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  1.2,
+                  0,
+                  1.75
+                ],
+                [
+                  1.2,
+                  0,
+                  10.25
+                ]
+              ],
+              "from": "e4ae8cad-5281-547c-9e40-ae4241827f12",
+              "to": "bc207679-39a6-5076-a7ec-ce7d845dd4c5"
+            },
+            "34af9914-74de-5563-9a05-43687e78e15e": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -6.2,
+                  0,
+                  -1.25
+                ],
+                [
+                  -6.2,
+                  0,
+                  10.25
+                ]
+              ],
+              "from": "cde9f61b-201c-54ca-a3ae-f33befa05f61",
+              "to": "1469608d-5c3e-5109-9eec-50d32dd5c7e4"
+            },
+            "39cfca3a-985f-5a45-beb9-c4a1218517f9": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -10.25,
+                  0,
+                  -4.75
+                ],
+                [
+                  -8.8,
+                  0,
+                  -4.75
+                ]
+              ],
+              "from": "a8b71080-0370-5714-9ef6-7548a3b1a5a4",
+              "to": "ea57d5d3-76a4-56db-a266-dbb87f40edcd"
+            },
+            "5c8c3678-e395-561f-af42-ac1ea4e6233d": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  6.2,
+                  0,
+                  -1.25
+                ],
+                [
+                  6.2,
+                  0,
+                  10.25
+                ]
+              ],
+              "from": "e0584fe6-21df-595b-a0ab-eb05669313a5",
+              "to": "50d05e60-97ea-504e-b8f7-6c6a32680558"
+            },
+            "5df91da2-3b16-5e44-b34d-0a1aa7d1164c": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  8.8,
+                  0,
+                  -1.25
+                ],
+                [
+                  8.8,
+                  0,
+                  10.25
+                ]
+              ],
+              "from": "26f13ebc-b22d-510a-b011-97598332debf",
+              "to": "50d05e60-97ea-504e-b8f7-6c6a32680558"
+            },
+            "7f0bcd3a-d756-53ed-acfa-7b7947444e81": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -8.8,
+                  0,
+                  -1.25
+                ],
+                [
+                  -8.8,
+                  0,
+                  10.25
+                ]
+              ],
+              "from": "ea57d5d3-76a4-56db-a266-dbb87f40edcd",
+              "to": "1469608d-5c3e-5109-9eec-50d32dd5c7e4"
+            },
+            "bb1ffd96-c196-5fc6-85c2-462a13a2a11f": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -1.2,
+                  0,
+                  1.75
+                ],
+                [
+                  -1.2,
+                  0,
+                  10.25
+                ]
+              ],
+              "from": "e4ae8cad-5281-547c-9e40-ae4241827f12",
+              "to": "8edcf194-8184-57be-8d4f-ef52308c3b99"
+            },
+            "bb642dda-3235-5f78-95a1-07a819f2776c": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  8.8,
+                  0,
+                  -4.75
+                ],
+                [
+                  10.25,
+                  0,
+                  -4.75
+                ]
+              ],
+              "from": "a8b71080-0370-5714-9ef6-7548a3b1a5a4",
+              "to": "26f13ebc-b22d-510a-b011-97598332debf"
+            },
+            "cb0f238b-5ae3-5c5b-ad32-9ff13e998ae1": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  3.8,
+                  0,
+                  1.75
+                ],
+                [
+                  3.8,
+                  0,
+                  10.25
+                ]
+              ],
+              "from": "e0584fe6-21df-595b-a0ab-eb05669313a5",
+              "to": "bc207679-39a6-5076-a7ec-ce7d845dd4c5"
+            },
+            "cb86955c-be6b-5f5e-91b6-83fcb44e6017": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  3.8,
+                  0,
+                  -1.75
+                ],
+                [
+                  6.2,
+                  0,
+                  -1.75
+                ]
+              ],
+              "from": "4f5a8f18-9e96-5ecf-a084-3a6d055988b5",
+              "to": "e0584fe6-21df-595b-a0ab-eb05669313a5"
+            },
+            "ea4d5b37-4547-59f9-90f0-1b266ccb5646": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -6.2,
+                  0,
+                  -4.75
+                ],
+                [
+                  6.2,
+                  0,
+                  -4.75
+                ]
+              ],
+              "from": "a8b71080-0370-5714-9ef6-7548a3b1a5a4",
+              "to": "4f5a8f18-9e96-5ecf-a084-3a6d055988b5"
+            },
+            "f17d60ed-e61e-5617-a598-7bde10169d1e": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -1.2,
+                  0,
+                  -1.75
+                ],
+                [
+                  1.2,
+                  0,
+                  -1.75
+                ]
+              ],
+              "from": "4f5a8f18-9e96-5ecf-a084-3a6d055988b5",
+              "to": "e4ae8cad-5281-547c-9e40-ae4241827f12"
+            },
+            "f8635cc6-31c7-5dab-b3b0-5617a808b1f2": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -6.2,
+                  0,
+                  -1.75
+                ],
+                [
+                  -3.8,
+                  0,
+                  -1.75
+                ]
+              ],
+              "from": "4f5a8f18-9e96-5ecf-a084-3a6d055988b5",
+              "to": "cde9f61b-201c-54ca-a3ae-f33befa05f61"
+            }
+          },
+          "regions": {
+            "1469608d-5c3e-5109-9eec-50d32dd5c7e4": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -8.8,
+                  0,
+                  -1.25
+                ],
+                [
+                  -8.8,
+                  0,
+                  10.25
+                ],
+                [
+                  -6.2,
+                  0,
+                  10.25
+                ],
+                [
+                  -6.2,
+                  0,
+                  -1.25
+                ]
+              ]
+            },
+            "26f13ebc-b22d-510a-b011-97598332debf": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  8.8,
+                  0,
+                  -4.75
+                ],
+                [
+                  8.8,
+                  0,
+                  10.25
+                ],
+                [
+                  10.25,
+                  0,
+                  10.25
+                ],
+                [
+                  10.25,
+                  0,
+                  -4.75
+                ]
+              ]
+            },
+            "4f5a8f18-9e96-5ecf-a084-3a6d055988b5": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -6.2,
+                  0,
+                  -4.75
+                ],
+                [
+                  -6.2,
+                  0,
+                  -1.75
+                ],
+                [
+                  6.2,
+                  0,
+                  -1.75
+                ],
+                [
+                  6.2,
+                  0,
+                  -4.75
+                ]
+              ]
+            },
+            "50d05e60-97ea-504e-b8f7-6c6a32680558": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  6.2,
+                  0,
+                  -1.25
+                ],
+                [
+                  6.2,
+                  0,
+                  10.25
+                ],
+                [
+                  8.8,
+                  0,
+                  10.25
+                ],
+                [
+                  8.8,
+                  0,
+                  -1.25
+                ]
+              ]
+            },
+            "8edcf194-8184-57be-8d4f-ef52308c3b99": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -3.8,
+                  0,
+                  1.75
+                ],
+                [
+                  -3.8,
+                  0,
+                  10.25
+                ],
+                [
+                  -1.2,
+                  0,
+                  10.25
+                ],
+                [
+                  -1.2,
+                  0,
+                  1.75
+                ]
+              ]
+            },
+            "a8b71080-0370-5714-9ef6-7548a3b1a5a4": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  -10.25
+                ],
+                [
+                  -10.25,
+                  0,
+                  -4.75
+                ],
+                [
+                  10.25,
+                  0,
+                  -4.75
+                ],
+                [
+                  10.25,
+                  0,
+                  -10.25
+                ]
+              ]
+            },
+            "bc207679-39a6-5076-a7ec-ce7d845dd4c5": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  1.2,
+                  0,
+                  1.75
+                ],
+                [
+                  1.2,
+                  0,
+                  10.25
+                ],
+                [
+                  3.8,
+                  0,
+                  10.25
+                ],
+                [
+                  3.8,
+                  0,
+                  1.75
+                ]
+              ]
+            },
+            "cde9f61b-201c-54ca-a3ae-f33befa05f61": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -6.2,
+                  0,
+                  -1.75
+                ],
+                [
+                  -6.2,
+                  0,
+                  10.25
+                ],
+                [
+                  -3.8,
+                  0,
+                  10.25
+                ],
+                [
+                  -3.8,
+                  0,
+                  -1.75
+                ]
+              ]
+            },
+            "e0584fe6-21df-595b-a0ab-eb05669313a5": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  3.8,
+                  0,
+                  -1.75
+                ],
+                [
+                  3.8,
+                  0,
+                  10.25
+                ],
+                [
+                  6.2,
+                  0,
+                  10.25
+                ],
+                [
+                  6.2,
+                  0,
+                  -1.75
+                ]
+              ]
+            },
+            "e4ae8cad-5281-547c-9e40-ae4241827f12": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -1.2,
+                  0,
+                  -1.75
+                ],
+                [
+                  -1.2,
+                  0,
+                  10.25
+                ],
+                [
+                  1.2,
+                  0,
+                  10.25
+                ],
+                [
+                  1.2,
+                  0,
+                  -1.75
+                ]
+              ]
+            },
+            "ea57d5d3-76a4-56db-a266-dbb87f40edcd": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  -4.75
+                ],
+                [
+                  -10.25,
+                  0,
+                  10.25
+                ],
+                [
+                  -8.8,
+                  0,
+                  10.25
+                ],
+                [
+                  -8.8,
+                  0,
+                  -4.75
+                ]
+              ]
+            }
+          }
+        }
+      },
+      "label": "Prepared walkable navigation surfaces",
       "parent": null
     },
     "30000000-0000-4000-8000-000000008000": {

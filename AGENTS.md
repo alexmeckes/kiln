@@ -39,6 +39,13 @@ motion in the physics receipt, and preserve the recorded pre-turn frame on resto
 
 `docs/physics2d.md`, `docs/animation-blending.md` and `docs/materials-lighting.md` define the lab systems and their bounds. Standalone blend graphs exclusively own their rig and emit no clip markers. Unified animation controllers instead own embedded graphs, explicit phase synchronization and an authored event source. Frozen transition poses are root-stripped and pre-IK; destination graphs alone supply root motion. Texture roles determine linear/sRGB interpretation; picking remains geometric for alpha materials.
 
+`docs/navigation.md` defines static world-space navigation surfaces, bounded planar
+recipe preparation and capsule followers. Preparation is read-only; persist the
+candidate through guarded scene operations. Route clearance includes physics skin.
+Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
+Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
+cannot share displacement authority; physical blockers do not silently edit a mesh.
+
 ## Build and run
 
 ```sh
@@ -83,6 +90,8 @@ python3 scripts/check-debug-world-workflow.py
 python3 scripts/check-project-workflow.py
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs
+node crates/engine_features/examples/verify_navigation.mjs
+node crates/engine_physics/examples/verify_navigation_character.mjs
 node crates/engine_features/examples/verify_animation_blend.mjs
 node crates/engine_features/examples/verify_controller_conformance.mjs
 node crates/engine_features/examples/verify_root_motion.mjs

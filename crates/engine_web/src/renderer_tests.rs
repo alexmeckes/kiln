@@ -512,6 +512,74 @@ fn flat_camera_frame_pan_and_inverse_ray_preserve_xy_board_coordinates() {
 }
 
 #[test]
+fn debug_point_projection_uses_draw_camera_and_preserves_camera_state() {
+    for perspective in [true, false] {
+        let camera = camera::Camera {
+            target: Vec3::new(2., 3., 4.),
+            yaw: 0.,
+            pitch: 0.,
+            distance: 10.,
+            perspective,
+            near: 1.,
+            far: 100.,
+            ..Default::default()
+        };
+        let before = camera.json();
+        let points = [
+            [2., 3., 4.],
+            [3., 4., 4.],
+            [2., 3., 15.],
+            [2., 3., 13.5],
+            [2., 3., -100.],
+        ];
+        let result: Vec<Option<[f32; 3]>> = serde_json::from_str(
+            &camera
+                .project_points_json(2., &serde_json::to_string(&points).unwrap())
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(result[0].unwrap()[0..2], [0.5, 0.5]);
+        let [x, y, _] = result[1].unwrap();
+        assert!(x > 0.5 && y < 0.5);
+        let (origin, direction) = camera.ray(2., x, y);
+        let projected = origin + direction * ((4. - origin.z) / direction.z);
+        assert!(projected.distance(Vec3::new(3., 4., 4.)) < 0.0001);
+        assert!(result[2..].iter().all(Option::is_none));
+        assert_eq!(camera.json(), before);
+    }
+    let flat = camera::Camera {
+        flat_2d: true,
+        perspective: false,
+        yaw: 0.,
+        pitch: 0.,
+        ..Default::default()
+    };
+    let result: Vec<Option<[f32; 3]>> =
+        serde_json::from_str(&flat.project_points_json(1., "[[100,0,0]]").unwrap()).unwrap();
+    assert!(
+        result[0].unwrap()[0] > 1.,
+        "Offscreen points stay projectable for line clipping"
+    );
+}
+
+#[test]
+fn debug_point_projection_rejects_unbounded_or_malformed_requests() {
+    let camera = camera::Camera::default();
+    for input in ["null", "[[0,1]]", "[[0,0,100000.001]]", "[[0,0,1e300]]"] {
+        assert!(camera.project_points_json(1., input).is_err(), "{input}");
+    }
+    assert!(camera.project_points_json(0., "[]").is_err());
+    assert!(
+        camera
+            .project_points_json(1., &" ".repeat(128 * 1024 + 1))
+            .is_err()
+    );
+    let many = serde_json::to_string(&vec![[0., 0., 0.]; 2049]).unwrap();
+    assert!(camera.project_points_json(1., &many).is_err());
+    assert_eq!(camera.project_points_json(1., "[]").unwrap(), "[]");
+}
+
+#[test]
 fn authored_camera_reserves_css_ui_space_in_desktop_portrait_and_landscape() {
     let center = Vec3::new(7., -3., 0.);
     for viewport in [[994., 432.], [320., 568.], [740., 310.], [320., 240.]] {

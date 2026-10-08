@@ -5,6 +5,7 @@ import init, {
   default_scene_json,
 } from './pkg/engine_web.js';
 import { GameHost, SaveSlots } from './game-host.js';
+import { NavigationOverlay } from './navigation-overlay.js';
 import { mountDebugger, verifyDebugFrame } from './debug-panel.js';
 import {
   RuntimeGeneration,
@@ -33,6 +34,14 @@ let droppedSeconds = 0;
 const TRANSFORM = 'engine.transform3d@1';
 const SHAPE = 'engine.shape@1';
 const canvas = $('canvas');
+const navigationOverlay = new NavigationOverlay($('navigation-overlay'), $('navigation-status'));
+if (playMode) $('navigation-button').hidden = true;
+$('navigation-button').addEventListener('click', () => {
+  const enabled = navigationOverlay.setEnabled(!navigationOverlay.enabled);
+  $('navigation-button').setAttribute('aria-pressed', String(enabled));
+  $('navigation-button').classList.toggle('active', enabled);
+  if (enabled && live() && state.renderer) navigationOverlay.update(live(), state.renderer);
+});
 const state = {
   connected: false,
   project: null,
@@ -1230,6 +1239,7 @@ function updateTransport() {
   savedStatus();
 }
 function invalidateRuntimeWork() {
+  navigationOverlay.clear();
   runtimeGeneration.invalidate();
   if (state.game?.is_world?.()) {
     const status = sessionStatus(state.game);
@@ -2082,6 +2092,7 @@ function drawSubmitted(simulation, alpha = 1) {
   state.submittedFrames++;
   state.firstSubmittedAt ??= at;
   state.lastSubmittedAt = at;
+  navigationOverlay.update(simulation, state.renderer);
 }
 function studioProgress() {
   return {
@@ -2305,6 +2316,7 @@ if (!playMode)
     ready,
     progress: studioProgress,
     uiState: () => gameHost.uiState(),
+    navigationOverlay: () => navigationOverlay.observation(),
     profile: studioProfile,
     setProfiling: (enabled) => {
       profiler.setEnabled(enabled);

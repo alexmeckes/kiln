@@ -148621,6 +148621,7 @@
           "skin_width": 0.02,
           "step_height": 0.32
         },
+        "engine.character_motion@1": {},
         "engine.character_motor@1": {},
         "engine.collider@1": {
           "sensor": false,
@@ -148634,6 +148635,18 @@
           ],
           "metallic": 0.15,
           "roughness": 0.65
+        },
+        "engine.navigation_agent@1": {
+          "arrival_radius": 0.2,
+          "blocked_ticks": 20,
+          "destination": null,
+          "enabled": true,
+          "excluded_regions": [],
+          "max_replans": 2,
+          "mesh": "30000000-0000-4000-8000-000000000970",
+          "projection_distance": 2.5,
+          "replan_interval": 20,
+          "speed": 2.5
         },
         "engine.rigid_body@1": {
           "friction": 0.6,
@@ -148681,6 +148694,24 @@
             0.95,
             2
           ]
+        },
+        "signal.drone_navigation@1": {
+          "arrival_radius": 0.75,
+          "detection_radius": 9,
+          "patrol": [
+            [
+              -8.5,
+              0.95,
+              2
+            ],
+            [
+              -5.5,
+              0.95,
+              2
+            ]
+          ],
+          "patrol_speed": 1.5,
+          "pursuit_speed": 2.5
         }
       },
       "label": "Sentinel 1",
@@ -148698,6 +148729,7 @@
           "skin_width": 0.02,
           "step_height": 0.32
         },
+        "engine.character_motion@1": {},
         "engine.character_motor@1": {},
         "engine.collider@1": {
           "sensor": false,
@@ -148711,6 +148743,18 @@
           ],
           "metallic": 0.15,
           "roughness": 0.65
+        },
+        "engine.navigation_agent@1": {
+          "arrival_radius": 0.2,
+          "blocked_ticks": 20,
+          "destination": null,
+          "enabled": true,
+          "excluded_regions": [],
+          "max_replans": 2,
+          "mesh": "30000000-0000-4000-8000-000000000970",
+          "projection_distance": 2.5,
+          "replan_interval": 20,
+          "speed": 2.5
         },
         "engine.rigid_body@1": {
           "friction": 0.6,
@@ -148758,6 +148802,24 @@
             0.95,
             1
           ]
+        },
+        "signal.drone_navigation@1": {
+          "arrival_radius": 0.75,
+          "detection_radius": 9,
+          "patrol": [
+            [
+              2,
+              0.95,
+              2
+            ],
+            [
+              3,
+              0.95,
+              3
+            ]
+          ],
+          "patrol_speed": 1.5,
+          "pursuit_speed": 2.5
         }
       },
       "label": "Sentinel 2",
@@ -148775,6 +148837,7 @@
           "skin_width": 0.02,
           "step_height": 0.32
         },
+        "engine.character_motion@1": {},
         "engine.character_motor@1": {},
         "engine.collider@1": {
           "sensor": false,
@@ -148788,6 +148851,18 @@
           ],
           "metallic": 0.15,
           "roughness": 0.65
+        },
+        "engine.navigation_agent@1": {
+          "arrival_radius": 0.2,
+          "blocked_ticks": 20,
+          "destination": null,
+          "enabled": true,
+          "excluded_regions": [],
+          "max_replans": 2,
+          "mesh": "30000000-0000-4000-8000-000000000970",
+          "projection_distance": 2.5,
+          "replan_interval": 20,
+          "speed": 2.5
         },
         "engine.rigid_body@1": {
           "friction": 0.6,
@@ -148835,6 +148910,24 @@
             0.95,
             -10
           ]
+        },
+        "signal.drone_navigation@1": {
+          "arrival_radius": 0.75,
+          "detection_radius": 9,
+          "patrol": [
+            [
+              -2,
+              0.95,
+              -9
+            ],
+            [
+              -2,
+              0.95,
+              -12
+            ]
+          ],
+          "patrol_speed": 1.5,
+          "pursuit_speed": 2.5
         }
       },
       "label": "Sentinel 3",
@@ -148852,6 +148945,7 @@
           "skin_width": 0.02,
           "step_height": 0.32
         },
+        "engine.character_motion@1": {},
         "engine.character_motor@1": {},
         "engine.collider@1": {
           "sensor": false,
@@ -148865,6 +148959,18 @@
           ],
           "metallic": 0.15,
           "roughness": 0.65
+        },
+        "engine.navigation_agent@1": {
+          "arrival_radius": 0.2,
+          "blocked_ticks": 20,
+          "destination": null,
+          "enabled": true,
+          "excluded_regions": [],
+          "max_replans": 2,
+          "mesh": "30000000-0000-4000-8000-000000000970",
+          "projection_distance": 2.5,
+          "replan_interval": 20,
+          "speed": 2.5
         },
         "engine.rigid_body@1": {
           "friction": 0.6,
@@ -148912,6 +149018,24 @@
             0.95,
             -15
           ]
+        },
+        "signal.drone_navigation@1": {
+          "arrival_radius": 0.75,
+          "detection_radius": 9,
+          "patrol": [
+            [
+              3,
+              0.95,
+              -15
+            ],
+            [
+              6.5,
+              0.95,
+              -15
+            ]
+          ],
+          "patrol_speed": 1.5,
+          "pursuit_speed": 2.5
         }
       },
       "label": "Sentinel 4",
@@ -149395,6 +149519,2218 @@
         }
       },
       "label": "Campaign travel status",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000970": {
+      "components": {
+        "engine.navigation_mesh@1": {
+          "portals": {
+            "02115fa2-f17e-5c24-817e-f0fe40a5d297": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  8.5,
+                  0,
+                  6.5
+                ],
+                [
+                  8.5,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "6040ce61-f89a-52e6-b183-f68984a41ba5",
+              "to": "15b84f2c-264f-58db-a436-4ca41eba626f"
+            },
+            "03f61ca8-63fd-5994-a908-0404fa5acd48": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  10,
+                  0,
+                  1.5
+                ],
+                [
+                  10,
+                  0,
+                  5.5
+                ]
+              ],
+              "from": "1692a167-5c2e-5cbf-8fb1-19d276febc08",
+              "to": "d22c9f3c-7372-5947-ba61-a766c92e4993"
+            },
+            "057511b1-7ce9-51f3-a166-d49307654e90": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -0.75,
+                  0,
+                  2.9
+                ],
+                [
+                  -0.75,
+                  0,
+                  5.5
+                ]
+              ],
+              "from": "b8b9d28a-d6f9-53fe-9d82-1dc7205e22bf",
+              "to": "56f70a80-a4ee-5c99-bc33-1625b2dbc24a"
+            },
+            "0e474346-f446-52c5-aeeb-f6aa78e6cf7c": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  3.6,
+                  0,
+                  -11.1
+                ],
+                [
+                  3.6,
+                  0,
+                  -6.5
+                ]
+              ],
+              "from": "2cc19128-1ec9-5eb1-8677-c550bcdcd322",
+              "to": "0d6a25de-a2fe-56cd-aaeb-4945e597713b"
+            },
+            "17753ed8-99ef-501d-a461-07bf6371e021": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -5.6,
+                  0,
+                  5.9
+                ],
+                [
+                  -4.4,
+                  0,
+                  5.9
+                ]
+              ],
+              "from": "4fd6e76e-fb13-511a-8c20-30f9fe5776bc",
+              "to": "fec7500c-a6bb-5005-abd3-b868e6546c8a"
+            },
+            "1822398d-66e8-5897-9242-f1b1869ced61": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -0.25,
+                  0,
+                  1.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  5.5
+                ]
+              ],
+              "from": "b8b9d28a-d6f9-53fe-9d82-1dc7205e22bf",
+              "to": "810c8a58-4daa-5dcc-af01-b14adf7194df"
+            },
+            "1dcbc7d3-c523-5ece-b5f1-23d13b99b1de": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -10.25,
+                  0,
+                  -11.1
+                ],
+                [
+                  -5.4,
+                  0,
+                  -11.1
+                ]
+              ],
+              "from": "43460689-3a49-5db3-a423-3fe5051721fd",
+              "to": "231f1916-7d1e-5f65-8998-7c86f770ed48"
+            },
+            "1f7e5b32-6b69-5bb7-b68a-29029787764f": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -1.5999999,
+                  0,
+                  5.1
+                ],
+                [
+                  -1.5999999,
+                  0,
+                  6
+                ]
+              ],
+              "from": "56f70a80-a4ee-5c99-bc33-1625b2dbc24a",
+              "to": "ff2221b0-bd50-5d39-b387-2aa9e623dc3c"
+            },
+            "20d3a3aa-de12-5b8b-b38f-7b59611ff43e": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  3.4,
+                  0,
+                  6.9
+                ],
+                [
+                  3.5,
+                  0,
+                  6.9
+                ]
+              ],
+              "from": "f9888fff-5cbe-5847-899e-fdcc018d3b08",
+              "to": "80fa7b7d-2484-5231-9fe7-5b0b65a04ae4"
+            },
+            "3e6fc05a-eade-53e3-a842-954536371418": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  3.25,
+                  0,
+                  6.5
+                ],
+                [
+                  3.25,
+                  0,
+                  6.9
+                ]
+              ],
+              "from": "3eab1c39-49b9-54da-aec4-9163f2674f68",
+              "to": "f9888fff-5cbe-5847-899e-fdcc018d3b08"
+            },
+            "3f61b22f-e423-5ebc-8a23-582ac78102fe": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -0.75,
+                  0,
+                  0
+                ],
+                [
+                  -0.75,
+                  0,
+                  0.5
+                ]
+              ],
+              "from": "24bb9ac5-954f-5ff4-8339-e15a315db2e2",
+              "to": "af5c4592-79ba-5b36-a702-e5e90897920f"
+            },
+            "45d9d7ed-27eb-5711-8419-1ed94044f6d0": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  5.5,
+                  2,
+                  0.5
+                ],
+                [
+                  8.5,
+                  2,
+                  0.5
+                ]
+              ],
+              "from": "9fb9259c-f414-5d55-a22f-32789b1a3a43",
+              "to": "33a8352f-eabb-5e8f-89b9-3353c121012c"
+            },
+            "464007e0-e56c-541c-89da-8b98df4415ee": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -0.25,
+                  0,
+                  6.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "70635505-5799-53c1-b648-bab1fab58005",
+              "to": "62ef767c-63a6-5790-8e8f-f43bc2804c67"
+            },
+            "51cb7c9d-042c-5fdb-a063-6f9b48600ad2": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -10.25,
+                  0,
+                  -14.1
+                ],
+                [
+                  3.6,
+                  0,
+                  -14.1
+                ]
+              ],
+              "from": "97fc7c26-182a-536c-b5eb-5b583d24b312",
+              "to": "43460689-3a49-5db3-a423-3fe5051721fd"
+            },
+            "5271ae04-0306-5b61-90a9-21e819f22f1b": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  0.25,
+                  0,
+                  6.5
+                ],
+                [
+                  0.25,
+                  0,
+                  6.9
+                ]
+              ],
+              "from": "3eab1c39-49b9-54da-aec4-9163f2674f68",
+              "to": "70635505-5799-53c1-b648-bab1fab58005"
+            },
+            "52774b2b-97d4-566f-9a9a-2973d3ff14ef": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  0.25,
+                  0,
+                  1.5
+                ],
+                [
+                  0.25,
+                  0,
+                  5.5
+                ]
+              ],
+              "from": "4932868c-02c5-511b-bcf6-e844e37cc458",
+              "to": "810c8a58-4daa-5dcc-af01-b14adf7194df"
+            },
+            "5b6c0751-57ec-5d18-b418-66a1b516631f": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  5.5,
+                  2,
+                  1
+                ],
+                [
+                  8.5,
+                  2,
+                  1
+                ]
+              ],
+              "from": "33a8352f-eabb-5e8f-89b9-3353c121012c",
+              "to": "c3988174-ebdb-529e-ad46-efe4a5637dee"
+            },
+            "5be930a9-792c-5932-bffb-b65a09230501": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -0.75,
+                  0,
+                  6.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "ff46f370-add1-5195-b79a-e68d95bc91f1",
+              "to": "62ef767c-63a6-5790-8e8f-f43bc2804c67"
+            },
+            "5e46e0e9-7b8b-5550-84d5-d7d7d3ee35a1": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -4.4,
+                  0,
+                  5.9
+                ],
+                [
+                  -4.4,
+                  0,
+                  6
+                ]
+              ],
+              "from": "ff2221b0-bd50-5d39-b387-2aa9e623dc3c",
+              "to": "fec7500c-a6bb-5005-abd3-b868e6546c8a"
+            },
+            "630562d2-5b9b-58e7-84ff-bc1674749c65": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  6.4,
+                  0,
+                  -11.9
+                ],
+                [
+                  6.4,
+                  0,
+                  -6.5
+                ]
+              ],
+              "from": "7ae6f274-73ea-597d-a4dd-7def26ab929d",
+              "to": "2cc19128-1ec9-5eb1-8677-c550bcdcd322"
+            },
+            "63da9ada-2f99-560d-ab43-1af30b1d8206": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  3.4,
+                  0,
+                  9.1
+                ],
+                [
+                  3.4,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "80fa7b7d-2484-5231-9fe7-5b0b65a04ae4",
+              "to": "26800d52-d4fc-5ea6-b853-205d20798e64"
+            },
+            "64132537-2bde-5f6f-b0bf-a550c54a7534": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -0.25,
+                  0,
+                  0
+                ],
+                [
+                  -0.25,
+                  0,
+                  0.5
+                ]
+              ],
+              "from": "3b2712d5-723e-5ec7-8c7c-5ec58ce09c76",
+              "to": "af5c4592-79ba-5b36-a702-e5e90897920f"
+            },
+            "68f70180-0d1b-5f1f-85fe-bd426cb3c8ee": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -2.6,
+                  0,
+                  -11.1
+                ],
+                [
+                  3.6,
+                  0,
+                  -11.1
+                ]
+              ],
+              "from": "43460689-3a49-5db3-a423-3fe5051721fd",
+              "to": "0d6a25de-a2fe-56cd-aaeb-4945e597713b"
+            },
+            "6f45a51a-1cc9-50c4-885a-b130c9bf6ba3": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  0.6,
+                  0,
+                  9.1
+                ],
+                [
+                  0.6,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "94ca9011-242b-5d33-aa8b-4f92d1398bdf",
+              "to": "26800d52-d4fc-5ea6-b853-205d20798e64"
+            },
+            "708e08c3-dfb5-5227-8505-db2cf9314202": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -2.6,
+                  0,
+                  -8.9
+                ],
+                [
+                  -2.6,
+                  0,
+                  -6.5
+                ]
+              ],
+              "from": "0d6a25de-a2fe-56cd-aaeb-4945e597713b",
+              "to": "57840259-5bee-5212-b424-b1986cb4d4c1"
+            },
+            "748e254a-933c-57af-8934-0042859d8546": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -5.6,
+                  0,
+                  8.1
+                ],
+                [
+                  -5.6,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "ff46f370-add1-5195-b79a-e68d95bc91f1",
+              "to": "9f708b99-0d91-5c7b-9a03-2dfdcc9d01d2"
+            },
+            "7a374f07-b0e1-581b-8bda-0816c202a3ce": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  5.5,
+                  0,
+                  6
+                ],
+                [
+                  8.5,
+                  0,
+                  6
+                ]
+              ],
+              "from": "6040ce61-f89a-52e6-b183-f68984a41ba5",
+              "to": "c3988174-ebdb-529e-ad46-efe4a5637dee"
+            },
+            "7a5b79a2-7b3b-59dc-a3b1-0903f559d8ba": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  0.25,
+                  0,
+                  6
+                ],
+                [
+                  3.25,
+                  0,
+                  6
+                ]
+              ],
+              "from": "3eab1c39-49b9-54da-aec4-9163f2674f68",
+              "to": "4932868c-02c5-511b-bcf6-e844e37cc458"
+            },
+            "7e6a3298-e130-53e5-9b3b-780d6be08af5": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  9,
+                  0,
+                  6.5
+                ],
+                [
+                  9,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "83b81274-46e2-5ac2-8671-2c77c3aa7131",
+              "to": "15b84f2c-264f-58db-a436-4ca41eba626f"
+            },
+            "86b58849-207c-53d2-9a5e-c407ccfe4a83": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  6.4,
+                  0,
+                  -14.1
+                ],
+                [
+                  10.25,
+                  0,
+                  -14.1
+                ]
+              ],
+              "from": "97fc7c26-182a-536c-b5eb-5b583d24b312",
+              "to": "7ae6f274-73ea-597d-a4dd-7def26ab929d"
+            },
+            "8eb4ab0e-949e-5b52-9676-30f44800288a": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  0.25,
+                  0,
+                  6.9
+                ],
+                [
+                  0.6,
+                  0,
+                  6.9
+                ]
+              ],
+              "from": "3eab1c39-49b9-54da-aec4-9163f2674f68",
+              "to": "94ca9011-242b-5d33-aa8b-4f92d1398bdf"
+            },
+            "98f372bb-2405-59c0-8e57-815ab0b7a5ea": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -0.75,
+                  0,
+                  1.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  2.9
+                ]
+              ],
+              "from": "1f1c1910-3518-5c79-9c50-420d8b54b79d",
+              "to": "b8b9d28a-d6f9-53fe-9d82-1dc7205e22bf"
+            },
+            "9f4c9e64-2129-5be0-9f56-5b9888db699f": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -10.25,
+                  0,
+                  -2.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  -2.5
+                ]
+              ],
+              "from": "800d5e57-7cc2-561c-a463-7a92a26a8eb1",
+              "to": "5c95fbe7-47c8-5e48-ac06-ae1b15365fca"
+            },
+            "ab3219ea-9ba0-590c-a107-a185e5f8cc0a": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -5.6,
+                  0,
+                  6
+                ],
+                [
+                  -4.4,
+                  0,
+                  6
+                ]
+              ],
+              "from": "fec7500c-a6bb-5005-abd3-b868e6546c8a",
+              "to": "ff46f370-add1-5195-b79a-e68d95bc91f1"
+            },
+            "b939c186-fbd7-5738-a443-410753fd3f1f": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -10.25,
+                  0,
+                  -0.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  -0.5
+                ]
+              ],
+              "from": "24bb9ac5-954f-5ff4-8339-e15a315db2e2",
+              "to": "5c95fbe7-47c8-5e48-ac06-ae1b15365fca"
+            },
+            "bd1ae4c2-7321-5e4a-ac92-90de94c4cf96": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -1.5999999,
+                  0,
+                  2.9
+                ],
+                [
+                  -0.75,
+                  0,
+                  2.9
+                ]
+              ],
+              "from": "1f1c1910-3518-5c79-9c50-420d8b54b79d",
+              "to": "56f70a80-a4ee-5c99-bc33-1625b2dbc24a"
+            },
+            "bfad93d4-1c51-5d5d-b98f-11133edea8b9": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  5.5,
+                  0,
+                  6.5
+                ],
+                [
+                  5.5,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "6040ce61-f89a-52e6-b183-f68984a41ba5",
+              "to": "f50a9aff-a0fc-5985-9f0e-19729428cce4"
+            },
+            "c3ae93e9-ec53-5cd7-8ca5-11b00612fb73": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  0.25,
+                  0,
+                  0.5
+                ],
+                [
+                  3.25,
+                  0,
+                  0.5
+                ]
+              ],
+              "from": "3b2712d5-723e-5ec7-8c7c-5ec58ce09c76",
+              "to": "d6021b3f-497a-5cd6-8454-c8310eddafe2"
+            },
+            "c5387c7b-dc19-5f08-a1c5-15dfbd28ee60": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  0.25,
+                  0,
+                  1
+                ],
+                [
+                  3.25,
+                  0,
+                  1
+                ]
+              ],
+              "from": "d6021b3f-497a-5cd6-8454-c8310eddafe2",
+              "to": "4932868c-02c5-511b-bcf6-e844e37cc458"
+            },
+            "c7488793-846b-54d0-a6dd-d983c024524a": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -1.5999999,
+                  0,
+                  6
+                ],
+                [
+                  -0.75,
+                  0,
+                  6
+                ]
+              ],
+              "from": "56f70a80-a4ee-5c99-bc33-1625b2dbc24a",
+              "to": "ff46f370-add1-5195-b79a-e68d95bc91f1"
+            },
+            "ca24262e-30e1-5cb7-b8dc-fcec20ade426": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -10.25,
+                  0,
+                  -3
+                ],
+                [
+                  -0.75,
+                  0,
+                  -3
+                ]
+              ],
+              "from": "af14bb04-70cd-58d9-bbd7-a3447ec3f3ae",
+              "to": "800d5e57-7cc2-561c-a463-7a92a26a8eb1"
+            },
+            "cc8a113c-8194-58df-9506-c54c28974ae6": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -10.25,
+                  0,
+                  1
+                ],
+                [
+                  -0.75,
+                  0,
+                  1
+                ]
+              ],
+              "from": "24bb9ac5-954f-5ff4-8339-e15a315db2e2",
+              "to": "1f1c1910-3518-5c79-9c50-420d8b54b79d"
+            },
+            "cee8cded-03fa-57a2-b1c5-1671f55b8e3a": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -0.25,
+                  0,
+                  -3.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  -3
+                ]
+              ],
+              "from": "af14bb04-70cd-58d9-bbd7-a3447ec3f3ae",
+              "to": "3dc947cd-406d-544f-a8dc-2d1c32155abe"
+            },
+            "d0745e3e-a53b-536b-9af3-976685b76f87": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  5,
+                  0,
+                  6.5
+                ],
+                [
+                  5,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "f50a9aff-a0fc-5985-9f0e-19729428cce4",
+              "to": "b20b81e5-921f-5a4a-985b-41da97fac0cf"
+            },
+            "d0fd64bb-c44e-5b80-b8f1-87a1cd86d63b": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -5.4,
+                  0,
+                  -8.9
+                ],
+                [
+                  -5.4,
+                  0,
+                  -6.5
+                ]
+              ],
+              "from": "231f1916-7d1e-5f65-8998-7c86f770ed48",
+              "to": "57840259-5bee-5212-b424-b1986cb4d4c1"
+            },
+            "d77bd674-f40d-5a07-bdf9-856ad3364649": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -4.4,
+                  0,
+                  5.1
+                ],
+                [
+                  -4.4,
+                  0,
+                  5.9
+                ]
+              ],
+              "from": "4fd6e76e-fb13-511a-8c20-30f9fe5776bc",
+              "to": "ff2221b0-bd50-5d39-b387-2aa9e623dc3c"
+            },
+            "e1c85dd2-f746-5b39-bb7c-b32fc6fe0526": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  3.6,
+                  0,
+                  -11.9
+                ],
+                [
+                  3.6,
+                  0,
+                  -11.1
+                ]
+              ],
+              "from": "43460689-3a49-5db3-a423-3fe5051721fd",
+              "to": "2cc19128-1ec9-5eb1-8677-c550bcdcd322"
+            },
+            "e260484e-e1ba-5b4e-9d87-c796e7b0286e": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -10.25,
+                  0,
+                  2.9
+                ],
+                [
+                  -4.4,
+                  0,
+                  2.9
+                ]
+              ],
+              "from": "1f1c1910-3518-5c79-9c50-420d8b54b79d",
+              "to": "4fd6e76e-fb13-511a-8c20-30f9fe5776bc"
+            },
+            "e54c38ae-32fe-5248-a8b8-2fa46e0449ca": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  3.25,
+                  0,
+                  1.5
+                ],
+                [
+                  3.25,
+                  0,
+                  5.5
+                ]
+              ],
+              "from": "4932868c-02c5-511b-bcf6-e844e37cc458",
+              "to": "7576db26-de6d-54e2-b51b-6a13df97d1af"
+            },
+            "e9e5e71d-6f9b-581d-b9f7-19042f0bd299": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -4.4,
+                  0,
+                  6
+                ],
+                [
+                  -1.5999999,
+                  0,
+                  6
+                ]
+              ],
+              "from": "ff2221b0-bd50-5d39-b387-2aa9e623dc3c",
+              "to": "ff46f370-add1-5195-b79a-e68d95bc91f1"
+            },
+            "f0da69a7-630f-5392-afd9-56193d1d75b3": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  10,
+                  0,
+                  6.5
+                ],
+                [
+                  10,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "83b81274-46e2-5ac2-8671-2c77c3aa7131",
+              "to": "9546eceb-aac1-5deb-bb1a-dc0b86aae542"
+            },
+            "f6769bf8-3014-53d6-81c9-afc950db88a9": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  0.25,
+                  0,
+                  6.9
+                ],
+                [
+                  0.25,
+                  0,
+                  13.5
+                ]
+              ],
+              "from": "70635505-5799-53c1-b648-bab1fab58005",
+              "to": "94ca9011-242b-5d33-aa8b-4f92d1398bdf"
+            }
+          },
+          "regions": {
+            "0d6a25de-a2fe-56cd-aaeb-4945e597713b": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -2.6,
+                  0,
+                  -11.1
+                ],
+                [
+                  -2.6,
+                  0,
+                  -6.5
+                ],
+                [
+                  3.6,
+                  0,
+                  -6.5
+                ],
+                [
+                  3.6,
+                  0,
+                  -11.1
+                ]
+              ]
+            },
+            "15b84f2c-264f-58db-a436-4ca41eba626f": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  8.5,
+                  0,
+                  6.5
+                ],
+                [
+                  8.5,
+                  0,
+                  13.5
+                ],
+                [
+                  9,
+                  0,
+                  13.5
+                ],
+                [
+                  9,
+                  0,
+                  6.5
+                ]
+              ]
+            },
+            "1692a167-5c2e-5cbf-8fb1-19d276febc08": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  10,
+                  0,
+                  1.5
+                ],
+                [
+                  10,
+                  0,
+                  5.5
+                ],
+                [
+                  10.25,
+                  0,
+                  5.5
+                ],
+                [
+                  10.25,
+                  0,
+                  1.5
+                ]
+              ]
+            },
+            "1f1c1910-3518-5c79-9c50-420d8b54b79d": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  1
+                ],
+                [
+                  -10.25,
+                  0,
+                  2.9
+                ],
+                [
+                  -0.75,
+                  0,
+                  2.9
+                ],
+                [
+                  -0.75,
+                  0,
+                  1
+                ]
+              ]
+            },
+            "231f1916-7d1e-5f65-8998-7c86f770ed48": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  -11.1
+                ],
+                [
+                  -10.25,
+                  0,
+                  -6.5
+                ],
+                [
+                  -5.4,
+                  0,
+                  -6.5
+                ],
+                [
+                  -5.4,
+                  0,
+                  -11.1
+                ]
+              ]
+            },
+            "24bb9ac5-954f-5ff4-8339-e15a315db2e2": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  -0.5
+                ],
+                [
+                  -10.25,
+                  0,
+                  1
+                ],
+                [
+                  -0.75,
+                  0,
+                  1
+                ],
+                [
+                  -0.75,
+                  0,
+                  -0.5
+                ]
+              ]
+            },
+            "26800d52-d4fc-5ea6-b853-205d20798e64": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  0.6,
+                  0,
+                  9.1
+                ],
+                [
+                  0.6,
+                  0,
+                  13.5
+                ],
+                [
+                  3.4,
+                  0,
+                  13.5
+                ],
+                [
+                  3.4,
+                  0,
+                  9.1
+                ]
+              ]
+            },
+            "2cc19128-1ec9-5eb1-8677-c550bcdcd322": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  3.6,
+                  0,
+                  -11.9
+                ],
+                [
+                  3.6,
+                  0,
+                  -6.5
+                ],
+                [
+                  6.4,
+                  0,
+                  -6.5
+                ],
+                [
+                  6.4,
+                  0,
+                  -11.9
+                ]
+              ]
+            },
+            "33a8352f-eabb-5e8f-89b9-3353c121012c": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  5.5,
+                  2,
+                  0.5
+                ],
+                [
+                  5.5,
+                  2,
+                  1
+                ],
+                [
+                  8.5,
+                  2,
+                  1
+                ],
+                [
+                  8.5,
+                  2,
+                  0.5
+                ]
+              ]
+            },
+            "3b2712d5-723e-5ec7-8c7c-5ec58ce09c76": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -0.25,
+                  0,
+                  0
+                ],
+                [
+                  -0.25,
+                  0,
+                  0.5
+                ],
+                [
+                  3.5,
+                  0,
+                  0.5
+                ],
+                [
+                  3.5,
+                  0,
+                  0
+                ]
+              ]
+            },
+            "3dc947cd-406d-544f-a8dc-2d1c32155abe": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -0.25,
+                  0,
+                  -3.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  -3
+                ],
+                [
+                  3.5,
+                  0,
+                  -3
+                ],
+                [
+                  3.5,
+                  0,
+                  -3.5
+                ]
+              ]
+            },
+            "3eab1c39-49b9-54da-aec4-9163f2674f68": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  0.25,
+                  0,
+                  6
+                ],
+                [
+                  0.25,
+                  0,
+                  6.9
+                ],
+                [
+                  3.25,
+                  0,
+                  6.9
+                ],
+                [
+                  3.25,
+                  0,
+                  6
+                ]
+              ]
+            },
+            "43460689-3a49-5db3-a423-3fe5051721fd": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  -14.1
+                ],
+                [
+                  -10.25,
+                  0,
+                  -11.1
+                ],
+                [
+                  3.6,
+                  0,
+                  -11.1
+                ],
+                [
+                  3.6,
+                  0,
+                  -14.1
+                ]
+              ]
+            },
+            "4932868c-02c5-511b-bcf6-e844e37cc458": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  0.25,
+                  0,
+                  1
+                ],
+                [
+                  0.25,
+                  0,
+                  6
+                ],
+                [
+                  3.25,
+                  0,
+                  6
+                ],
+                [
+                  3.25,
+                  0,
+                  1
+                ]
+              ]
+            },
+            "4fd6e76e-fb13-511a-8c20-30f9fe5776bc": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  2.9
+                ],
+                [
+                  -10.25,
+                  0,
+                  5.9
+                ],
+                [
+                  -4.4,
+                  0,
+                  5.9
+                ],
+                [
+                  -4.4,
+                  0,
+                  2.9
+                ]
+              ]
+            },
+            "54785d9e-62c8-59a0-b113-754f2de2c02b": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  4.25,
+                  0,
+                  1.5
+                ],
+                [
+                  4.25,
+                  0,
+                  5.5
+                ],
+                [
+                  4.5,
+                  0,
+                  5.5
+                ],
+                [
+                  4.5,
+                  0,
+                  1.5
+                ]
+              ]
+            },
+            "56f70a80-a4ee-5c99-bc33-1625b2dbc24a": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -1.5999999,
+                  0,
+                  2.9
+                ],
+                [
+                  -1.5999999,
+                  0,
+                  6
+                ],
+                [
+                  -0.75,
+                  0,
+                  6
+                ],
+                [
+                  -0.75,
+                  0,
+                  2.9
+                ]
+              ]
+            },
+            "57840259-5bee-5212-b424-b1986cb4d4c1": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -5.4,
+                  0,
+                  -8.9
+                ],
+                [
+                  -5.4,
+                  0,
+                  -6.5
+                ],
+                [
+                  -2.6,
+                  0,
+                  -6.5
+                ],
+                [
+                  -2.6,
+                  0,
+                  -8.9
+                ]
+              ]
+            },
+            "5c95fbe7-47c8-5e48-ac06-ae1b15365fca": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  -2.5
+                ],
+                [
+                  -10.25,
+                  0,
+                  -0.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  -0.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  -2.5
+                ]
+              ]
+            },
+            "6040ce61-f89a-52e6-b183-f68984a41ba5": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  5.5,
+                  0,
+                  6
+                ],
+                [
+                  5.5,
+                  0,
+                  13.5
+                ],
+                [
+                  8.5,
+                  0,
+                  13.5
+                ],
+                [
+                  8.5,
+                  0,
+                  6
+                ]
+              ]
+            },
+            "62ef767c-63a6-5790-8e8f-f43bc2804c67": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -0.75,
+                  0,
+                  6.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  13.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  13.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  6.5
+                ]
+              ]
+            },
+            "70635505-5799-53c1-b648-bab1fab58005": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -0.25,
+                  0,
+                  6.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  13.5
+                ],
+                [
+                  0.25,
+                  0,
+                  13.5
+                ],
+                [
+                  0.25,
+                  0,
+                  6.5
+                ]
+              ]
+            },
+            "7576db26-de6d-54e2-b51b-6a13df97d1af": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  3.25,
+                  0,
+                  1.5
+                ],
+                [
+                  3.25,
+                  0,
+                  5.5
+                ],
+                [
+                  3.5,
+                  0,
+                  5.5
+                ],
+                [
+                  3.5,
+                  0,
+                  1.5
+                ]
+              ]
+            },
+            "7a45f54f-fd50-581f-a545-93dce2b4e40b": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  3.75,
+                  0,
+                  6.5
+                ],
+                [
+                  3.75,
+                  0,
+                  13.5
+                ],
+                [
+                  4,
+                  0,
+                  13.5
+                ],
+                [
+                  4,
+                  0,
+                  6.5
+                ]
+              ]
+            },
+            "7ae6f274-73ea-597d-a4dd-7def26ab929d": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  6.4,
+                  0,
+                  -14.1
+                ],
+                [
+                  6.4,
+                  0,
+                  -6.5
+                ],
+                [
+                  10.25,
+                  0,
+                  -6.5
+                ],
+                [
+                  10.25,
+                  0,
+                  -14.1
+                ]
+              ]
+            },
+            "800d5e57-7cc2-561c-a463-7a92a26a8eb1": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  -3
+                ],
+                [
+                  -10.25,
+                  0,
+                  -2.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  -2.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  -3
+                ]
+              ]
+            },
+            "80fa7b7d-2484-5231-9fe7-5b0b65a04ae4": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  3.4,
+                  0,
+                  6.9
+                ],
+                [
+                  3.4,
+                  0,
+                  13.5
+                ],
+                [
+                  3.5,
+                  0,
+                  13.5
+                ],
+                [
+                  3.5,
+                  0,
+                  6.9
+                ]
+              ]
+            },
+            "810c8a58-4daa-5dcc-af01-b14adf7194df": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -0.25,
+                  0,
+                  1.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  5.5
+                ],
+                [
+                  0.25,
+                  0,
+                  5.5
+                ],
+                [
+                  0.25,
+                  0,
+                  1.5
+                ]
+              ]
+            },
+            "83b81274-46e2-5ac2-8671-2c77c3aa7131": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  9,
+                  0,
+                  6.5
+                ],
+                [
+                  9,
+                  0,
+                  13.5
+                ],
+                [
+                  10,
+                  0,
+                  13.5
+                ],
+                [
+                  10,
+                  0,
+                  6.5
+                ]
+              ]
+            },
+            "94ca9011-242b-5d33-aa8b-4f92d1398bdf": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  0.25,
+                  0,
+                  6.9
+                ],
+                [
+                  0.25,
+                  0,
+                  13.5
+                ],
+                [
+                  0.6,
+                  0,
+                  13.5
+                ],
+                [
+                  0.6,
+                  0,
+                  6.9
+                ]
+              ]
+            },
+            "9546eceb-aac1-5deb-bb1a-dc0b86aae542": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  10,
+                  0,
+                  6.5
+                ],
+                [
+                  10,
+                  0,
+                  13.5
+                ],
+                [
+                  10.25,
+                  0,
+                  13.5
+                ],
+                [
+                  10.25,
+                  0,
+                  6.5
+                ]
+              ]
+            },
+            "97fc7c26-182a-536c-b5eb-5b583d24b312": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  -17.5
+                ],
+                [
+                  -10.25,
+                  0,
+                  -14.1
+                ],
+                [
+                  10.25,
+                  0,
+                  -14.1
+                ],
+                [
+                  10.25,
+                  0,
+                  -17.5
+                ]
+              ]
+            },
+            "9f708b99-0d91-5c7b-9a03-2dfdcc9d01d2": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  8.1
+                ],
+                [
+                  -10.25,
+                  0,
+                  13.5
+                ],
+                [
+                  -5.6,
+                  0,
+                  13.5
+                ],
+                [
+                  -5.6,
+                  0,
+                  8.1
+                ]
+              ]
+            },
+            "9fb9259c-f414-5d55-a22f-32789b1a3a43": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  4.5,
+                  2,
+                  -3.5
+                ],
+                [
+                  4.5,
+                  2,
+                  0.5
+                ],
+                [
+                  9.5,
+                  2,
+                  0.5
+                ],
+                [
+                  9.5,
+                  2,
+                  -3.5
+                ]
+              ]
+            },
+            "af14bb04-70cd-58d9-bbd7-a3447ec3f3ae": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -10.25,
+                  0,
+                  -3.5
+                ],
+                [
+                  -10.25,
+                  0,
+                  -3
+                ],
+                [
+                  -0.25,
+                  0,
+                  -3
+                ],
+                [
+                  -0.25,
+                  0,
+                  -3.5
+                ]
+              ]
+            },
+            "af5c4592-79ba-5b36-a702-e5e90897920f": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -0.75,
+                  0,
+                  0
+                ],
+                [
+                  -0.75,
+                  0,
+                  0.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  0.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  0
+                ]
+              ]
+            },
+            "b20b81e5-921f-5a4a-985b-41da97fac0cf": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  4.25,
+                  0,
+                  6.5
+                ],
+                [
+                  4.25,
+                  0,
+                  13.5
+                ],
+                [
+                  5,
+                  0,
+                  13.5
+                ],
+                [
+                  5,
+                  0,
+                  6.5
+                ]
+              ]
+            },
+            "b8b9d28a-d6f9-53fe-9d82-1dc7205e22bf": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -0.75,
+                  0,
+                  1.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  5.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  5.5
+                ],
+                [
+                  -0.25,
+                  0,
+                  1.5
+                ]
+              ]
+            },
+            "c2d755f6-aa30-5529-92e1-8e93f6c8fc68": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  3.75,
+                  0,
+                  1.5
+                ],
+                [
+                  3.75,
+                  0,
+                  5.5
+                ],
+                [
+                  4,
+                  0,
+                  5.5
+                ],
+                [
+                  4,
+                  0,
+                  1.5
+                ]
+              ]
+            },
+            "c3988174-ebdb-529e-ad46-efe4a5637dee": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  5.5,
+                  2,
+                  1
+                ],
+                [
+                  5.5,
+                  0,
+                  6
+                ],
+                [
+                  8.5,
+                  0,
+                  6
+                ],
+                [
+                  8.5,
+                  2,
+                  1
+                ]
+              ]
+            },
+            "d22c9f3c-7372-5947-ba61-a766c92e4993": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  9.5,
+                  0,
+                  1.5
+                ],
+                [
+                  9.5,
+                  0,
+                  5.5
+                ],
+                [
+                  10,
+                  0,
+                  5.5
+                ],
+                [
+                  10,
+                  0,
+                  1.5
+                ]
+              ]
+            },
+            "d6021b3f-497a-5cd6-8454-c8310eddafe2": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  0.25,
+                  0,
+                  0.5
+                ],
+                [
+                  0.25,
+                  0,
+                  1
+                ],
+                [
+                  3.25,
+                  0,
+                  1
+                ],
+                [
+                  3.25,
+                  0,
+                  0.5
+                ]
+              ]
+            },
+            "f50a9aff-a0fc-5985-9f0e-19729428cce4": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  5,
+                  0,
+                  6.5
+                ],
+                [
+                  5,
+                  0,
+                  13.5
+                ],
+                [
+                  5.5,
+                  0,
+                  13.5
+                ],
+                [
+                  5.5,
+                  0,
+                  6.5
+                ]
+              ]
+            },
+            "f9888fff-5cbe-5847-899e-fdcc018d3b08": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  3.25,
+                  0,
+                  6.5
+                ],
+                [
+                  3.25,
+                  0,
+                  6.9
+                ],
+                [
+                  3.5,
+                  0,
+                  6.9
+                ],
+                [
+                  3.5,
+                  0,
+                  6.5
+                ]
+              ]
+            },
+            "fec7500c-a6bb-5005-abd3-b868e6546c8a": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -5.6,
+                  0,
+                  5.9
+                ],
+                [
+                  -5.6,
+                  0,
+                  6
+                ],
+                [
+                  -4.4,
+                  0,
+                  6
+                ],
+                [
+                  -4.4,
+                  0,
+                  5.9
+                ]
+              ]
+            },
+            "ff2221b0-bd50-5d39-b387-2aa9e623dc3c": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -4.4,
+                  0,
+                  5.1
+                ],
+                [
+                  -4.4,
+                  0,
+                  6
+                ],
+                [
+                  -1.5999999,
+                  0,
+                  6
+                ],
+                [
+                  -1.5999999,
+                  0,
+                  5.1
+                ]
+              ]
+            },
+            "ff46f370-add1-5195-b79a-e68d95bc91f1": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -5.6,
+                  0,
+                  6
+                ],
+                [
+                  -5.6,
+                  0,
+                  13.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  13.5
+                ],
+                [
+                  -0.75,
+                  0,
+                  6
+                ]
+              ]
+            }
+          }
+        }
+      },
+      "label": "Prepared walkable navigation surfaces",
       "parent": null
     },
     "30000000-0000-4000-8000-000000008000": {

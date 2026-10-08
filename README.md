@@ -1,6 +1,6 @@
 # Rust Web Game Engine
 
-A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics with motorized joints, batched 2D sprites/tilemaps, grid navigation, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, imported skinned characters, authored animation state machines, game UI, mapped input, audio, saves, structured tests, and isolated runtime debugging. Its CLI, MCP server, and browser editor share the same guarded project operations.
+A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics with motorized joints, batched 2D sprites/tilemaps, grid and static 3D surface navigation, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, imported skinned characters, authored animation state machines, game UI, mapped input, audio, saves, structured tests, and isolated runtime debugging. Its CLI, MCP server, and browser editor share the same guarded project operations.
 
 **Engine Studio** opens the Physics Workshop: 53 entities, 37 rigid bodies, imported GLB columns, materials, shadows, a collapsing stack, rolling spheres, and dominoes. The arena is a separate gameplay plugin. An independent motion plugin demonstrates adding new Rust components, resources, systems, and actions without changing the kernel.
 
@@ -151,7 +151,7 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `engine_assets` | Shared bounded GLB node/skin/material parsing and deterministic clip sampling |
 | `engine_model` | Versioned scenes, UUID identity, component registry and validation |
 | `engine_core` | Generic ECS interface, plugins, ordered systems, actions, hierarchy, snapshots and checkpoints |
-| `engine_features` | Prefabs, timeline/joint animation, authored animation machines, follow cameras, audio transport, UI, input maps and grid navigation |
+| `engine_features` | Prefabs, timeline/joint animation, authored animation machines, follow cameras, audio transport, UI, input maps, grid and static 3D surface navigation |
 | `engine_physics2d` | Dedicated XY Rapier solver, box/circle/capsule bodies, sensors, layer filters, ray queries and complete checkpoints |
 | `engine_physics` | Rapier bodies, motorized joints, capsule controllers, static mesh collision, camera obstruction, contacts, sensors, queries and complete checkpoints |
 | `game_arena` | The example game's movement, combat, pickups and progression |
@@ -160,3 +160,5 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
 
 This is an engine under active development. Its 3D profile includes capsule controllers, motorized jointed mechanisms, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Bounded 1D/2D animation blend graphs, masked override/additive layers and translation/yaw root motion, dedicated 2D rigid bodies and swept capsule controllers, fixed tile collision, normal/metallic-roughness/emissive maps, material alpha and point/spot lights are implemented. Unified graph-state controllers add explicit phase synchronization, event ownership and inspectable transition decisions; Signal Run uses them for locomotion and actions. Explicit retargeting and two-bone IK are implemented. Constrained/full-body IK, foot planting, one-way platforms, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.
+
+Static 3D navigation provides generated planar walkable surfaces, explicit portal queries, capsule followers and read-only agent/Studio inspection. See [navigation contracts and bounds](docs/navigation.md). The Signal Run navigation course uses keys 1/2/3 for destinations and B for a physical corridor barrier.

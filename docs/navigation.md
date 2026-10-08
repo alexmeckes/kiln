@@ -1,0 +1,227 @@
+# Static 3D navigation
+
+Navigation separates **declared walkable space**, deterministic route queries and
+physical movement. `engine.navigation_mesh@1` contains convex floor regions and
+shared-boundary portals. Queries return world-space foot points; they never move
+an entity. Physics remains collision authority when a game follows the route.
+
+Install `FeaturesTypesPlugin` or `FeaturesPlugin` to register the mesh. Its region
+and portal IDs are canonical UUIDs scoped to that mesh, distinct from the scene
+entity containing it. Coordinates are **static world coordinates**: transforming
+or reparenting the containing entity does not move its navigation geometry.
+
+## Surface and clearance contract
+
+A `NavigationRegion` contains `vertices` and `clearance: {radius,height}`. Vertices
+are an upward-wound, strictly convex, coplanar polygon of 3–16 floor points. The
+region describes permitted **capsule-center positions**, already inset from
+unsupported floor edges and obstacles. Clearance is the explicitly declared
+maximum capsule radius and total height throughout that region. It is not inferred
+from imported meshes, render bounds or arbitrary physical colliders.
+
+A `NavigationPortal` contains `from`, `to`, two `endpoints`, and optional
+`bidirectional` (default true). Both endpoints must lie on one boundary edge of
+each incident region. The incident regions must be on opposite sides of that edge
+in XZ. This admits adjoining slopes and partial shared edges, but no disconnected
+jumps, stairs without connecting surfaces, elevators, teleports or gap links.
+
+Geometry admission uses a `0.0001` metre distance tolerance. Every route segment
+lies within one declared convex region under that tolerance. This is not a
+physical collision margin. Authored clearance claims can still be wrong; the
+physics consumer must not bypass collision checks because a path was found.
+
+Bounds are 512 regions, 1,024 portals and 16 vertices per region. Coordinates are
+finite within ±100,000 metres. Declared radius is `0.001..1000`; total height is
+`2*radius..2000`. Source hashes use canonical semantic JSON, including signed-zero
+normalization. A `NavigationBake` contains the exact source hash and derived
+normals/slopes. Queries validate serialized derived data before using it;
+`validate_navigation_bake(source,bake)` additionally ties it to the expected source.
+
+## Generated preparation
+
+`NavigationSurfaceRecipe` accepts raw rectangular planar floor patches and
+explicit world-space AABB blockers. A patch has XZ `min`/`max` and three elevation
+coefficients:
+
+`y = elevation[0] + elevation[1]*(x-min[0]) + elevation[2]*(z-min[1])`
+
+`prepare_navigation` partitions these bounded patches, conservatively accounts for
+the requested capsule envelope, merges admitted cells into convex regions and
+connects matching shared boundaries. The returned mesh uses the same independently
+validated region/portal contract as hand-authored center-safe surfaces. The
+coordinate partition is a preparation technique; runtime paths operate on the
+resulting surface graph.
+
+Preparation allows 1–32 source surfaces, at most 128 blockers, 256 coordinate
+cuts per axis and 65,536 total partition cells across the recipe. The final
+512-region/1,024-portal limits still apply. Its requested radius is
+`0.001..100`, total height is `2*radius..1000`, and maximum slope is below 89
+degrees. Coplanar overlapping floor patches and overlapping planes that cross
+at the same height are rejected; stacked floors require explicit headroom blockers.
+
+Only the declared recipe is checked. Supply collision envelopes for walls,
+overhangs and ceilings explicitly; a floor patch is not implicitly an overhead
+solid. This is not general triangle-soup/Recast baking or automatic synchronization
+with arbitrary game collision data. Reprepare and guardedly replace the component
+when the recipe changes.
+
+## Projection and routes
+
+`NavigationQueryProfile` declares radius, total height and maximum slope in
+**degrees**, `0..89`. Regions incompatible with the profile are excluded. Requests
+can additionally name existing `excluded_regions` explicitly.
+
+`project_navigation` returns the nearest eligible surface point, its region ID and
+distance. Equal-distance ties use region UUID order. An explicit maximum projection
+distance prevents an off-mesh destination from silently becoming a far-away goal.
+The report distinguishes `projected`, `no_eligible_region` and
+`outside_projection_limit`; rejected distance remains observable.
+
+`route_navigation` projects both endpoints, then runs deterministic Dijkstra over
+arrival-portal/region states. Each crossing uses the portal midpoint. Edge cost is
+the world distance between consecutive crossing points. Sorted stable IDs resolve
+equal costs, and no hash iteration order influences the result. This is the minimum
+route **within the portal-midpoint graph**, not a globally shortest continuous
+geodesic through arbitrary portal positions.
+
+A request must supply `max_visited` between 1 and 2,049. Budget exhaustion returns
+`budget_exceeded`, even if an unproven candidate has been encountered. It does not
+return a partial path as a successful answer. Other outcomes are `found`,
+`start_not_found`, `goal_not_found` and `disconnected`.
+
+The returned `NavigationRoute` records the original request, source hash, status,
+reason, both projection reports, distance and visited count. A successful route
+contains projected start, portal midpoints and projected goal in `waypoints`.
+`regions` names the convex region for every successive segment;
+`portals` names each crossing. Failed routes contain no waypoints.
+
+## Agent operations
+
+The same read-only operation is available as:
+
+```sh
+engine navigation --project ROOT --request REQUEST.json
+```
+
+MCP uses `engine_navigation` with `{request: ...}`; HTTP uses
+`POST /api/navigation` with the request directly. Discover `navigation_schema`
+through `engine schema` or the MCP tool schema. Every action requires an existing
+project-relative `scene`. Inspect and route also require the mesh entity UUID:
+
+```json
+{
+  "action": "route",
+  "scene": "scenes/main.scene.json",
+  "mesh": "90000000-0000-4000-8000-000000000001",
+  "query": {
+    "start": [1, 0, 1],
+    "goal": [9, 0, 9],
+    "profile": { "radius": 0.4, "height": 1.8, "max_slope_degrees": 45 },
+    "max_projection_distance": 0.2,
+    "max_visited": 2049,
+    "excluded_regions": []
+  }
+}
+```
+
+`action: "inspect"` returns the mesh and validated bake. `action: "prepare"`
+accepts `recipe` and returns `candidate_component`, `bake` and preparation counters.
+All responses include the original `document_id`, `document_revision`,
+`scene_revision` and `validation_catalog`. Persist the candidate with the observed
+original guards using `engine apply` or `engine transact`; preparation itself does
+not edit a scene or create an authoring receipt.
+
+These operations dispatch to an already current compiled project before acquiring
+observation locks. They never compile, select a publication, recover a pending
+transaction or execute startup/stepping systems. Pending recovery and stale builds
+are explicit failures. Queries describe pinned authored navigation, not a live
+physical collision test. A `found` route is distinct from successful gameplay
+arrival; inspect the follower/physics receipts for actual motion and blocking.
+
+## Code and verification
+
+- [Authored and query types](../crates/engine_features/src/navigation.rs)
+- [Geometry admission](../crates/engine_features/src/navigation_geometry.rs)
+- [Projection and deterministic search](../crates/engine_features/src/navigation_query.rs)
+- [Surface preparation](../crates/engine_features/src/navigation_prepare.rs)
+- [Transport-independent Project operation](../crates/engine_cli/src/navigation.rs)
+
+```sh
+cargo test -p engine_features --test navigation --locked
+cargo test -p engine_cli --test navigation --locked
+node crates/engine_features/examples/verify_navigation.mjs
+```
+
+Tests cover convex corridor containment around uncovered space, slopes, projection
+limits, directional portals, stable ties, clearance filters, disconnected regions,
+budget failures and tampered derived data. The conformance helper compares complete
+native/Wasm generated geometry, IDs/hashes, all query outcomes, catalog, snapshots
+and checkpoint continuation. CLI tests compare complete transport results and
+verify that stale-build/pending-recovery observation does not build or publish.
+
+## Capsule followers
+
+Install `PhysicsNavigationPlugin` after `PhysicsPlugin` and `FeaturesPlugin`.
+`PhysicsTypesPlugin` registers its serializable types for independent spawn
+registries. Put `engine.navigation_agent@1` on a capsule with a character controller,
+motor and `engine.character_motion@1`. It references the mesh entity and accepts a
+world-foot `destination`, or `null` to idle. The composed capsule dimensions plus
+physics skin determine the query profile: radius is half X scale plus skin width,
+and height is Y scale plus twice skin width. Positive uniform nonphysical parents
+use the existing physical hierarchy rules. Mesh geometry itself remains world-space.
+
+Game policy sets destinations before `navigation.follow`; the follower submits one
+planar displacement before `physics.step`. `navigation.complete` copies the actual
+physics receipt afterward. The follower never writes transforms, jumps, or the
+motor's velocity mode. Character root motion and navigation cannot own the same
+capsule. A game can use animation visually while navigation owns physical travel.
+
+The agent's `speed` is bounded by its controller, `arrival_radius` applies only at
+the final projected goal, and `projection_distance` bounds endpoint projection.
+Intermediate portal points use a tight 0.001 metre planar gate so a large arrival
+radius cannot shortcut corners. Vertical arrival tolerance is the controller's
+ground-snap distance plus skin width plus 0.05 metres. Gravity and swept capsule
+collision handle elevation; navigation supplies no teleport or upward impulse.
+
+Moving destinations replan at `replan_interval` ticks, including small changes.
+Changing the mesh/profile, arrival/retry bounds, or explicit `excluded_regions`
+replans immediately. Moving an arrived capsule out of its goal gate also replans.
+Clearance or slope rejection and disconnected routes become `unreachable` with the
+original query and diagnostic retained. An obstacle introduced only in physics does
+not secretly alter the declared mesh. Consecutive sweeps with less than 10% progress
+along requested travel increment `blocked_ticks`; a stationary capsule at the wrong
+elevation also counts after it fails to settle. After the configured threshold and
+planning interval, the follower retries from its current foot point. At
+`max_replans` exhausted retries it becomes `blocked` and stops requesting travel.
+Changing the destination or explicit region closures requests a new plan. There is
+no accumulated displacement to release when a blocker disappears.
+
+`engine.navigation_agent_state@1` exposes `idle`, `disabled`, `following`, `arrived`,
+`unreachable` or `blocked`, the reason, complete planned route, next waypoint,
+planning tick, blockage counters and requested/applied physics receipt. The current
+policy destination can differ from the planned destination until the next planning
+interval. There are at most 64 followers. Derived mesh/route caches are omitted from
+saves and rebuilt from validated sources. Restore recomputes the route, validates
+cursor/status relationships, reconstructs submitted displacement and compares the
+last receipt exactly. Historical counters demonstrate internal consistency, not
+proof of an authentic play history.
+
+## Human and browser inspection
+
+Studio's **Routes** toggle is off by default. The overlay reads bounded
+Rust navigation observations and projects points through the renderer's current
+camera. It displays planned routes, projected goals, failure status and waypoint
+progress. The observation distinguishes pending requested goals from planned goals. Debug lines
+can appear through occluders; they are not gameplay geometry or a visibility test.
+The overlay caps displayed followers/points and reports truncation. It cannot set a
+destination, run pathfinding, advance simulation or mutate checkpoints.
+
+`examples/action-game/scenes/navigation.scene.json` is a standalone Signal Run
+course outside the three-scene campaign graph. Keys **1**, **2**, **3** request a wall
+detour, a disconnected island and return home; **B** toggles a physical-only corridor
+barrier. Migrated campaign sentinels use game-owned patrol/pursuit/return decisions
+and the same engine follower. Campaign jump gaps remain disconnected for navigation.
+
+This milestone does not provide triangle-mesh baking, dynamic obstacle carving,
+crowd avoidance, moving platforms, jump links, 2D surface following or continuous
+funnel optimization. The existing bounded grid navigation remains a separate API.

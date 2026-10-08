@@ -16,6 +16,7 @@ mod character_motion;
 mod geometry;
 mod joints;
 mod joints_backend;
+mod navigation;
 mod queries;
 mod root_motion;
 pub use camera::PhysicsCameraPlugin;
@@ -28,6 +29,11 @@ pub use geometry::{TRIMESH_COLLIDER, TriMeshCollider};
 pub use joints::{
     JOINT_STATE, JointFrame, JointKind, JointMotor, JointState, MAX_PHYSICS_JOINTS, PHYSICS_JOINT,
     PhysicsJoint,
+};
+pub use navigation::{
+    MAX_NAVIGATION_AGENTS, NAV_AGENT, NAVIGATION_AGENT_STATE, NavigationAgent,
+    NavigationAgentState, NavigationSample, NavigationStatus, PhysicsNavigationPlugin,
+    navigation_agent_foot,
 };
 pub use queries::{SphereHit, sphere_cast};
 pub use root_motion::{
@@ -341,6 +347,7 @@ impl Plugin for PhysicsTypesPlugin {
         geometry::register(builder)?;
         character::register(builder)?;
         character_motion::register(builder)?;
+        navigation::register(builder)?;
         joints::register(builder)?;
         builder.model_registry_mut().register_scene_validator("engine.physics.scene@1",|scene|{
             let mut diagnostics=Vec::new();
@@ -551,6 +558,26 @@ fn pose_near(a: &Transform, b: &Transform) -> bool {
             .abs()
             < 1e-4
 }
+/// Observe the exact pose that reconciliation will sweep. Recomposition of an
+/// unchanged parented local pose introduces another float roundtrip; the cached
+/// solver pose remains authoritative until the local transform or parent changes.
+fn observed_physical_transform(
+    world: &EngineWorld,
+    id: &str,
+    local: &Transform,
+    parent: Option<[[f32; 4]; 4]>,
+) -> Result<Transform, String> {
+    if let Some(previous) = world
+        .resource::<PhysicsState>()
+        .and_then(|state| state.links.get(id))
+        .filter(|link| &link.last_local == local && link.parent_matrix == parent)
+    {
+        Ok(previous.last_transform.clone())
+    } else {
+        physical_world_transform(local, parent)
+    }
+}
+
 fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     geometry::validate_world(world)?;
     character::validate_world(world)?;
@@ -562,16 +589,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             .ok_or("Rigid body missing transform")?
             .clone();
         let parent = physical_parent(world, &id)?;
-        let previous = world
-            .resource::<PhysicsState>()
-            .and_then(|s| s.links.get(&id));
-        let transform = if let Some(previous) =
-            previous.filter(|link| link.last_local == local && link.parent_matrix == parent)
-        {
-            previous.last_transform.clone()
-        } else {
-            physical_world_transform(&local, parent)?
-        };
+        let transform = observed_physical_transform(world, &id, &local, parent)?;
         desired.push((
             id.clone(),
             transform,

@@ -1,0 +1,940 @@
+{
+  "entities": {
+    "30000000-0000-4000-8000-000000000003": {
+      "components": {
+        "engine.follow_camera@1": {
+          "distance": 24,
+          "enabled": true,
+          "far": 160,
+          "follow_factor": 1,
+          "fov_y": 0.9,
+          "max_pitch": 1.2,
+          "min_pitch": 0.15,
+          "near": 0.05,
+          "offset": [
+            0,
+            0,
+            0
+          ],
+          "orbit_speed": 0.03,
+          "pitch": 0.9,
+          "pitch_action": null,
+          "target": "30000000-0000-4000-8000-000000000986",
+          "yaw": 0,
+          "yaw_action": "orbit"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Navigation overview",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000005": {
+      "components": {
+        "engine.input_map@1": {
+          "bindings": [
+            {
+              "action": "nav_detour",
+              "code": "Digit1",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "nav_unreachable",
+              "code": "Digit2",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "nav_return",
+              "code": "Digit3",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "nav_block",
+              "code": "KeyB",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "orbit",
+              "code": "KeyQ",
+              "kind": "keyboard",
+              "value": -1
+            },
+            {
+              "action": "orbit",
+              "code": "KeyE",
+              "kind": "keyboard",
+              "value": 1
+            }
+          ]
+        }
+      },
+      "label": "Navigation controls",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000010": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.16,
+            0.24,
+            0.3
+          ],
+          "metallic": 0.15,
+          "roughness": 0.65
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.16,
+            0.24,
+            0.3
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            16,
+            1,
+            16
+          ],
+          "translation": [
+            0,
+            -0.5,
+            0
+          ]
+        }
+      },
+      "label": "Navigation floor",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000011": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.36,
+            0.24,
+            0.25
+          ],
+          "metallic": 0.15,
+          "roughness": 0.65
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.36,
+            0.24,
+            0.25
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            4,
+            1,
+            4
+          ],
+          "translation": [
+            14,
+            -0.5,
+            0
+          ]
+        }
+      },
+      "label": "Disconnected island",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000970": {
+      "components": {
+        "engine.navigation_mesh@1": {
+          "portals": {
+            "7635e93b-62fa-5684-b152-32c7a1c0ea2d": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  1,
+                  0,
+                  -4.5
+                ],
+                [
+                  7.5,
+                  0,
+                  -4.5
+                ]
+              ],
+              "from": "5695b51d-e9d8-524f-adce-94e971e57c09",
+              "to": "abf93230-7c26-557f-a781-b77450fb7e50"
+            },
+            "9c48b039-b051-5f6b-9492-a478b3d5bb90": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -1,
+                  0,
+                  4.5
+                ],
+                [
+                  -1,
+                  0,
+                  7.5
+                ]
+              ],
+              "from": "0b18d338-b435-5f8b-ba2b-3fe36cda048f",
+              "to": "b8c76946-481f-5655-9f89-b395ab38bbee"
+            },
+            "e899d17c-6665-5b65-ab9a-565199a7c38c": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  1,
+                  0,
+                  4.5
+                ],
+                [
+                  1,
+                  0,
+                  7.5
+                ]
+              ],
+              "from": "abf93230-7c26-557f-a781-b77450fb7e50",
+              "to": "b8c76946-481f-5655-9f89-b395ab38bbee"
+            },
+            "f0babb31-d43f-5a91-95ae-13f15ac44099": {
+              "bidirectional": true,
+              "endpoints": [
+                [
+                  -7.5,
+                  0,
+                  -4.5
+                ],
+                [
+                  -1,
+                  0,
+                  -4.5
+                ]
+              ],
+              "from": "5695b51d-e9d8-524f-adce-94e971e57c09",
+              "to": "0b18d338-b435-5f8b-ba2b-3fe36cda048f"
+            }
+          },
+          "regions": {
+            "0b18d338-b435-5f8b-ba2b-3fe36cda048f": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -7.5,
+                  0,
+                  -4.5
+                ],
+                [
+                  -7.5,
+                  0,
+                  7.5
+                ],
+                [
+                  -1,
+                  0,
+                  7.5
+                ],
+                [
+                  -1,
+                  0,
+                  -4.5
+                ]
+              ]
+            },
+            "5695b51d-e9d8-524f-adce-94e971e57c09": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -7.5,
+                  0,
+                  -7.5
+                ],
+                [
+                  -7.5,
+                  0,
+                  -4.5
+                ],
+                [
+                  7.5,
+                  0,
+                  -4.5
+                ],
+                [
+                  7.5,
+                  0,
+                  -7.5
+                ]
+              ]
+            },
+            "abf93230-7c26-557f-a781-b77450fb7e50": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  1,
+                  0,
+                  -4.5
+                ],
+                [
+                  1,
+                  0,
+                  7.5
+                ],
+                [
+                  7.5,
+                  0,
+                  7.5
+                ],
+                [
+                  7.5,
+                  0,
+                  -4.5
+                ]
+              ]
+            },
+            "b8c76946-481f-5655-9f89-b395ab38bbee": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  -1,
+                  0,
+                  4.5
+                ],
+                [
+                  -1,
+                  0,
+                  7.5
+                ],
+                [
+                  1,
+                  0,
+                  7.5
+                ],
+                [
+                  1,
+                  0,
+                  4.5
+                ]
+              ]
+            },
+            "fb305bcd-2cd7-59c9-9339-d1a486a63f4b": {
+              "clearance": {
+                "height": 1.9,
+                "radius": 0.5
+              },
+              "vertices": [
+                [
+                  12.5,
+                  0,
+                  -1.5
+                ],
+                [
+                  12.5,
+                  0,
+                  1.5
+                ],
+                [
+                  15.5,
+                  0,
+                  1.5
+                ],
+                [
+                  15.5,
+                  0,
+                  -1.5
+                ]
+              ]
+            }
+          }
+        }
+      },
+      "label": "Prepared walkable navigation surfaces",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000980": {
+      "components": {
+        "engine.character_controller@1": {
+          "gravity": 20,
+          "ground_snap": 0.15,
+          "jump_speed": 8,
+          "max_fall_speed": 50,
+          "max_slope_angle": 0.7853982,
+          "max_speed": 12,
+          "skin_width": 0.02,
+          "step_height": 0.32
+        },
+        "engine.character_motion@1": {},
+        "engine.character_motor@1": {},
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "capsule"
+        },
+        "engine.material@1": {
+          "color": [
+            0.35,
+            0.95,
+            0.7
+          ],
+          "metallic": 0.15,
+          "roughness": 0.65
+        },
+        "engine.navigation_agent@1": {
+          "arrival_radius": 0.2,
+          "blocked_ticks": 20,
+          "destination": null,
+          "enabled": true,
+          "excluded_regions": [],
+          "max_replans": 2,
+          "mesh": "30000000-0000-4000-8000-000000000970",
+          "projection_distance": 2.5,
+          "replan_interval": 20,
+          "speed": 4
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "kinematic",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.18,
+            0.25
+          ],
+          "kind": "sphere"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.8,
+            1.8,
+            0.8
+          ],
+          "translation": [
+            -5,
+            0.95,
+            0
+          ]
+        },
+        "signal.navigation_demo@1": {
+          "barrier": "30000000-0000-4000-8000-000000000982",
+          "detour": [
+            5,
+            0,
+            -5
+          ],
+          "home": [
+            -5,
+            0,
+            0
+          ],
+          "unreachable": [
+            14,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Navigation capsule",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000981": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.21,
+            0.39,
+            0.58
+          ],
+          "metallic": 0.15,
+          "roughness": 0.65
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.21,
+            0.39,
+            0.58
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            2,
+            8
+          ],
+          "translation": [
+            0,
+            1,
+            0
+          ]
+        }
+      },
+      "label": "Fixed route obstacle",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000982": {
+      "components": {
+        "engine.collider@1": {
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.material@1": {
+          "color": [
+            0.8,
+            0.27,
+            0.17
+          ],
+          "metallic": 0.15,
+          "roughness": 0.65
+        },
+        "engine.rigid_body@1": {
+          "friction": 0.6,
+          "gravity_scale": 0,
+          "kind": "fixed",
+          "mass": 1,
+          "restitution": 0,
+          "velocity": [
+            0,
+            0,
+            0
+          ]
+        },
+        "engine.shape@1": {
+          "color": [
+            0.8,
+            0.27,
+            0.17
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            9,
+            2,
+            0.4
+          ],
+          "translation": [
+            -3.5,
+            12,
+            -4.85
+          ]
+        }
+      },
+      "label": "Toggle corridor blocker",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000983": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.95,
+            0.6
+          ],
+          "metallic": 0.15,
+          "roughness": 0.65
+        },
+        "engine.shape@1": {
+          "color": [
+            0.2,
+            0.95,
+            0.6
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            0.05,
+            1
+          ],
+          "translation": [
+            5,
+            0.03,
+            -5
+          ]
+        }
+      },
+      "label": "Reachable destination",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000984": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.95,
+            0.36,
+            0.22
+          ],
+          "metallic": 0.15,
+          "roughness": 0.65
+        },
+        "engine.shape@1": {
+          "color": [
+            0.95,
+            0.36,
+            0.22
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            0.05,
+            1
+          ],
+          "translation": [
+            14,
+            0.03,
+            0
+          ]
+        }
+      },
+      "label": "Unreachable destination",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000985": {
+      "components": {
+        "engine.material@1": {
+          "color": [
+            0.2,
+            0.75,
+            0.95
+          ],
+          "metallic": 0.15,
+          "roughness": 0.65
+        },
+        "engine.shape@1": {
+          "color": [
+            0.2,
+            0.75,
+            0.95
+          ],
+          "kind": "box"
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            0.05,
+            1
+          ],
+          "translation": [
+            -5,
+            0.03,
+            0
+          ]
+        }
+      },
+      "label": "Home destination",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000986": {
+      "components": {
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            3.5,
+            0,
+            -1
+          ]
+        }
+      },
+      "label": "Overview target",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000990": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.045,
+            0.065,
+            0.9
+          ],
+          "binding": null,
+          "color": [
+            0.92,
+            0.98,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 20,
+          "kind": "text",
+          "rect": [
+            16,
+            16,
+            1200,
+            32
+          ],
+          "text": "NAVIGATION / DETOUR COURSE",
+          "visible": true,
+          "z_index": 10
+        }
+      },
+      "label": "Navigation demonstration",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000991": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.045,
+            0.065,
+            0.9
+          ],
+          "binding": null,
+          "color": [
+            0.92,
+            0.98,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "text",
+          "rect": [
+            16,
+            52,
+            1200,
+            32
+          ],
+          "text": "1 detour · 2 disconnected island · 3 return · B block corridor · Q/E camera",
+          "visible": true,
+          "z_index": 10
+        }
+      },
+      "label": "Navigation controls",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000992": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.045,
+            0.065,
+            0.9
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/route",
+            "resource": "signal.navigation_readout@1"
+          },
+          "color": [
+            0.92,
+            0.98,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "text",
+          "rect": [
+            16,
+            92,
+            1200,
+            32
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 10
+        }
+      },
+      "label": "Follower status",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000993": {
+      "components": {
+        "engine.ui@1": {
+          "action": null,
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.045,
+            0.065,
+            0.9
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/motion",
+            "resource": "signal.navigation_readout@1"
+          },
+          "color": [
+            0.92,
+            0.98,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "text",
+          "rect": [
+            16,
+            126,
+            1200,
+            32
+          ],
+          "text": "",
+          "visible": true,
+          "z_index": 10
+        }
+      },
+      "label": "Movement receipt",
+      "parent": null
+    }
+  },
+  "id": "46b8e384-e5b4-4a05-9302-106f46c72579",
+  "label": "Signal Run · navigation detour course",
+  "schema_version": 1
+}

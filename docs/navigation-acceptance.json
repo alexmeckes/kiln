@@ -1,0 +1,401 @@
+{
+  "format": "engine-navigation-acceptance-v1",
+  "date": "2026-10-08",
+  "scope": "Static 3D planar surface generation, deterministic portal queries, physics capsule following, read-only guarded authoring and Studio inspection; integrated sentinel patrol/pursuit/return.",
+  "build_id": "c011d8755513f7da62f193c58bcd030cb4727928ebf5a51b6469bca3c48397c9",
+  "source_hash": "924b62c7b0e9dd77aa1e638e39a4d962889129883327ffb1cc8cac03a28a1608",
+  "profile": "dev",
+  "publication": {
+    "native": "5b554d96a662da6987fedebd26acde1894ce045d82466508af70d5705abd97a4",
+    "wasm": "1525765f5cf026bce9d24e27eb31afce4a2f1691a48cd78aed0cbd6247d19208"
+  },
+  "authored_transaction": {
+    "documents": [
+      {
+        "after_revision": "743e63b21ef402660c9406e6e4fd513b0e1441f13ef8753c30e8c3cd7f18115e",
+        "before_revision": "a9405ea6d6f17038ac356a908062c2e1a326324cf287d8d7c70320ba33644722",
+        "document_id": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+        "path": "scenes/hub.scene.json",
+        "scene_revision": "a099ad937b0b5988307e76b92018ad89870660f49feb73b572a43fc6d579c5d7",
+        "write": true
+      },
+      {
+        "after_revision": "e475e3d52b6aa7793a3cc52470ccf02f925d54411d38cc03bfd04ac105658bdc",
+        "before_revision": "07f31b0a5d4759380f07b2c127df8d2ff1b51821a9b90946e0f9edc5656b89ce",
+        "document_id": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+        "path": "scenes/main.scene.json",
+        "scene_revision": "bd8e2ac203057b1ebd2aee24111677c462817a52477058f3657c69f891a4466f",
+        "write": true
+      },
+      {
+        "after_revision": "5a1de1a61c236415fb987768a4e45b85ebb5c51a9f564cb76f315894922ee7fd",
+        "before_revision": "7ec9764784f232ffafb150dfa4c8b64eba0a518c54ba39cd902c9fdf417e9529",
+        "document_id": "46b8e384-e5b4-4a05-9302-106f46c72579",
+        "path": "scenes/navigation.scene.json",
+        "scene_revision": "8ac979e5912cf581056d7f82ccae8e85e81c6d4b32d6e004778fb0015610db65",
+        "write": true
+      },
+      {
+        "after_revision": "e115929f3dfdbadea1220f5287e15eca37630e5d7f5c3f2ba19a158c6d4bd2ec",
+        "before_revision": "8b964626d224222fde841096a58ab8f5f9eb63da49e880b231430829758b75e3",
+        "document_id": "3ecc7d77-0a94-441e-be3a-8aec14e9b66a",
+        "path": "scenes/relay-yard.scene.json",
+        "scene_revision": "82a2efb89b727bf68ccd8b45ce63698a39a4fcaec21de6c37aae4d6d7bdaf074",
+        "write": true
+      }
+    ],
+    "kind": "apply",
+    "protocol_version": "1.0",
+    "request_digest": "21c3889b8a4460581f2f4f3171b4b5ccaaa633bb063c950a7eb51dc1a1056259",
+    "request_id": "d5656ed2-7b60-46b5-ade7-787eb3fc1177",
+    "runtime": "not_attached",
+    "status": "committed",
+    "transaction_id": "bc840946-cb75-41c4-9bf5-7206572d62e0",
+    "undo_of": null,
+    "validated_worlds": [
+      {
+        "path": "scenes/hub.scene.json",
+        "world_id": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+        "world_revision": "8feae0e679059255647705059ce8ff406ea65c757b09ecd894570b72224bd1da"
+      }
+    ],
+    "validation_catalog": "cf931c620263ffe8b395d8616b7289fa28e613231fc4eeeb497c89b9afc3b621",
+    "visibility": "cooperative_project_lock"
+  },
+  "prepared_scenes": {
+    "scenes/main.scene.json": {
+      "surfaces": 27,
+      "blockers": 5,
+      "regions": 47,
+      "portals": 52,
+      "source_hash": "8f72bf8aa96561262717528585c666754928d849b497c94074ba38a88f673bd3"
+    },
+    "scenes/hub.scene.json": {
+      "surfaces": 1,
+      "blockers": 4,
+      "regions": 10,
+      "portals": 13,
+      "source_hash": "a938cba677ccfe9fb89dbdaead435d061b1d3551da60d9d0d138f069bcd332a6"
+    },
+    "scenes/relay-yard.scene.json": {
+      "surfaces": 1,
+      "blockers": 4,
+      "regions": 11,
+      "portals": 14,
+      "source_hash": "cee77910fe35ccf2cab66de67e4de375dac78af448a4445702b9546dabde39d9"
+    },
+    "scenes/navigation.scene.json": {
+      "surfaces": 2,
+      "blockers": 1,
+      "regions": 5,
+      "portals": 4,
+      "source_hash": "e15b29067da2c89cdb4676d29bdd01a42f959bdafc672f40f1fe2b0f3356935c"
+    }
+  },
+  "checks": {
+    "workspace_tests_passed": 538,
+    "signal_rust_tests": "passed",
+    "project_scenarios_passed": 6,
+    "quality": [
+      {
+        "path": ".engine/scratch/navigation-workspace-tests-final.log",
+        "sha256": "84f811c7f161813009ce828bd4a9ebda1df138549bc6a52c8c1fe82d4f0a4f09"
+      },
+      {
+        "path": ".engine/scratch/navigation-workspace-clippy-final.log",
+        "sha256": "0837355401b4de57de809ab8d6478a6c8c5763c9a543b4c733b5c597745f6eba"
+      },
+      {
+        "path": ".engine/scratch/navigation-format-final.log",
+        "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178"
+      },
+      {
+        "path": ".engine/scratch/navigation-host-release-candidate.log",
+        "sha256": "40e60c91ea382e3d641924e4277328e9b610cc26ee21e6b032832d011ee33040"
+      },
+      {
+        "path": ".engine/scratch/navigation-independent-tests-policy-final-02.log",
+        "sha256": "3553fc6065c5a622801ea129456dddc28999f826f2dfbd47f436c61777982af9"
+      },
+      {
+        "path": ".engine/scratch/navigation-independent-tests-policy-clippy-02.log",
+        "sha256": "01dda6aa095304a945f6be321b94a9cd8512553f91c2a34dcb069afe676ffaaa"
+      },
+      {
+        "path": ".engine/scratch/navigation-independent-conformance-policy-wasm-clippy.log",
+        "sha256": "85d364d5afcdb8eeb3044646e9baa32015eb46f0812ae3dcda6e8020b696af32"
+      },
+      {
+        "path": ".engine/scratch/navigation-signal-tests-final.json",
+        "sha256": "0e3575ca11e9e470f8d65112cc2b727a9b98b98af7b83cb8c5092b7800fea0a4"
+      }
+    ],
+    "core_navigation": {
+      "ok": true,
+      "comparison": "entire parsed native/Wasm result: generated obstacle/ramp surfaces, stable IDs and source hashes, all query outcomes, complete catalog/snapshots/checkpoint and exact continuation",
+      "regions": 4,
+      "portals": 4,
+      "statuses": [
+        "found",
+        "budget_exceeded",
+        "goal_not_found",
+        "start_not_found"
+      ],
+      "checkpoint_roundtrip": true
+    },
+    "physics_navigation": {
+      "ok": true,
+      "comparison": "Complete parsed native/Wasm result, no omitted fields or tolerances. Root/rotated-scaled-parent detours, physical blocked retry and disconnected destination; every tick of mid-route and pending-goal save continuations includes complete state and solver checkpoint.",
+      "result_sha256": "fb7c8e8ce93b3bfce13d83bfefeaaad931ce48d951828d8374b7d74e10fc3f55",
+      "cases": {
+        "blocked": {
+          "snapshots": 4,
+          "final_tick": 371,
+          "state_hash": "aea0a16b038cf8fae63ba712d40fddf7dd0c2655f4154d0999e7128d4e0e6466",
+          "restored_ticks": 80
+        },
+        "parented": {
+          "snapshots": 4,
+          "final_tick": 371,
+          "state_hash": "7ac10b417983f0889321ce06ca40b582c8b4d8a1f67bf344e6fb151272582363",
+          "restored_ticks": 80
+        },
+        "root": {
+          "snapshots": 4,
+          "final_tick": 371,
+          "state_hash": "847535f6d0ee13c10144425234b834fee4175801b63cee030223bd0b9c47912d",
+          "restored_ticks": 80
+        },
+        "unreachable": {
+          "snapshots": 4,
+          "final_tick": 371,
+          "state_hash": "5a0780bf9913677cd752a4354fbb2a8f83b0dff2579e6e5aa7d2cca5142c2b42",
+          "restored_ticks": 80
+        }
+      }
+    },
+    "game_navigation": {
+      "format": "signal-navigation-conformance-v1",
+      "started_at": "2026-10-08T14:12:31.329Z",
+      "passed": true,
+      "build_id": "c011d8755513f7da62f193c58bcd030cb4727928ebf5a51b6469bca3c48397c9",
+      "source_hash": "924b62c7b0e9dd77aa1e638e39a4d962889129883327ffb1cc8cac03a28a1608",
+      "scene_sha256": "5a1de1a61c236415fb987768a4e45b85ebb5c51a9f564cb76f315894922ee7fd",
+      "seed": 17,
+      "scope": "Complete native/Wasm snapshots at detour, arrival, return, unreachable and blocked states. Save continuation compares full uninterrupted/restored Wasm snapshots and checkpoint bytes; native restored continuation is also covered by the game test.",
+      "comparisons": [
+        {
+          "label": "halfway-detour",
+          "status": "following",
+          "tick": 80,
+          "state_hash": "cb99965ae4e1d5277b905e5952f6ba73605f231c8ea171f62db557549eaa3428"
+        },
+        {
+          "label": "detour-arrived",
+          "status": "arrived",
+          "tick": 206,
+          "state_hash": "a4a0321cc44bc5750e9687e4ecec74e182bac8fd1a8b78d5c9b9c50aa7e24772"
+        },
+        {
+          "label": "returned-home",
+          "status": "arrived",
+          "tick": 409,
+          "state_hash": "3bf5b42251ad933c42c6976c8a0e07995809461d116c43dd5a1bfb14308875ad"
+        },
+        {
+          "label": "disconnected-island",
+          "status": "unreachable",
+          "tick": 1,
+          "state_hash": "88fffbf4133f7cb8cc631ced6276e4cce32fe67fb0751c7e4e4dbd93678c69a6"
+        },
+        {
+          "label": "physical-blocked",
+          "status": "blocked",
+          "tick": 127,
+          "state_hash": "45336d08fe7e90b93a974ab7fc2841b21f1792aae2000236e67791b369d580f2"
+        }
+      ],
+      "saves": [
+        {
+          "label": "halfway-detour",
+          "tick": 80,
+          "continuation_ticks": 120
+        }
+      ],
+      "completed_at": "2026-10-08T14:12:33.811Z"
+    },
+    "signal_final": {
+      "passed": true,
+      "build_id": "c011d8755513f7da62f193c58bcd030cb4727928ebf5a51b6469bca3c48397c9",
+      "source_hash": "924b62c7b0e9dd77aa1e638e39a4d962889129883327ffb1cc8cac03a28a1608",
+      "current_source_hash": "924b62c7b0e9dd77aa1e638e39a4d962889129883327ffb1cc8cac03a28a1608",
+      "stale": false,
+      "reports": [
+        {
+          "path": "test-results/navigation/signal-native-wasm-final/report.json",
+          "sha256": "bcd5e85f7b7f0a9acc8dcbcfd7becbfc2d4a5b287e12b0ca6e93bfea3265dd5b"
+        },
+        {
+          "path": ".engine/scratch/navigation-signal-scenario-parity-final.log",
+          "sha256": "e789d7f9ffe77a622ab8c121df35140ee961193aa4854c466437c3e94519fdc3"
+        },
+        {
+          "path": ".engine/scratch/navigation-signal-campaign-parity-final.log",
+          "sha256": "a886a357ed8b017484db3ca56e77c7ae06bbd4a4ae16bb3bc70010a70b0bb51c"
+        }
+      ],
+      "native_payload_sha256": "5b554d96a662da6987fedebd26acde1894ce045d82466508af70d5705abd97a4",
+      "wasm_payload_sha256": "1525765f5cf026bce9d24e27eb31afce4a2f1691a48cd78aed0cbd6247d19208"
+    },
+    "browser": {
+      "report": {
+        "path": "test-results/navigation/browser-03/report.json",
+        "sha256": "9781cce763c921e74f81816e4c1874ef565fdbf42baed06b454b35f0bf44747e"
+      },
+      "counts": {
+        "private_contexts": 6,
+        "private_checks": 34,
+        "studio_contexts": 2,
+        "directly_viewed_pngs": 16,
+        "verified_image_and_observation_pins": 28,
+        "complete_state_pairs": 7,
+        "complete_save_file_pairs": 4,
+        "png_equal_pairs": 7,
+        "browser_save_continuation_ticks": 480
+      },
+      "actual_backends": {
+        "webgpu": {
+          "backend": "BrowserWebGpu",
+          "adapter": ""
+        },
+        "webgl": {
+          "backend": "Gl",
+          "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)"
+        }
+      },
+      "identity": {
+        "build_id": "c011d8755513f7da62f193c58bcd030cb4727928ebf5a51b6469bca3c48397c9",
+        "source_hash": "924b62c7b0e9dd77aa1e638e39a4d962889129883327ffb1cc8cac03a28a1608"
+      },
+      "integrity": {
+        "native_unchanged": true,
+        "wasm_unchanged": true,
+        "bindings_unchanged": true,
+        "overlay_unchanged": true,
+        "scene_unchanged": true
+      },
+      "passed": true
+    },
+    "studio": {
+      "report": {
+        "path": "test-results/navigation/studio-03/report.json",
+        "sha256": "01566204725c430256e68501b34e5b6b100794a86c14969c552db5f31211b232"
+      },
+      "contexts": 2,
+      "passed": true,
+      "contract": "Physical Play/Digit1/Pause and visible Routes on/off; full state/checkpoint unchanged by overlay toggles."
+    },
+    "visual_review": {
+      "path": ".engine/scratch/navigation-final-browser-review.json",
+      "sha256": "edcf0bc20745171b222b4a185ffa910584ed9f7c54aea108b50e1d1ed3b5e577"
+    },
+    "regressions": [
+      {
+        "path": ".engine/scratch/navigation-legacy-conformance.log",
+        "sha256": "b0c8c3036f8ea278727670e3caa92d16af1d2d51ce1b00e79350db0b9a5b29bc"
+      },
+      {
+        "path": ".engine/scratch/navigation-physics-regression.log",
+        "sha256": "a7559ccbf308e63565c5017bf22cdd29d24925410edb03075129890c6931d615"
+      },
+      {
+        "path": ".engine/scratch/navigation-game-host-view.log",
+        "sha256": "68b0e85848092afe8dde271e428e223f59172371e8872698a0c4e005efd5347d"
+      }
+    ]
+  },
+  "review_fixes": [
+    "Parented capsules now observe the same cached solver pose that physics reconciliation sweeps; no floating-point equality tolerance was added.",
+    "Malformed live route/cursor and missing sampled settings return errors instead of panicking. Restored routes are reconstructed against source geometry.",
+    "Small moving-goal changes replan after the interval instead of being ignored by an implicit arrival-radius deadband.",
+    "Changing arrival/retry policy or displacing an arrived capsule invalidates the terminal observation and replans.",
+    "Generated geometry IDs normalize signed zero; overlapping/intersecting same-height floors and total partition work are bounded."
+  ],
+  "scenario_refresh": {
+    "passed": true,
+    "reason": "New patrol and pursuit paths change physical collisions; existing input-only recorders still reach the same exact acceptance outcomes.",
+    "scenarios": [
+      {
+        "scenario": "mission.scenario.json",
+        "before_ticks": 1055,
+        "after_ticks": 1067,
+        "assertions_unchanged": true
+      },
+      {
+        "scenario": "defeat.scenario.json",
+        "before_ticks": 684,
+        "after_ticks": 715,
+        "assertions_unchanged": true
+      },
+      {
+        "scenario": "restart.scenario.json",
+        "before_ticks": 686,
+        "after_ticks": 717,
+        "assertions_unchanged": true
+      },
+      {
+        "scenario": "combat.scenario.json",
+        "before_ticks": 290,
+        "after_ticks": 290,
+        "assertions_unchanged": true
+      },
+      {
+        "scenario": "traversal.scenario.json",
+        "before_ticks": 71,
+        "after_ticks": 71,
+        "assertions_unchanged": true
+      },
+      {
+        "scenario": "campaign.scenario.json",
+        "before_ticks": 1813,
+        "after_ticks": 1820,
+        "assertions_unchanged": true
+      }
+    ]
+  },
+  "retained_attempts": [
+    {
+      "evidence": {
+        "path": ".engine/scratch/navigation-signal-tests-01.json",
+        "sha256": "605356d8a44eb4d932822aa2734347713e2257de71474b88edfa86b0462bd9ae"
+      },
+      "reason": "Prior mission input tape stopped short of extraction after changed sentinel collisions. Regenerated input-only tapes; all assertion arrays unchanged."
+    },
+    {
+      "evidence": {
+        "path": "test-results/navigation/browser-01/report.json",
+        "sha256": "933959a02306150fcad4b08ed55fc17a0c7c9cea0fc460a0d906fb0d645f1a52"
+      },
+      "reason": "Harness incorrectly required four waypoints; valid generated detour used three. Corrected to require real portal/region transitions and independently safe segments."
+    },
+    {
+      "path": "test-results/navigation/studio-01",
+      "reason": "Scratch Studio smoke assumed progress.build was immediately populated; corrected to verify the loaded Wasm catalog identity."
+    },
+    {
+      "path": "test-results/navigation/browser-02",
+      "reason": "Successful earlier-build browser matrix retained separately from final build evidence."
+    },
+    {
+      "path": "test-results/navigation/studio-02",
+      "reason": "Successful earlier-build Studio smoke retained separately from final build evidence."
+    }
+  ],
+  "limits": [
+    "Generated input consists of rectangular planar floor patches and explicit AABB blockers; arbitrary triangle-soup or GLB/Recast baking is not implemented.",
+    "Static world-space geometry and shared-boundary portals only; no jump/elevator links, dynamic carving, crowd avoidance or continuous funnel optimization.",
+    "Routes are minimum length within the declared portal-midpoint graph; physical collision remains movement authority.",
+    "Browser evidence is local desktop WebGPU/WebGL2 functional verification, not a mobile, network-startup or frame-time performance claim.",
+    "Checkpoint validation establishes state consistency, not authenticity of historical counters."
+  ]
+}

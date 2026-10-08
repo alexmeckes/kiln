@@ -103,6 +103,44 @@ impl Camera {
         let far = inverse.project_point3(Vec3::new(x * 2.0 - 1.0, 1.0 - y * 2.0, 1.0));
         (near, (far - near).normalize_or_zero())
     }
+    /// Read-only debug projection through the same matrix used for scene draws.
+    /// Keep offscreen X/Y so a presentation layer can clip crossing segments;
+    /// behind-camera and near/far-clipped points cannot form a valid segment.
+    pub fn project_points_json(&self, aspect: f32, input: &str) -> Result<String, String> {
+        if input.len() > 128 * 1024 {
+            return Err("Point projection request exceeds 128 KiB".into());
+        }
+        let points: Vec<[f64; 3]> = serde_json::from_str(input).map_err(|e| e.to_string())?;
+        if points.len() > 2048 {
+            return Err("Point projection supports at most 2048 points".into());
+        }
+        if !aspect.is_finite() || aspect <= 0. {
+            return Err("Point projection requires a finite positive aspect".into());
+        }
+        if points
+            .iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > 100_000.)
+        {
+            return Err("Projected world coordinates must be finite and within +/-100000".into());
+        }
+        let matrix = self.matrix(aspect);
+        let projected: Vec<Option<[f32; 3]>> = points
+            .into_iter()
+            .map(|point| {
+                let clip = matrix * Vec3::from_array(point.map(|v| v as f32)).extend(1.);
+                if !clip.is_finite() || clip.w <= 0. {
+                    return None;
+                }
+                let ndc = clip.truncate() / clip.w;
+                if !(0. ..=1.).contains(&ndc.z) {
+                    return None;
+                }
+                Some([ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z])
+            })
+            .collect();
+        serde_json::to_string(&projected).map_err(|e| e.to_string())
+    }
     pub fn pan(&mut self, dx: f32, dy: f32, aspect: f32) {
         let forward = (self.target - self.eye()).normalize();
         let right = forward.cross(Vec3::Y).normalize();

@@ -86,11 +86,13 @@ jobs:
           --output test-results/ui-browser --backend webgl --software
       - run: node crates/engine_core/examples/verify_motion.mjs
       - run: node crates/engine_features/examples/verify_features.mjs
+      - run: node crates/engine_features/examples/verify_navigation.mjs
       - run: node crates/engine_features/examples/verify_rig_camera.mjs
       - run: node crates/engine_features/examples/verify_animation_blend.mjs
       - run: node crates/engine_features/examples/verify_controller_conformance.mjs
       - run: node crates/engine_features/examples/verify_root_motion.mjs
       - run: node crates/engine_physics/examples/verify_character_motion.mjs
+      - run: node crates/engine_physics/examples/verify_navigation_character.mjs
       - run: node crates/engine_physics/examples/verify_root_motion_character.mjs
       - run: node crates/engine_features/examples/verify_ik.mjs
       - run: node crates/engine_assets/examples/verify_retarget.mjs
@@ -185,6 +187,14 @@ jobs:
       - name: Campaign session native and Wasm conformance
         if: matrix.game == 'action-game'
         run: node examples/action-game/tools/check_campaign_conformance.mjs
+      - name: Signal Run navigation and saved continuation
+        if: matrix.game == 'action-game'
+        run: node scripts/check-signal-navigation.mjs --output test-results/signal-navigation
+      - name: Navigation controls and overlay
+        if: matrix.game == 'action-game'
+        run: >-
+          node scripts/check-navigation-browser.mjs
+          --output test-results/navigation-browser --backend webgl --software
       - name: Signal Run controller transitions and saved continuation
         if: matrix.game == 'action-game'
         run: node scripts/check-signal-animation.mjs --output test-results/signal-animation

@@ -1,0 +1,286 @@
+//! Admission and immutable derived geometry. Queries recheck serialized bakes.
+use super::*;
+use glam::Vec3;
+
+pub(super) fn error(code: &str, path: impl Into<String>, message: &str) -> NavigationError {
+    NavigationError::new(code, path, message)
+}
+pub(super) fn valid_id(id: &str) -> bool {
+    uuid::Uuid::parse_str(id).is_ok_and(|id_value| id_value.hyphenated().to_string() == id)
+}
+pub(super) fn point(value: [f32; 3]) -> Result<Vec3, NavigationError> {
+    let point = Vec3::from_array(value);
+    if !point.is_finite() || point.abs().max_element() > 100000. {
+        return Err(error(
+            "point_bounds",
+            "",
+            "World points must be finite and within +/-100000 metres",
+        ));
+    }
+    Ok(point)
+}
+pub(super) fn clearance(value: NavigationClearance) -> Result<(), NavigationError> {
+    if !value.radius.is_finite()
+        || !(0.001..=1000.).contains(&value.radius)
+        || !value.height.is_finite()
+        || !(0.002..=2000.).contains(&value.height)
+        || value.height < value.radius * 2.
+    {
+        return Err(error(
+            "clearance_bounds",
+            "",
+            "Capsule radius must be 0.001..1000 and total height 2*radius..2000 metres",
+        ));
+    }
+    Ok(())
+}
+pub(super) fn edge_distance(point: Vec3, a: Vec3, b: Vec3) -> f32 {
+    (point - closest_edge(point, a, b)).length()
+}
+pub(super) fn closest_edge(point: Vec3, a: Vec3, b: Vec3) -> Vec3 {
+    let direction = b - a;
+    let t = ((point - a).dot(direction) / direction.length_squared()).clamp(0., 1.);
+    a + direction * t
+}
+pub(super) fn inside(region: &NavigationBakedRegion, point: Vec3) -> bool {
+    let normal = Vec3::from_array(region.normal);
+    region.vertices.iter().enumerate().all(|(i, a)| {
+        let a = Vec3::from_array(*a);
+        let b = Vec3::from_array(region.vertices[(i + 1) % region.vertices.len()]);
+        (b - a).cross(point - a).dot(normal) >= -NAVIGATION_GEOMETRY_EPSILON * (b - a).length()
+    })
+}
+fn region(value: &NavigationRegion, path: &str) -> Result<NavigationBakedRegion, NavigationError> {
+    if !(3..=MAX_NAVIGATION_VERTICES).contains(&value.vertices.len()) {
+        return Err(error(
+            "vertex_budget",
+            path,
+            "Each region needs 3..16 convex polygon vertices",
+        ));
+    }
+    clearance(value.clearance).map_err(|mut e| {
+        e.path = format!("{path}/clearance");
+        e
+    })?;
+    let points: Vec<Vec3> = value
+        .vertices
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            point(*p).map_err(|mut e| {
+                e.path = format!("{path}/vertices/{i}");
+                e
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    let cross = (points[1] - points[0]).cross(points[2] - points[1]);
+    if !cross.is_finite() || cross.length_squared() <= NAVIGATION_GEOMETRY_EPSILON.powi(4) {
+        return Err(error(
+            "degenerate_region",
+            path,
+            "Consecutive polygon vertices must define a nonzero plane",
+        ));
+    }
+    let normal = cross.normalize();
+    if normal.y <= 0.00001 {
+        return Err(error(
+            "region_winding",
+            path,
+            "Regions must be upward-wound floor surfaces, not vertical walls",
+        ));
+    }
+    for (i, p) in points.iter().enumerate() {
+        if ((*p - points[0]).dot(normal)).abs() > NAVIGATION_GEOMETRY_EPSILON {
+            return Err(error(
+                "nonplanar_region",
+                format!("{path}/vertices/{i}"),
+                "Polygon exceeds 0.0001 metre coplanarity tolerance",
+            ));
+        }
+        let next = points[(i + 1) % points.len()];
+        let after = points[(i + 2) % points.len()];
+        if (next - *p).length() <= NAVIGATION_GEOMETRY_EPSILON
+            || (next - *p).cross(after - next).dot(normal) <= NAVIGATION_GEOMETRY_EPSILON.powi(2)
+        {
+            return Err(error(
+                "nonconvex_region",
+                path,
+                "Polygon must be strictly convex with distinct noncollinear vertices",
+            ));
+        }
+        // Every other vertex must lie on the interior side of every directed edge.
+        // This also rejects self-intersecting polygons with locally positive turns.
+        if points.iter().any(|q| {
+            (next - *p).cross(*q - *p).dot(normal)
+                < -NAVIGATION_GEOMETRY_EPSILON * (next - *p).length()
+        }) {
+            return Err(error(
+                "nonconvex_region",
+                path,
+                "Polygon edges must bound a convex interior",
+            ));
+        }
+    }
+    Ok(NavigationBakedRegion {
+        vertices: value.vertices.clone(),
+        clearance: value.clearance,
+        normal: normal.to_array(),
+        slope_degrees: Vec3::Y.angle_between(normal).to_degrees(),
+    })
+}
+fn boundary_segment(region: &NavigationBakedRegion, endpoints: [Vec3; 2]) -> bool {
+    region.vertices.iter().enumerate().any(|(i, a)| {
+        let a = Vec3::from_array(*a);
+        let b = Vec3::from_array(region.vertices[(i + 1) % region.vertices.len()]);
+        endpoints
+            .iter()
+            .all(|p| edge_distance(*p, a, b) <= NAVIGATION_GEOMETRY_EPSILON)
+    })
+}
+fn centroid(region: &NavigationBakedRegion) -> Vec3 {
+    region
+        .vertices
+        .iter()
+        .map(|p| Vec3::from_array(*p))
+        .sum::<Vec3>()
+        / region.vertices.len() as f32
+}
+fn validate_portal(
+    portal: &NavigationPortal,
+    regions: &BTreeMap<String, NavigationBakedRegion>,
+    path: &str,
+) -> Result<(), NavigationError> {
+    if portal.from == portal.to {
+        return Err(error(
+            "portal_reference",
+            path,
+            "Portal endpoints must name distinct regions",
+        ));
+    }
+    let from = regions
+        .get(&portal.from)
+        .ok_or_else(|| error("portal_reference", format!("{path}/from"), "Unknown region"))?;
+    let to = regions
+        .get(&portal.to)
+        .ok_or_else(|| error("portal_reference", format!("{path}/to"), "Unknown region"))?;
+    let endpoints = [point(portal.endpoints[0])?, point(portal.endpoints[1])?];
+    let edge = endpoints[1] - endpoints[0];
+    if edge.length() <= NAVIGATION_GEOMETRY_EPSILON
+        || edge.x * edge.x + edge.z * edge.z <= NAVIGATION_GEOMETRY_EPSILON.powi(2)
+    {
+        return Err(error(
+            "portal_degenerate",
+            path,
+            "Portal requires a nonzero shared floor boundary segment",
+        ));
+    }
+    if !boundary_segment(from, endpoints) || !boundary_segment(to, endpoints) {
+        return Err(error(
+            "portal_boundary",
+            path,
+            "Both portal endpoints must lie on the same boundary edge of both regions; gaps are unsupported",
+        ));
+    }
+    let side = |p: Vec3| edge.x * (p.z - endpoints[0].z) - edge.z * (p.x - endpoints[0].x);
+    if side(centroid(from)) * side(centroid(to)) >= 0. {
+        return Err(error(
+            "portal_overlap",
+            path,
+            "Connected floor regions must lie on opposite sides of their shared boundary in XZ",
+        ));
+    }
+    Ok(())
+}
+
+pub fn navigation_source_hash(mesh: &NavigationMesh) -> Result<String, NavigationError> {
+    engine_core::canonical_hash(&("engine-navigation-v1", mesh))
+        .map_err(|message| error("serialization", "", &message))
+}
+
+pub fn bake_navigation(mesh: &NavigationMesh) -> Result<NavigationBake, NavigationError> {
+    if mesh.regions.is_empty()
+        || mesh.regions.len() > MAX_NAVIGATION_REGIONS
+        || mesh.portals.len() > MAX_NAVIGATION_PORTALS
+    {
+        return Err(error(
+            "mesh_budget",
+            "",
+            "Navigation allows 1..512 regions and at most1024 portals",
+        ));
+    }
+    let mut regions = BTreeMap::new();
+    for (id, value) in &mesh.regions {
+        if !valid_id(id) {
+            return Err(error(
+                "region_id",
+                format!("/regions/{id}"),
+                "Region IDs must be canonical UUIDs",
+            ));
+        }
+        regions.insert(id.clone(), region(value, &format!("/regions/{id}"))?);
+    }
+    for (id, portal) in &mesh.portals {
+        if !valid_id(id) {
+            return Err(error(
+                "portal_id",
+                format!("/portals/{id}"),
+                "Portal IDs must be canonical UUIDs",
+            ));
+        }
+        validate_portal(portal, &regions, &format!("/portals/{id}"))?;
+    }
+    Ok(NavigationBake {
+        format: "engine-navigation".into(),
+        version: 1,
+        source_hash: navigation_source_hash(mesh)?,
+        regions,
+        portals: mesh.portals.clone(),
+    })
+}
+pub fn validate_navigation_bake(
+    mesh: &NavigationMesh,
+    bake: &NavigationBake,
+) -> Result<(), NavigationError> {
+    if &bake_navigation(mesh)? != bake {
+        return Err(error(
+            "bake_mismatch",
+            "",
+            "Derived navigation data differs from the complete source recipe",
+        ));
+    }
+    Ok(())
+}
+pub(super) fn validate_baked_input(bake: &NavigationBake) -> Result<(), NavigationError> {
+    // Serialized caches are untrusted derived data. Reconstruct the source and
+    // require exact canonical derived fields before any indexed geometry access.
+    if bake.regions.len() > MAX_NAVIGATION_REGIONS
+        || bake.portals.len() > MAX_NAVIGATION_PORTALS
+        || bake
+            .regions
+            .values()
+            .any(|region| !(3..=MAX_NAVIGATION_VERTICES).contains(&region.vertices.len()))
+    {
+        return Err(error(
+            "mesh_budget",
+            "",
+            "Serialized bake exceeds navigation bounds",
+        ));
+    }
+    let mesh = NavigationMesh {
+        regions: bake
+            .regions
+            .iter()
+            .map(|(id, r)| {
+                (
+                    id.clone(),
+                    NavigationRegion {
+                        vertices: r.vertices.clone(),
+                        clearance: r.clearance,
+                    },
+                )
+            })
+            .collect(),
+        portals: bake.portals.clone(),
+    };
+    validate_navigation_bake(&mesh, bake)
+}

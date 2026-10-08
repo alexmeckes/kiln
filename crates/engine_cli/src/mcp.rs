@@ -185,6 +185,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_navigation" => self.project.navigation(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_character" => self.project.character(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -348,6 +352,13 @@ pub fn tool_definitions() -> Vec<Value> {
             json!({"path":path,"template":{"enum":["empty","arena"]}}),
             vec!["path", "template"],
             false,
+        ),
+        (
+            "engine_navigation",
+            "Inspect, prepare or route on static 3D navigation. Current application required; never builds, recovers, writes scenes or executes startup. Preparation returns an observed guarded candidate; route reports projection and search failures explicitly.",
+            json!({"request":crate::navigation::request_schema()}),
+            vec!["request"],
+            true,
         ),
         (
             "engine_character",

@@ -8,6 +8,7 @@ use engine_runtime::{Checkpoint, InputFrame, Simulation};
 use wasm_bindgen::prelude::*;
 
 mod game_host;
+mod navigation;
 mod presentation;
 mod profile;
 
@@ -262,6 +263,15 @@ impl WasmSimulation {
         let view = game_host::observe(self.simulation().engine());
         // Match host_state_json's Value-based numeric transport without copying
         // unrelated authored components such as imported animation keyframes.
+        let value = serde_json::to_value(view).map_err(error)?;
+        serde_json::to_string(&value).map_err(error)
+    }
+
+    /// Stable-ID routes and physics receipts only. No stepping, pathfinding,
+    /// cache population or scene/checkpoint serialization is performed here.
+    pub fn navigation_state_json(&self) -> Result<String, JsValue> {
+        let view = navigation::observe(self.simulation().engine()).map_err(error)?;
+        // Keep f32 numeric transport identical to complete authoritative state.
         let value = serde_json::to_value(view).map_err(error)?;
         serde_json::to_string(&value).map_err(error)
     }
