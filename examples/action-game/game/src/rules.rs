@@ -67,6 +67,7 @@ fn reset(world: &mut EngineWorld) -> Result<(), String> {
     set_world_position(world, PLAYER, Vec3::from_array(spawn))?;
     world.mark_presentation_discontinuity();
     world.insert(PLAYER, CharacterMotor::default())?;
+    crate::animation::reset(world)?;
     for id in world.query::<Relay>() {
         world.get_mut::<Relay>(&id).unwrap().activated = initial_relays.contains(&id);
     }

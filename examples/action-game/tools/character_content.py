@@ -4,6 +4,7 @@ CesiumMan supplies one locomotion clip. Idle holds its authored rest pose; jump
 and pulse are original pose clips on the imported joints, not additional glTF clips.
 """
 import math
+from animation_content import install_controller
 
 RIG = "30000000-0000-4000-8000-000000000002"
 OFFSET = "30000000-0000-4000-8000-000000000006"
@@ -77,6 +78,7 @@ def install_character(client, scene):
             for priority,name in enumerate(["idle","run","jump","pulse"])]}
     fragment[RIG]["label"] = "Courier · imported Cesium Man"
     entities.update(fragment)
+    install_controller(entities)
     entities[CAMERA]["components"]["engine.follow_camera@1"]["obstruction"] = {
         "radius":0.2,"margin":0.08,"min_distance":0.2,"exclude":[PLAYER]}
     return {"asset_id":asset,"source_clip":"animation_0","art_scale":art_scale,

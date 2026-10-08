@@ -1,5 +1,6 @@
 //! Signal Run: a small third-person action game built entirely as an SDK client.
 //! Generic collision, character movement, animation and cameras live in engine crates.
+pub mod animation;
 pub mod campaign;
 pub mod rules;
 pub mod view;

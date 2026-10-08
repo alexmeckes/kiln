@@ -20,7 +20,8 @@ motor, rigid body, collider and transform:
 }
 ```
 
-The referenced rig must have a blend graph and `engine.root_motion@1` with
+The referenced rig must have a standalone blend graph or unified animation
+controller, and `engine.root_motion@1` with
 `axes: [true, false, true]`. Yaw extraction is optional. The existing graph and
 [root-motion contracts](root-motion.md) still apply. The rig must be a separate,
 nonphysical descendant of this body, with no intervening physical body. A rig
@@ -44,6 +45,12 @@ Controller gravity, ground snap, steps and jump own vertical movement. The
 capsule applies the accepted world-Y turn after its translation sweep. Upright
 capsules have yaw-invariant collision geometry; this is not rotational sweeping
 for arbitrary shapes.
+
+For a unified controller, the selected destination graph supplies root intent
+even during a visual crossfade. The outgoing frozen pose never becomes travel.
+Explicit clock synchronization integrates the crossed clip intervals; phase
+handoff itself does not create displacement. The same physics receipt and
+pre-turn-frame checks apply to both playback authorities.
 
 ## Movement authority and scheduling
 

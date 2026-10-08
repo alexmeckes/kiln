@@ -17,7 +17,7 @@ extraction and visual-axis stripping, without changing the extracted delta.
 ## Authoring
 
 Put the component on the entity that owns both `engine.rig@1` and
-`engine.animation_blend_graph@1`:
+`engine.animation_blend_graph@1`, or a [state-selected animation controller](animation-controller.md):
 
 ```json
 {
@@ -50,9 +50,13 @@ owner's transform nor any body is written by root-motion extraction.
 
 ## Displacement and graph weights
 
-Each ordinary fixed tick advances every graph leaf once, including zero-weight
-and shared leaves. Extraction samples the source translation at the leaf's prior
-and new clocks. For a loop crossing it integrates both sides of the seam:
+A standalone graph advances every leaf once per ordinary fixed tick, including
+zero-weight and shared leaves. A controller may synchronize a follower across
+0–16 clip ticks; it composes each crossed displacement in the interval's initial
+heading frame and sums the turns. Controller fades use only destination-graph
+intent, with entry phase changes treated as discontinuities. Extraction samples
+the source translation at each prior and new clock. For a loop crossing it
+integrates both sides of the seam:
 
 ```text
 delta = (clip_end - previous_pose) + (new_pose - clip_start)
@@ -118,14 +122,14 @@ modifier neither changes nor re-extracts the emitted motion.
 
 `engine.root_motion_state@1` records:
 
-| Field                  | Meaning                                                                     |
-| ---------------------- | --------------------------------------------------------------------------- |
-| `delta`                | `[x,y,z]` displacement for the last sample; with yaw, in the previous-heading body frame; not velocity |
-| `delta_yaw`            | Signed local-Y turn in radians, bounded to ±`2*pi`; zero/default omitted on the wire |
-| `sampled_tick`         | Engine tick when the output was produced, before that tick completes        |
-| `advanced`             | Whether this sample integrated one ordinary graph advance                   |
-| `source_joint`, `axes`, `yaw` | Exact authored binding; false/default yaw omitted on the wire           |
-| `previous_clips`       | Bounded previous leaf clocks used for independent validation                |
+| Field                         | Meaning                                                                                                |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `delta`                       | `[x,y,z]` displacement for the last sample; with yaw, in the previous-heading body frame; not velocity |
+| `delta_yaw`                   | Signed local-Y turn in radians, bounded to ±`2*pi`; zero/default omitted on the wire                   |
+| `sampled_tick`                | Engine tick when the output was produced, before that tick completes                                   |
+| `advanced`                    | Whether this sample integrated one ordinary graph advance                                              |
+| `source_joint`, `axes`, `yaw` | Exact authored binding; false/default yaw omitted on the wire                                          |
+| `previous_clips`              | Bounded previous leaf clocks used for independent validation                                           |
 
 The component is read-only intent for consumers. Reading it does **not** consume
 or clear it. A game should register one movement system after

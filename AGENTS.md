@@ -37,7 +37,7 @@ displacement authority. Bound rigs follow their capsule ancestor; never consume
 their motion a second time by directly moving the rig. Inspect requested and actual
 motion in the physics receipt, and preserve the recorded pre-turn frame on restore.
 
-`docs/physics2d.md`, `docs/animation-blending.md` and `docs/materials-lighting.md` define the lab systems and their bounds. Blend graphs exclusively own their rig and emit no clip markers. Texture roles determine linear/sRGB interpretation; picking remains geometric for alpha materials.
+`docs/physics2d.md`, `docs/animation-blending.md` and `docs/materials-lighting.md` define the lab systems and their bounds. Standalone blend graphs exclusively own their rig and emit no clip markers. Unified animation controllers instead own embedded graphs, explicit phase synchronization and an authored event source. Frozen transition poses are root-stripped and pre-IK; destination graphs alone supply root motion. Texture roles determine linear/sRGB interpretation; picking remains geometric for alpha materials.
 
 ## Build and run
 
@@ -84,6 +84,7 @@ python3 scripts/check-project-workflow.py
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs
 node crates/engine_features/examples/verify_animation_blend.mjs
+node crates/engine_features/examples/verify_controller_conformance.mjs
 node crates/engine_features/examples/verify_root_motion.mjs
 node crates/engine_physics/examples/verify_character_motion.mjs
 node crates/engine_physics/examples/verify_root_motion_character.mjs

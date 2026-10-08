@@ -6,6 +6,7 @@ use glam::{Mat4, Quat, Vec3};
 use std::collections::BTreeSet;
 
 pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    crate::animation::register(builder)?;
     builder
         .model_registry_mut()
         .register_scene_validator("signal.rig_parent@1", validate_scene)?;
@@ -14,7 +15,10 @@ pub fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         SystemDescriptor::new("signal.view")
             .after("signal.mission")
             .before("features.animation_machine")
+            .before("features.animation_blend")
             .before("features.rig")
+            .reads(engine_physics::CHARACTER_MOTOR)
+            .writes(crate::animation::ANIMATION_STATE)
             .writes("engine.transform3d@1")
             .writes("engine.animation_parameters@1"),
         update,
@@ -109,25 +113,13 @@ fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         }
         world.get_mut::<Transform>(RIG).unwrap().rotation = rotation.to_array();
     }
-    let motor = world.get::<CharacterMotor>(PLAYER).unwrap();
-    let clip = if state.pulse_ticks > 0 {
-        "pulse"
-    } else if !motor.grounded {
-        "jump"
-    } else if [motor.applied_velocity[0], motor.applied_velocity[2]]
-        .iter()
-        .any(|value| value.abs() > 0.1)
+    let motor = world.get::<CharacterMotor>(PLAYER).unwrap().clone();
+    let clip = crate::animation::update_inputs(world, &state, &motor)?;
+    if world
+        .get::<engine_features::AnimationParameters>(RIG)
+        .is_none()
+        && world.get::<engine_features::Rig>(RIG).is_some()
     {
-        "run"
-    } else {
-        "idle"
-    };
-    if let Some(parameters) = world.get_mut::<engine_features::AnimationParameters>(RIG) {
-        parameters.values.insert(
-            "motion".into(),
-            engine_features::AnimationParameter::Text(clip.into()),
-        );
-    } else if world.get::<engine_features::Rig>(RIG).is_some() {
         // Older authored scenes remain playable while adopting a machine. Imported
         // characters use an explicit, inspectable mapping rather than code aliases.
         engine_features::play_rig(world, RIG, clip, 6)?;

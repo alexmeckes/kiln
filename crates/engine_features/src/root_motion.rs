@@ -239,7 +239,9 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             let definition = context
                 .decode::<RootMotion>(id, ROOT_MOTION)?
                 .ok_or("Missing root-motion definition")?;
-            if !entity.components.contains_key(crate::ANIMATION_BLEND_GRAPH) {
+            if !entity.components.contains_key(crate::ANIMATION_BLEND_GRAPH)
+                && !entity.components.contains_key(crate::ANIMATION_CONTROLLER)
+            {
                 return Err("Root motion requires AnimationBlendGraph playback; standalone Rig and AnimationMachine extraction are unsupported".into());
             }
             let source = context
@@ -271,7 +273,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<RootMotion>(
         ROOT_MOTION,
         json!({
-            "requires": [crate::RIG, crate::ANIMATION_BLEND_GRAPH],
+            "requires": [crate::RIG],
+            "playback_authority": "AnimationBlendGraph or AnimationController",
             "entity_references": ["/source_joint"],
             "description": "Graph translation and optional parent-Y yaw intent. Source selected axes and rest-relative yaw are stripped before IK. Per-leaf body-frame travel and shortest yaw increments use the pose graph coefficients. No automatic owner/body movement.",
             "fields": {
@@ -327,7 +330,7 @@ fn source<'a>(
     definition: &RootMotion,
 ) -> Result<&'a Joint, String> {
     validate_definition(definition)?;
-    if world.get::<AnimationBlendGraph>(id).is_none() || world.get::<Rig>(id).is_none() {
+    if crate::active_animation_graph(world, id).is_err() || world.get::<Rig>(id).is_none() {
         return Err("Root motion requires graph-owned Rig playback".into());
     }
     let joint = world
@@ -493,9 +496,46 @@ fn leaf_delta(
     Ok((delta, yaw))
 }
 
+/// Compose every crossed per-tick delta in the interval's initial body frame.
+/// Single-tick and legacy paths preserve their original arithmetic exactly.
+fn leaf_interval(
+    clip: &RigClip,
+    joint: &Joint,
+    previous: &BlendClipState,
+    current: &BlendClipState,
+    definition: &RootMotion,
+) -> Result<([f32; 3], f32), String> {
+    let steps = crate::animation_controller::interval_steps(clip, previous, current)?;
+    if steps == 0 {
+        return Ok(([0.; 3], 0.));
+    }
+    if steps == 1 {
+        return leaf_delta(clip, joint, previous, current, definition);
+    }
+    let mut clock = previous.clone();
+    let mut delta = Vec3::ZERO;
+    let mut yaw = 0.;
+    for _ in 0..steps {
+        let next = crate::animation_controller::advance_leaf(&clock, clip)?;
+        let (travel, turn) = leaf_delta(clip, joint, &clock, &next, definition)?;
+        let mut travel = Vec3::from_array(travel);
+        if yaw != 0. && travel != Vec3::ZERO {
+            travel = Quat::from_rotation_y(yaw) * travel;
+        }
+        delta += travel;
+        yaw += turn;
+        clock = next;
+    }
+    if clock != *current {
+        return Err("Root-motion interval ended at a different clock".into());
+    }
+    Ok((delta.to_array(), yaw))
+}
+
 fn displacement(
     world: &EngineWorld,
     id: &str,
+    graph: &AnimationBlendGraph,
     definition: &RootMotion,
     state: &AnimationBlendState,
     previous: &BTreeMap<String, BlendClipState>,
@@ -523,14 +563,18 @@ fn displacement(
             .clips
             .get(&clock.clip)
             .ok_or("Root-motion clock has missing clip")?;
-        let (delta, yaw) = leaf_delta(clip, joint, &previous[node], clock, definition)?;
+        let (delta, yaw) = if crate::animation_controller::owns(world, id) {
+            leaf_interval(clip, joint, &previous[node], clock, definition)?
+        } else {
+            leaf_delta(clip, joint, &previous[node], clock, definition)?
+        };
         leaves.insert(node.clone(), delta);
         if definition.yaw {
             yaw_leaves.insert(node.clone(), [yaw, 0., 0.]);
         }
     }
     let mut delta = crate::animation_blend::evaluate_displacement(
-        world.get::<AnimationBlendGraph>(id).unwrap(),
+        graph,
         &state.sampled_parameters,
         &joint.name,
         &leaves,
@@ -545,7 +589,7 @@ fn displacement(
     }
     let yaw = if definition.yaw {
         crate::animation_blend::evaluate_displacement(
-            world.get::<AnimationBlendGraph>(id).unwrap(),
+            graph,
             &state.sampled_parameters,
             &joint.name,
             &yaw_leaves,
@@ -605,10 +649,28 @@ pub(crate) fn prepare_sample(
     previous: Option<&AnimationBlendState>,
     poses: &mut BTreeMap<String, Transform>,
 ) -> Result<Option<RootMotionState>, String> {
+    prepare_sample_for_graph(
+        world,
+        id,
+        crate::active_animation_graph(world, id)?,
+        state,
+        previous,
+        poses,
+    )
+}
+
+pub(crate) fn prepare_sample_for_graph(
+    world: &EngineWorld,
+    id: &str,
+    graph: &AnimationBlendGraph,
+    state: &AnimationBlendState,
+    previous: Option<&AnimationBlendState>,
+    poses: &mut BTreeMap<String, Transform>,
+) -> Result<Option<RootMotionState>, String> {
     let Some(definition) = world.get::<RootMotion>(id) else {
         return Ok(None);
     };
-    let output = make_output(world, id, definition, state, previous)?;
+    let output = make_output(world, id, graph, definition, state, previous)?;
     strip_pose(world, id, poses)?;
     Ok(Some(output))
 }
@@ -616,13 +678,21 @@ pub(crate) fn prepare_sample(
 fn make_output(
     world: &EngineWorld,
     id: &str,
+    graph: &AnimationBlendGraph,
     definition: &RootMotion,
     state: &AnimationBlendState,
     previous: Option<&AnimationBlendState>,
 ) -> Result<RootMotionState, String> {
     let clocks = &previous.unwrap_or(state).clips;
-    let (delta, delta_yaw) =
-        displacement(world, id, definition, state, clocks, previous.is_some())?;
+    let (delta, delta_yaw) = displacement(
+        world,
+        id,
+        graph,
+        definition,
+        state,
+        clocks,
+        previous.is_some(),
+    )?;
     let output = RootMotionState {
         delta,
         delta_yaw,
@@ -644,7 +714,14 @@ pub(crate) fn clear_output(world: &mut EngineWorld, id: &str) -> Result<(), Stri
     let state = world
         .get::<AnimationBlendState>(id)
         .ok_or("Root motion requires initialized graph state")?;
-    let output = make_output(world, id, definition, state, None)?;
+    let output = make_output(
+        world,
+        id,
+        crate::active_animation_graph(world, id)?,
+        definition,
+        state,
+        None,
+    )?;
     world.insert(id, output)
 }
 
@@ -678,9 +755,16 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 "Root-motion output binding or sample tick disagrees with graph state".into(),
             );
         }
+        if output.advanced
+            && let Some(controller) = world.get::<crate::AnimationControllerState>(&id)
+            && output.previous_clips != controller.previous_clips
+        {
+            return Err("Root-motion interval differs from controller clocks".into());
+        }
         let expected = displacement(
             world,
             &id,
+            crate::active_animation_graph(world, &id)?,
             definition,
             state,
             &output.previous_clips,

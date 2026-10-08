@@ -41,9 +41,13 @@ node examples/action-game/tools/check_campaign_conformance.mjs
 ```
 
 `game/src/lib.rs` declares typed contracts and scheduling; `rules.rs` implements
-movement intent, combat and progression; `view.rs` writes an observable motion parameter and material state.
-The authored animation machine maps that parameter to clip aliases; its runtime
-state exposes the selected state and transition reason.
+movement intent, combat and progression; `view.rs` follows the resolved capsule
+and updates material state. `animation.rs` supplies typed speed, grounded,
+vertical-speed, landing and pulse parameters. The authored unified controller
+selects idle, locomotion, sprint, jump, fall, landing and pulse graphs. Its runtime
+state exposes the selected transition, sampled parameters, condition results,
+frozen visual fade and explicitly selected marker events. Walk/run leaves share
+a normalized phase; gait transitions transfer that phase before advancing.
 The visual rig follows the physics center as a separate entity. Its limb scales
 cannot change the capsule's dimensions. Defeated drones despawn; a checkpointed
 roster retains the actual authored spawn definitions for restart.
@@ -86,6 +90,30 @@ not additional imported animations. An art-only anchor aligns the feet without
 changing collision. `CREDITS.md` records attribution and modifications; export
 copies that explicit file with a payload hash. Source license/provenance remains
 in `content/character`.
+
+Walk and run are timing variants of that one imported clip, not additional source
+animations. Landing recovers from an authored brace to rest. Marker ticks are
+authored timing cues; they do not claim physical foot contacts. Movement remains
+velocity-driven collision control, while the animation controller follows its
+resolved observations. The reusable controller also supports root-motion-driven
+capsules, covered by a separate engine fixture.
+
+With Python 3.11 or newer, `python3 examples/action-game/tools/author_animation.py`
+migrates just the current campaign actors after a matching build. It guards all three consumed scenes and
+validates their world in one public transaction, retaining the exact request
+before transmission. Full regeneration also installs the same controller through
+`animation_content.py`.
+
+Focused acceptance for the current controller:
+
+```sh
+node scripts/check-signal-animation.mjs --output test-results/signal-animation
+node scripts/check-animation-controller-browser.mjs --output test-results/signal-animation-browser --backend all
+```
+
+Use fresh output directories. These checks include typed transition decisions,
+phase handoff, physical controls and complete saved continuation during interrupted
+blends. Full mission and campaign scenarios still exercise the same game rules.
 
 The follow-camera obstruction sphere sweep excludes the player and sensors.
 Its resolved distance, hit entity and minimum-distance limitation are inspectable

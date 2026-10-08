@@ -507,7 +507,9 @@ pub(crate) fn validate_sample(
 /// Resample base animation and IK from current targets/weights without advancing time.
 /// Normal paused animation preserves its prior sample until this helper is called.
 pub fn sample_two_bone_ik(world: &mut EngineWorld, rig: &str) -> Result<(), String> {
-    if world.get::<crate::AnimationBlendGraph>(rig).is_some() {
+    if crate::animation_controller::owns(world, rig) {
+        crate::sample_animation_controller(world, rig)
+    } else if world.get::<crate::AnimationBlendGraph>(rig).is_some() {
         crate::sample_blend_graph(world, rig)
     } else {
         crate::sample_rig(world, rig)

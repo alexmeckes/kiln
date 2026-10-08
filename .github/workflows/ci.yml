@@ -88,6 +88,7 @@ jobs:
       - run: node crates/engine_features/examples/verify_features.mjs
       - run: node crates/engine_features/examples/verify_rig_camera.mjs
       - run: node crates/engine_features/examples/verify_animation_blend.mjs
+      - run: node crates/engine_features/examples/verify_controller_conformance.mjs
       - run: node crates/engine_features/examples/verify_root_motion.mjs
       - run: node crates/engine_physics/examples/verify_character_motion.mjs
       - run: node crates/engine_physics/examples/verify_root_motion_character.mjs
@@ -184,6 +185,14 @@ jobs:
       - name: Campaign session native and Wasm conformance
         if: matrix.game == 'action-game'
         run: node examples/action-game/tools/check_campaign_conformance.mjs
+      - name: Signal Run controller transitions and saved continuation
+        if: matrix.game == 'action-game'
+        run: node scripts/check-signal-animation.mjs --output test-results/signal-animation
+      - name: Signal Run physical animation controls
+        if: matrix.game == 'action-game'
+        run: >-
+          node scripts/check-animation-controller-browser.mjs
+          --output test-results/animation-controller-browser --backend webgl --software
       - name: Profiling, interpolation and saved-candidate exact replay
         if: matrix.game == 'action-game'
         run: >-

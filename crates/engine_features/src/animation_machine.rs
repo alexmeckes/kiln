@@ -75,14 +75,14 @@ pub struct AnimationMachineState {
 fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 96 && !name.chars().any(char::is_control)
 }
-fn valid_parameter(value: &AnimationParameter) -> bool {
+pub(crate) fn valid_parameter(value: &AnimationParameter) -> bool {
     match value {
         AnimationParameter::Bool(_) => true,
         AnimationParameter::Number(n) => n.is_finite() && n.abs() <= 1e12,
         AnimationParameter::Text(s) => s.len() <= 128 && !s.chars().any(char::is_control),
     }
 }
-fn validate_parameters(parameters: &AnimationParameters) -> Result<(), String> {
+pub(crate) fn validate_parameters(parameters: &AnimationParameters) -> Result<(), String> {
     if parameters.values.len() > 64
         || parameters
             .values
@@ -133,7 +133,7 @@ fn validate_state(state: &AnimationMachineState) -> Result<(), String> {
     }
     Ok(())
 }
-fn compare(
+pub(crate) fn compare(
     condition: &AnimationCondition,
     parameters: &AnimationParameters,
 ) -> Result<bool, String> {

@@ -1,0 +1,463 @@
+//! State selection over reusable pose graphs. Graph clocks remain the only
+//! playback clocks; controller state records decisions and frozen visual fades.
+use crate::*;
+use engine_core::{Component, EngineBuilder, EngineWorld, MAX_TICK, Transform};
+use engine_model::{Diagnostic, ValidationContext};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "animation_controller_clock.rs"]
+mod clock;
+#[path = "animation_controller_runtime.rs"]
+mod runtime;
+pub(crate) use clock::{advance_clocks, advance_leaf, interval_steps, validate_sync_clocks};
+pub(crate) use runtime::{initialize, update, validate_world};
+pub use runtime::{
+    pause_animation_controller, reset_animation_controller, resume_animation_controller,
+    sample_animation_controller, seek_animation_controller,
+};
+
+pub const ANIMATION_CONTROLLER: &str = "engine.animation_controller@1";
+pub const ANIMATION_CONTROLLER_STATE: &str = "engine.animation_controller_state@1";
+pub(crate) const MAX_INTERVAL: u32 = 16;
+fn yes() -> bool {
+    true
+}
+fn name(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 96 && !value.chars().any(char::is_control)
+}
+
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationController {
+    pub initial: String,
+    #[serde(default = "yes")]
+    pub autoplay: bool,
+    pub graphs: BTreeMap<String, AnimationBlendGraph>,
+    pub states: BTreeMap<String, AnimationControllerNode>,
+    pub transitions: Vec<AnimationControllerTransition>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationControllerNode {
+    pub graph: String,
+    #[serde(default)]
+    pub sync_groups: Vec<AnimationSyncGroup>,
+    pub events: AnimationEventPolicy,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationSyncGroup {
+    pub leader: String,
+    pub followers: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AnimationEventPolicy {
+    None,
+    Leaf { leaf: String },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AnimationTransitionSync {
+    Restart,
+    Phase {
+        source_leaf: String,
+        target_leaf: String,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationControllerTransition {
+    pub from: String,
+    pub to: String,
+    pub priority: i32,
+    pub conditions: Vec<AnimationCondition>,
+    pub blend_ticks: u32,
+    #[serde(default = "yes")]
+    pub interruptible: bool,
+    pub sync: AnimationTransitionSync,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationDecisionKind {
+    Initialize,
+    Tick,
+    Sample,
+    Seek,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationControllerDecision {
+    pub tick: u64,
+    pub kind: AnimationDecisionKind,
+    pub from: String,
+    pub matched: Vec<u32>,
+    pub condition_results: BTreeMap<u32, Vec<bool>>,
+    pub selected: Option<u32>,
+    pub taken: bool,
+    pub blocked_by_fade: bool,
+    pub fade_before: Option<AnimationFadeProgress>,
+    pub reason: String,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationFadeProgress {
+    pub transition: u32,
+    pub elapsed_ticks: u32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationControllerFade {
+    pub transition: u32,
+    /// Frozen root-stripped, pre-IK local pose, including an interrupted fade.
+    pub from_pose: BTreeMap<String, Transform>,
+    pub elapsed_ticks: u32,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationControllerEventKind {
+    Marker,
+    Looped,
+    Finished,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationControllerEvent {
+    pub leaf: String,
+    pub clip: String,
+    pub kind: AnimationControllerEventKind,
+    pub tick: u32,
+    pub cycle: u64,
+    pub marker: Option<String>,
+}
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationControllerState {
+    pub state: String,
+    pub sampled_parameters: AnimationParameters,
+    pub decision: AnimationControllerDecision,
+    pub fade: Option<AnimationControllerFade>,
+    pub previous_clips: BTreeMap<String, BlendClipState>,
+    pub advanced: bool,
+    pub events: Vec<AnimationControllerEvent>,
+}
+
+/// Resolve graph authority without creating a public temporary graph component.
+/// A pending controller resolves its initial graph until its first sample.
+pub fn active_animation_graph<'a>(
+    world: &'a EngineWorld,
+    id: &str,
+) -> Result<&'a AnimationBlendGraph, String> {
+    if let Some(controller) = world.get::<AnimationController>(id) {
+        if world.get::<AnimationBlendGraph>(id).is_some() {
+            return Err("Controller conflicts with standalone graph".into());
+        }
+        let state = world
+            .get::<AnimationControllerState>(id)
+            .map_or(controller.initial.as_str(), |s| s.state.as_str());
+        let node = controller
+            .states
+            .get(state)
+            .ok_or("Unknown animation controller state")?;
+        controller
+            .graphs
+            .get(&node.graph)
+            .ok_or("Unknown controller graph".into())
+    } else {
+        world
+            .get::<AnimationBlendGraph>(id)
+            .ok_or("Entity has no graph playback authority".into())
+    }
+}
+pub(crate) fn owns(world: &EngineWorld, id: &str) -> bool {
+    world.get::<AnimationController>(id).is_some()
+}
+fn leaf<'a>(graph: &'a AnimationBlendGraph, id: &str, rig: &'a Rig) -> Result<&'a RigClip, String> {
+    let Some(BlendNode::Clip { clip }) = graph.nodes.get(id) else {
+        return Err(format!("Expected clip leaf {id}"));
+    };
+    rig.clips
+        .get(clip)
+        .ok_or_else(|| format!("Missing rig clip {clip}"))
+}
+pub fn validate_animation_controller(controller: &AnimationController) -> Result<(), String> {
+    if !(1..=32).contains(&controller.states.len())
+        || !(1..=16).contains(&controller.graphs.len())
+        || controller.transitions.len() > 128
+        || !controller.states.contains_key(&controller.initial)
+        || controller
+            .graphs
+            .keys()
+            .chain(controller.states.keys())
+            .any(|s| !name(s) || s == "*")
+        || controller
+            .graphs
+            .values()
+            .map(|g| g.nodes.len())
+            .sum::<usize>()
+            > 256
+        || controller
+            .graphs
+            .values()
+            .flat_map(|g| g.nodes.values())
+            .filter(|n| matches!(n, BlendNode::Clip { .. }))
+            .count()
+            > 128
+    {
+        return Err("Controller requires 1..32 states, 1..16 graphs, <=256 aggregate nodes/128 leaves and <=128 transitions".into());
+    }
+    for graph in controller.graphs.values() {
+        validate_blend_graph(graph)?;
+    }
+    for node in controller.states.values() {
+        if !controller.graphs.contains_key(&node.graph) || node.sync_groups.len() > 8 {
+            return Err("Unknown controller graph or more than 8 synchronization groups".into());
+        }
+        let mut used = BTreeSet::new();
+        for group in &node.sync_groups {
+            if group.followers.is_empty()
+                || group.followers.len() > 31
+                || !name(&group.leader)
+                || !used.insert(&group.leader)
+            {
+                return Err(
+                    "Sync groups require distinct leaders and 1..31 disjoint followers".into(),
+                );
+            }
+            for follower in &group.followers {
+                if !name(follower) || !used.insert(follower) {
+                    return Err("Sync leaves must belong to exactly one disjoint group".into());
+                }
+            }
+        }
+    }
+    for transition in &controller.transitions {
+        if (transition.from != "*" && !controller.states.contains_key(&transition.from))
+            || !controller.states.contains_key(&transition.to)
+            || transition.blend_ticks > 3600
+            || transition.conditions.len() > 16
+            || transition.conditions.iter().any(|c| {
+                !name(&c.parameter) || !crate::animation_machine::valid_parameter(&c.value)
+            })
+        {
+            return Err("Invalid controller transition state, duration or condition count".into());
+        }
+        if let AnimationTransitionSync::Phase {
+            source_leaf,
+            target_leaf,
+        } = &transition.sync
+            && (!name(source_leaf) || !name(target_leaf))
+        {
+            return Err("Invalid phase synchronization leaf name".into());
+        }
+    }
+    Ok(())
+}
+fn validate_mapping(
+    controller: &AnimationController,
+    rig: &Rig,
+    parameters: &AnimationParameters,
+    joints: &BTreeSet<&str>,
+) -> Result<(), String> {
+    validate_animation_controller(controller)?;
+    crate::animation_machine::validate_parameters(parameters)?;
+    crate::rig::validate_rig(rig)?;
+    for graph in controller.graphs.values() {
+        crate::animation_blend::validate_mapping(graph, rig, parameters, joints)?;
+    }
+    for node in controller.states.values() {
+        let graph = &controller.graphs[&node.graph];
+        if let AnimationEventPolicy::Leaf { leaf: id } = &node.events {
+            leaf(graph, id, rig)?;
+        }
+        for group in &node.sync_groups {
+            let leader = leaf(graph, &group.leader, rig)?;
+            if !leader.looped {
+                return Err("Synchronization groups require looped clips".into());
+            }
+            for follower in &group.followers {
+                let clip = leaf(graph, follower, rig)?;
+                if !clip.looped
+                    || clip.duration_ticks as u64
+                        > leader.duration_ticks as u64 * MAX_INTERVAL as u64
+                {
+                    return Err(
+                        "Sync followers must loop and have duration <=16 times their leader".into(),
+                    );
+                }
+            }
+        }
+    }
+    for transition in &controller.transitions {
+        for condition in &transition.conditions {
+            crate::animation_machine::compare(condition, parameters)?;
+        }
+        if let AnimationTransitionSync::Phase {
+            source_leaf,
+            target_leaf,
+        } = &transition.sync
+        {
+            let target = &controller.states[&transition.to];
+            leaf(&controller.graphs[&target.graph], target_leaf, rig)?;
+            if target
+                .sync_groups
+                .iter()
+                .any(|g| g.followers.contains(target_leaf))
+            {
+                return Err("Phase target must be an independent leaf or sync leader".into());
+            }
+            for (name, node) in &controller.states {
+                if transition.from == "*" || transition.from == *name {
+                    leaf(&controller.graphs[&node.graph], source_leaf, rig)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn validate_state(state: &AnimationControllerState) -> Result<(), String> {
+    crate::animation_machine::validate_parameters(&state.sampled_parameters)?;
+    if !name(&state.state)
+        || !name(&state.decision.from)
+        || state.decision.tick > MAX_TICK
+        || state.decision.reason.len() > 256
+        || state.decision.condition_results.len() > 128
+        || state
+            .decision
+            .condition_results
+            .iter()
+            .any(|(i, r)| *i >= 128 || r.len() > 16)
+        || state.decision.matched.len() > 128
+        || state.decision.matched.windows(2).any(|p| p[0] >= p[1])
+        || state.decision.matched.iter().any(|i| *i >= 128)
+        || state.decision.selected.is_some_and(|i| i >= 128)
+        || state.previous_clips.len() > 32
+        || state.events.len() > 256
+    {
+        return Err("Invalid bounded controller observation".into());
+    }
+    if let Some(fade) = &state.fade {
+        if fade.transition >= 128
+            || fade.elapsed_ticks > 3600
+            || fade.from_pose.is_empty()
+            || fade.from_pose.len() > 128
+        {
+            return Err("Invalid controller fade".into());
+        }
+        for (name, pose) in &fade.from_pose {
+            if !self::name(name) {
+                return Err("Invalid fade joint name".into());
+            }
+            crate::rig::validate_pose(pose)?;
+        }
+    }
+    for event in &state.events {
+        if !name(&event.leaf)
+            || !name(&event.clip)
+            || event.tick > 216000
+            || event.cycle > MAX_TICK
+            || event.marker.as_ref().is_some_and(|s| !name(s))
+        {
+            return Err("Invalid controller event".into());
+        }
+    }
+    Ok(())
+}
+fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    for (id, entity) in &context.scene().entities {
+        let Some(controller) = context
+            .decode::<AnimationController>(id, ANIMATION_CONTROLLER)
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        let result = (|| {
+            if [
+                ANIMATION_BLEND_GRAPH,
+                ANIMATION_MACHINE,
+                ANIMATION_MACHINE_STATE,
+                RIG_STATE,
+            ]
+            .iter()
+            .any(|key| entity.components.contains_key(*key))
+            {
+                return Err("AnimationController cannot share standalone graph, machine or RigState authority".into());
+            }
+            let rig = context
+                .decode::<Rig>(id, RIG)?
+                .ok_or("Controller requires Rig")?;
+            let params = context
+                .decode::<AnimationParameters>(id, ANIMATION_PARAMETERS)?
+                .ok_or("Controller requires AnimationParameters")?;
+            let mut names = BTreeSet::new();
+            for joint_id in context.scene().entities.keys() {
+                if let Some(joint) = context.decode::<Joint>(joint_id, JOINT)?
+                    && joint.rig == *id
+                {
+                    names.insert(joint.name.clone());
+                }
+            }
+            validate_mapping(
+                &controller,
+                &rig,
+                &params,
+                &names.iter().map(String::as_str).collect(),
+            )
+        })();
+        if let Err(message) = result {
+            errors.push(Diagnostic::new(
+                "animation_controller",
+                format!("/entities/{id}/components/{ANIMATION_CONTROLLER}"),
+                message,
+            ));
+        }
+    }
+    errors
+}
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<AnimationController>(ANIMATION_CONTROLLER,json!({
+        "requires":[RIG,ANIMATION_PARAMETERS],
+        "description":"Exclusive state-selected graph playback. Highest priority matching transition then authored index; a match to current state blocks lower-priority fallback. Frozen root-stripped pre-IK visual fades; destination-only root motion. Runs inside features.animation_blend.",
+        "bounds":{"states":32,"graphs":16,"aggregate_nodes":256,"aggregate_leaves":128,"transitions":128,"sync_groups_per_state":8,"crossed_ticks_per_leaf":16},
+        "fields":{
+            "initial":"Existing state name",
+            "autoplay":{"type":"boolean","default":true},
+            "graphs":"Named AnimationBlendGraph values; embedded autoplay is superseded by controller autoplay",
+            "states":"{name:{graph,sync_groups:[{leader,followers}],events:{kind:none}|{kind:leaf,leaf}}}. Sync groups are disjoint looped leaves; followers use integer normalized phase floor. Explicit event leaf emits regardless of pose weight; other leaves are silent.",
+            "transitions":"[{from:state or *,to,priority,conditions:[AnimationCondition],blend_ticks,interruptible:true,sync:{kind:restart}|{kind:phase,source_leaf,target_leaf}}]. Phase sets destination entry clocks before normal advancement, never synthesizes root travel."
+        }
+    }),validate_animation_controller)?;
+    builder.register_component::<AnimationControllerState>(ANIMATION_CONTROLLER_STATE,json!({
+        "requires":[ANIMATION_CONTROLLER,ANIMATION_BLEND_STATE],"scope":"runtime",
+        "description":"Checkpointed decision, sampled typed parameters, previous destination clocks, explicit events and frozen pre-IK fade. AnimationBlendState remains the sole current clock/weight record. Missing paired states are pending initialization; restore reconstructs current pose, events and decisions exactly.",
+        "fields": {
+            "state": "Selected state name",
+            "sampled_parameters": "AnimationParameters used for decision and graph sample",
+            "decision": {
+                "tick": "World tick at this sampled decision",
+                "kind": "initialize, tick, sample or seek",
+                "from": "State before evaluating this decision",
+                "matched": "All eligible matching transition indices in authored order",
+                "condition_results": "Authored transition index to ordered booleans for every applicable condition, including failures",
+                "selected": "Highest priority matching transition index, with authored order breaking ties, or null",
+                "taken": "Whether the selected transition changed state",
+                "blocked_by_fade": "Whether a noninterruptible prior fade prevented a state change",
+                "fade_before": "Prior fade progress {transition,elapsed_ticks}, or null; reconstructed to validate interruption policy",
+                "reason": "Bounded explanation of this decision"
+            },
+            "fade": "null or {transition,from_pose,elapsed_ticks}",
+            "previous_clips": "Exact pre-advance destination clocks after phase handoff",
+            "advanced": "Whether this sample crossed ordinary clock intervals",
+            "events": "Ordered {leaf,clip,kind,tick,cycle,marker} records from one explicit leaf"
+        }
+    }),validate_state)?;
+    let registry = builder.model_registry_mut();
+    registry.cache_component_decode::<AnimationController>(ANIMATION_CONTROLLER)?;
+    registry
+        .register_context_scene_validator("engine.animation_controller.scene@1", validate_scene)?;
+    Ok(())
+}

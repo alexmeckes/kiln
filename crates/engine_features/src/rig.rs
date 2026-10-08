@@ -326,7 +326,9 @@ pub(crate) fn joints(world: &EngineWorld, rig_id: &str) -> BTreeMap<String, (Str
         .collect()
 }
 fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
-    if world.get::<crate::AnimationBlendGraph>(id).is_some() {
+    if world.get::<crate::AnimationBlendGraph>(id).is_some()
+        || crate::animation_controller::owns(world, id)
+    {
         return Err("Rig playback is owned by its animation blend graph".into());
     }
     if world.get::<RigState>(id).is_none() {
@@ -446,7 +448,9 @@ pub fn sample_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
 /// Prepare candidate playback and modifier outputs before changing any of them.
 /// This also makes failed play/restart/seek requests leave the prior sample intact.
 fn sample_rig_state(world: &mut EngineWorld, id: &str, state: RigState) -> Result<(), String> {
-    if world.get::<crate::AnimationBlendGraph>(id).is_some() {
+    if world.get::<crate::AnimationBlendGraph>(id).is_some()
+        || crate::animation_controller::owns(world, id)
+    {
         return Err("Rig playback is owned by its animation blend graph".into());
     }
     let joints = joints(world, id);
@@ -579,7 +583,9 @@ pub fn seek_rig(world: &mut EngineWorld, id: &str, tick: u32) -> Result<(), Stri
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<Rig>() {
-        if world.get::<crate::AnimationBlendGraph>(&id).is_some() {
+        if world.get::<crate::AnimationBlendGraph>(&id).is_some()
+            || crate::animation_controller::owns(world, &id)
+        {
             continue;
         }
         ensure_state(world, &id)?;
@@ -588,7 +594,9 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<Rig>() {
-        if world.get::<crate::AnimationBlendGraph>(&id).is_some() {
+        if world.get::<crate::AnimationBlendGraph>(&id).is_some()
+            || crate::animation_controller::owns(world, &id)
+        {
             continue;
         }
         ensure_state(world, &id)?;

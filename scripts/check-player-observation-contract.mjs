@@ -5,15 +5,29 @@ import {
   observePlayerProfileContract,
 } from './player-observation-contract.mjs';
 
-function fixture() {
+function fixture({ sharedUiState = false, uiReadMutatesState = false } = {}) {
   let enabled = false;
   let series = { tick: { retained: 2 } };
   let frames = [{ simulation_ms: 1 }];
   const state = { tick: 7, state_hash: 'retained-authoritative-state' };
   const clock = { consumed_seconds: 7 / 60, accumulator_seconds: 0.005 };
+  const ui = {
+    viewport: [1280, 800],
+    elements: { button: { rect: [10, 10, 100, 40], visible: true } },
+    focus_order: ['button'],
+    diagnostics: [],
+    focused: null,
+    active_pointers: 0,
+    pending_controls: 0,
+    rejected_controls: 0,
+  };
   const bridge = Object.freeze({
     ready: Promise.resolve(),
     snapshot: () => structuredClone(state),
+    uiState: () => {
+      if (uiReadMutatesState) state.tick++;
+      return sharedUiState ? ui : structuredClone(ui);
+    },
     report: () => ({}),
     progress: () => ({ clock: structuredClone(clock) }),
     profile: ({ samples = false } = {}) => ({
@@ -40,9 +54,21 @@ function fixture() {
   return observePlayerProfileContract(bridge);
 }
 
-assert.equal(assertPlayerProfileContract(fixture()).authoritative_state_unchanged, true);
+const accepted = assertPlayerProfileContract(fixture());
+assert.equal(accepted.authoritative_state_unchanged, true);
+assert.equal(accepted.ui_observation_detached, true);
+assert.throws(
+  () => assertPlayerProfileContract(fixture({ sharedUiState: true })),
+  /mutable host state/,
+);
+assert.throws(
+  () => assertPlayerProfileContract(fixture({ uiReadMutatesState: true })),
+  /authoritative state/,
+);
 const mutations = [
   (value) => value.keys.push('actionStep'),
+  (value) => (value.keys = value.keys.filter((key) => key !== 'uiState')),
+  (value) => (value.uiAfter.focused = 'forged-focus'),
   (value) => (value.frozen = false),
   (value) => value.after.tick++,
   (value) => (value.clockAfter.accumulator_seconds = 0),
@@ -65,7 +91,7 @@ for (const mutate of mutations) {
   assert.throws(() => assertPlayerProfileContract(invalid));
 }
 console.log(
-  'Player observation contract: bounded telemetry, unchanged state/clock, and no mutation bridge',
+  'Player observation contract: detached UI, bounded telemetry, unchanged state/clock, and no mutation bridge',
 );
 
 const development = { source_hash: 'a'.repeat(64), build_id: 'b'.repeat(64) };

@@ -5,6 +5,17 @@ import assert from 'node:assert/strict';
 export function observePlayerProfileContract(bridge = globalThis.enginePlayer) {
   const before = bridge.snapshot();
   const clockBefore = bridge.progress().clock;
+  const uiBefore = structuredClone(bridge.uiState());
+  // Inspection returns detached data. Mutating a caller's report must never
+  // change the host's layout/input observations or expose an input bridge.
+  const detachedUi = bridge.uiState();
+  detachedUi.viewport[0] = -1;
+  detachedUi.focus_order.push('observation-copy-probe');
+  detachedUi.diagnostics.push({ code: 'observation-copy-probe' });
+  const firstElement = Object.values(detachedUi.elements)[0];
+  if (firstElement) firstElement.observation_copy_probe = true;
+  detachedUi.elements.observation_copy_probe = {};
+  detachedUi.focused = 'observation-copy-probe';
   const initial = bridge.profile();
   let enabled, reset, retained;
   try {
@@ -16,6 +27,7 @@ export function observePlayerProfileContract(bridge = globalThis.enginePlayer) {
   } finally {
     bridge.setProfiling(initial.enabled);
   }
+  const uiAfter = bridge.uiState();
   // All calls above are synchronous in one browser task. No RAF tick can
   // intervene, so a changed authoritative snapshot or clock is a real failure.
   return {
@@ -24,6 +36,8 @@ export function observePlayerProfileContract(bridge = globalThis.enginePlayer) {
     before,
     after: bridge.snapshot(),
     clockBefore,
+    uiBefore,
+    uiAfter,
     clockAfter: bridge.progress().clock,
     initial,
     enabled,
@@ -57,9 +71,19 @@ export function assertPlayerProfileContract(observation) {
     'resetProfile',
     'setProfiling',
     'snapshot',
+    'uiState',
   ]);
   assert.equal(observation.frozen, true, 'Player observation bridge must be frozen');
-  assert.deepEqual(observation.after, observation.before, 'Profiling changed authoritative state');
+  assert.deepEqual(
+    observation.after,
+    observation.before,
+    'Observation controls changed authoritative state',
+  );
+  assert.deepEqual(
+    observation.uiAfter,
+    observation.uiBefore,
+    'UI observation exposed mutable host state',
+  );
   assert.deepEqual(
     observation.clockAfter,
     observation.clockBefore,
@@ -84,10 +108,12 @@ export function assertPlayerProfileContract(observation) {
     keys: observation.keys,
     authoritative_state_unchanged: true,
     host_clock_unchanged: true,
+    ui_observation_detached: true,
     host_sample_capacity: 240,
     lifecycle_series_capacity: 64,
     runtime_series_capacity: 128,
     runtime_sample_capacity_per_series: 240,
-    scope: 'Observation controls only; profiling resets telemetry, never game state or host time.',
+    scope:
+      'Detached UI observations and profiling controls only; these never change game state, UI state or host time.',
   };
 }

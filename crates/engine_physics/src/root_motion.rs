@@ -9,8 +9,8 @@ use engine_core::{
     Transform,
 };
 use engine_features::{
-    ANIMATION_BLEND_GRAPH, AnimationBlendGraph, ROOT_MOTION, ROOT_MOTION_STATE, RootMotion,
-    RootMotionState,
+    ANIMATION_BLEND_GRAPH, ANIMATION_CONTROLLER, ROOT_MOTION, ROOT_MOTION_STATE, RootMotion,
+    RootMotionState, active_animation_graph,
 };
 use engine_model::{Diagnostic, Scene};
 use glam::{Mat4, Quat, Vec3};
@@ -69,7 +69,7 @@ impl Plugin for PhysicsRootMotionPlugin {
             "requires":[CHARACTER_CONTROLLER,CHARACTER_MOTION],
             "entity_references":["/rig"],
             "description":"Explicit animation-to-character authority. A graph-owned nonphysical descendant rig supplies planar root travel and optional yaw. Its composed frame must be positive uniform and world-Y-up. Jump/gravity remain in CharacterMotor; no velocity fallback or accumulated blocked motion.",
-            "fields":{"rig":{"type":"entity_id","requires":[ANIMATION_BLEND_GRAPH,ROOT_MOTION]}},
+            "fields":{"rig":{"type":"entity_id","requires":[ROOT_MOTION],"graph_authority":[ANIMATION_BLEND_GRAPH,ANIMATION_CONTROLLER]}},
             "admission":{
                 "root_motion_axes":[true,false,true],
                 "rig_hierarchy":"Strict nonphysical descendant of this body; positive local scales; exactly aligned body-local X/Z pivot; vertical offset allowed",
@@ -289,8 +289,13 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                 .entities
                 .get(&binding.rig)
                 .ok_or("Character root-motion rig is missing")?;
-            if !rig.components.contains_key(ANIMATION_BLEND_GRAPH) {
-                return Err("Character root-motion rig requires a blend graph".into());
+            if !rig.components.contains_key(ANIMATION_BLEND_GRAPH)
+                && !rig.components.contains_key(ANIMATION_CONTROLLER)
+            {
+                return Err(
+                    "Character root-motion rig requires a blend graph or animation controller"
+                        .into(),
+                );
             }
             let definition: RootMotion = serde_json::from_value(
                 rig.components
@@ -341,9 +346,7 @@ fn current_frame(
             "Character root-motion binding requires a controller and displacement motor".into(),
         );
     }
-    if world.get::<AnimationBlendGraph>(&binding.rig).is_none() {
-        return Err("Character root-motion rig requires a blend graph".into());
-    }
+    active_animation_graph(world, &binding.rig)?;
     validate_definition(
         world
             .get::<RootMotion>(&binding.rig)

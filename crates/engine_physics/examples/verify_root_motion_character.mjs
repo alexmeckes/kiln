@@ -75,6 +75,12 @@ const result = {
     ]),
   ),
   checks: native.result.checks,
+  controller: {
+    snapshots: native.result.controller.frames.length,
+    complete_continuation_ticks: native.result.controller.continuation.length,
+    final_checkpoint_compared: true,
+    checks: native.result.controller.checks,
+  },
   systems: native.result.catalog.systems.map((system) => system.name),
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });

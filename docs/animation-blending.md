@@ -1,5 +1,7 @@
 # Animation blend graphs
 
+For state-selected graphs, interruption, phase synchronization and explicit event sources, see the [unified controller](animation-controller.md).
+
 `engine.animation_blend_graph@1` evaluates reusable pose graphs over an existing `engine.rig@1`. It supports named clip leaves, numeric 1D and explicitly triangulated 2D blend spaces, and masked override or additive layers. A moving lower body and an independently restarted upper-body action can share one rig, including imported skin joints. Ordinary rig playback and animation state machines remain available as alternative controllers.
 
 Discover the exact registered fields with `engine schema` from the project directory. Graphs require `engine.animation_parameters@1`; blend and weight references must resolve to finite `Number` parameters. A graph owns its rig exclusively: `Rig.autoplay` must be null, and `engine.rig_state@1`, `engine.animation_machine@1` and its state are forbidden on that entity. Legacy `play_rig`, pause, resume, seek and sample helpers return an ownership error for graph rigs.

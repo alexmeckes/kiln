@@ -68,7 +68,7 @@ fn playable_scene_rejects_missing_player_rig_clips_and_relay_audio() {
         // The imported character's machine validates these dependencies before
         // game startup. Both failures must still identify the missing contract.
         ("rig", "engine.rig@1"),
-        ("jump clip", "maps to unknown rig clip jump"),
+        ("jump clip", "missing rig clip jump"),
         ("audio", "relay audio source"),
     ] {
         let builder = game::build().unwrap();

@@ -8,7 +8,8 @@ The Cesium logo remains subject to the
 [upstream logo notice](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/edc7c9e67c639d230715049ee31f9a96a6babbbe/LICENSES/LicenseRef-LegalMark-Cesium.txt).
 
 Signal Run resamples the locomotion animation to 60 Hz, scales and positions the
-character, and adds idle, jump and pulse poses on its existing joints. Source GLB
+character, derives walk/run timing variants, and adds idle, jump, fall, landing and
+pulse poses plus original timing cues on its existing joints. Source GLB
 bytes remain unchanged. Original scene geometry, game rules and sound are authored
 for this engine example. License text and source hashes are retained in the project
 under `content/character`.

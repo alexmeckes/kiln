@@ -1,3 +1,5 @@
+#[path = "support/controller_character.rs"]
+mod controller;
 #[path = "support/root_motion_character.rs"]
 mod fixture;
 
@@ -110,6 +112,7 @@ fn execute() -> Result<Value, String> {
         "frames": frames,
         "final_checkpoint": engine.checkpoint()?,
         "continuations": {"blocked_contact":contact, "airborne":airborne},
+        "controller": controller::exercise()?,
         "checks": ["wall_blocks_animated_stride", "historical_turn_receipts", "visual_local_compensation",
             "stripped_visual_root", "paused_zero_intent", "jump_gravity", "complete_checkpoint_continuations"]
     }))

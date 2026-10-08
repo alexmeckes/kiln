@@ -261,7 +261,7 @@ fn parameter_names(graph: &AnimationBlendGraph) -> BTreeSet<&str> {
     names
 }
 
-fn parameters(
+pub(crate) fn parameters(
     graph: &AnimationBlendGraph,
     values: &AnimationParameters,
 ) -> Result<BTreeMap<String, f64>, String> {
@@ -277,7 +277,7 @@ fn parameters(
         })
         .collect()
 }
-fn validate_mapping(
+pub(crate) fn validate_mapping(
     graph: &AnimationBlendGraph,
     rig: &Rig,
     values: &AnimationParameters,
@@ -342,6 +342,7 @@ fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
             if [
                 crate::ANIMATION_MACHINE,
                 crate::ANIMATION_MACHINE_STATE,
+                crate::ANIMATION_CONTROLLER,
                 crate::RIG_STATE,
             ]
             .iter()
@@ -466,7 +467,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         ANIMATION_BLEND_STATE,
         json!({
             "scope": "runtime",
-            "requires": [ANIMATION_BLEND_GRAPH],
+            "requires": [crate::RIG],
+            "playback_authority": "Exactly one standalone AnimationBlendGraph or AnimationController",
             "initialization": "Missing state initializes on startup, next graph update or control call. Existing state is preserved. Restored weights and local poses must exactly match clocks and sampled parameters.",
             "fields": {
                 "playing": {"type": "boolean"},
@@ -485,7 +487,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     registry.register_context_scene_validator("engine.animation_blend.scene@1", validate_scene)?;
     Ok(())
 }
-fn validate_clocks(
+pub(crate) fn validate_clocks(
     graph: &AnimationBlendGraph,
     rig: &Rig,
     state: &AnimationBlendState,
@@ -553,6 +555,9 @@ fn initial_state(world: &EngineWorld, id: &str) -> Result<AnimationBlendState, S
     })
 }
 fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if crate::animation_controller::owns(world, id) {
+        return Err("Use controller helpers for controller-owned playback".into());
+    }
     if world.get::<AnimationBlendState>(id).is_none() {
         reset_blend_graph(world, id)?;
     }
@@ -618,6 +623,9 @@ fn commit_sample(
 }
 /// Initialize or reset all leaf clocks and sample current numeric parameters.
 pub fn reset_blend_graph(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    if crate::animation_controller::owns(world, id) {
+        return Err("Use controller helpers for controller-owned playback".into());
+    }
     let state = initial_state(world, id)?;
     commit_sample(world, id, state, None)
 }
@@ -684,7 +692,8 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    crate::animation_controller::update(world, context)?;
     for id in world.query::<AnimationBlendGraph>() {
         ensure_state(world, &id)?;
         let mut state = world.get::<AnimationBlendState>(&id).unwrap().clone();
@@ -714,6 +723,13 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    for id in world.query::<AnimationBlendState>() {
+        if world.get::<AnimationBlendGraph>(&id).is_none()
+            && !crate::animation_controller::owns(world, &id)
+        {
+            return Err("Blend state has no graph/controller authority".into());
+        }
+    }
     for id in world.query::<AnimationBlendGraph>() {
         if world.get::<RigState>(&id).is_some()
             || world.get::<crate::AnimationMachine>(&id).is_some()
@@ -759,4 +775,25 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Sample an explicit graph through the same evaluator as standalone playback.
+pub(crate) type GraphPoses = BTreeMap<String, Transform>;
+pub(crate) type GraphWeights = BTreeMap<String, BTreeMap<String, f32>>;
+pub(crate) fn evaluate_graph(
+    world: &EngineWorld,
+    id: &str,
+    graph: &AnimationBlendGraph,
+    state: &AnimationBlendState,
+) -> Result<(GraphPoses, GraphWeights), String> {
+    let rig = world.get::<Rig>(id).ok_or("Graph requires Rig")?;
+    crate::rig::validate_rig(rig)?;
+    validate_blend_graph(graph)?;
+    validate_clocks(graph, rig, state)?;
+    let rest = crate::rig::joints(world, id)
+        .into_iter()
+        .map(|(name, (_, pose))| (name, pose))
+        .collect();
+    let evaluated = eval::evaluate(graph, rig, &rest, state)?;
+    Ok((evaluated.poses, evaluated.weights))
 }
