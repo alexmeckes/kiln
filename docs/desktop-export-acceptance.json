@@ -192,8 +192,21 @@
   },
   "ci": {
     "status": "blocked before execution",
-    "observed_run": "https://github.com/alexmeckes/game-engine/actions/runs/37812923185",
-    "reason": "The job was not started because recent account payments have failed or your spending limit needs to be increased."
+    "observed_run": "https://github.com/alexmeckes/game-engine/actions/runs/37828229658",
+    "reason": "The job was not started because recent account payments have failed or your spending limit needs to be increased.",
+    "source_commit": "2dd29f98c872622a0bb42f12d2e6d71f0b655fa5",
+    "jobs": [
+      {
+        "target": "macos-15",
+        "status": "blocked before any step",
+        "check_id": 113486515576
+      },
+      {
+        "target": "windows-2025",
+        "status": "blocked before any step",
+        "check_id": 113486515959
+      }
+    ]
   },
   "limits": [
     "Unsigned host-architecture .app / portable executable folder; no installer, notarization or automatic updater",
