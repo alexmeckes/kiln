@@ -139,6 +139,13 @@ fn preparation_transports_match_then_guarded_apply_retry_and_undo_preserve_proje
         )
         .unwrap();
     assert_eq!(inspected["maps"][0]["summary"]["solid_cells"], 6);
+    // Re-preparing the published map must preserve both its source and derived
+    // component identities instead of issuing redundant remove/add operations.
+    let unchanged = project
+        .tiles(serde_json::from_value(prepare(&project, None, json!([]))).unwrap())
+        .unwrap();
+    assert_eq!(unchanged["operations"], json!([]));
+    assert_eq!(unchanged["remove_components"], json!([]));
     let scene = engine_runtime::parse_scene(
         &fs::read_to_string(directory.path().join("scene.json")).unwrap(),
     )

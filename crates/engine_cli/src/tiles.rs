@@ -1,6 +1,6 @@
 //! Read-only named tile editing shared by agents and Studio. Preparation returns
 //! exact guarded source/projection operations; apply/transact owns persistence.
-use crate::{CliError, project::Project, store::SceneStore, wire_value};
+use crate::{CliError, authoring::component_change_operations, project::Project, wire_value};
 use engine_features::{LEVEL_DERIVED_COMPONENTS, LEVEL_MAP, LevelMap, TileEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -60,15 +60,16 @@ impl Project {
         {
             return result;
         }
-        let loaded = {
-            let _guard = self.observation_guard()?;
-            SceneStore::open_for_observation(&self.scene_path(request.scene())?)?.read_scene()?
-        };
-        let mut result = json!({
-            "path":request.scene(),"scope":"authored_tiles_without_game_startup","read_only":true,
-            "document_id":loaded.document_id,"document_revision":loaded.document_revision,
-            "scene_revision":loaded.model.revision(),"validation_catalog":crate::store::catalog_revision(),
-            "limits":{"map_cells":engine_features::MAX_LEVEL_CELLS,"map_axis":128,"scene_maps":engine_features::MAX_LEVEL_MAPS,"edits":256,"tile_definitions":256,"stamps":64,"stamp_cells":16384}
+        let loaded = self.observe_authoring_scene(request.scene())?;
+        let mut result = loaded.response(request.scene(), "authored_tiles_without_game_startup");
+        result["limits"] = json!({
+            "map_cells": engine_features::MAX_LEVEL_CELLS,
+            "map_axis": 128,
+            "scene_maps": engine_features::MAX_LEVEL_MAPS,
+            "edits": 256,
+            "tile_definitions": 256,
+            "stamps": 64,
+            "stamp_cells": 16384,
         });
         match request {
             TilesRequest::Inspect { map, .. } => {
@@ -97,13 +98,13 @@ impl Project {
                 edits,
                 ..
             } => {
-                if document_revision != loaded.document_revision
-                    || validation_catalog != crate::store::catalog_revision()
+                if let Some(details) =
+                    loaded.guard_conflict(Some(&document_revision), Some(&validation_catalog))
                 {
                     return Err(CliError::new(
                         "tiles_conflict",
                         "Preparation guards no longer match the observed scene/application; inspect and reconsider the edit",
-                        json!({"expected_document_revision":document_revision,"actual_document_revision":loaded.document_revision,"expected_validation_catalog":validation_catalog,"actual_validation_catalog":crate::store::catalog_revision()}),
+                        details,
                     ));
                 }
                 let original_entity = loaded.model.entities.get(&map).ok_or_else(|| {
@@ -141,26 +142,24 @@ impl Project {
                 let mut operations = vec![];
                 let mut removed = vec![];
                 for name in std::iter::once(LEVEL_MAP).chain(LEVEL_DERIVED_COMPONENTS) {
-                    match (original_entity.components.get(name), components.get(name)) {
-                        (Some(old), Some(new)) => {
-                            if engine_core::canonical_hash(old).map_err(crate::runtime_error)?
-                                != engine_core::canonical_hash(new).map_err(crate::runtime_error)?
-                            {
-                                operations.push(json!({"op":"component.remove","document_id":loaded.document_id,"entity_id":map,"component":name,"expected":old}));
-                                operations.push(json!({"op":"component.add","document_id":loaded.document_id,"entity_id":map,"component":name,"value":new}));
-                            }
+                    let original = original_entity.components.get(name);
+                    let candidate = components.get(name);
+                    operations.extend(component_change_operations(
+                        &loaded.document_id,
+                        &map,
+                        name,
+                        original,
+                        candidate,
+                    )?);
+                    match candidate {
+                        Some(new) => {
                             entity.components.insert(name.into(), new.clone());
                         }
-                        (None, Some(new)) => {
-                            operations.push(json!({"op":"component.add","document_id":loaded.document_id,"entity_id":map,"component":name,"value":new}));
-                            entity.components.insert(name.into(), new.clone());
-                        }
-                        (Some(old), None) => {
-                            operations.push(json!({"op":"component.remove","document_id":loaded.document_id,"entity_id":map,"component":name,"expected":old}));
+                        None if original.is_some() => {
                             removed.push(name);
                             entity.components.remove(name);
                         }
-                        (None, None) => {}
+                        None => {}
                     }
                 }
                 validate_candidate_bytes(&scene)?;

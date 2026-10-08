@@ -3,18 +3,21 @@ use engine_core::{Component, EngineBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
+#[path = "audio_mixer_presentation.rs"]
+mod presentation;
 #[path = "audio_mixer_preview.rs"]
 mod preview;
 #[path = "audio_mixer_runtime.rs"]
 mod runtime;
 #[path = "audio_mixer_validation.rs"]
 mod validation;
+pub use presentation::{audio_spatial_gain, extract_audio_mix};
 pub use preview::{AudioMixerPreview, AudioPreviewCommand, preview_audio_mixer};
-pub use runtime::{
-    audio_spatial_gain, extract_audio_mix, play_cue, set_audio_bus, set_audio_bus_flags,
-    set_audio_mixer_paused, set_music_state, stop_audio_voice,
-};
 pub(crate) use runtime::{initialize, update};
+pub use runtime::{
+    play_cue, set_audio_bus, set_audio_bus_flags, set_audio_mixer_paused, set_music_state,
+    stop_audio_voice,
+};
 pub(crate) use validation::validate_world;
 pub use validation::{audio_mixer_source_hash, validate_audio_mixer, validate_audio_mixer_state};
 pub const AUDIO_MIXER: &str = "engine.audio_mixer@1";
@@ -132,6 +135,20 @@ pub struct AudioMixer {
     #[serde(default)]
     pub music: Option<MusicScore>,
 }
+impl AudioMixer {
+    /// Call only after source validation establishes a complete, acyclic bus tree.
+    fn bus_descends_from(&self, bus: &str, ancestor: &str) -> bool {
+        let mut cursor = Some(bus);
+        while let Some(key) = cursor {
+            if key == ancestor {
+                return true;
+            }
+            cursor = self.buses[key].parent.as_deref();
+        }
+        false
+    }
+}
+
 /// Integer-clock linear ramp. Its origin is retained so restoration uses exactly
 /// the same arithmetic as uninterrupted playback, including mid-fade retargeting.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -240,6 +257,16 @@ pub struct AudioMixerState {
     pub decisions: Vec<AudioDecision>,
     pub music: Option<MusicState>,
 }
+impl AudioMixerState {
+    /// Pair validation guarantees that every reserved voice has a matching layer.
+    fn voice_layer_gain(&self, voice: &AudioVoice) -> f32 {
+        voice
+            .music_layer
+            .as_ref()
+            .map_or(1., |key| self.music.as_ref().unwrap().layers[key].value())
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AudioPlayOptions {

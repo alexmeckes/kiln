@@ -42,7 +42,7 @@ still include the vendored code.
 | Change sprite/map Studio tools | `web/sprites-panel.js`, `web/tiles-panel.js`, `web/content2d-preview.js`, `crates/engine_cli/src/sprites.rs` | `scripts/check-content2d-panels.mjs`, real Studio checks on both backends |
 | Verify 2D gameplay examples | `examples/engine-lab/game/src/sprite_course.rs`, `examples/tactics-game/game/src/unit_animation.rs`, `scripts/author-content2d.py` | Game Rust tests, `scripts/check-content2d-games.mjs --game lab\|tactics --output NEW_DIRECTORY` |
 | Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `crates/engine_features/tests/features.rs`, `crates/engine_features/examples/verify_features.mjs` |
-| Add sound cues, mixing or adaptive music | `crates/engine_features/src/audio_mixer{,_runtime,_validation,_preview}.rs` | Audio mixer Rust tests, `verify_audio_mixer.mjs`, `scripts/check-audio-games.mjs`; see [audio](audio.md) |
+| Add sound cues, mixing or adaptive music | `crates/engine_features/src/audio_mixer{,_runtime,_presentation,_validation,_preview}.rs` | Audio mixer Rust tests, `verify_audio_mixer.mjs`, `scripts/check-audio-games.mjs`; see [audio](audio.md) |
 | Author or audition a mixer | `crates/engine_cli/src/audio.rs`, `web/audio-panel.js` | CLI audio tests, `scripts/check-audio-panel.mjs`, real Studio workflow |
 | Change browser audio devices | `web/game-host-audio.js`, `crates/engine_web/src/game_host.rs` | `scripts/check-audio-host.mjs`, `scripts/check-audio-browser.mjs`, typed device projection and standalone save/lifecycle checks |
 | Change responsive UI or virtual controls | `crates/engine_features/src/{ui_layout,ui_control,ui_source}.rs`, `web/game-host-ui.js` | Layout/control and `ui_world_view` Rust tests, `scripts/check-ui-conformance.mjs`, `scripts/check-game-host-ui.mjs`, real browser touch/focus/scroll checks; see [UI contracts](ui.md) |
@@ -73,6 +73,7 @@ still include the vendored code.
 | Change coordinated scene edits or project isolation | `crates/engine_cli/src/transaction/{mod,lock,validation,journal}.rs` | Transaction unit tests, `crates/engine_cli/tests/transaction_transports.rs`; see [project transactions](project-transactions.md) |
 | Change compilation or code reload | `crates/engine_cli/src/toolchain.rs` and its `toolchain/` modules below | `scripts/check-project-workflow.py` from a fresh project |
 | Change HTTP/MCP/CLI surfaces | `crates/engine_cli/src/{service,mcp,lib,entry}.rs`; delegate behavior to `Project` | `crates/engine_cli/tests/project_service.rs` |
+| Share feature-authoring observations or component changes | `crates/engine_cli/src/authoring.rs`, called by `audio.rs`, `effects.rs`, `sprites.rs` and `tiles.rs` | CLI audio/effects/content2d tests; preserve each operation's guard policy and validation order |
 | Change GPU assets or rendering | `crates/engine_web/src/renderer*.rs`, `crates/engine_web/src/arena.wgsl` | Renderer unit/shader tests, Wasm Clippy, both browser backends |
 | Change browser devices/persistence | `web/game-host.js`, `web/game-host-audio.js` | `scripts/check-game-host.mjs`, audio host/output checks, plus real browser behavior |
 | Change Studio authoring/recovery | `web/app.js` | `scripts/check-editor-recovery.mjs` and browser edit/retry/undo |
@@ -117,6 +118,20 @@ Typed validation reuse is confined to one immutable scene validation. Every sema
 ## Readable changes
 
 Keep game-specific rules in game crates. Prefer a named type/function with a small responsibility over a repeated JSON shape, a long callback or another transport-specific implementation. Add Rust doc comments for public contracts and explain surprising ordering/recovery decisions near the code. Comments should describe the current invariant, not the history of a debugging session.
+
+Feature-authoring operations dispatch to the selected application before calling
+`Project::observe_authoring_scene`. The returned observation owns source data and
+original guards, not locks. Each operation still owns required-guard policy,
+candidate validation and its isolated preview; the shared helper never publishes
+or retries an edit.
+
+Audio follows the same source/state/projection split as particles and sprites:
+`audio_mixer.rs` defines the public contracts, `_runtime` owns commands and fixed-tick
+updates, `_presentation` resolves read-only device intent, `_validation` checks
+source/state pairs, and `_preview` runs isolated experiments. The browser's
+`AudioDevice` owns node lifetimes and device limits; it does not advance those Rust
+clocks. Keep tick-phase order and floating-point multiplication order explicit
+when refactoring these modules.
 
 Use `cargo fmt` for Rust and pinned Prettier for browser code. `npm ci` installs only development formatting tools; the engine and exported game do not depend on Node at runtime. `npm run format:check` checks formatting. `npm run test:host` runs host, editor, debugger and authoring harnesses; `npm run test:player` covers standalone lifecycle.
 

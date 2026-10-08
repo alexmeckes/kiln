@@ -171,6 +171,18 @@ fn guarded_preview_transports_match_then_apply_retry_undo() {
         inspected["mixers"][0]["component"]["music"]["initial_state"],
         "calm"
     );
+    // An inspected source can be previewed again without manufacturing another
+    // remove/add edit from default expansion or JSON number representation.
+    let unchanged = project
+        .audio(
+            serde_json::from_value(preview(
+                &project,
+                inspected["mixers"][0]["component"].clone(),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(unchanged["operations"], json!([]));
     project
         .undo(
             "scene.json",

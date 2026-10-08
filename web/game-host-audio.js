@@ -1,5 +1,13 @@
 // Browser audio is a device adapter: Rust owns cues, admission, envelopes and clocks.
 // Device callbacks release nodes; they never dispatch actions or change simulation.
+const TICKS_PER_SECOND = 60;
+const MAX_DEVICE_VOICES = 64;
+const MAX_CONCURRENT_LOADS = 4;
+const MAX_AUDIO_DIAGNOSTICS = 32;
+const MAX_SOUND_BYTES = 32 * 1024 * 1024;
+const MAX_CACHE_BYTES = 128 * 1024 * 1024;
+const MUSIC_START_LEAD_SECONDS = 0.02;
+
 export class AudioDevice {
   constructor({ onError = () => {}, assetUrl = (id) => `./assets/${id}` } = {}) {
     this.onAudioError = onError;
@@ -8,6 +16,7 @@ export class AudioDevice {
     this.audioLoads = new Map();
     this.audioFetches = new Map();
     this.audioFailures = new Set();
+    // Includes reservations for in-flight decodes, even after their generation retires.
     this.audioBytes = 0;
     this.generation = 0;
     this.voices = new Map();
@@ -34,7 +43,7 @@ export class AudioDevice {
     }
     for (const [id, buffer] of this.audioBuffers) {
       if (!retainedAudio.has(id)) {
-        this.audioBytes -= buffer.length * buffer.numberOfChannels * 4;
+        this.audioBytes -= decodedBufferBytes(buffer);
         this.audioBuffers.delete(id);
       }
     }
@@ -75,7 +84,7 @@ export class AudioDevice {
       return;
     }
     // Device errors are bounded evidence, not a second gameplay event stream.
-    if (this.audioDiagnostics.size >= 32)
+    if (this.audioDiagnostics.size >= MAX_AUDIO_DIAGNOSTICS)
       this.audioDiagnostics.delete(this.audioDiagnostics.keys().next().value);
     this.audioDiagnostics.set(key, { code, message, detail, count: 1 });
     this.onAudioError(new Error(message));
@@ -85,7 +94,7 @@ export class AudioDevice {
       !this.audioBuffers.has(id) &&
       !this.audioFailures.has(id) &&
       !this.audioLoads.has(id) &&
-      this.audioLoads.size < 4
+      this.audioLoads.size < MAX_CONCURRENT_LOADS
     ) {
       this.loadAudio(id).catch((error) => this.reportAudio('asset_failed', error.message, id));
     }
@@ -114,41 +123,44 @@ export class AudioDevice {
       return this.loadAudio(id);
     }
     if (this.audioFailures.has(id)) return null;
-    if (this.audioLoads.size >= 4)
+    if (this.audioLoads.size >= MAX_CONCURRENT_LOADS)
       throw new Error('Audio decode limit of 4 concurrent loads reached');
     const controller = new AbortController();
     this.audioFetches.set(id, controller);
     const pending = (async () => {
       const response = await fetch(this.assetUrl(id), { signal: controller.signal });
       if (!response.ok) throw new Error(`Audio ${id.slice(0, 12)} failed to load`);
-      const bytes = await boundedBody(response, 32 * 1024 * 1024);
+      const bytes = await boundedBody(response, MAX_SOUND_BYTES);
       if (!globalThis.crypto?.subtle)
         throw new Error('Asset integrity verification requires HTTPS or localhost');
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-      const actual = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
-      if (actual !== id)
+      const digestHex = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      if (digestHex !== id)
         throw new Error(`Audio ${id.slice(0, 12)} failed its SHA256 integrity check`);
       if (generation !== this.generation) return null;
       // Only PCM/float WAV is part of the asset contract. Bound allocation before decode.
-      const estimate = wavDecodedBytes(bytes);
-      if (estimate > 32 * 1024 * 1024) throw new Error('Decoded sound exceeds 32 MiB');
-      if (this.audioBytes + estimate > 128 * 1024 * 1024)
+      const reservedBytes = wavDecodedBytes(bytes);
+      if (reservedBytes > MAX_SOUND_BYTES) throw new Error('Decoded sound exceeds 32 MiB');
+      if (this.audioBytes + reservedBytes > MAX_CACHE_BYTES)
         throw new Error('Decoded audio cache exceeds 128 MiB; shorten or remove sounds');
-      this.audioBytes += estimate;
+      this.audioBytes += reservedBytes;
       try {
-        const audio = await this.audioContext.decodeAudioData(bytes),
-          actual = audio.length * audio.numberOfChannels * 4;
-        if (actual > 32 * 1024 * 1024 || this.audioBytes - estimate + actual > 128 * 1024 * 1024)
+        const audio = await this.audioContext.decodeAudioData(bytes);
+        const decodedBytes = decodedBufferBytes(audio);
+        if (
+          decodedBytes > MAX_SOUND_BYTES ||
+          this.audioBytes - reservedBytes + decodedBytes > MAX_CACHE_BYTES
+        )
           throw new Error('Decoded audio exceeds the cache budget');
         if (generation !== this.generation) {
-          this.audioBytes -= estimate;
+          this.audioBytes -= reservedBytes;
           return null;
         }
-        this.audioBytes += actual - estimate;
+        this.audioBytes += decodedBytes - reservedBytes;
         this.audioBuffers.set(id, audio);
         return audio;
       } catch (error) {
-        this.audioBytes -= estimate;
+        this.audioBytes -= reservedBytes;
         throw error;
       }
     })();
@@ -172,10 +184,17 @@ export class AudioDevice {
     try {
       voice.source.stop();
     } catch {}
-    voice.source.disconnect();
-    voice.gain.disconnect();
-    voice.panner?.disconnect();
-    this.voices.delete(id);
+    disconnectVoice(voice);
+  }
+  trackVoice(id, voice) {
+    this.voices.set(id, voice);
+    voice.source.onended = () => {
+      // A replaced node must never retire its successor or mark it completed.
+      if (this.voices.get(id) !== voice) return;
+      disconnectVoice(voice);
+      this.voices.delete(id);
+      this.endedVoices.set(id, voice.token);
+    };
   }
   stopVoices() {
     for (const id of [...this.voices.keys()]) this.stopVoice(id);
@@ -205,7 +224,6 @@ export class AudioDevice {
       this.stopVoices();
       return;
     }
-    const poses = new Map(snapshot.entities.map((entity) => [entity.id, entity]));
     const alive = new Set();
     if (snapshot.audio_mix_error) this.reportAudio('projection_failed', snapshot.audio_mix_error);
     // Retire absent voices before admitting new ones, so a completed sound never
@@ -223,20 +241,28 @@ export class AudioDevice {
     }
     for (const id of this.voices.keys()) if (!expected.has(id)) this.stopVoice(id);
     for (const id of this.endedVoices.keys()) if (!expected.has(id)) this.endedVoices.delete(id);
-    {
-      const listener = this.audioContext.listener,
-        { eye, forward, up } = cameraListener(camera || {}),
-        time = this.audioContext.currentTime;
-      this.listenerPosition = eye;
-      setAudioPosition(listener, eye, time);
-      if (listener.forwardX) {
-        [listener.forwardX, listener.forwardY, listener.forwardZ].forEach((p, i) =>
-          p.setValueAtTime(forward[i], time),
-        );
-        [listener.upX, listener.upY, listener.upZ].forEach((p, i) => p.setValueAtTime(up[i], time));
-      } else listener.setOrientation?.(...forward, ...up);
-    }
+    this.updateListener(camera);
     this.updateMixer(mixer, alive);
+    this.updateLegacySources(snapshot, alive);
+    for (const id of [...this.voices.keys()]) if (!alive.has(id)) this.stopVoice(id);
+  }
+  updateListener(camera) {
+    const listener = this.audioContext.listener;
+    const { eye, forward, up } = cameraListener(camera || {});
+    const time = this.audioContext.currentTime;
+    this.listenerPosition = eye;
+    setAudioPosition(listener, eye, time);
+    if (listener.forwardX) {
+      [listener.forwardX, listener.forwardY, listener.forwardZ].forEach((param, index) =>
+        param.setValueAtTime(forward[index], time),
+      );
+      [listener.upX, listener.upY, listener.upZ].forEach((param, index) =>
+        param.setValueAtTime(up[index], time),
+      );
+    } else listener.setOrientation?.(...forward, ...up);
+  }
+  updateLegacySources(snapshot, alive) {
+    const poses = new Map(snapshot.entities.map((entity) => [entity.id, entity]));
     for (const [id, entity] of Object.entries(snapshot.scene.entities)) {
       const source = entity.components['engine.audio_source@1'],
         transport = entity.components['engine.audio_state@1'];
@@ -255,9 +281,9 @@ export class AudioDevice {
           continue;
         }
         if (this.endedVoices.get(id) === token) continue;
-        const offset = transport.position_ticks / 60;
+        const offset = transport.position_ticks / TICKS_PER_SECOND;
         if (!source.looped && offset >= buffer.duration) continue;
-        if (this.voices.size >= 64) {
+        if (this.voices.size >= MAX_DEVICE_VOICES) {
           this.reportAudio('device_voice_limit', 'Browser audio device limit of 64 voices reached');
           continue;
         }
@@ -277,16 +303,7 @@ export class AudioDevice {
           panner.connect(this.masterGain);
         } else gain.connect(this.masterGain);
         voice = { source: audio, gain, panner, token, asset: source.asset };
-        this.voices.set(id, voice);
-        audio.onended = () => {
-          if (this.voices.get(id) === voice) {
-            audio.disconnect();
-            gain.disconnect();
-            panner?.disconnect();
-            this.voices.delete(id);
-            this.endedVoices.set(id, token);
-          }
-        };
+        this.trackVoice(id, voice);
         audio.start(0, source.looped ? offset % buffer.duration : offset);
       }
       voice.gain.gain.setValueAtTime(source.gain, this.audioContext.currentTime);
@@ -297,7 +314,6 @@ export class AudioDevice {
           this.audioContext.currentTime,
         );
     }
-    for (const id of [...this.voices.keys()]) if (!alive.has(id)) this.stopVoice(id);
   }
   updateMixer(frame, alive) {
     if (!frame || frame.paused) return;
@@ -316,12 +332,15 @@ export class AudioDevice {
     // it before effects so array order cannot spend those reserved slots first.
     const musicAssetsReady = music.every((voice) => {
       const buffer = this.audioBuffers.get(voice.asset);
-      return buffer && buffer.duration + 1 / context.sampleRate >= voice.duration_ticks / 60;
+      return (
+        buffer &&
+        buffer.duration + 1 / context.sampleRate >= voice.duration_ticks / TICKS_PER_SECOND
+      );
     });
     const missingMusic = music.filter(
       (voice) => !this.voices.has(mixerVoiceKey(frame, voice)),
     ).length;
-    const musicCapacityReady = missingMusic <= 64 - this.voices.size;
+    const musicCapacityReady = missingMusic <= MAX_DEVICE_VOICES - this.voices.size;
     const musicReady = musicAssetsReady && musicCapacityReady;
     if (musicAssetsReady && !musicCapacityReady)
       this.reportAudio('device_voice_limit', 'Browser audio device limit of 64 voices reached');
@@ -329,7 +348,7 @@ export class AudioDevice {
     // Schedule new music a little ahead of the device clock so constructing the
     // graph does not clamp each stem's start to a different already-past time.
     // This is device latency only; it never changes the logical transport.
-    const musicStartTime = sampleTime + 0.02;
+    const musicStartTime = sampleTime + MUSIC_START_LEAD_SECONDS;
     for (const intent of [...music, ...effects]) {
       const startTime = intent.music_layer != null ? musicStartTime : sampleTime;
       const id = mixerVoiceKey(frame, intent);
@@ -342,9 +361,9 @@ export class AudioDevice {
         this.requestAudio(intent.asset);
         if (!buffer) continue;
         if (this.endedVoices.get(id) === token) continue;
-        const duration = intent.duration_ticks / 60;
-        const offset = intent.position_ticks / 60;
-        if (this.voices.size >= 64) {
+        const duration = intent.duration_ticks / TICKS_PER_SECOND;
+        const offset = intent.position_ticks / TICKS_PER_SECOND;
+        if (this.voices.size >= MAX_DEVICE_VOICES) {
           this.reportAudio('device_voice_limit', 'Browser audio device limit of 64 voices reached');
           continue;
         }
@@ -381,15 +400,7 @@ export class AudioDevice {
           panner.connect(this.masterGain);
         } else gain.connect(this.masterGain);
         voice = { source, gain, panner, token, asset: intent.asset, bus: intent.bus };
-        this.voices.set(id, voice);
-        source.onended = () => {
-          if (this.voices.get(id) !== voice) return;
-          source.disconnect();
-          gain.disconnect();
-          panner?.disconnect();
-          this.voices.delete(id);
-          this.endedVoices.set(id, token);
-        };
+        this.trackVoice(id, voice);
         gain.gain.setValueAtTime(deviceGain, sampleTime);
         if (panner) setAudioPosition(panner, intent.position, sampleTime);
         if (intent.looped) source.start(startTime, offset % duration);
@@ -401,6 +412,16 @@ export class AudioDevice {
       if (voice.panner) setAudioPosition(voice.panner, intent.position, sampleTime);
     }
   }
+}
+
+function disconnectVoice(voice) {
+  voice.source.disconnect();
+  voice.gain.disconnect();
+  voice.panner?.disconnect();
+}
+
+function decodedBufferBytes(buffer) {
+  return buffer.length * buffer.numberOfChannels * Float32Array.BYTES_PER_ELEMENT;
 }
 
 function mixerDeviceGain(intent, listener) {
@@ -443,9 +464,11 @@ export class MixerPreviewAudio {
     // frozen audition which has no future animation frame to retry its loads.
     await Promise.allSettled([...this.device.audioLoads.values()]);
     if (generation !== this.device.generation) return this.observation();
-    for (let index = 0; index < assets.length; index += 4) {
+    for (let index = 0; index < assets.length; index += MAX_CONCURRENT_LOADS) {
       await Promise.all(
-        assets.slice(index, index + 4).map((asset) => this.device.loadAudio(asset)),
+        assets
+          .slice(index, index + MAX_CONCURRENT_LOADS)
+          .map((asset) => this.device.loadAudio(asset)),
       );
       if (generation !== this.device.generation) return this.observation();
     }

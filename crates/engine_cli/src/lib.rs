@@ -1,6 +1,7 @@
 mod entry;
 pub use entry::main_entry;
 pub mod audio;
+mod authoring;
 pub mod character;
 pub mod content;
 pub mod debug;

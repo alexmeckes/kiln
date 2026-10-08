@@ -1,8 +1,14 @@
-use super::*;
+//! Commands and fixed-tick state transitions; device projection lives separately.
+use super::{
+    AudioBusState, AudioDecision, AudioDecisionReason, AudioFade, AudioMixer, AudioMixerState,
+    AudioPlayOptions, AudioVoice, MAX_AUDIO_DECISIONS, MAX_AUDIO_DURATION, MusicState,
+    MusicTransition, SoundCue, audio_mixer_source_hash, validate_audio_mixer, validate_world,
+    validation,
+};
 use engine_core::{EngineWorld, MAX_TICK, TickContext};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
-fn counter(value: u64) -> Result<u64, String> {
+fn next_safe_counter(value: u64) -> Result<u64, String> {
     value
         .checked_add(1)
         .filter(|v| *v <= MAX_TICK)
@@ -41,7 +47,7 @@ fn allocate_music(source: &AudioMixer, state: &mut AudioMixerState) -> Result<()
     for (layer, value) in &score.layers {
         let duration = source.cues[&value.cue].variants[0].duration_ticks;
         let id = state.next_voice_id;
-        state.next_voice_id = counter(id)?;
+        state.next_voice_id = next_safe_counter(id)?;
         state.voices.push(AudioVoice {
             id,
             cue: value.cue.clone(),
@@ -58,7 +64,7 @@ fn allocate_music(source: &AudioMixer, state: &mut AudioMixerState) -> Result<()
     state.music.as_mut().unwrap().playing = true;
     Ok(())
 }
-fn fresh(source: &AudioMixer) -> Result<AudioMixerState, String> {
+fn initial_state(source: &AudioMixer) -> Result<AudioMixerState, String> {
     let mut state = AudioMixerState {
         source_hash: audio_mixer_source_hash(source)?,
         clock: 0,
@@ -110,7 +116,12 @@ fn fresh(source: &AudioMixer) -> Result<AudioMixerState, String> {
     }
     Ok(state)
 }
-fn load(world: &EngineWorld, id: &str) -> Result<(AudioMixer, AudioMixerState), String> {
+fn load_validated_mixer(
+    world: &EngineWorld,
+    id: &str,
+) -> Result<(AudioMixer, AudioMixerState), String> {
+    // Commands mutate this detached candidate. Validation and publication happen
+    // together below, so an error cannot leak a partially updated mixer state.
     let source = world
         .get::<AudioMixer>(id)
         .ok_or("Entity has no audio mixer")?
@@ -118,12 +129,12 @@ fn load(world: &EngineWorld, id: &str) -> Result<(AudioMixer, AudioMixerState), 
     validate_audio_mixer(&source)?;
     let state = match world.get::<AudioMixerState>(id) {
         Some(s) => s.clone(),
-        None => fresh(&source)?,
+        None => initial_state(&source)?,
     };
     validation::validate_pair(&source, &state)?;
     Ok((source, state))
 }
-fn save(
+fn publish_validated_state(
     world: &mut EngineWorld,
     id: &str,
     source: &AudioMixer,
@@ -138,7 +149,7 @@ pub fn play_cue(
     cue_name: &str,
     options: AudioPlayOptions,
 ) -> Result<AudioDecision, String> {
-    let (source, mut state) = load(world, id)?;
+    let (source, mut state) = load_validated_mixer(world, id)?;
     let cue = source.cues.get(cue_name).ok_or("Unknown sound cue")?;
     if !validation::gain(options.gain)
         || !validation::position(&options.position)
@@ -149,7 +160,7 @@ pub fn play_cue(
                 .into(),
         );
     }
-    state.request_counter = counter(state.request_counter)?;
+    state.request_counter = next_safe_counter(state.request_counter)?;
     let mut decision = AudioDecision {
         request: state.request_counter,
         clock: state.clock,
@@ -195,7 +206,7 @@ pub fn play_cue(
     ) {
         let (variant, random_gain) = variation(source.seed, state.request_counter, cue);
         let voice_id = state.next_voice_id;
-        state.next_voice_id = counter(voice_id)?;
+        state.next_voice_id = next_safe_counter(voice_id)?;
         state.voices.push(AudioVoice {
             id: voice_id,
             cue: cue_name.into(),
@@ -215,7 +226,7 @@ pub fn play_cue(
     if state.decisions.len() > MAX_AUDIO_DECISIONS {
         state.decisions.remove(0);
     }
-    save(world, id, &source, state)?;
+    publish_validated_state(world, id, &source, state)?;
     world.emit(
         "audio.cue",
         id,
@@ -225,7 +236,7 @@ pub fn play_cue(
     Ok(decision)
 }
 pub fn stop_audio_voice(world: &mut EngineWorld, id: &str, voice: u64) -> Result<(), String> {
-    let (source, mut state) = load(world, id)?;
+    let (source, mut state) = load_validated_mixer(world, id)?;
     if state
         .voices
         .iter()
@@ -234,16 +245,16 @@ pub fn stop_audio_voice(world: &mut EngineWorld, id: &str, voice: u64) -> Result
         return Err("Individual synchronized music layers cannot be stopped; use music states or mixer pause".into());
     }
     state.voices.retain(|v| v.id != voice);
-    save(world, id, &source, state)
+    publish_validated_state(world, id, &source, state)
 }
 pub fn set_audio_mixer_paused(
     world: &mut EngineWorld,
     id: &str,
     paused: bool,
 ) -> Result<(), String> {
-    let (source, mut state) = load(world, id)?;
+    let (source, mut state) = load_validated_mixer(world, id)?;
     state.paused = paused;
-    save(world, id, &source, state)
+    publish_validated_state(world, id, &source, state)
 }
 pub fn set_audio_bus(
     world: &mut EngineWorld,
@@ -255,12 +266,12 @@ pub fn set_audio_bus(
     if !validation::gain(gain) || fade_ticks > MAX_AUDIO_DURATION {
         return Err("Bus gain requires 0..4 and fade <=216000 ticks".into());
     }
-    let (source, mut state) = load(world, id)?;
+    let (source, mut state) = load_validated_mixer(world, id)?;
     let target = state.buses.get_mut(bus).ok_or("Unknown audio bus")?;
     if target.gain.target != gain {
         target.gain.retarget(gain, fade_ticks);
     }
-    save(world, id, &source, state)
+    publish_validated_state(world, id, &source, state)
 }
 pub fn set_audio_bus_flags(
     world: &mut EngineWorld,
@@ -269,11 +280,11 @@ pub fn set_audio_bus_flags(
     mute: bool,
     solo: bool,
 ) -> Result<(), String> {
-    let (source, mut state) = load(world, id)?;
+    let (source, mut state) = load_validated_mixer(world, id)?;
     let target = state.buses.get_mut(bus).ok_or("Unknown audio bus")?;
     target.mute = mute;
     target.solo = solo;
-    save(world, id, &source, state)
+    publish_validated_state(world, id, &source, state)
 }
 fn transition(source: &AudioMixer, state: &mut AudioMixerState, target: &str, fade_ticks: u32) {
     let score = source.music.as_ref().unwrap();
@@ -297,7 +308,7 @@ pub fn set_music_state(
     if !(1..=MAX_AUDIO_DURATION).contains(&quantize_ticks) || fade_ticks > MAX_AUDIO_DURATION {
         return Err("Music quantization requires 1..216000 ticks and fade <=216000".into());
     }
-    let (source, mut state) = load(world, id)?;
+    let (source, mut state) = load_validated_mixer(world, id)?;
     let score = source.music.as_ref().ok_or("Mixer has no music score")?;
     if !score.states.contains_key(target) {
         return Err("Unknown music state".into());
@@ -310,11 +321,11 @@ pub fn set_music_state(
     if music.pending.as_ref().is_some_and(|p| p.state == target)
         || (music.pending.is_none() && music.current == target)
     {
-        return save(world, id, &source, state);
+        return publish_validated_state(world, id, &source, state);
     }
     if music.current == target {
         state.music.as_mut().unwrap().pending = None;
-        return save(world, id, &source, state);
+        return publish_validated_state(world, id, &source, state);
     }
     let remainder = state.clock % quantize_ticks as u64;
     if remainder == 0 {
@@ -331,29 +342,22 @@ pub fn set_music_state(
             fade_ticks,
         });
     }
-    save(world, id, &source, state)
-}
-fn descends(source: &AudioMixer, bus: &str, ancestor: &str) -> bool {
-    let mut cursor = Some(bus);
-    while let Some(key) = cursor {
-        if key == ancestor {
-            return true;
-        }
-        cursor = source.buses[key].parent.as_deref();
-    }
-    false
-}
-fn layer_gain(state: &AudioMixerState, voice: &AudioVoice) -> f32 {
-    voice
-        .music_layer
-        .as_ref()
-        .map_or(1., |key| state.music.as_ref().unwrap().layers[key].value())
+    publish_validated_state(world, id, &source, state)
 }
 fn update_state(source: &AudioMixer, state: &mut AudioMixerState) -> Result<Vec<u64>, String> {
     if state.paused {
         return Ok(vec![]);
     }
-    state.clock = counter(state.clock)?;
+    state.clock = next_safe_counter(state.clock)?;
+    advance_fades_and_music_transition(source, state);
+    let finished = advance_voice_transport(source, state);
+    // Retire finished voices before checking duck activity. Newly selected music
+    // gains already reflect this clock's transition boundary and zero sample.
+    advance_duck_envelopes(source, state);
+    Ok(finished)
+}
+
+fn advance_fades_and_music_transition(source: &AudioMixer, state: &mut AudioMixerState) {
     for bus in state.buses.values_mut() {
         bus.gain.step();
     }
@@ -369,6 +373,9 @@ fn update_state(source: &AudioMixer, state: &mut AudioMixerState) -> Result<Vec<
     {
         transition(source, state, &pending.state, pending.fade_ticks);
     }
+}
+
+fn advance_voice_transport(source: &AudioMixer, state: &mut AudioMixerState) -> Vec<u64> {
     let mut finished = vec![];
     for voice in &mut state.voices {
         let cue = &source.cues[&voice.cue];
@@ -383,16 +390,20 @@ fn update_state(source: &AudioMixer, state: &mut AudioMixerState) -> Result<Vec<
         }
     }
     state.voices.retain(|v| !finished.contains(&v.id));
+    finished
+}
+
+fn advance_duck_envelopes(source: &AudioMixer, state: &mut AudioMixerState) {
     for (index, rule) in source.ducks.iter().enumerate() {
         // Sidechains inspect logical voice activity before mute/solo/duck gains.
         // This deliberately avoids feedback loops and device-dependent RMS state.
         let active = state.voices.iter().any(|v| {
             let cue = &source.cues[&v.cue];
-            descends(source, &cue.bus, &rule.source_bus)
+            source.bus_descends_from(&cue.bus, &rule.source_bus)
                 && v.play_gain
                     * v.random_gain
                     * cue.variants[v.variant as usize].gain
-                    * layer_gain(state, v)
+                    * state.voice_layer_gain(v)
                     > 0.
         });
         let target = if active { rule.gain } else { 1. };
@@ -409,20 +420,19 @@ fn update_state(source: &AudioMixer, state: &mut AudioMixerState) -> Result<Vec<
         }
         ramp.step();
     }
-    Ok(finished)
 }
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<AudioMixer>() {
-        let (source, state) = load(world, &id)?;
-        save(world, &id, &source, state)?;
+        let (source, state) = load_validated_mixer(world, &id)?;
+        publish_validated_state(world, &id, &source, state)?;
     }
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<AudioMixer>() {
-        let (source, mut state) = load(world, &id)?;
+        let (source, mut state) = load_validated_mixer(world, &id)?;
         let finished = update_state(&source, &mut state)?;
-        save(world, &id, &source, state)?;
+        publish_validated_state(world, &id, &source, state)?;
         for voice in finished {
             world.emit(
                 "audio.voice_finished",
@@ -433,91 +443,4 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         }
     }
     Ok(())
-}
-fn mix(source: &AudioMixer, state: &AudioMixerState, id: &str) -> AudioMixFrame {
-    let solos: BTreeSet<_> = state
-        .buses
-        .iter()
-        .filter(|(_, b)| b.solo)
-        .map(|(key, _)| key.as_str())
-        .collect();
-    let mut buses = BTreeMap::new();
-    for key in source.buses.keys() {
-        let audible = solos.is_empty() || solos.iter().any(|solo| descends(source, key, solo));
-        let mut value = if audible { 1. } else { 0. };
-        let mut cursor = Some(key.as_str());
-        while let Some(bus) = cursor {
-            let b = &state.buses[bus];
-            value *= if b.mute { 0. } else { b.gain.value() };
-            for (index, rule) in source.ducks.iter().enumerate() {
-                if rule.target_bus == bus {
-                    value *= state.ducks[index].value();
-                }
-            }
-            cursor = source.buses[bus].parent.as_deref();
-        }
-        buses.insert(key.clone(), value);
-    }
-    let voices = state
-        .voices
-        .iter()
-        .map(|v| {
-            let cue = &source.cues[&v.cue];
-            let variant = &cue.variants[v.variant as usize];
-            AudioMixVoice {
-                id: v.id,
-                cue: v.cue.clone(),
-                asset: variant.asset.clone(),
-                bus: cue.bus.clone(),
-                position_ticks: v.position_ticks,
-                duration_ticks: variant.duration_ticks,
-                looped: cue.looped,
-                gain: (variant.gain
-                    * v.random_gain
-                    * v.play_gain
-                    * layer_gain(state, v)
-                    * buses[&cue.bus])
-                    .clamp(0., 4.),
-                position: v.position,
-                spatial: cue.spatial.clone(),
-                music_layer: v.music_layer.clone(),
-            }
-        })
-        .collect();
-    AudioMixFrame {
-        mixer: id.into(),
-        clock: state.clock,
-        paused: state.paused,
-        voices,
-        buses,
-    }
-}
-pub fn extract_audio_mix(world: &EngineWorld) -> Result<Option<AudioMixFrame>, String> {
-    validate_world(world)?;
-    let ids = world.query::<AudioMixer>();
-    Ok(ids.first().map(|id| {
-        mix(
-            world.get::<AudioMixer>(id).unwrap(),
-            world.get::<AudioMixerState>(id).unwrap(),
-            id,
-        )
-    }))
-}
-/// Spatial attenuation is explicit and bounded. Device hosts apply this same
-/// distance contract; attenuation is zero at/after max, unity at/before min.
-pub fn audio_spatial_gain(spatial: &AudioSpatial, source: [f32; 3], listener: [f32; 3]) -> f32 {
-    let distance = (glam::Vec3::from_array(source) - glam::Vec3::from_array(listener)).length();
-    if distance >= spatial.max_distance {
-        0.
-    } else if distance <= spatial.min_distance {
-        1.
-    } else {
-        match spatial.rolloff {
-            AudioRolloff::Linear => {
-                1. - (distance - spatial.min_distance)
-                    / (spatial.max_distance - spatial.min_distance)
-            }
-            AudioRolloff::Inverse => spatial.min_distance / distance,
-        }
-    }
 }

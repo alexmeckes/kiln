@@ -1,7 +1,7 @@
 //! Read-only effect authoring shared by CLI, HTTP and MCP. A preview strips game
 //! components and systems; its original document/catalog guards remain valid only
 //! for that observation, never silently refreshed when persisting a candidate.
-use crate::{CliError, project::Project, store::SceneStore, wire_value};
+use crate::{CliError, project::Project, wire_value};
 use engine_features::{PARTICLE_EMITTER, ParticleEmitter};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -68,15 +68,16 @@ impl Project {
         {
             return result;
         }
-        let loaded = {
-            let _guard = self.observation_guard()?;
-            SceneStore::open_for_observation(&self.scene_path(request.scene())?)?.read_scene()?
-        };
-        let mut result = json!({
-            "path":request.scene(), "scope":"isolated_particle_effect_without_game_startup", "read_only":true,
-            "document_id":loaded.document_id, "document_revision":loaded.document_revision,
-            "scene_revision":loaded.model.revision(), "validation_catalog":crate::store::catalog_revision(),
-            "limits":{"emitters":engine_features::MAX_PARTICLE_EMITTERS,"capacity_per_emitter":engine_features::MAX_PARTICLES_PER_EMITTER,"world_capacity":engine_features::MAX_WORLD_PARTICLES,"preview_ticks":600},
+        let loaded = self.observe_authoring_scene(request.scene())?;
+        let mut result = loaded.response(
+            request.scene(),
+            "isolated_particle_effect_without_game_startup",
+        );
+        result["limits"] = json!({
+            "emitters": engine_features::MAX_PARTICLE_EMITTERS,
+            "capacity_per_emitter": engine_features::MAX_PARTICLES_PER_EMITTER,
+            "world_capacity": engine_features::MAX_WORLD_PARTICLES,
+            "preview_ticks": 600,
         });
         match request {
             EffectsRequest::Inspect { emitter, .. } => {
@@ -118,17 +119,13 @@ impl Project {
                         json!({}),
                     ));
                 }
-                if document_revision
-                    .as_ref()
-                    .is_some_and(|guard| guard != &loaded.document_revision)
-                    || validation_catalog
-                        .as_ref()
-                        .is_some_and(|guard| guard != &crate::store::catalog_revision())
+                if let Some(details) = loaded
+                    .guard_conflict(document_revision.as_deref(), validation_catalog.as_deref())
                 {
                     return Err(CliError::new(
                         "effects_conflict",
                         "Candidate preview guards no longer match the observed scene/application; inspect and reconsider the edit",
-                        json!({"expected_document_revision":document_revision,"actual_document_revision":loaded.document_revision,"expected_validation_catalog":validation_catalog,"actual_validation_catalog":crate::store::catalog_revision()}),
+                        details,
                     ));
                 }
                 let original = observed_emitter(&loaded.model, &emitter)?;
