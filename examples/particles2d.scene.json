@@ -1,0 +1,400 @@
+{
+  "entities": {
+    "99000000-0000-4000-8000-000000000001": {
+      "components": {
+        "engine.particle_emitter@1": {
+          "acceleration": [
+            0,
+            -0.8,
+            0
+          ],
+          "angular_velocity": [
+            -1,
+            1
+          ],
+          "autoplay": true,
+          "blend": "additive",
+          "burst": 12,
+          "capacity": 512,
+          "color": [
+            {
+              "time": 0,
+              "value": [
+                1,
+                0.18,
+                0.025,
+                1
+              ]
+            },
+            {
+              "time": 0.65,
+              "value": [
+                1,
+                0.18,
+                0.025,
+                1
+              ]
+            },
+            {
+              "time": 1,
+              "value": [
+                1,
+                0.18,
+                0.025,
+                0
+              ]
+            }
+          ],
+          "dimension": "xy",
+          "layer": 10,
+          "lifetime_ticks": [
+            45,
+            100
+          ],
+          "position_max": [
+            0.22,
+            0.1,
+            0
+          ],
+          "position_min": [
+            -0.22,
+            0,
+            0
+          ],
+          "rate_per_second": 75,
+          "rotation": [
+            -3,
+            3
+          ],
+          "seed": 111,
+          "size": [
+            {
+              "time": 0,
+              "value": 0.14
+            },
+            {
+              "time": 0.35,
+              "value": 0.32
+            },
+            {
+              "time": 1,
+              "value": 0.02
+            }
+          ],
+          "space": "world",
+          "texture": {
+            "asset": "812dfab1c066f89f1c9b72f3324504e56d74f93e732364429113fef91046a018",
+            "columns": 4,
+            "frame_ticks": 8,
+            "looped": true,
+            "rows": 1
+          },
+          "velocity_max": [
+            0.5,
+            3,
+            0
+          ],
+          "velocity_min": [
+            -0.5,
+            1.5,
+            0
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -3,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Ember fountain",
+      "parent": null
+    },
+    "99000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.particle_emitter@1": {
+          "acceleration": [
+            0,
+            -0.8,
+            0
+          ],
+          "angular_velocity": [
+            -1,
+            1
+          ],
+          "autoplay": true,
+          "blend": "additive",
+          "burst": 12,
+          "capacity": 512,
+          "color": [
+            {
+              "time": 0,
+              "value": [
+                0.02,
+                0.55,
+                1,
+                0.85
+              ]
+            },
+            {
+              "time": 0.65,
+              "value": [
+                0.02,
+                0.55,
+                1,
+                0.85
+              ]
+            },
+            {
+              "time": 1,
+              "value": [
+                0.02,
+                0.55,
+                1,
+                0
+              ]
+            }
+          ],
+          "dimension": "xy",
+          "layer": 10,
+          "lifetime_ticks": [
+            45,
+            100
+          ],
+          "position_max": [
+            0.22,
+            0.1,
+            0
+          ],
+          "position_min": [
+            -0.22,
+            0,
+            0
+          ],
+          "rate_per_second": 75,
+          "rotation": [
+            -3,
+            3
+          ],
+          "seed": 112,
+          "size": [
+            {
+              "time": 0,
+              "value": 0.14
+            },
+            {
+              "time": 0.35,
+              "value": 0.32
+            },
+            {
+              "time": 1,
+              "value": 0.02
+            }
+          ],
+          "space": "world",
+          "texture": {
+            "asset": "812dfab1c066f89f1c9b72f3324504e56d74f93e732364429113fef91046a018",
+            "columns": 4,
+            "frame_ticks": 8,
+            "looped": true,
+            "rows": 1
+          },
+          "velocity_max": [
+            0.5,
+            3,
+            0
+          ],
+          "velocity_min": [
+            -0.5,
+            1.5,
+            0
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Arc sparks",
+      "parent": null
+    },
+    "99000000-0000-4000-8000-000000000003": {
+      "components": {
+        "engine.particle_emitter@1": {
+          "acceleration": [
+            0,
+            -0.8,
+            0
+          ],
+          "angular_velocity": [
+            -1,
+            1
+          ],
+          "autoplay": true,
+          "blend": "alpha",
+          "burst": 12,
+          "capacity": 512,
+          "color": [
+            {
+              "time": 0,
+              "value": [
+                0.65,
+                0.3,
+                1,
+                0.65
+              ]
+            },
+            {
+              "time": 0.65,
+              "value": [
+                0.65,
+                0.3,
+                1,
+                0.65
+              ]
+            },
+            {
+              "time": 1,
+              "value": [
+                0.65,
+                0.3,
+                1,
+                0
+              ]
+            }
+          ],
+          "dimension": "xy",
+          "layer": 10,
+          "lifetime_ticks": [
+            45,
+            100
+          ],
+          "position_max": [
+            0.22,
+            0.1,
+            0
+          ],
+          "position_min": [
+            -0.22,
+            0,
+            0
+          ],
+          "rate_per_second": 75,
+          "rotation": [
+            -3,
+            3
+          ],
+          "seed": 113,
+          "size": [
+            {
+              "time": 0,
+              "value": 0.14
+            },
+            {
+              "time": 0.35,
+              "value": 0.32
+            },
+            {
+              "time": 1,
+              "value": 0.02
+            }
+          ],
+          "space": "world",
+          "texture": {
+            "asset": "812dfab1c066f89f1c9b72f3324504e56d74f93e732364429113fef91046a018",
+            "columns": 4,
+            "frame_ticks": 8,
+            "looped": true,
+            "rows": 1
+          },
+          "velocity_max": [
+            0.5,
+            3,
+            0
+          ],
+          "velocity_min": [
+            -0.5,
+            1.5,
+            0
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            3,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Violet mist",
+      "parent": null
+    },
+    "99000000-0000-4000-8000-000000000030": {
+      "components": {
+        "engine.camera2d@1": {
+          "height": 7
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            1.5,
+            0
+          ]
+        }
+      },
+      "label": "Gallery camera",
+      "parent": null
+    }
+  },
+  "id": "d6f9efef-bf9c-4793-803d-d6d5c4ac7aed",
+  "label": "Particle gallery 2D",
+  "schema_version": 1
+}

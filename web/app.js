@@ -5,6 +5,7 @@ import init, {
   default_scene_json,
 } from './pkg/engine_web.js';
 import { GameHost, SaveSlots } from './game-host.js';
+import { EffectsPanel, matchesEffectObservation } from './effects-panel.js';
 import { NavigationOverlay } from './navigation-overlay.js';
 import { mountDebugger, verifyDebugFrame } from './debug-panel.js';
 import {
@@ -251,6 +252,8 @@ async function loadAssets(scene, options = {}) {
       ids.set(entity.components['engine.mesh@1'].asset, 'mesh');
     for (const name of ['engine.sprite@1', 'engine.tilemap@1'])
       if (entity.components[name]?.texture) ids.set(entity.components[name].texture, 'texture');
+    if (entity.components['engine.particle_emitter@1']?.texture?.asset)
+      ids.set(entity.components['engine.particle_emitter@1'].texture.asset, 'texture');
     if (entity.components['engine.material@1']?.color_texture)
       ids.set(entity.components['engine.material@1'].color_texture, 'texture');
   }
@@ -325,6 +328,35 @@ async function activateScene(scene, revision = '', preserveHistory = false) {
   syncState();
   savedStatus();
 }
+const effectsPanel = new EffectsPanel({
+  root: $('effects-panel'),
+  api,
+  context: () => ({
+    connected: state.connected,
+    path: state.path,
+    documentId: state.scene?.id,
+    revision: state.revision,
+    catalog: state.catalog,
+    selected: state.selected,
+  }),
+  createRenderer: (previewCanvas) =>
+    ArenaRenderer.create(previewCanvas, query.get('backend') || 'auto'),
+  publish: async (report) => {
+    const context = {
+      path: state.path,
+      documentId: state.scene?.id,
+      revision: state.revision,
+      catalog: state.catalog,
+    };
+    if (!matchesEffectObservation(report, context))
+      throw new Error('Effect preview is stale. Preview again before applying.');
+    const candidate = clone(state.scene);
+    candidate.entities[report.entity].components['engine.particle_emitter@1'] =
+      report.candidate_component['engine.particle_emitter@1'];
+    await commit([{ op: 'scene.replace', value: candidate }], 'Update particle effect');
+  },
+  onError: fail,
+});
 async function loadProjectScene(path) {
   ensureEditable();
   busy(true, 'Opening scene…');
@@ -2317,6 +2349,7 @@ if (!playMode)
     progress: studioProgress,
     uiState: () => gameHost.uiState(),
     navigationOverlay: () => navigationOverlay.observation(),
+    effects: () => effectsPanel.observation(),
     profile: studioProfile,
     setProfiling: (enabled) => {
       profiler.setEnabled(enabled);

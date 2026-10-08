@@ -4,6 +4,11 @@ A Rust engine for browser games, built for coding agents and human collaborators
 
 **Engine Studio** opens the Physics Workshop: 53 entities, 37 rigid bodies, imported GLB columns, materials, shadows, a collapsing stack, rolling spheres, and dominoes. The arena is a separate gameplay plugin. An independent motion plugin demonstrates adding new Rust components, resources, systems, and actions without changing the kernel.
 
+Particle effects support deterministic bursts and continuous 2D/3D emitters,
+atlas animation, curves, complete saves, and shared agent/Studio previews.
+See [the particle guide](docs/particles.md), the `Effects` tab, and the two
+`examples/particles*.scene.json` galleries.
+
 ## Create an independent game
 
 ```sh

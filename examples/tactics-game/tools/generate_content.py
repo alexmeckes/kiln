@@ -6,6 +6,7 @@ Initial scaffold authoring is reproducible; later saved scene edits use engine a
 import hashlib
 import io
 import json
+from effects_content import install_effects
 import math
 from pathlib import Path
 import sys
@@ -451,6 +452,7 @@ def main():
         label="Lumen Tactics — the relay campaign",
         entities=entities,
     )
+    install_effects(scene)
     (ROOT / "scenes/main.scene.json").write_text(json.dumps(compose(scene, "tactics"), indent=2) + "\n")
     (ROOT / "content/assets.json").write_text(
         json.dumps(dict(texture=texture, sound=sound), indent=2) + "\n"

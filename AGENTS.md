@@ -46,6 +46,13 @@ Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh.
 
+`docs/particles.md` defines bounded pooled effects and isolated previews. Game
+triggers run before `features.particles`; the private particle sampler must never
+consume gameplay RNG. Preserve source/counter/birth-clock validation on saves.
+World-space births capture their frame; local births follow the current hierarchy.
+Candidate previews require original scene/catalog guards. Rendering and preview
+inspection never step the live game, and dormant atlas assets still ship in exports.
+
 ## Build and run
 
 ```sh

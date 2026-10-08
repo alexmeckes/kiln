@@ -7,6 +7,8 @@ pub(super) fn pipeline(
     device: &wgpu::Device,
     camera: &wgpu::BindGroupLayout,
     texture: &wgpu::BindGroupLayout,
+    depth_test: bool,
+    additive: bool,
 ) -> wgpu::RenderPipeline {
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Transparent atlas sprites"),
@@ -40,7 +42,24 @@ pub(super) fn pipeline(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: SCENE_FORMAT,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                blend: Some(if additive {
+                    // Straight-alpha source energy adds to the destination. Preserve
+                    // destination alpha so an additive effect cannot punch a hole.
+                    wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::SrcAlpha,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }
+                } else {
+                    wgpu::BlendState::ALPHA_BLENDING
+                }),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),
@@ -51,7 +70,11 @@ pub(super) fn pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth24Plus,
             depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
+            depth_compare: Some(if depth_test {
+                wgpu::CompareFunction::LessEqual
+            } else {
+                wgpu::CompareFunction::Always
+            }),
             stencil: Default::default(),
             bias: Default::default(),
         }),

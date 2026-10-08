@@ -16,6 +16,7 @@ import tempfile
 import uuid
 import wave
 from character_content import install_character
+from effects_content import install_effects
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = (ROOT / tomllib.loads((ROOT / "engine.toml").read_text())["engine_path"]).resolve()
@@ -225,6 +226,7 @@ def main():
             sound = client.tool("engine_asset_import", {"path":make_sound()})["asset_id"]
             ramp = client.tool("engine_asset_import", {"path":make_ramp()})["asset_id"]
             scene = make_scene(observed["document_id"], sound, ramp)
+            install_effects(scene)
             character_report = install_character(client, scene)
             request = dict(protocol_version="1.0",request_id=str(uuid.uuid4()),method="project.apply",params=dict(
                 documents={observed["document_id"]:observed["document_revision"]},validation_catalog=schema["validation_catalog"],

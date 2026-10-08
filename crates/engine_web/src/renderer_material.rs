@@ -69,13 +69,6 @@ impl Values {
     }
 }
 
-/// Sorting is per primitive instance, far-to-near in camera view depth. Equal
-/// depths retain the deterministic entity/primitive traversal order. This is not
-/// order-independent transparency for intersecting or concave triangles.
-pub(super) fn sort_transparent<T>(draws: &mut [(f32, T)]) {
-    draws.sort_by(|left, right| right.0.total_cmp(&left.0));
-}
-
 /// Bound expanded primitive draws before cloning keys or allocating instance data.
 /// Cached GLB parts can multiply the authored entity count substantially.
 pub(super) fn admit_instances(current: usize, additional: usize) -> Result<usize, String> {

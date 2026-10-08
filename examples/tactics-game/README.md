@@ -49,3 +49,25 @@ ENGINE_PROJECT_BUILD_ID=11111111111111111111111111111111111111111111111111111111
 ```
 
 The recording driver uses only logical input actions and never mutates simulation state. Regenerate tapes only after reviewing intentional campaign changes. Native/Wasm conformance separately replays the checked-in tapes and compares the complete resulting snapshots, including UI/audio state and all components.
+
+`game/src/effects.rs` adds XY particle feedback to accepted attacks and existing
+between-mission healing. An attack captures its target cell before a defeated unit
+despawns. Restoration motes appear only when advancing from victory actually
+replaces a damaged surviving unit with its full-health counterpart. Initial load,
+retry and an already healthy survivor do not produce a healing burst. This adds no
+new healing action or combat rule.
+
+`tools/effects_content.py` contains two reusable emitter presets, each capped at
+256 particles. Particle randomness and counters cannot influence health, action
+points, AI or campaign state; tests compare the full campaign with and without
+the emitter entities. After a matching application build, install the presets
+through guarded public operations and verify active effects:
+
+```sh
+python3 scripts/author-game-effects.py --project tactics-game
+node scripts/check-game-effects.mjs --game tactics --output test-results/tactics-effects
+```
+
+Run from the SDK root and choose a fresh output directory. The check uses the
+existing input-only campaign tape, complete native/Wasm snapshots and saved
+continuation during attack and restoration particles.

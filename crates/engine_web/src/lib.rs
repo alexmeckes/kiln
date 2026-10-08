@@ -9,6 +9,7 @@ use wasm_bindgen::prelude::*;
 
 mod game_host;
 mod navigation;
+mod particles;
 mod presentation;
 mod profile;
 
@@ -274,6 +275,13 @@ impl WasmSimulation {
         // Keep f32 numeric transport identical to complete authoritative state.
         let value = serde_json::to_value(view).map_err(error)?;
         serde_json::to_string(&value).map_err(error)
+    }
+
+    /// Bounded emitter counters and budget observations without copying particle
+    /// pools, stepping the runtime or populating presentation caches.
+    pub fn particles_state_json(&self) -> Result<String, JsValue> {
+        let view = particles::observe(self.simulation().engine()).map_err(error)?;
+        serde_json::to_string(&view).map_err(error)
     }
 
     /// Resolve current live UI without changing the simulation or checkpoint.

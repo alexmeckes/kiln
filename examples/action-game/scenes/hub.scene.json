@@ -148085,6 +148085,285 @@
       "label": "Prepared walkable navigation surfaces",
       "parent": null
     },
+    "30000000-0000-4000-8000-000000000990": {
+      "components": {
+        "engine.particle_emitter@1": {
+          "acceleration": [
+            0,
+            -6,
+            0
+          ],
+          "autoplay": false,
+          "blend": "additive",
+          "capacity": 256,
+          "color": [
+            {
+              "time": 0,
+              "value": [
+                0.3,
+                0.85,
+                1,
+                1
+              ]
+            },
+            {
+              "time": 0.4,
+              "value": [
+                0.1,
+                0.6,
+                1,
+                0.8
+              ]
+            },
+            {
+              "time": 1,
+              "value": [
+                0.05,
+                0.25,
+                1,
+                0
+              ]
+            }
+          ],
+          "dimension": "billboard",
+          "lifetime_ticks": [
+            18,
+            36
+          ],
+          "rate_per_second": 0,
+          "seed": 990,
+          "size": [
+            {
+              "time": 0,
+              "value": 0.13
+            },
+            {
+              "time": 1,
+              "value": 0.025
+            }
+          ],
+          "space": "world",
+          "velocity_max": [
+            3.5,
+            4,
+            3.5
+          ],
+          "velocity_min": [
+            -3.5,
+            -0.5,
+            -3.5
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Pulse impact sparks",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000991": {
+      "components": {
+        "engine.particle_emitter@1": {
+          "acceleration": [
+            0,
+            0.3,
+            0
+          ],
+          "autoplay": false,
+          "blend": "alpha",
+          "capacity": 256,
+          "color": [
+            {
+              "time": 0,
+              "value": [
+                0.55,
+                0.68,
+                0.72,
+                0.35
+              ]
+            },
+            {
+              "time": 1,
+              "value": [
+                0.55,
+                0.68,
+                0.72,
+                0
+              ]
+            }
+          ],
+          "dimension": "billboard",
+          "lifetime_ticks": [
+            20,
+            40
+          ],
+          "position_max": [
+            0.15,
+            0.08,
+            0.15
+          ],
+          "position_min": [
+            -0.15,
+            0.04,
+            -0.15
+          ],
+          "rate_per_second": 0,
+          "seed": 991,
+          "size": [
+            {
+              "time": 0,
+              "value": 0.09
+            },
+            {
+              "time": 1,
+              "value": 0.4
+            }
+          ],
+          "space": "world",
+          "velocity_max": [
+            0.6,
+            0.7,
+            0.6
+          ],
+          "velocity_min": [
+            -0.6,
+            0.2,
+            -0.6
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Ground movement dust",
+      "parent": null
+    },
+    "30000000-0000-4000-8000-000000000992": {
+      "components": {
+        "engine.particle_emitter@1": {
+          "acceleration": [
+            0,
+            -0.3,
+            0
+          ],
+          "autoplay": false,
+          "blend": "additive",
+          "capacity": 256,
+          "color": [
+            {
+              "time": 0,
+              "value": [
+                0.2,
+                1,
+                0.8,
+                1
+              ]
+            },
+            {
+              "time": 1,
+              "value": [
+                0.1,
+                0.8,
+                1,
+                0
+              ]
+            }
+          ],
+          "dimension": "billboard",
+          "lifetime_ticks": [
+            36,
+            72
+          ],
+          "position_max": [
+            0.45,
+            0.4,
+            0.45
+          ],
+          "position_min": [
+            -0.45,
+            0,
+            -0.45
+          ],
+          "rate_per_second": 0,
+          "seed": 992,
+          "size": [
+            {
+              "time": 0,
+              "value": 0.09
+            },
+            {
+              "time": 0.3,
+              "value": 0.16
+            },
+            {
+              "time": 1,
+              "value": 0.02
+            }
+          ],
+          "space": "world",
+          "velocity_max": [
+            1.2,
+            3,
+            1.2
+          ],
+          "velocity_min": [
+            -1.2,
+            0.8,
+            -1.2
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "label": "Relay restoration burst",
+      "parent": null
+    },
     "30000000-0000-4000-8000-000000008000": {
       "components": {
         "engine.ui@1": {

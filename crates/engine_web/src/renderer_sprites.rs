@@ -13,7 +13,8 @@ pub(super) struct Instance {
 
 pub(super) struct Quad<'a> {
     pub entity: &'a str,
-    pub texture: &'a str,
+    pub texture: Option<&'a str>,
+    pub additive: bool,
     pub linear: bool,
     pub layer: i32,
     pub depth: f32,
@@ -51,7 +52,8 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
         * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.));
     Quad {
         entity: &entity.id,
-        texture: &sprite.texture,
+        texture: Some(&sprite.texture),
+        additive: false,
         linear: sprite.filter == "linear",
         layer: sprite.layer,
         depth: model.transform_point3(Vec3::new(0.5, 0.5, 0.)).z,
@@ -87,7 +89,8 @@ fn tile_quad<'a>(
     ];
     Quad {
         entity: &entity.id,
-        texture: &map.texture,
+        texture: Some(&map.texture),
+        additive: false,
         linear: map.filter == "linear",
         layer: map.layer,
         depth: model.transform_point3(Vec3::new(0.5, 0.5, 0.)).z,
@@ -135,6 +138,12 @@ pub(super) fn quads(entities: &[RenderEntity]) -> Result<Vec<Quad<'_>>, String> 
             }
         }
     }
+    sort_quads(&mut result);
+    Ok(result)
+}
+
+/// Sprites and XY particles share one painter order; batching never changes it.
+pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
     result.sort_by(|a, b| {
         a.layer
             .cmp(&b.layer)
@@ -142,7 +151,38 @@ pub(super) fn quads(entities: &[RenderEntity]) -> Result<Vec<Quad<'_>>, String> 
             .then_with(|| a.entity.cmp(b.entity))
             .then_with(|| a.index.cmp(&b.index))
     });
-    Ok(result)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct QuadBatch<'a> {
+    pub texture: Option<&'a str>,
+    pub linear: bool,
+    pub additive: bool,
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Only adjacent compatible quads are batched, preserving alpha composition.
+pub(super) fn batches<'a>(quads: &[Quad<'a>]) -> Vec<QuadBatch<'a>> {
+    let mut result: Vec<QuadBatch<'a>> = Vec::new();
+    for (index, quad) in quads.iter().enumerate() {
+        if let Some(last) = result.last_mut()
+            && last.texture == quad.texture
+            && last.linear == quad.linear
+            && last.additive == quad.additive
+        {
+            last.end = index as u32 + 1;
+            continue;
+        }
+        result.push(QuadBatch {
+            texture: quad.texture,
+            linear: quad.linear,
+            additive: quad.additive,
+            start: index as u32,
+            end: index as u32 + 1,
+        });
+    }
+    result
 }
 
 /// Rectangle picking intentionally ignores per-pixel alpha; empty tilemap cells never pick.

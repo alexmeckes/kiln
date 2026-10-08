@@ -185,6 +185,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_effects" => self.project.effects(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_navigation" => self.project.navigation(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -352,6 +356,13 @@ pub fn tool_definitions() -> Vec<Value> {
             json!({"path":path,"template":{"enum":["empty","arena"]}}),
             vec!["path", "template"],
             false,
+        ),
+        (
+            "engine_effects",
+            "Inspect authored particle emitters or run a bounded isolated preview. Returns original scene/catalog guards and deterministic state, render instances and saturation counters. Requires a current application; never starts gameplay, builds or writes. Persist candidate components with guarded apply/transact.",
+            json!({"request":crate::effects::request_schema()}),
+            vec!["request"],
+            true,
         ),
         (
             "engine_navigation",

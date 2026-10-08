@@ -11,6 +11,7 @@ pub mod ik;
 pub mod input;
 pub mod navigation;
 pub mod navigation_prepare;
+pub mod particles;
 pub mod prefab;
 pub mod rig;
 pub mod root_motion;
@@ -32,6 +33,7 @@ pub use ik::*;
 pub use input::*;
 pub use navigation::*;
 pub use navigation_prepare::*;
+pub use particles::*;
 pub use prefab::*;
 pub use rig::*;
 pub use root_motion::*;
@@ -324,6 +326,7 @@ impl Plugin for FeaturesTypesPlugin {
         root_motion::register(builder)?;
         camera::register(builder)?;
         navigation::register(builder)?;
+        particles::register(builder)?;
         world::register(builder)?;
         builder.register_component::<AnimationClip>(
             ANIMATION,
@@ -490,6 +493,7 @@ impl Plugin for FeaturesPlugin {
         builder.add_startup_system(
             SystemDescriptor::new("features.initialize")
                 .writes(ANIMATION_STATE)
+                .writes(PARTICLE_STATE)
                 .writes(AUDIO_STATE)
                 .writes(RIG_STATE)
                 .writes(ANIMATION_BLEND_STATE)
@@ -574,6 +578,15 @@ impl Plugin for FeaturesPlugin {
                 .writes(UI_STATE),
             ui::update,
         )?;
+        let mut particles = SystemDescriptor::new("features.particles")
+            .after("features.rig")
+            .reads(PARTICLE_EMITTER)
+            .reads("engine.transform3d@1")
+            .writes(PARTICLE_STATE);
+        if physics {
+            particles = particles.after("physics.step");
+        }
+        builder.add_system(particles, particles::update)?;
         builder.add_restore_validator(validate_world);
         Ok(())
     }
@@ -588,6 +601,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
     animation_controller::initialize(world)?;
     camera::initialize(world, context)?;
     audio::initialize(world, context)?;
+    particles::initialize(world, context)?;
     ui::update(world, context)
 }
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
@@ -600,6 +614,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     ik::validate_world(world)?;
     camera::validate_world(world)?;
     audio::validate_world(world)?;
+    particles::validate_world(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)
 }

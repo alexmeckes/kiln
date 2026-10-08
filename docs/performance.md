@@ -334,3 +334,27 @@ adapter reads complete state and compares live native/browser catalogs without
 dropping fields. Wall/monotonic clock audits found no discontinuity, and the
 captured power log showed no sleep/wake event during measurement. The original
 failure is not counted as a successful timing sample.
+
+## Particle pool milestone (October 8, 2026)
+
+The bounded particle workload reserves and fills 8,192 slots in four emitters.
+The native release benchmark warms 30 ticks and measures 120 complete engine
+updates. Removing redundant insertion serialization, repeated identical-frame
+admission and render-only allocation from validation reduced median update time
+from **8.51 to 4.43 ms**, with an identical final authoritative state hash. All
+component, wire, scene and restore validators remain enabled.
+
+The final desktop browser fixture warms 10 ticks and measures 60 updates and draw
+submissions separately. WebGPU measured **7.3 ms update / 1.7 ms submission** at
+the median; WebGL2 measured **7.3 / 1.5 ms**. Both submitted the 8,192 billboards in
+one batch with a 786,432-byte instance buffer. Wasm linear memory was flat during
+that interval (12,255,232 and 14,352,384 bytes respectively). Subsequent complete
+state/checkpoint observations allocated additional memory; the evidence records
+that separately. These short CPU measurements do not measure GPU completion,
+mobile performance or sustained 60 Hz readiness across devices.
+
+[Particle acceptance](particles-acceptance.json) binds the final Wasm, browser,
+harness and raw reports, preserves earlier failed fixture runs, and records all
+32 final browser gates plus exact pre/post-optimization state comparisons.
+Reproduce with `cargo run -p engine_features --example particles_bench --release
+--locked` and `node scripts/check-particles-browser.mjs --output NEW_DIRECTORY`.

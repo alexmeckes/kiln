@@ -148,7 +148,8 @@
             ><button data-bottom="console">Events <span id="event-count">0</span></button
             ><button data-bottom="source">Scene JSON</button
             ><button data-bottom="tests">Scenario runner</button
-            ><button data-bottom="debug">Debugger</button>
+            ><button data-bottom="debug">Debugger</button
+            ><button data-bottom="effects">Effects</button>
             <div class="bottom-actions">
               <span id="tick-label" class="mono">TICK 0</span
               ><button id="checkpoint-button">Capture checkpoint</button
@@ -233,6 +234,40 @@
             </div>
             <pre id="debug-report">
 Queries select fields; evidence bundles retain full state. Trace attributes emitted events to systems, without claiming causality for arbitrary writes.</pre>
+          </section>
+          <section id="effects-panel" class="bottom-content">
+            <div class="effect-controls">
+              <button data-effect="refresh">Refresh emitters</button>
+              <label
+                >Emitter<select data-effect="emitter" aria-label="Effect emitter"></select
+              ></label>
+              <label
+                >Tick<input data-effect="ticks" type="number" min="0" max="600" value="12"
+              /></label>
+              <label
+                >Seed<input data-effect="seed" type="number" min="0" max="4294967295" value="1"
+              /></label>
+              <label
+                >Burst<input data-effect="burst" type="number" min="0" max="8192" value="32"
+              /></label>
+              <button data-effect="preview" disabled>Preview</button>
+              <button data-effect="step" disabled>+1 tick</button>
+              <button data-effect="restart" disabled>Restart</button>
+              <button data-effect="apply" disabled>Apply candidate</button>
+            </div>
+            <div class="effect-workspace">
+              <canvas data-effect="canvas" aria-label="Isolated particle preview"></canvas>
+              <label
+                >Emitter candidate<textarea
+                  data-effect="candidate"
+                  spellcheck="false"
+                  aria-label="Particle emitter candidate JSON"
+                ></textarea>
+              </label>
+            </div>
+            <p data-effect="status" role="status">
+              Refresh emitters to preview an effect without running gameplay.
+            </p>
           </section>
           <section id="tests-panel" class="bottom-content">
             <div class="scenario-controls">

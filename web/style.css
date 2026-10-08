@@ -1496,3 +1496,62 @@ body.play-mode .viewport-bottom #interaction-hint {
   opacity: 0.5;
   pointer-events: none;
 }
+
+/* Isolated effect authoring shares Project operations with agents. */
+.effect-controls {
+  display: flex;
+  gap: 8px;
+  align-items: end;
+  flex-wrap: wrap;
+  padding: 10px;
+}
+.effect-controls label {
+  display: grid;
+  gap: 4px;
+  color: var(--muted, #999);
+  font-size: 11px;
+}
+.effect-controls input {
+  width: 70px;
+}
+.effect-controls select {
+  max-width: 170px;
+}
+.effect-workspace {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(240px, 1fr);
+  gap: 12px;
+  padding: 0 10px;
+}
+.effect-workspace canvas {
+  width: 100%;
+  height: 180px;
+  background: #111318;
+  border-radius: 5px;
+}
+.effect-workspace label {
+  display: grid;
+  gap: 6px;
+  font-size: 11px;
+  color: #abb4c5;
+}
+.effect-workspace textarea {
+  width: 100%;
+  height: 155px;
+  font: 11px/1.5 monospace;
+  resize: vertical;
+}
+#effects-panel [role='status'] {
+  padding: 6px 10px;
+  color: #abb4c5;
+  font-size: 11px;
+}
+.bottom-panel:has(#effects-panel.active) {
+  height: 340px;
+  flex-shrink: 0;
+}
+.effect-controls,
+.effect-workspace,
+#effects-panel [role='status'] {
+  flex-shrink: 0;
+}

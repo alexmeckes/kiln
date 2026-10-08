@@ -367,20 +367,11 @@ impl Project {
             kinds.insert(id, asset_kind(asset_format(&bytes)?.0));
         }
         for (entity_id, entity) in &scene.entities {
-            for (component, field, expected) in [
-                ("engine.mesh@1", "asset", "mesh"),
-                ("engine.material@1", "color_texture", "texture"),
-                ("engine.material@1", "normal_texture", "texture"),
-                ("engine.material@1", "metallic_roughness_texture", "texture"),
-                ("engine.material@1", "emissive_texture", "texture"),
-                ("engine.sprite@1", "texture", "texture"),
-                ("engine.tilemap@1", "texture", "texture"),
-                ("engine.audio_source@1", "asset", "audio"),
-            ] {
+            for &(component, field, expected) in ASSET_FIELDS {
                 if let Some(id) = entity
                     .components
                     .get(component)
-                    .and_then(|value| value.get(field))
+                    .and_then(|value| value.pointer(field))
                     .and_then(Value::as_str)
                     && kinds.get(id).copied() != Some(expected)
                 {
@@ -677,23 +668,32 @@ fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
     .collect()
 }
 
+// Keep admission and export dependency discovery on the same reference paths.
+// Particle atlases are referenced even when the emitter has no live particles.
+const ASSET_FIELDS: &[(&str, &str, &str)] = &[
+    ("engine.mesh@1", "/asset", "mesh"),
+    ("engine.material@1", "/color_texture", "texture"),
+    ("engine.material@1", "/normal_texture", "texture"),
+    (
+        "engine.material@1",
+        "/metallic_roughness_texture",
+        "texture",
+    ),
+    ("engine.material@1", "/emissive_texture", "texture"),
+    ("engine.sprite@1", "/texture", "texture"),
+    ("engine.tilemap@1", "/texture", "texture"),
+    ("engine.audio_source@1", "/asset", "audio"),
+    ("engine.particle_emitter@1", "/texture/asset", "texture"),
+];
+
 fn referenced_assets(scene: &Scene) -> Result<BTreeSet<String>, CliError> {
     let mut ids = BTreeSet::new();
     for entity in scene.entities.values() {
-        for (component, field) in [
-            ("engine.mesh@1", "asset"),
-            ("engine.material@1", "color_texture"),
-            ("engine.material@1", "normal_texture"),
-            ("engine.material@1", "metallic_roughness_texture"),
-            ("engine.material@1", "emissive_texture"),
-            ("engine.sprite@1", "texture"),
-            ("engine.tilemap@1", "texture"),
-            ("engine.audio_source@1", "asset"),
-        ] {
+        for &(component, field, _) in ASSET_FIELDS {
             if let Some(value) = entity
                 .components
                 .get(component)
-                .and_then(|value| value.get(field))
+                .and_then(|value| value.pointer(field))
                 .filter(|value| !value.is_null())
             {
                 let id = value.as_str().filter(|id| is_asset_id(id)).ok_or_else(|| {

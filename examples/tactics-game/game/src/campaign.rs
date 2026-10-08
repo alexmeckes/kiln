@@ -194,6 +194,17 @@ fn spawn_unit(
     Ok(())
 }
 pub fn load(world: &mut EngineWorld, state: &mut TacticsState, index: u32) -> Result<(), String> {
+    // Existing mission progression reconstructs healthy units. Capture damaged
+    // survivors before replacing them so feedback describes actual restoration,
+    // and neither initial load nor a retry pretends to be a new healing action.
+    let advancing = state.phase == Phase::Victory && index == state.level + 1;
+    let injured: BTreeMap<_, _> = units(world, Team::Player)
+        .into_iter()
+        .filter_map(|entity| {
+            let unit = world.get::<Unit>(&entity).unwrap();
+            (advancing && unit.hp < unit.role.health()).then_some((entity, (unit.role, unit.hp)))
+        })
+        .collect();
     let campaign = world
         .get::<Campaign>(CONTROLLER)
         .ok_or("Missing campaign")?
@@ -242,6 +253,20 @@ pub fn load(world: &mut EngineWorld, state: &mut TacticsState, index: u32) -> Re
     state.message = level.briefing.clone();
     state.hint = "Click / tap to act · arrows + Enter also work".into();
     state.primary_label = "End turn / E".into();
+    for (entity, (role, old_hp)) in injured {
+        if world
+            .get::<Unit>(&entity)
+            .is_some_and(|unit| unit.role == role && unit.hp > old_hp)
+        {
+            crate::effects::restored(world, cell(world, &entity))?;
+            world.emit(
+                "tactics.unit_restored",
+                &entity,
+                None,
+                "Surviving squad member restored between missions",
+            );
+        }
+    }
     world
         .get_mut::<Sprite>(EFFECT)
         .ok_or("Missing effect sprite")?

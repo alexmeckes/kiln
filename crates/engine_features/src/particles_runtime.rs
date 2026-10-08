@@ -1,0 +1,256 @@
+use super::*;
+use engine_core::{EngineWorld, TickContext};
+use glam::{Mat4, Vec3};
+
+pub(super) fn initial_state(
+    source: &ParticleEmitter,
+    generation: u32,
+) -> Result<ParticleState, String> {
+    Ok(ParticleState {
+        source_hash: particle_source_hash(source)?,
+        playing: true,
+        emitting: source.autoplay,
+        generation,
+        elapsed_ticks: 0,
+        rate_remainder: 0,
+        next_serial: 0,
+        emitted: 0,
+        dropped: 0,
+        expired: 0,
+        particles: Vec::new(),
+        pending: Vec::new(),
+    })
+}
+fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    let source = world
+        .get::<ParticleEmitter>(id)
+        .ok_or("Entity has no particle emitter")?
+        .clone();
+    if world.get::<ParticleState>(id).is_none() {
+        let mut state = initial_state(&source, 0)?;
+        if source.autoplay && source.burst > 0 {
+            state.pending.push(ParticleBurst {
+                count: source.burst,
+                birth_frame: birth_frame(world, id, &source, None)?,
+            });
+        }
+        world.insert(id, state)?;
+    }
+    Ok(())
+}
+pub(super) fn birth_frame(
+    world: &EngineWorld,
+    id: &str,
+    source: &ParticleEmitter,
+    position: Option<[f32; 3]>,
+) -> Result<[[f32; 4]; 4], String> {
+    let matrix = world.world_matrix(id)?;
+    validation::validate_frame(&matrix.to_cols_array_2d())?;
+    if position.is_some_and(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 100000.)) {
+        return Err("Particle burst world position must be finite within 100000 metres".into());
+    }
+    let frame = match source.space {
+        ParticleSpace::World => {
+            let mut frame = matrix;
+            if let Some(position) = position {
+                frame.w_axis = Vec3::from_array(position).extend(1.);
+            }
+            frame
+        }
+        ParticleSpace::Local => {
+            let point = position
+                .map(|p| matrix.inverse().transform_point3(Vec3::from_array(p)))
+                .unwrap_or(Vec3::ZERO);
+            Mat4::from_translation(point)
+        }
+    };
+    validation::validate_frame(&frame.to_cols_array_2d())?;
+    Ok(frame.to_cols_array_2d())
+}
+/// Queue an event burst at this command's emitter frame or explicit world origin.
+/// It resumes the particle clock, but does not enable continuous emission.
+pub fn emit_particles(
+    world: &mut EngineWorld,
+    id: &str,
+    count: u32,
+    world_position: Option<[f32; 3]>,
+) -> Result<(), String> {
+    if count == 0 || count > MAX_WORLD_PARTICLES {
+        return Err("Particle burst count must be 1..8192".into());
+    }
+    let source = world
+        .get::<ParticleEmitter>(id)
+        .ok_or("Entity has no particle emitter")?
+        .clone();
+    let frame = birth_frame(world, id, &source, world_position)?;
+    ensure_state(world, id)?;
+    let mut state = world.get::<ParticleState>(id).unwrap().clone();
+    if state.pending.len() >= MAX_PARTICLE_BURSTS
+        || state.pending.iter().map(|b| b.count).sum::<u32>() + count > MAX_WORLD_PARTICLES
+    {
+        return Err(
+            "Particle pending commands exceed 32 bursts or 8192 requested particles".into(),
+        );
+    }
+    state.playing = true;
+    state.pending.push(ParticleBurst {
+        count,
+        birth_frame: frame,
+    });
+    world.insert(id, state)
+}
+pub fn play_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    ensure_state(world, id)?;
+    let mut state = world.get::<ParticleState>(id).unwrap().clone();
+    state.playing = true;
+    state.emitting = true;
+    world.insert(id, state)
+}
+pub fn pause_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    ensure_state(world, id)?;
+    let mut state = world.get::<ParticleState>(id).unwrap().clone();
+    state.playing = false;
+    world.insert(id, state)
+}
+/// Stop continuous production and discard queued commands; existing particles drain.
+pub fn stop_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    ensure_state(world, id)?;
+    let mut state = world.get::<ParticleState>(id).unwrap().clone();
+    state.playing = true;
+    state.emitting = false;
+    state.pending.clear();
+    world.insert(id, state)
+}
+/// Reset private sampling and all live births, then start the authored rate/burst.
+/// This is also the explicit boundary for changing an emitter's authored parameters.
+pub fn restart_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    let source = world
+        .get::<ParticleEmitter>(id)
+        .ok_or("Entity has no particle emitter")?
+        .clone();
+    validate_particle_emitter(&source)?;
+    let generation = world.get::<ParticleState>(id).map_or(Ok(0), |s| {
+        s.generation
+            .checked_add(1)
+            .ok_or("Particle generation exhausted")
+    })?;
+    let mut state = initial_state(&source, generation)?;
+    state.emitting = true;
+    if source.burst > 0 {
+        state.pending.push(ParticleBurst {
+            count: source.burst,
+            birth_frame: birth_frame(world, id, &source, None)?,
+        });
+    }
+    world.insert(id, state)
+}
+pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    for id in world.query::<ParticleEmitter>() {
+        ensure_state(world, &id)?;
+    }
+    validate_world(world)
+}
+pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    // Capacity is reserved by the complete authored population. An emitter cannot
+    // steal another emitter's reservation; despawning it releases the reservation.
+    validation::validate_population(world)?;
+    for id in world.query::<ParticleEmitter>() {
+        ensure_state(world, &id)?;
+        let source = world.get::<ParticleEmitter>(&id).unwrap().clone();
+        let mut state = world.get::<ParticleState>(&id).unwrap().clone();
+        if state.source_hash != particle_source_hash(&source)? {
+            return Err("Particle source changed without restart_particles".into());
+        }
+        if !state.playing {
+            continue;
+        }
+        state.elapsed_ticks = state
+            .elapsed_ticks
+            .checked_add(1)
+            .filter(|n| *n <= engine_core::MAX_TICK)
+            .ok_or("Particle clock exhausted")?;
+        for particle in &mut state.particles {
+            particle.age_ticks += 1;
+        }
+        let before = state.particles.len();
+        state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
+        state.expired += (before - state.particles.len()) as u64;
+        let pending = std::mem::take(&mut state.pending);
+        for burst in pending {
+            spawn(&source, &mut state, burst, context.tick + 1)?;
+        }
+        if state.emitting {
+            state.rate_remainder += source.rate_per_second;
+            let count = state.rate_remainder / 60;
+            state.rate_remainder %= 60;
+            if count > 0 {
+                spawn(
+                    &source,
+                    &mut state,
+                    ParticleBurst {
+                        count,
+                        birth_frame: birth_frame(world, &id, &source, None)?,
+                    },
+                    context.tick + 1,
+                )?;
+            }
+        }
+        // State is already typed. Preserve its full component validator without
+        // encoding and decoding every pooled birth merely to replace a value.
+        // Engine tick-end validation still checks the complete wire scene and
+        // cross-component restoration invariants before publishing the tick.
+        validate_particle_state(&state)?;
+        *world.get_mut::<ParticleState>(&id).unwrap() = state;
+    }
+    Ok(())
+}
+fn spawn(
+    source: &ParticleEmitter,
+    state: &mut ParticleState,
+    burst: ParticleBurst,
+    tick: u64,
+) -> Result<(), String> {
+    let next = state
+        .next_serial
+        .checked_add(burst.count)
+        .ok_or("Particle serial exhausted; restart the emitter")?;
+    let admitted = burst
+        .count
+        .min(source.capacity - state.particles.len() as u32);
+    for serial in state.next_serial..state.next_serial + admitted {
+        state.particles.push(Particle {
+            serial,
+            born_tick: tick,
+            born_elapsed_ticks: state.elapsed_ticks,
+            age_ticks: 0,
+            lifetime_ticks: lifetime(source, serial),
+            birth_frame: burst.birth_frame,
+        });
+    }
+    state.next_serial = next;
+    state.emitted += u64::from(admitted);
+    state.dropped += u64::from(burst.count - admitted);
+    Ok(())
+}
+/// Independent counter lanes make saturation and observation unable to disturb
+/// any subsequent emission's random sequence or the engine's gameplay RNG.
+pub(super) fn sample(seed: u32, serial: u32, lane: u32) -> u32 {
+    let mut value = seed ^ serial.wrapping_mul(0x9e3779b9) ^ lane.wrapping_mul(0x85ebca6b);
+    value = (value ^ (value >> 16)).wrapping_mul(0x7feb352d);
+    value = (value ^ (value >> 15)).wrapping_mul(0x846ca68b);
+    value ^ (value >> 16)
+}
+pub(super) fn lifetime(source: &ParticleEmitter, serial: u32) -> u32 {
+    source.lifetime_ticks[0]
+        + sample(source.seed, serial, 0) % (source.lifetime_ticks[1] - source.lifetime_ticks[0] + 1)
+}
+pub(super) fn sample_range(
+    source: &ParticleEmitter,
+    serial: u32,
+    lane: u32,
+    min: f32,
+    max: f32,
+) -> f32 {
+    let fraction = (sample(source.seed, serial, lane) >> 8) as f32 / 16777216.;
+    min + (max - min) * fraction
+}

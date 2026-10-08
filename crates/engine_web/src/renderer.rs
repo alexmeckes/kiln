@@ -19,6 +19,8 @@ mod lighting;
 mod material;
 #[path = "renderer_material_gpu.rs"]
 mod material_gpu;
+#[path = "renderer_particles.rs"]
+mod particles;
 #[path = "renderer_primitives.rs"]
 mod primitives;
 #[path = "renderer_sprites.rs"]
@@ -165,6 +167,11 @@ struct Batch {
     end: u32,
 }
 
+enum TransparentDraw<'a> {
+    Mesh(usize),
+    Particles(sprites::QuadBatch<'a>),
+}
+
 #[wasm_bindgen]
 pub struct ArenaRenderer {
     canvas: web_sys::HtmlCanvasElement,
@@ -178,6 +185,16 @@ pub struct ArenaRenderer {
     line_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
     sprite_pipeline: wgpu::RenderPipeline,
+    sprite_additive_pipeline: wgpu::RenderPipeline,
+    particle_pipeline: wgpu::RenderPipeline,
+    particle_additive_pipeline: wgpu::RenderPipeline,
+    particle_buffer: wgpu::Buffer,
+    particle_capacity: usize,
+    particle_count: usize,
+    particle_culled: usize,
+    particle_hidden: usize,
+    particle_batch_count: usize,
+    white_sprite: wgpu::BindGroup,
     sprite_buffer: wgpu::Buffer,
     sprite_capacity: usize,
     sprite_count: u32,
@@ -472,7 +489,22 @@ impl ArenaRenderer {
         let line_pipeline = line_pipeline(&device, &shader, &simple_layout, scene_format, false);
         let overlay_pipeline =
             line_pipeline_fn(&device, &shader, &simple_layout, scene_format, true);
-        let sprite_pipeline = sprites_gpu::pipeline(&device, &camera_layout, &texture_layout);
+        let sprite_pipeline =
+            sprites_gpu::pipeline(&device, &camera_layout, &texture_layout, false, false);
+        let sprite_additive_pipeline =
+            sprites_gpu::pipeline(&device, &camera_layout, &texture_layout, false, true);
+        let particle_pipeline =
+            sprites_gpu::pipeline(&device, &camera_layout, &texture_layout, true, false);
+        let particle_additive_pipeline =
+            sprites_gpu::pipeline(&device, &camera_layout, &texture_layout, true, true);
+        let particle_capacity = 256;
+        let particle_buffer = sprites_gpu::instance_buffer(&device, particle_capacity);
+        let white_sprite = texture_gpu::bind(
+            &device,
+            &texture_layout,
+            &white_texture.srgb,
+            texture::Sampler::default(),
+        );
         let sprite_capacity = 256;
         let sprite_buffer = sprites_gpu::instance_buffer(&device, sprite_capacity);
         let present_layout = sprites_gpu::present_layout(&device);
@@ -546,6 +578,16 @@ impl ArenaRenderer {
             line_pipeline,
             overlay_pipeline,
             sprite_pipeline,
+            sprite_additive_pipeline,
+            particle_pipeline,
+            particle_additive_pipeline,
+            particle_buffer,
+            particle_capacity,
+            particle_count: 0,
+            particle_culled: 0,
+            particle_hidden: 0,
+            particle_batch_count: 0,
+            white_sprite,
             sprite_buffer,
             sprite_capacity,
             sprite_count: 0,
@@ -626,7 +668,22 @@ impl ArenaRenderer {
             .into();
         value["shadow_enabled"] = self.shadows.into();
         value["materials"] = serde_json::json!({"maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb"],"alpha":["opaque","mask","blend"],"transparent_order":"far-to-near primitive center in view space, stable ties","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
-        value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS,"blend":"straight alpha in linear-light sRGB render target","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"rectangle or occupied tile, no alpha mask","compositing":"2D overlays after opaque3D"});
+        value["particles"] = serde_json::json!({
+            "active_count":self.particle_count, "culled_count":self.particle_culled, "hidden_count":self.particle_hidden,
+            "billboard_batch_count":self.particle_batch_count, "maximum_particles":engine_features::MAX_WORLD_PARTICLES,
+            "billboard_instance_capacity":self.particle_capacity,
+            "billboard_instance_buffer_bytes":self.particle_capacity * std::mem::size_of::<sprites::Instance>(),
+            "shared_xy_instance_capacity":self.sprite_capacity,
+            "shared_xy_instance_buffer_bytes":self.sprite_capacity * std::mem::size_of::<sprites::Instance>(),
+            "clock":"fixed simulation tick; drawing, culling and asset loading never advance it",
+            "material":"unlit linear RGBA; optional sRGB atlas; fixed linear clamp, mip zero",
+            "blend":"straight alpha or source-alpha additive with destination alpha preserved",
+            "xy_order":"shared sprite layer, world Z, emitter UUID, particle serial",
+            "billboard_order":"shared blended-mesh camera depth far-to-near, entity UUID, primitive/particle serial",
+            "depth":"billboards test opaque depth and never write depth; XY shares 2D overlay composition",
+            "limits":"center sorting does not solve intersecting transparency; no particle shadows or picking"
+        });
+        value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS + engine_features::MAX_WORLD_PARTICLES as usize,"maximum_sprite_tile_quads":engine_model::MAX_2D_QUADS,"maximum_particle_quads":engine_features::MAX_WORLD_PARTICLES,"blend":"straight alpha in linear-light sRGB render target","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"rectangle or occupied tile, no alpha mask","compositing":"2D overlays after opaque3D"});
         value["scene_color_bytes"] =
             (u64::from(self.config.width) * u64::from(self.config.height) * 4).into();
         value["camera_modes"] = serde_json::json!(["perspective", "orthographic", "2d"]);
@@ -1142,7 +1199,7 @@ impl ArenaRenderer {
     pub fn render_asset_ids(&self, simulation: &WasmSimulation) -> String {
         let entities = simulation.simulation().presentation();
         let meshes: BTreeSet<_> = entities.iter().filter_map(|e| e.mesh_id.as_ref()).collect();
-        let textures: BTreeSet<_> = entities
+        let mut textures: BTreeSet<_> = entities
             .iter()
             .flat_map(|e| {
                 [
@@ -1161,7 +1218,11 @@ impl ArenaRenderer {
                 ]
             })
             .flatten()
+            .cloned()
             .collect();
+        textures.extend(engine_features::particle_texture_ids(
+            simulation.simulation().engine().world(),
+        ));
         serde_json::json!({"meshes":meshes,"textures":textures}).to_string()
     }
 
@@ -1200,7 +1261,7 @@ impl ArenaRenderer {
         self.textures.remove(asset_id);
     }
     pub fn missing_textures(&self, simulation: &WasmSimulation) -> String {
-        let missing: BTreeSet<String> = simulation
+        let mut missing: BTreeSet<String> = simulation
             .simulation()
             .engine()
             .presentation_ref()
@@ -1226,6 +1287,11 @@ impl ArenaRenderer {
             .filter(|id| !self.textures.contains_key(*id))
             .cloned()
             .collect();
+        missing.extend(
+            engine_features::particle_texture_ids(simulation.simulation().engine().world())
+                .into_iter()
+                .filter(|id| !self.textures.contains_key(id)),
+        );
         serde_json::json!(missing).to_string()
     }
     pub fn remove_mesh(&mut self, asset_id: &str) {
@@ -1416,8 +1482,29 @@ impl ArenaRenderer {
         };
         Ok(serde_json::json!((axis * distance.clamp(-100_000., 100_000.)).to_array()).to_string())
     }
+    /// Draw a detached, bounded authoring preview through the game quad path.
+    /// A dedicated renderer/canvas keeps its camera and GPU cache independent.
+    /// This method has no simulation reference and cannot advance effect clocks.
+    pub fn draw_particles_preview_json(&mut self, json: &str) -> Result<(), JsValue> {
+        if json.len() > 2 * 1024 * 1024 {
+            return Err(error("Particle preview exceeds 2 MiB"));
+        }
+        let particles: Vec<engine_features::ParticleRenderInstance> =
+            serde_json::from_str(json).map_err(error)?;
+        if particles.len() > 2048 {
+            return Err(error("Particle preview supports at most 2048 particles"));
+        }
+        self.draw_entities(&[], &particles)
+    }
+
     pub fn draw(&mut self, simulation: &WasmSimulation) -> Result<(), JsValue> {
-        self.draw_entities(simulation.simulation().engine().presentation_ref())?;
+        let particles =
+            engine_features::extract_particles(simulation.simulation().engine().world())
+                .map_err(error)?;
+        self.draw_entities(
+            simulation.simulation().engine().presentation_ref(),
+            &particles,
+        )?;
         self.last_interpolation_alpha = 1.;
         Ok(())
     }
@@ -1434,13 +1521,54 @@ impl ArenaRenderer {
             .presentation
             .entities(simulation.simulation().engine(), alpha)
             .map_err(error)?;
-        self.draw_entities(&entities)?;
+        let particles =
+            engine_features::extract_particles(simulation.simulation().engine().world())
+                .map_err(error)?;
+        self.draw_entities(&entities, &particles)?;
         self.last_interpolation_alpha = alpha;
         Ok(())
     }
 }
 
 impl ArenaRenderer {
+    fn quad_texture(&self, batch: &sprites::QuadBatch<'_>) -> &wgpu::BindGroup {
+        match batch.texture {
+            Some(id) if batch.linear => &self.textures[id].sprite_linear,
+            Some(id) => &self.textures[id].sprite_nearest,
+            None => &self.white_sprite,
+        }
+    }
+
+    fn draw_mesh_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &Batch,
+        skin_bindings: &[SkinBinding],
+    ) {
+        pass.set_pipeline(if batch.blended {
+            &self.blend_pipeline
+        } else {
+            &self.pipeline
+        });
+        pass.set_bind_group(0, &self.camera_group, &[]);
+        pass.set_bind_group(1, &self.shadow_group, &[]);
+        pass.set_bind_group(2, &self.materials[&batch.material], &[]);
+        pass.set_bind_group(
+            3,
+            &batch
+                .skin
+                .map(|i| &skin_bindings[i])
+                .unwrap_or(&self.identity_skin)
+                .group,
+            &[],
+        );
+        pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+        let mesh = self.geometry(&batch.geometry);
+        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.draw_indexed(0..mesh.count, 0, batch.start..batch.end);
+    }
+
     fn check_texture_budget(&self, additional: usize, bindings: usize) -> Result<(), JsValue> {
         // Include replaced entries: old resources stay alive until the new import is complete.
         let current: usize = self.textures.values().map(|a| a.bytes).sum::<usize>()
@@ -1693,30 +1821,45 @@ impl ArenaRenderer {
             Geometry::Asset(id, index) => &self.assets[id].parts[*index],
         }
     }
-    fn draw_entities(&mut self, entities: &[RenderEntity]) -> Result<(), JsValue> {
+    fn draw_entities(
+        &mut self,
+        entities: &[RenderEntity],
+        particle_instances: &[engine_features::ParticleRenderInstance],
+    ) -> Result<(), JsValue> {
         if let Ok(slot) = self.fault.lock()
             && let Some(message) = slot.as_ref()
         {
             return Err(error(message));
         }
-        let sprite_quads = sprites::quads(entities).map_err(error)?;
-        let mut sprite_batches: Vec<(&str, bool, u32, u32)> = Vec::new();
-        for (index, quad) in sprite_quads.iter().enumerate() {
-            if !self.textures.contains_key(quad.texture) {
-                return Err(error(format!(
-                    "Sprite texture {} is not loaded",
-                    quad.texture
-                )));
-            }
-            if let Some(last) = sprite_batches.last_mut()
-                && last.0 == quad.texture
-                && last.1 == quad.linear
+        let mut sprite_quads = sprites::quads(entities).map_err(error)?;
+        let hidden_emitters = entities
+            .iter()
+            .filter(|entity| !entity.active)
+            .map(|entity| entity.id.as_str())
+            .collect();
+        let particle_frame = particles::frame(
+            particle_instances,
+            &self.camera,
+            self.aspect(),
+            &hidden_emitters,
+        )
+        .map_err(error)?;
+        self.particle_count = particle_instances.len();
+        self.particle_culled = particle_frame.culled;
+        self.particle_hidden = particle_frame.hidden;
+        sprite_quads.extend(particle_frame.xy);
+        sprites::sort_quads(&mut sprite_quads);
+        for quad in sprite_quads
+            .iter()
+            .chain(particle_frame.billboards.iter().map(|p| &p.quad))
+        {
+            if let Some(texture) = quad.texture
+                && !self.textures.contains_key(texture)
             {
-                last.3 = index as u32 + 1;
-                continue;
+                return Err(error(format!("Quad texture {texture} is not loaded")));
             }
-            sprite_batches.push((quad.texture, quad.linear, index as u32, index as u32 + 1));
         }
+        let sprite_batches = sprites::batches(&sprite_quads);
         self.sprite_count = sprite_quads.len() as u32;
         self.sprite_batch_count = sprite_batches.len() as u32;
         if sprite_quads.len() > self.sprite_capacity {
@@ -1824,7 +1967,14 @@ impl ArenaRenderer {
                     if features.blended() {
                         transparent.push((
                             (draw_center - self.camera.eye()).dot(view_direction),
-                            (geometry, material, palette_index, instance),
+                            (
+                                geometry,
+                                material,
+                                palette_index,
+                                instance,
+                                e.id.as_str(),
+                                index,
+                            ),
                         ));
                     } else {
                         groups
@@ -1849,7 +1999,7 @@ impl ArenaRenderer {
                     let center = entity_matrix(e).transform_point3(Vec3::ZERO);
                     transparent.push((
                         (center - self.camera.eye()).dot(view_direction),
-                        (key, material, None, instance),
+                        (key, material, None, instance, e.id.as_str(), 0),
                     ));
                 } else {
                     groups
@@ -1873,8 +2023,14 @@ impl ArenaRenderer {
                 end: instances.len() as u32,
             });
         }
-        material::sort_transparent(&mut transparent);
-        for (_, (geometry, material, skin, instance)) in transparent {
+        let mut transparent_order = Vec::new();
+        for (depth, (geometry, material, skin, instance, entity, index)) in transparent {
+            transparent_order.push(particles::TransparentEntry {
+                depth,
+                entity,
+                index,
+                item: particles::TransparentItem::Mesh(batches.len()),
+            });
             let start = instances.len() as u32;
             instances.push(instance);
             batches.push(Batch {
@@ -1885,6 +2041,59 @@ impl ArenaRenderer {
                 start,
                 end: start + 1,
             });
+        }
+        for (index, particle) in particle_frame.billboards.iter().enumerate() {
+            transparent_order.push(particles::TransparentEntry {
+                depth: particle.depth,
+                entity: particle.quad.entity,
+                index: particle.quad.index,
+                item: particles::TransparentItem::Particle(index),
+            });
+        }
+        particles::sort_transparent(&mut transparent_order);
+        let mut transparent_draws: Vec<TransparentDraw<'_>> = Vec::new();
+        let mut billboard_instances = Vec::with_capacity(particle_frame.billboards.len());
+        for entry in transparent_order {
+            match entry.item {
+                particles::TransparentItem::Mesh(index) => {
+                    transparent_draws.push(TransparentDraw::Mesh(index))
+                }
+                particles::TransparentItem::Particle(index) => {
+                    let quad = &particle_frame.billboards[index].quad;
+                    let start = billboard_instances.len() as u32;
+                    billboard_instances.push(quad.instance);
+                    if let Some(TransparentDraw::Particles(last)) = transparent_draws.last_mut()
+                        && last.texture == quad.texture
+                        && last.additive == quad.additive
+                    {
+                        last.end = start + 1;
+                    } else {
+                        transparent_draws.push(TransparentDraw::Particles(sprites::QuadBatch {
+                            texture: quad.texture,
+                            linear: true,
+                            additive: quad.additive,
+                            start,
+                            end: start + 1,
+                        }));
+                    }
+                }
+            }
+        }
+        self.particle_batch_count = transparent_draws
+            .iter()
+            .filter(|draw| matches!(draw, TransparentDraw::Particles(_)))
+            .count();
+        if billboard_instances.len() > self.particle_capacity {
+            self.particle_capacity = billboard_instances.len().next_power_of_two();
+            self.particle_buffer =
+                sprites_gpu::instance_buffer(&self.device, self.particle_capacity);
+        }
+        if !billboard_instances.is_empty() {
+            self.queue.write_buffer(
+                &self.particle_buffer,
+                0,
+                bytemuck::cast_slice(&billboard_instances),
+            );
         }
         self.admit_materials(&batches)?;
         if instances.len() > 50_000 {
@@ -2047,44 +2256,37 @@ impl ArenaRenderer {
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
-            for batch in &batches {
-                pass.set_pipeline(if batch.blended {
-                    &self.blend_pipeline
-                } else {
-                    &self.pipeline
-                });
-                pass.set_bind_group(2, &self.materials[&batch.material], &[]);
-                pass.set_bind_group(
-                    3,
-                    &batch
-                        .skin
-                        .map(|i| &skin_bindings[i])
-                        .unwrap_or(&self.identity_skin)
-                        .group,
-                    &[],
-                );
-                let mesh = self.geometry(&batch.geometry);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.count, 0, batch.start..batch.end);
+            for batch in batches.iter().filter(|batch| !batch.blended) {
+                self.draw_mesh_batch(&mut pass, batch, &skin_bindings);
             }
-            if !sprite_batches.is_empty() {
-                pass.set_pipeline(&self.sprite_pipeline);
-                pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
-                for (id, linear, start, end) in sprite_batches {
-                    let texture = &self.textures[id];
-                    pass.set_bind_group(
-                        1,
-                        if linear {
-                            &texture.sprite_linear
+            for draw in transparent_draws {
+                match draw {
+                    TransparentDraw::Mesh(index) => {
+                        self.draw_mesh_batch(&mut pass, &batches[index], &skin_bindings)
+                    }
+                    TransparentDraw::Particles(batch) => {
+                        pass.set_pipeline(if batch.additive {
+                            &self.particle_additive_pipeline
                         } else {
-                            &texture.sprite_nearest
-                        },
-                        &[],
-                    );
-                    pass.draw(0..6, start..end);
+                            &self.particle_pipeline
+                        });
+                        pass.set_bind_group(0, &self.camera_group, &[]);
+                        pass.set_bind_group(1, self.quad_texture(&batch), &[]);
+                        pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+                        pass.draw(0..6, batch.start..batch.end);
+                    }
                 }
+            }
+            for batch in sprite_batches {
+                pass.set_pipeline(if batch.additive {
+                    &self.sprite_additive_pipeline
+                } else {
+                    &self.sprite_pipeline
+                });
+                pass.set_bind_group(0, &self.camera_group, &[]);
+                pass.set_bind_group(1, self.quad_texture(&batch), &[]);
+                pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
+                pass.draw(0..6, batch.start..batch.end);
             }
             if lines.len() as u32 > grid_count {
                 pass.set_vertex_buffer(0, self.line_buffer.slice(..));

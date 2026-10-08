@@ -17,6 +17,15 @@ Studio displays routes without changing simulation. Signal Run sentinels patrol,
 pursue and return through the same follower, with a separate detour/blocked/island
 course. See [navigation contracts](navigation.md) and [milestone evidence](navigation-acceptance.json).
 
+Deterministic pooled 2D/3D particle effects now support bursts, continuous rates,
+local/world simulation, isolated seeds, color/size curves and atlas flipbooks.
+The renderer combines XY particles with sprite ordering and camera-facing particles
+with transparent meshes, using alpha/additive blending and opaque depth. CLI/MCP/HTTP
+and Studio share isolated guarded candidate previews. Both games own their event
+triggers. The bounded milestone excludes particle collision, ribbons, GPU compute
+simulation, volumetrics and per-pixel order-independent transparency. See the
+[particle contracts](particles.md) and [acceptance evidence](particles-acceptance.json).
+
 ## Implemented architecture
 
 Multi-scene worlds now use a directed graph on an ordinary authored scene, resolved through shared project operations. A `WorldSession` owns one active engine and one optional prepared candidate. Explicitly session-scoped typed resources transfer before destination startup; scene-local state starts fresh on re-entry. Scene IDs, entry edges, source hashes and nonrestorable control epochs guard candidate activation. Failed candidate admission retains the current game. Campaign saves bind the entire world revision and restore complete active checkpoints without rerunning startup. Export packages all declared reachable scenes and their asset union. The [world guide](worlds.md) defines authoring, inspection, session scenarios and the current bounds; [recorded world acceptance](world-acceptance.json) covers 28 functional/content-integrity checks across Studio and the player on WebGPU/WebGL2, with raw player transport anomalies retained separately.

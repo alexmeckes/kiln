@@ -150,3 +150,26 @@ inspect the planned route and progress. `node scripts/check-signal-navigation.mj
 and saved route continuation; `scripts/check-navigation-browser.mjs` exercises
 physical controls, both GPU backends and the shipped overlay. See
 [engine navigation contracts](../../docs/navigation.md) for bounds and exclusions.
+
+`game/src/effects.rs` triggers shared particle emitters for pulse impacts, relay
+restoration and movement dust. Impact origins are captured before defeated drones
+despawn. Dust samples the resolved capsule velocity and grounded state every 12
+ticks; it is a movement cue, not an imported animation foot-contact marker. The
+game rules do not inspect particle state. Missing emitters keep partial scenes
+usable and cannot change damage, movement, mission progress or rewards.
+
+`tools/effects_content.py` holds reusable burst presets with private seeds, curves,
+gravity and explicit alpha/additive blending. Each emitter owns a bounded pool of
+256 particles. After a matching project build, install just those entities without
+regenerating the mission:
+
+```sh
+python3 scripts/author-game-effects.py --project action-game
+node scripts/check-game-effects.mjs --game signal --output test-results/signal-effects
+```
+
+Run those commands from the SDK root and use a fresh evidence directory. Authoring
+guards all three consumed campaign scenes in one transaction. Acceptance replays
+the existing input-only mission, compares complete native/Wasm snapshots during
+each effect and verifies saves while particles are alive. Engine tests separately
+cover bounded saturation and invalid checkpoint rejection.

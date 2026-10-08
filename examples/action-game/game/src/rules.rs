@@ -164,11 +164,13 @@ pub fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), St
         state.attacks = state.attacks.saturating_add(1);
         let center = position(world, PLAYER)?;
         for id in world.query::<Drone>() {
-            let distance = position(world, &id)?.distance(center);
+            let impact = position(world, &id)?;
+            let distance = impact.distance(center);
             let mut drone = world.get::<Drone>(&id).unwrap().clone();
             if drone.health > 0 && distance < 3.2 {
                 drone.health -= 1;
                 drone.cooldown = 60;
+                crate::effects::pulse_impact(world, impact.to_array())?;
                 if drone.health == 0 {
                     state.kills += 1;
                     world.despawn(&id)?;
@@ -285,6 +287,7 @@ pub fn mission(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
                     "Relay restored. Integrity repaired; checkpoint secured.".into()
                 };
                 world.insert(&id, relay)?;
+                crate::effects::relay_restored(world, position(world, &id)?.to_array())?;
                 world.emit(
                     "signal.relay_restored",
                     &id,

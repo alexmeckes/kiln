@@ -3,6 +3,7 @@ pub use entry::main_entry;
 pub mod character;
 pub mod content;
 pub mod debug;
+pub mod effects;
 pub mod mcp;
 pub mod navigation;
 pub mod profile;
@@ -37,6 +38,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect or preview one isolated particle effect without running game startup.
+    Effects {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Inspect, prepare or query bounded static navigation without building or writing.
     Navigation {
         #[arg(long, default_value = ".")]
@@ -283,6 +291,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "debug_schema": debug::schema::request_schema(),
             "character_schema": character::request_schema(),
             "navigation_schema": navigation::request_schema(),
+            "effects_schema": effects::request_schema(),
             "world_schema": world::request_schema(),
             "ui_layout_schema": ui::request_schema(),
             "transaction_schema": transaction::request_schema(),
@@ -332,6 +341,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "scene.create",
                 "assets.import",
                 "assets.list",
+                "effects.inspect",
+                "effects.preview",
                 "navigation.inspect",
                 "navigation.prepare",
                 "navigation.route",
@@ -383,6 +394,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project::Project::open(&project)?.profile(request)
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
+        Command::Effects { project, request } => project::Project::open(&project)?.effects(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
         Command::Navigation { project, request } => project::Project::open(&project)?.navigation(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,

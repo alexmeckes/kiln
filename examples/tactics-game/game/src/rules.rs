@@ -30,6 +30,7 @@ pub fn attack(
     let a = world.get::<Unit>(attacker).unwrap().clone();
     let b = world.get::<Unit>(target).unwrap().clone();
     let target_cell = cell(world, target);
+    crate::effects::attack(world, target_cell)?;
     let damage = a.role.damage();
     world.get_mut::<Unit>(attacker).unwrap().ap -= 1;
     if damage >= b.hp {

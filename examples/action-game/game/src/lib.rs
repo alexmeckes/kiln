@@ -2,6 +2,7 @@
 //! Generic collision, character movement, animation and cameras live in engine crates.
 pub mod animation;
 pub mod campaign;
+pub mod effects;
 pub mod navigation;
 pub mod rules;
 pub mod view;
@@ -187,6 +188,7 @@ impl Plugin for SignalPlugin {
         builder.add_system(
             SystemDescriptor::new("signal.controls")
                 .before("physics.step")
+                .before("features.particles")
                 .writes(STATE)
                 .writes(engine_physics::CHARACTER_MOTOR),
             rules::controls,
@@ -194,6 +196,7 @@ impl Plugin for SignalPlugin {
         builder.add_system(
             SystemDescriptor::new("signal.mission")
                 .after("physics.step")
+                .before("features.particles")
                 .before("features.audio")
                 .before("features.ui")
                 .writes(STATE)
@@ -204,6 +207,7 @@ impl Plugin for SignalPlugin {
         // View selects a named clip after gameplay; the animation system samples it.
         view::register(builder)?;
         campaign::register(builder)?;
+        effects::register(builder)?;
         builder.add_restore_validator(validate_spawn_definitions);
         Ok(())
     }

@@ -6,6 +6,7 @@ engine_scene_create; their observed UUIDs remain the graph identity thereafter.
 Pending apply requests are retained before transmission, with original guards.
 """
 import copy
+from effects_content import install_effects
 import json
 from pathlib import Path
 import tempfile
@@ -175,6 +176,7 @@ def main():
             scenes = {PATHS[0]: build_main(source), PATHS[1]: build_hub(source, scene_ids[PATHS[1]], scene_ids), PATHS[2]: build_yard(source, scene_ids[PATHS[2]])}
             receipts = []
             for path, scene in scenes.items():
+                install_effects(scene)
                 scene = compose(scene, "signal")
                 current = observed[path]
                 request = {"protocol_version": "1.0", "request_id": str(uuid.uuid4()), "method": "project.apply", "params": {

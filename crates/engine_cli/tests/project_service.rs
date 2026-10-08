@@ -1162,3 +1162,50 @@ fn asset_kind_mismatch_rejects_scene_edits_atomically() {
         before["document_revision"]
     );
 }
+
+#[test]
+fn dormant_particle_atlases_are_validated_and_exported() {
+    let fixture = Fixture::new();
+    let hex = "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63f8efa0f01f000600025f34cd40c00000000049454e44ae426082";
+    let png: Vec<u8> = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect();
+    let texture = fixture.project.import_asset(&png).unwrap();
+    let mesh = fixture.project.import_asset(&triangle_glb()).unwrap();
+    let create = |id: &Value| {
+        json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Dormant effect","parent":null,"components":{
+            "engine.transform3d@1":transform(),
+            "engine.particle_emitter@1":{"autoplay":false,"texture":{"asset":id,"columns":1,"rows":1,"frame_ticks":1}}
+        }}})
+    };
+    let before = fixture.inspected();
+    let error = fixture
+        .apply(fixture.request("wrong-atlas", vec![create(&mesh["asset_id"])]))
+        .unwrap_err();
+    assert_eq!(error.code, "asset_kind_mismatch");
+    assert_eq!(
+        fixture.inspected()["document_revision"],
+        before["document_revision"]
+    );
+    fixture
+        .apply(fixture.request("dormant-atlas", vec![create(&texture["asset_id"])]))
+        .unwrap();
+    let output = fixture.root.join("exports/particles");
+    fixture
+        .project
+        .export("scenes/test.scene.json", &fixture.web, &output)
+        .unwrap();
+    assert_eq!(
+        fs::read(
+            output
+                .join("assets")
+                .join(texture["asset_id"].as_str().unwrap())
+        )
+        .unwrap(),
+        png
+    );
+    let index: Value =
+        serde_json::from_slice(&fs::read(output.join("assets.index.json")).unwrap()).unwrap();
+    assert_eq!(index.as_array().unwrap().len(), 1);
+}

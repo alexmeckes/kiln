@@ -16,6 +16,8 @@ mod glb;
 mod lighting;
 #[path = "renderer_material.rs"]
 mod material;
+#[path = "renderer_particles.rs"]
+mod particles;
 #[path = "renderer_primitives.rs"]
 mod primitives;
 #[path = "renderer_skin.rs"]
@@ -941,16 +943,6 @@ fn linear_material_data_mips_do_not_receive_srgb_transfer() {
 }
 
 #[test]
-fn transparent_primitives_sort_by_camera_depth_with_stable_ties() {
-    let mut draws = [(1., "near"), (9., "far-a"), (-2., "behind"), (9., "far-b")];
-    material::sort_transparent(&mut draws);
-    assert_eq!(
-        draws.map(|(_, name)| name),
-        ["far-a", "far-b", "near", "behind"]
-    );
-}
-
-#[test]
 fn punctual_lights_use_composed_position_direction_and_enforce_capacity() {
     let mut light = sprite_entity("light", 0, 0.);
     light.light = Some(engine_runtime::RenderLight {
@@ -1005,4 +997,160 @@ fn point_light_admission_does_not_require_an_unused_direction() {
     assert_eq!(lighting::extract(&[entity.clone()]).unwrap().1, 1);
     entity.light.as_mut().unwrap().kind = engine_runtime::LightKind::Spot;
     assert!(lighting::extract(&[entity]).is_err());
+}
+
+fn particle_instance(emitter: &str) -> engine_features::ParticleRenderInstance {
+    engine_features::ParticleRenderInstance {
+        emitter: emitter.into(),
+        serial: 0,
+        position: [0.; 3],
+        size: 2.,
+        rotation: 0.,
+        color: [0.2, 0.4, 0.7, 0.5],
+        uv_rect: [0.25, 0.5, 0.5, 1.],
+        texture: None,
+        dimension: engine_features::ParticleDimension::Billboard,
+        blend: engine_features::ParticleBlend::Alpha,
+        layer: 0,
+    }
+}
+
+#[test]
+fn billboard_quads_face_camera_preserve_center_size_color_and_atlas() {
+    let camera = camera::Camera::default();
+    let input = [particle_instance("effect")];
+    let frame = particles::frame(&input, &camera, 1.5, &Default::default()).unwrap();
+    assert!(frame.xy.is_empty());
+    assert_eq!(frame.billboards.len(), 1);
+    let quad = &frame.billboards[0].quad;
+    let matrix = glam::Mat4::from_cols_array_2d(&quad.instance.model);
+    let center = matrix.transform_point3(Vec3::new(0.5, 0.5, 0.));
+    let x = matrix.transform_vector3(Vec3::X);
+    let y = matrix.transform_vector3(Vec3::Y);
+    let towards_camera = (camera.eye() - camera.target).normalize();
+    assert!(center.length() < 1e-6);
+    assert!((x.length() - 2.).abs() < 1e-6);
+    assert!((y.length() - 2.).abs() < 1e-6);
+    assert!(x.cross(y).normalize().distance(towards_camera) < 1e-6);
+    assert_eq!(quad.instance.uv_rect, input[0].uv_rect);
+    assert_eq!(quad.instance.tint, input[0].color);
+}
+
+#[test]
+fn xy_particles_share_sprite_painter_order_and_do_not_group_across_layers() {
+    let entities = [sprite_entity("back", -1, 0.), sprite_entity("front", 2, 0.)];
+    let mut inputs = [particle_instance("middle"), particle_instance("top")];
+    for particle in &mut inputs {
+        particle.dimension = engine_features::ParticleDimension::Xy;
+        particle.blend = engine_features::ParticleBlend::Additive;
+    }
+    inputs[0].layer = 0;
+    inputs[1].layer = 3;
+    let mut quads = sprites::quads(&entities).unwrap();
+    quads.extend(
+        particles::frame(&inputs, &camera::Camera::default(), 1., &Default::default())
+            .unwrap()
+            .xy,
+    );
+    sprites::sort_quads(&mut quads);
+    assert_eq!(
+        quads.iter().map(|q| q.entity).collect::<Vec<_>>(),
+        ["back", "middle", "front", "top"]
+    );
+    let batches = sprites::batches(&quads);
+    assert_eq!(
+        batches.len(),
+        4,
+        "compatible particles separated by a sprite must not be regrouped"
+    );
+    assert!(!batches[0].additive);
+    assert!(batches[1].additive);
+    assert_eq!(batches[1].texture, None);
+}
+
+#[test]
+fn transparent_mesh_and_particle_centers_share_depth_and_stable_identity_order() {
+    use particles::{TransparentEntry as Entry, TransparentItem as Item};
+    let mut draws = [
+        Entry {
+            depth: 2.,
+            entity: "near",
+            index: 0,
+            item: Item::Mesh(0),
+        },
+        Entry {
+            depth: 9.,
+            entity: "far",
+            index: 2,
+            item: Item::Particle(0),
+        },
+        Entry {
+            depth: 9.,
+            entity: "far",
+            index: 1,
+            item: Item::Particle(1),
+        },
+        Entry {
+            depth: 9.,
+            entity: "far",
+            index: 0,
+            item: Item::Mesh(1),
+        },
+        Entry {
+            depth: 5.,
+            entity: "middle",
+            index: 0,
+            item: Item::Particle(2),
+        },
+    ];
+    particles::sort_transparent(&mut draws);
+    assert_eq!(
+        draws.map(|draw| draw.item),
+        [
+            Item::Mesh(1),
+            Item::Particle(1),
+            Item::Particle(0),
+            Item::Particle(2),
+            Item::Mesh(0)
+        ]
+    );
+}
+
+#[test]
+fn particle_culling_retains_partial_quads_and_never_changes_runtime_input() {
+    let camera = camera::Camera {
+        target: Vec3::ZERO,
+        yaw: 0.,
+        pitch: 0.,
+        perspective: false,
+        ortho_height: 10.,
+        ..Default::default()
+    };
+    let mut input = [
+        particle_instance("outside"),
+        particle_instance("partial"),
+        particle_instance("behind"),
+    ];
+    input[0].position = [20., 0., 0.];
+    input[1].position = [5.5, 0., 0.];
+    input[2].position = [0., 0., 40.];
+    let before = input.clone();
+    let frame = particles::frame(&input, &camera, 1., &Default::default()).unwrap();
+    assert_eq!(frame.culled, 2);
+    assert_eq!(frame.billboards.len(), 1);
+    assert_eq!(frame.billboards[0].quad.entity, "partial");
+    assert_eq!(input, before);
+}
+
+#[test]
+fn hidden_emitters_suppress_output_without_culling_or_mutating_particle_values() {
+    let input = [particle_instance("hidden"), particle_instance("shown")];
+    let before = input.clone();
+    let hidden = std::collections::BTreeSet::from(["hidden"]);
+    let frame = particles::frame(&input, &camera::Camera::default(), 1., &hidden).unwrap();
+    assert_eq!(frame.hidden, 1);
+    assert_eq!(frame.culled, 0);
+    assert_eq!(frame.billboards.len(), 1);
+    assert_eq!(frame.billboards[0].quad.entity, "shown");
+    assert_eq!(input, before);
 }
