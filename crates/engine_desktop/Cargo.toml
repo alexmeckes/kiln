@@ -1,0 +1,26 @@
+[package]
+name = "engine_desktop"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+default = []
+shell = ["dep:wry", "dep:tao"]
+
+[[bin]]
+name = "engine-game"
+path = "src/main.rs"
+required-features = ["shell"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid = { workspace = true, features = ["v4"] }
+fs2.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+wry = { version = "=0.57.0", optional = true }
+tao = { version = "=0.37.1", optional = true }

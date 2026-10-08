@@ -296,7 +296,21 @@ impl McpAdapter {
             }
             "engine_export" => {
                 let output = confined_path(self.project.root(), &text("output")?, true)?;
-                self.project.export(&text("path")?, &self.web, &output)
+                let mut options = args.clone();
+                options
+                    .as_object_mut()
+                    .expect("MCP arguments are an object")
+                    .remove("path");
+                options
+                    .as_object_mut()
+                    .expect("MCP arguments are an object")
+                    .remove("output");
+                self.project.export_with_options(
+                    &text("path")?,
+                    &self.web,
+                    &output,
+                    serde_json::from_value(options).map_err(crate::serialization_error)?,
+                )
             }
             _ => Err(CliError::new("unknown_tool", "Unknown tool", json!({}))),
         }
@@ -510,8 +524,8 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_export",
-            "Export a scene or complete reachable world and referenced assets with the configured built web runtime into a fresh project-relative directory",
-            json!({"path":path,"output":path}),
+            "Export a scene or complete world into a fresh project-relative directory. Web is the default; macOS and Windows apps require their matching host OS and an explicit stable app_id. Desktop uses the same offline web player in a Rust app window.",
+            crate::export::mcp_properties(path.clone()),
             vec!["path", "output"],
             false,
         ),

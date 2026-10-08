@@ -25,13 +25,14 @@ const MAX_DIAGNOSTIC_BYTES: usize = 1024 * 1024;
 pub(super) enum CargoPhase {
     NativeBuild,
     WasmBuild,
+    DesktopBuild,
     RustTests,
 }
 
 impl CargoPhase {
     fn failure(self) -> (&'static str, &'static str) {
         match self {
-            Self::NativeBuild | Self::WasmBuild => {
+            Self::NativeBuild | Self::WasmBuild | Self::DesktopBuild => {
                 ("build_failed", "Cargo rejected the application build")
             }
             Self::RustTests => ("test_failed", "Cargo could not complete the Rust tests"),
@@ -78,6 +79,7 @@ impl CargoReport {
 pub(super) struct CargoArtifacts {
     pub native: Option<PathBuf>,
     pub wasm: Option<PathBuf>,
+    pub desktop: Option<PathBuf>,
     pub report: CargoReport,
 }
 
@@ -92,6 +94,11 @@ impl CargoArtifacts {
             Some("engine_project") => {
                 if let Some(path) = message["executable"].as_str() {
                     self.native = Some(path.into());
+                }
+            }
+            Some("engine-game") => {
+                if let Some(path) = message["executable"].as_str() {
+                    self.desktop = Some(path.into());
                 }
             }
             Some("engine_project_web") => {
@@ -132,7 +139,7 @@ pub(super) fn run_cargo(
     run_command(command, diagnostics, phase)
 }
 
-fn run_command(
+pub(super) fn run_command(
     command: Process,
     diagnostics: &mut Vec<Value>,
     phase: CargoPhase,

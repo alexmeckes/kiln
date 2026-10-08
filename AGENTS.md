@@ -14,6 +14,7 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 - `engine_runtime`: application factory composition, world sessions, prepared scene admission and save envelopes. `engine.toml` projects compile one matching native/Wasm game factory.
 - `engine_cli`: shared project operations, transactions, scenarios, MCP, HTTP and export.
 - `engine_web`: Wasm bindings and renderer. `web/` is Studio, a client of project operations.
+- `engine_desktop`: optional Wry/Tao window around the exact standalone player, bounded verified local transport and app-scoped native saves. No gameplay or authoring bridge.
 
 Use `docs/code-map.md` for entrypoints, state identities and the shortest relevant verification path. Read `docs/implementation-status.md` before assuming a proposed feature in `docs/design.md` exists. `README.md` gives the current launch and verification commands. `docs/debugger.md` defines isolated runtime experiments and `docs/performance.md` records measurement methods and limits.
 
@@ -79,6 +80,13 @@ cargo engine serve --project . --port 4180 --web web
 ```
 
 Rust and wasm-bindgen versions are pinned. Do not hand-edit generated `web/pkg`. Rebuild the native CLI and Wasm together after changing simulation, registries or checkpoint semantics. Restart a running project service after rebuilding its binary.
+
+`docs/desktop-exports.md` defines optional native packaging. Keep `app_id` stable
+for saves and compile shells for the actual host triple. Export must preserve the
+selected preview and release scene locks before shell compilation. Desktop runtime
+changes require `cargo clippy -p engine_desktop --features shell --all-targets
+--locked -- -D warnings` and real native `scripts/check-desktop-export.py`
+acceptance on the affected OS; layout tests alone are not native execution evidence.
 
 ## Author through public operations
 

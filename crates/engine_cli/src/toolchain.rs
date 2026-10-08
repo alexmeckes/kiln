@@ -1,5 +1,7 @@
 //! Trusted local Rust application builds and transport-independent project dispatch.
 mod cargo;
+mod desktop;
+pub(crate) use desktop::build_shell;
 mod output;
 mod service_process;
 
@@ -24,6 +26,12 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+
+/// Cargo artifact names gain an executable suffix on Windows, including after
+/// copying into the immutable application bundle.
+fn executable_name(stem: &str) -> String {
+    format!("{stem}{}", std::env::consts::EXE_SUFFIX)
+}
 
 const BINDGEN_VERSION: &str = "0.2.129";
 const MAX_SOURCE_BYTES: u64 = 16 * 1024 * 1024;
@@ -653,7 +661,12 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         let bindgen_started = Instant::now();
         let bindgen = std::env::var_os("WASM_BINDGEN")
             .map(PathBuf::from)
-            .unwrap_or_else(|| manifest.engine_path.join(".tools/bin/wasm-bindgen"));
+            .unwrap_or_else(|| {
+                manifest
+                    .engine_path
+                    .join(".tools/bin")
+                    .join(executable_name("wasm-bindgen"))
+            });
         let version = Process::new(&bindgen)
             .arg("--version")
             .output()
@@ -720,7 +733,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                 web.join("scene.json"),
             )
             .map_err(|e| CliError::io(&web, e))?;
-            let executable = staging.join("engine_project");
+            let executable = staging.join(executable_name("engine_project"));
             fs::copy(&native_artifact, &executable).map_err(|e| CliError::io(&executable, e))?;
             let payloads = json!({"native":digest(&fs::read(&executable).map_err(|e|CliError::io(&executable,e))?),"wasm":digest(&fs::read(web.join("pkg/engine_web_bg.wasm")).map_err(|e|CliError::io(&web,e))?)});
             let build_id = digest(
@@ -772,7 +785,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                     "wasm_cargo": wasm_ms,
                     "bindgen_and_staging": bindgen_started.elapsed().as_secs_f64() * 1000.0
                 },
-                "native": published.join("engine_project"),
+                "native": published.join(executable_name("engine_project")),
                 "web": published.join("web"),
                 "provenance": provenance
             });
@@ -825,7 +838,8 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
         ));
     }
     let base = root.join(".engine/builds").join(id);
-    if status["native"].as_str().map(Path::new) != Some(base.join("engine_project").as_path())
+    if status["native"].as_str().map(Path::new)
+        != Some(base.join(executable_name("engine_project")).as_path())
         || status["web"].as_str().map(Path::new) != Some(base.join("web").as_path())
     {
         return Err(CliError::new(
@@ -835,7 +849,7 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
         ));
     }
     for (name, file) in [
-        ("native", base.join("engine_project")),
+        ("native", base.join(executable_name("engine_project"))),
         ("wasm", base.join("web/pkg/engine_web_bg.wasm")),
     ] {
         let bytes = fs::read(&file).map_err(|e| CliError::io(&file, e))?;
@@ -1070,10 +1084,12 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "profile" => {
             project.profile(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
-        "export" => project.export(
+        "export" => project.export_with_options(
             text("path")?,
             Path::new(text("web")?),
             Path::new(text("output")?),
+            serde_json::from_value(args.get("options").cloned().unwrap_or_else(|| json!({})))
+                .map_err(crate::serialization_error)?,
         ),
         _ => Err(CliError::new(
             "unknown_operation",
@@ -1656,9 +1672,9 @@ mod tests {
         let id = "a".repeat(64);
         let bundle = root.join(".engine/builds").join(&id);
         fs::create_dir_all(bundle.join("web/pkg")).unwrap();
-        fs::write(bundle.join("engine_project"), b"native").unwrap();
+        fs::write(bundle.join(executable_name("engine_project")), b"native").unwrap();
         fs::write(bundle.join("web/pkg/engine_web_bg.wasm"), b"wasm").unwrap();
-        let mut value = json!({"build_id":id,"native":bundle.join("engine_project"),"web":bundle.join("web"),"provenance":{"payloads":{"native":digest(b"native"),"wasm":digest(b"wasm")}}});
+        let mut value = json!({"build_id":id,"native":bundle.join(executable_name("engine_project")),"web":bundle.join("web"),"provenance":{"payloads":{"native":digest(b"native"),"wasm":digest(b"wasm")}}});
         let relative = root.strip_prefix(fs::canonicalize(&cwd).unwrap()).unwrap();
         assert_eq!(verified_build(relative, &value).unwrap(), bundle);
         value["profile"] = json!("dev");

@@ -1,0 +1,207 @@
+{
+  "date": "2026-10-08",
+  "status": "implemented; complete native runtime acceptance remains open",
+  "host": {
+    "os": "Darwin",
+    "version": "26.6.2",
+    "architecture": "arm64"
+  },
+  "scope": "Optional Wry/Tao system-WebView shell around the existing complete standalone Wasm player. No native gameplay fork.",
+  "checks": [
+    {
+      "command": "cargo test --workspace --locked",
+      "passed": true,
+      "tests": 616,
+      "note": "Workspace run before final transport deadline and smoke diagnostics refinements; final affected tests recorded next."
+    },
+    {
+      "command": "cargo test -p engine_desktop --features shell --locked",
+      "passed": true,
+      "library_tests": 12,
+      "smoke_message_tests": 2
+    },
+    {
+      "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "passed": true
+    },
+    {
+      "command": "cargo clippy -p engine_desktop --features shell --all-targets --locked -- -D warnings",
+      "passed": true
+    },
+    {
+      "command": "cargo check -p engine_desktop --all-targets --features shell --target x86_64-pc-windows-msvc --locked",
+      "passed": true,
+      "scope": "Windows type checking on macOS; no native link/run claim"
+    },
+    {
+      "command": "cargo check -p engine_cli --all-targets --target x86_64-pc-windows-msvc --locked",
+      "passed": true,
+      "scope": "Windows type checking on macOS; existing platform-specific warnings remain"
+    },
+    {
+      "command": "npm run test:host; node scripts/check-player.mjs; node scripts/check-game-host-view.mjs",
+      "passed": true
+    },
+    {
+      "command": "node scripts/check-conformance.mjs",
+      "passed": true,
+      "scope": "Exact legacy native/Wasm snapshots and checkpoint transfer"
+    },
+    {
+      "command": "npm run format:check; git diff --check",
+      "passed": true
+    }
+  ],
+  "macos_package": {
+    "passed": true,
+    "scope": "Package export and integrity, not full native gameplay acceptance",
+    "path": "examples/action-game/exports/macos-0.1.0/Signal Run.app",
+    "app_id": "com.example.signal-run",
+    "target_triple": "aarch64-apple-darwin",
+    "application_build": {
+      "build_id": "d4b3a5f4cdaecd90e3d6f2d3ec1349dad697decac9acc2ade8936a092ee8e676",
+      "provenance": {
+        "application": "Signal Run",
+        "bindgen": "0.2.129",
+        "build_id": "d4b3a5f4cdaecd90e3d6f2d3ec1349dad697decac9acc2ade8936a092ee8e676",
+        "cargo_target_scope": "project_private",
+        "format_version": 1,
+        "payloads": {
+          "native": "60452ac800eadb56b5315d17c676449eb236199d8429d04eefc46149354b2951",
+          "wasm": "09bb0b0c0e3260ba6e7db0cb547dff0b8844d653899c1cb1b5bb7ba628c54d82"
+        },
+        "profile": "release",
+        "profile_overrides": {},
+        "source_hash": "322696e4163bd2603726d5b58edcde511a525af52fd5d88ee2bce4b782fb38ad"
+      },
+      "source_hash": "322696e4163bd2603726d5b58edcde511a525af52fd5d88ee2bce4b782fb38ad"
+    },
+    "shell_source_hash": "3d373095455709bde194fa2b72800eaecb76bf5128d696db6f32ca0fa30e6dcc",
+    "shell_sha256": "aaf7cc59d593900152b0b6ab48aae02671b2bd8312a45cade2ef0e636232fcd5",
+    "verified": {
+      "app_id": "com.example.signal-run",
+      "app_version": "0.1.0",
+      "backend": "webgl",
+      "bytes": 30566478,
+      "payloads": 44,
+      "verified": true
+    },
+    "package_checks": [
+      "public export produces a native package",
+      "receipt hashes account for every delivered file",
+      "existing output is never replaced",
+      "moved application verifies all packaged content",
+      "corrupt packaged content is rejected before gameplay"
+    ],
+    "package_check_evidence": "test-results/desktop-macos-signal-final/report.json",
+    "note": "The relocation/corruption harness preceded a smoke-diagnostics-only shell refinement. The delivered final app separately passed --verify."
+  },
+  "preview_preservation": {
+    "passed": true,
+    "selected_before_and_after_export": "bceb4761bdb8458d514cc361fa7b25d04b58926b373e42e631c3c031b47a99eb",
+    "profile": "dev",
+    "note": "Development previews were deliberately rebuilt afterward for the new SDK."
+  },
+  "studio": {
+    "passed": true,
+    "scope": "Real in-app-browser form submission to the project service created Studio Desktop Game.app and showed the native launch receipt; no native playback claim",
+    "fixture": "test-results/desktop-macos-fixture-1/project/exports/studio-macos"
+  },
+  "network_regression": {
+    "passed": true,
+    "scope": "Real Chromium/WebKit HTTP headers; no native shell, persistence or GPU claim",
+    "browsers": [
+      {
+        "name": "chromium",
+        "passed": true,
+        "result": {
+          "items": [],
+          "previous_policy_status": 200
+        },
+        "requests": [
+          {
+            "origin": "http://127.0.0.1:59075",
+            "referer": "http://127.0.0.1:59075/",
+            "request": {
+              "action": "get_all"
+            }
+          },
+          {
+            "origin": "http://127.0.0.1:59075",
+            "referer": null,
+            "request": {
+              "action": "get_all"
+            }
+          }
+        ]
+      },
+      {
+        "name": "webkit",
+        "passed": true,
+        "result": {
+          "items": [],
+          "previous_policy_status": 403
+        },
+        "requests": [
+          {
+            "origin": "http://127.0.0.1:59075",
+            "referer": "http://127.0.0.1:59075/",
+            "request": {
+              "action": "get_all"
+            }
+          },
+          {
+            "origin": "null",
+            "referer": null,
+            "request": {
+              "action": "get_all"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "native_runtime_attempts": {
+    "passed": false,
+    "initial_attempt": "Native WebView reached at least two rendered frames and simulation ticks, then the Save action failed. Real WebKit isolated Origin:null from same-origin/no-referrer POST. Adapter now uses strict-origin without weakening the native server.",
+    "after_fix": "Native smoke timed out. Computer-use reported the Mac locked. Final progress confirms a hidden, unfocused WebView at player_module with zero frames/ticks; full save/relaunch remains unverified.",
+    "final_progress": {
+      "app_id": "org.engine.acceptance.a86a80691532c4580bb27676bdc060751",
+      "errors": [
+        "Native webview smoke timed out"
+      ],
+      "last_progress": {
+        "app_id": "org.engine.acceptance.a86a80691532c4580bb27676bdc060751",
+        "elapsed_ms": 95,
+        "focused": false,
+        "frames": 0,
+        "kind": "smoke_progress",
+        "phase": "save",
+        "stage": "player_module",
+        "tick": 0,
+        "visibility": "hidden"
+      },
+      "passed": false,
+      "phase": "save"
+    },
+    "evidence": "test-results/desktop-macos-diagnostic/report.json"
+  },
+  "windows_runtime": {
+    "status": "not run",
+    "reason": "No local Windows host. GitHub Actions jobs were blocked before execution by account billing/spending limits. Native matrix workflow is committed; cross-target type checking is not runtime evidence."
+  },
+  "ci": {
+    "status": "blocked before execution",
+    "observed_run": "https://github.com/alexmeckes/game-engine/actions/runs/37812923185",
+    "reason": "The job was not started because recent account payments have failed or your spending limit needs to be increased."
+  },
+  "limits": [
+    "Unsigned host-architecture .app / portable executable folder; no installer, notarization or automatic updater",
+    "No physical native input, audible output or full native save/relaunch acceptance claim",
+    "No cross-compilation export target; Windows requires WebView2 Runtime"
+  ],
+  "follow_up": [
+    "Unlock the Mac and rerun scripts/check-desktop-export.py with a fresh output directory, then repeat against Signal Run",
+    "Run the native Windows CI job after the account restriction is resolved or on an interactive Windows development machine"
+  ]
+}

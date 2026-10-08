@@ -259,9 +259,10 @@ export class GameHost extends AudioDevice {
 }
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 export class SaveSlots {
-  constructor(project, scene) {
+  constructor(project, scene, storage = null) {
     this.prefix = `${project}:${scene}:`;
     this.database = null;
+    this.storage = storage;
   }
   async db() {
     if (this.database) return this.database;
@@ -279,6 +280,9 @@ export class SaveSlots {
     return this.prefix + slot;
   }
   async operation(mode, operation) {
+    // Native storage has Promise-backed operations and commits before resolving.
+    // IndexedDB retains its transaction-completion boundary below.
+    if (this.storage) return operation(this.storage);
     const db = await this.db();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction('saves', mode);

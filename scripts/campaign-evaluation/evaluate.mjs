@@ -222,6 +222,7 @@ try {
       'player.js',
       'player.css',
       'player-runtime.js',
+      'desktop-storage.js',
       'game-host.js',
       'game-host-audio.js',
       'package.json',

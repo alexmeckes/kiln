@@ -1,0 +1,789 @@
+//! Optional desktop packaging around the exact standalone player export.
+//!
+//! Native shells own a window and local content transport. They never reimplement
+//! gameplay, select a different application build or admit authoring routes.
+
+use crate::{
+    CliError,
+    project::Project,
+    store::{atomic_write_new, digest, read_bounded},
+};
+use clap::{Args, ValueEnum};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportTarget {
+    #[default]
+    Web,
+    Macos,
+    Windows,
+}
+
+impl ExportTarget {
+    #[cfg(test)]
+    fn name(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+        }
+    }
+
+    fn validate_host(self) -> Result<(), CliError> {
+        let required = match self {
+            Self::Web => return Ok(()),
+            Self::Macos => "macos",
+            Self::Windows => "windows",
+        };
+        if std::env::consts::OS != required {
+            return Err(CliError::new(
+                "export_target_unavailable",
+                "Desktop exports must be built on their target operating system",
+                json!({"target":self,"host_os":std::env::consts::OS,"required_host_os":required,"cross_compilation":false}),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopBackend {
+    Auto,
+    #[default]
+    Webgl,
+    Webgpu,
+}
+
+/// Transport-independent export settings. Omitted settings preserve web exports.
+#[derive(Clone, Debug, Default, Args, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExportOptions {
+    #[arg(long, value_enum, default_value = "web")]
+    pub target: ExportTarget,
+    #[arg(long)]
+    pub app_name: Option<String>,
+    /// Stable reverse-DNS identity for desktop saves, for example com.example.game.
+    #[arg(long)]
+    pub app_id: Option<String>,
+    #[arg(long)]
+    pub app_version: Option<String>,
+    #[arg(long, value_enum, default_value = "webgl")]
+    pub backend: DesktopBackend,
+    #[arg(long)]
+    pub width: Option<u32>,
+    #[arg(long)]
+    pub height: Option<u32>,
+}
+
+pub fn targets() -> Value {
+    let host = std::env::consts::OS;
+    json!({
+        "default":"web", "host":{"os":host,"arch":std::env::consts::ARCH},
+        "targets":[
+            {"target":"web","label":"Web","available":true,"reason":null,"runtime_requirement":"Browser with WebGL2 or WebGPU"},
+            {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; system WKWebView"},
+            {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later with WebView2 Runtime"}
+        ],
+        "desktop":{"signing":"unsigned","backend_default":"webgl","app_id_required":true,"cross_compilation":false,"architecture":"host"}
+    })
+}
+
+pub fn options_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"properties":{
+        "target":{"type":"string","enum":["web","macos","windows"],"default":"web"},
+        "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional desktop display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
+        "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for desktop: stable lowercase reverse-DNS identity. Changing it changes local save storage."},
+        "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
+        "backend":{"type":"string","enum":["auto","webgl","webgpu"],"default":"webgl"},
+        "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
+        "height":{"type":"integer","minimum":240,"maximum":8192,"default":720}
+    }})
+}
+
+pub(crate) fn mcp_properties(path: Value) -> Value {
+    let mut properties = options_schema()["properties"].clone();
+    properties["path"] = path.clone();
+    properties["output"] = path;
+    properties
+}
+
+impl Project {
+    pub fn export_with_options(
+        &self,
+        relative: &str,
+        web: &Path,
+        output: &Path,
+        options: ExportOptions,
+    ) -> Result<Value, CliError> {
+        // Cheap rejection precedes dispatch: unsupported targets and existing
+        // output never trigger an expensive application or shell build.
+        options.target.validate_host()?;
+        require_fresh_output(output)?;
+        let desktop = if options.target == ExportTarget::Web {
+            if options.app_name.is_some()
+                || options.app_id.is_some()
+                || options.app_version.is_some()
+                || options.width.is_some()
+                || options.height.is_some()
+                || options.backend != DesktopBackend::Webgl
+            {
+                return Err(CliError::new(
+                    "invalid_export_options",
+                    "Desktop settings require a macos or windows export target",
+                    json!({"target":"web"}),
+                ));
+            }
+            None
+        } else {
+            Some(desktop_config(self, &options)?)
+        };
+        if let Some(result) = crate::toolchain::dispatch(
+            self.root(),
+            "export",
+            json!({"path":relative,"web":web,"output":output,"options":options}),
+        ) {
+            return result;
+        }
+        let Some(config) = desktop else {
+            return self.export_web_payload(relative, web, output);
+        };
+        let sdk = if crate::toolchain::has_manifest(self.root()) {
+            crate::toolchain::manifest(self.root())?.1.engine_path
+        } else {
+            fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
+                .map_err(|error| CliError::io(self.root(), error))?
+        };
+        package_desktop(
+            self,
+            relative,
+            web,
+            output,
+            options.target,
+            config,
+            |project| crate::toolchain::build_shell(project.root(), &sdk),
+        )
+    }
+}
+
+fn desktop_config(
+    project: &Project,
+    options: &ExportOptions,
+) -> Result<engine_desktop::DesktopConfig, CliError> {
+    let name = match &options.app_name {
+        Some(name) => name.clone(),
+        None if crate::toolchain::has_manifest(project.root()) => {
+            crate::toolchain::manifest(project.root())?.1.name
+        }
+        None => project
+            .root()
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+    };
+    let id = options.app_id.as_deref().ok_or_else(|| {
+        CliError::new(
+            "invalid_export_options",
+            "Desktop export requires an explicit stable app_id",
+            json!({"field":"app_id","example":"com.example.my-game"}),
+        )
+    })?;
+    validate_bundle_name(&name)?;
+    let config = engine_desktop::DesktopConfig {
+        format: "engine-desktop".into(),
+        version: 1,
+        app_name: name,
+        app_id: id.into(),
+        app_version: options
+            .app_version
+            .clone()
+            .unwrap_or_else(|| "0.1.0".into()),
+        backend: match options.backend {
+            DesktopBackend::Auto => engine_desktop::RendererBackend::Auto,
+            DesktopBackend::Webgl => engine_desktop::RendererBackend::Webgl,
+            DesktopBackend::Webgpu => engine_desktop::RendererBackend::Webgpu,
+        },
+        width: options.width.unwrap_or(1280),
+        height: options.height.unwrap_or(720),
+        payloads: Vec::new(),
+    };
+    // Payload membership is checked after staging. Validate metadata here using
+    // the shared contract rather than letting Cargo run for a malformed request.
+    validate_metadata(&config)?;
+    Ok(config)
+}
+
+fn validate_bundle_name(name: &str) -> Result<(), CliError> {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved = [
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ]
+    .contains(&stem.as_str());
+    if name.is_empty()
+        || name.len() > 80
+        || !name.as_bytes()[0].is_ascii_alphanumeric()
+        || name.ends_with(['.', ' '])
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b" ._-".contains(&byte))
+        || reserved
+    {
+        return Err(CliError::new(
+            "invalid_export_options",
+            "App name must be a portable filename of 1–80 ASCII letters, digits, spaces, periods, hyphens or underscores",
+            json!({"field":"app_name","actual":name}),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_metadata(config: &engine_desktop::DesktopConfig) -> Result<(), CliError> {
+    config.validate_metadata().map_err(|message| {
+        CliError::new(
+            "invalid_export_options",
+            message,
+            json!({"schema":options_schema()}),
+        )
+    })
+}
+
+fn require_fresh_output(output: &Path) -> Result<(), CliError> {
+    match fs::symlink_metadata(output) {
+        Ok(_) => Err(CliError::new(
+            "output_exists",
+            "Export directory already exists",
+            json!({"path":output}),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(CliError::io(output, error)),
+    }
+}
+
+fn package_desktop(
+    project: &Project,
+    relative: &str,
+    web: &Path,
+    output: &Path,
+    target: ExportTarget,
+    mut config: engine_desktop::DesktopConfig,
+    build_shell: impl FnOnce(&Project) -> Result<Value, CliError>,
+) -> Result<Value, CliError> {
+    let parent = output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|error| CliError::io(parent, error))?;
+    let staging = parent.join(format!(".engine-desktop-{}", Uuid::new_v4()));
+    fs::create_dir(&staging).map_err(|error| CliError::io(&staging, error))?;
+    let attempt = (|| {
+        let app_name = config.app_name.clone();
+        let (resources, executable, launch_path) = match target {
+            ExportTarget::Macos => {
+                let bundle = PathBuf::from(format!("{app_name}.app"));
+                (
+                    bundle.join("Contents/Resources"),
+                    bundle.join("Contents/MacOS/engine-game"),
+                    bundle,
+                )
+            }
+            ExportTarget::Windows => (
+                PathBuf::new(),
+                PathBuf::from("engine-game.exe"),
+                PathBuf::from("engine-game.exe"),
+            ),
+            ExportTarget::Web => unreachable!("desktop packaging requires a desktop target"),
+        };
+        let resources_path = staging.join(&resources);
+        fs::create_dir_all(&resources_path)
+            .map_err(|error| CliError::io(&resources_path, error))?;
+        let player = resources_path.join("player");
+        let web_export = project.export_web_payload(relative, web, &player)?;
+        // export_web_payload has returned and dropped its authored guard. Cargo
+        // runs against this private immutable snapshot, never under scene locks.
+        let mut shell = build_shell(project)?;
+        let source = PathBuf::from(shell["executable"].as_str().ok_or_else(|| {
+            CliError::new(
+                "desktop_build_missing",
+                "Shell build returned no executable",
+                shell.clone(),
+            )
+        })?);
+        let bytes = read_bounded(&source, 128 * 1024 * 1024)?;
+        if shell["sha256"] != digest(&bytes) {
+            return Err(CliError::new(
+                "desktop_build_changed",
+                "Shell executable changed after compilation",
+                json!({"path":source}),
+            ));
+        }
+        let executable_path = staging.join(&executable);
+        fs::create_dir_all(executable_path.parent().expect("executable parent"))
+            .map_err(|error| CliError::io(&executable_path, error))?;
+        atomic_write_new(&executable_path, &bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&executable_path, fs::Permissions::from_mode(0o755))
+                .map_err(|error| CliError::io(&executable_path, error))?;
+        }
+        config.payloads = payload_index(&player)?;
+        config
+            .validate()
+            .map_err(|message| CliError::new("invalid_desktop_package", message, json!({})))?;
+        let config_path = resources_path.join("desktop.json");
+        atomic_write_new(
+            &config_path,
+            &serde_json::to_vec_pretty(&config).map_err(crate::serialization_error)?,
+        )?;
+        if target == ExportTarget::Macos {
+            let plist = macos_plist(&config);
+            atomic_write_new(
+                &staging.join(&launch_path).join("Contents/Info.plist"),
+                plist.as_bytes(),
+            )?;
+        }
+        if let Some(expected) = web_export["manifest"]["application_build"]["source_hash"].as_str()
+        {
+            let status = crate::toolchain::status(project.root())?;
+            let current = &status["retained_profiles"]["release"]["current_source_hash"];
+            if current.as_str() != Some(expected) {
+                return Err(CliError::new(
+                    "build_inputs_changed",
+                    "Application source changed during desktop packaging; retry export",
+                    json!({"expected":expected,"actual":current}),
+                ));
+            }
+        }
+        let payloads = payload_index(&staging)?;
+        // The package records stable build evidence, not this machine's private
+        // Cargo cache location. The delivered executable has its own relative
+        // manifest address and payload hash below.
+        if let Some(provenance) = shell.as_object_mut() {
+            provenance.remove("executable");
+        }
+        let manifest = json!({
+            "format_version":1,"engine_version":env!("CARGO_PKG_VERSION"),"package_kind":"desktop_player",
+            "target":target,"target_arch":shell["target_arch"],"target_triple":shell["target_triple"],"app_name":app_name,
+            "app_id":config.app_id,"app_version":config.app_version,"backend":config.backend,
+            "launch_path":portable_path(&launch_path),"executable":portable_path(&executable),
+            "web_manifest":portable_path(&resources.join("player/export-manifest.json")),
+            "desktop_config":portable_path(&resources.join("desktop.json")),
+            "scene_revision":web_export["manifest"]["scene_revision"],
+            "application_build":web_export["manifest"]["application_build"],
+            "shell_build":shell,"payloads":payloads,
+            "signing":{"status":"unsigned","notarized":false},
+            "runtime_requirement": if target == ExportTarget::Windows {"Windows 10 or later with WebView2 Runtime"} else {"macOS 13 or later; system WKWebView"},
+            "development_service_required":false,"studio_included":false,"service_routes":[],
+            "storage":{"scope":"per_user_app_id","app_id":config.app_id,"survives_relaunch":true},
+            "build_scope":"native shell for the host OS and architecture; unchanged Wasm simulation"
+        });
+        atomic_write_new(
+            &staging.join("export-manifest.json"),
+            &serde_json::to_vec_pretty(&manifest).map_err(crate::serialization_error)?,
+        )?;
+        publish_desktop(&staging, output)?;
+        Ok(
+            json!({"output":fs::canonicalize(output).map_err(|error| CliError::io(output,error))?,"manifest":manifest,"launch_path":fs::canonicalize(output.join(&launch_path)).map_err(|error| CliError::io(output,error))?}),
+        )
+    })();
+    if attempt.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    attempt
+}
+
+fn portable_path(path: &Path) -> String {
+    path.components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn payload_index(root: &Path) -> Result<Vec<engine_desktop::DesktopPayload>, CliError> {
+    fn visit(
+        root: &Path,
+        directory: &Path,
+        files: &mut Vec<engine_desktop::DesktopPayload>,
+        bytes: &mut u64,
+    ) -> Result<(), CliError> {
+        let mut entries = fs::read_dir(directory)
+            .map_err(|error| CliError::io(directory, error))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| CliError::io(directory, error))?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let kind = entry
+                .file_type()
+                .map_err(|error| CliError::io(&entry.path(), error))?;
+            if kind.is_symlink() || (!kind.is_dir() && !kind.is_file()) {
+                return Err(CliError::new(
+                    "desktop_payload_invalid",
+                    "Desktop packages may contain only regular files and directories",
+                    json!({"path":entry.path()}),
+                ));
+            }
+            if kind.is_dir() {
+                visit(root, &entry.path(), files, bytes)?;
+            } else {
+                let content = read_bounded(&entry.path(), 128 * 1024 * 1024)?;
+                *bytes = bytes.saturating_add(content.len() as u64);
+                if files.len() >= 4096 || *bytes > 384 * 1024 * 1024 {
+                    return Err(CliError::new(
+                        "size_limit",
+                        "Desktop package exceeds its bounded file or byte limit",
+                        json!({"maximum_files":4096,"maximum_bytes":384 * 1024 * 1024}),
+                    ));
+                }
+                files.push(engine_desktop::DesktopPayload {
+                    path: portable_path(
+                        entry
+                            .path()
+                            .strip_prefix(root)
+                            .expect("walked payload root"),
+                    ),
+                    sha256: digest(&content),
+                    bytes: content.len() as u64,
+                });
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    visit(root, root, &mut files, &mut 0)?;
+    Ok(files)
+}
+
+fn macos_plist(config: &engine_desktop::DesktopConfig) -> String {
+    // All interpolated metadata has already passed the portable ASCII contract.
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleExecutable</key><string>engine-game</string>
+<key>CFBundleName</key><string>{}</string>
+<key>CFBundleDisplayName</key><string>{}</string>
+<key>CFBundleIdentifier</key><string>{}</string>
+<key>CFBundleShortVersionString</key><string>{}</string>
+<key>CFBundleVersion</key><string>{}</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+"#,
+        config.app_name, config.app_name, config.app_id, config.app_version, config.app_version
+    )
+}
+
+fn publish_desktop(staging: &Path, output: &Path) -> Result<(), CliError> {
+    // create_dir is the no-overwrite reservation. Another concurrent exporter,
+    // including an empty directory or dangling symlink, wins rather than loses.
+    fs::create_dir(output).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            CliError::new(
+                "output_exists",
+                "Export directory already exists",
+                json!({"path":output}),
+            )
+        } else {
+            CliError::io(output, error)
+        }
+    })?;
+    let mut moved = Vec::new();
+    let attempt = (|| {
+        for entry in fs::read_dir(staging).map_err(|error| CliError::io(staging, error))? {
+            let entry = entry.map_err(|error| CliError::io(staging, error))?;
+            let name = entry.file_name();
+            fs::rename(entry.path(), output.join(&name))
+                .map_err(|error| CliError::io(output, error))?;
+            moved.push(name);
+        }
+        fs::remove_dir(staging).map_err(|error| CliError::io(staging, error))
+    })();
+    if attempt.is_err() {
+        // Roll back only entries we moved. Never remove an unrelated race winner.
+        for name in moved.iter().rev() {
+            let _ = fs::rename(output.join(name), staging.join(name));
+        }
+        let _ = fs::remove_dir(output);
+    }
+    attempt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    fn fixture() -> (tempfile::TempDir, Project, PathBuf) {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().join("project");
+        fs::create_dir(&root).unwrap();
+        let project = Project::open(&root).unwrap();
+        project.create_scene("scene.json", "empty").unwrap();
+        fs::write(root.join("CREDITS.md"), "Original fixture attribution").unwrap();
+        let web = directory.path().join("web");
+        fs::create_dir_all(web.join("pkg")).unwrap();
+        for file in [
+            "player.html",
+            "player.js",
+            "player.css",
+            "player-runtime.js",
+            "game-host.js",
+            "game-host-audio.js",
+            "game-host-ui.js",
+            "desktop-storage.js",
+            "package.json",
+            "pkg/engine_web.js",
+            "pkg/engine_web_bg.wasm",
+        ] {
+            fs::write(web.join(file), format!("fixture {file}")).unwrap();
+        }
+        (directory, project, web)
+    }
+
+    fn options(target: ExportTarget) -> ExportOptions {
+        ExportOptions {
+            target,
+            app_name: Some("Example Game".into()),
+            app_id: Some("com.example.test-game".into()),
+            ..ExportOptions::default()
+        }
+    }
+
+    #[test]
+    fn omitted_options_preserve_web_and_cli_parses_the_same_contract() {
+        let options: ExportOptions = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(options.target, ExportTarget::Web);
+        let cli = crate::Cli::try_parse_from([
+            "engine",
+            "export",
+            "--scene",
+            "scene.json",
+            "--output",
+            "exports/game",
+            "--target",
+            "macos",
+            "--app-id",
+            "com.example.game",
+            "--app-name",
+            "My Game",
+            "--backend",
+            "webgl",
+        ])
+        .unwrap();
+        let crate::Command::Export { options, .. } = cli.command else {
+            panic!("expected export");
+        };
+        assert_eq!(options.target, ExportTarget::Macos);
+        assert_eq!(options.app_name.as_deref(), Some("My Game"));
+        assert!(serde_json::from_value::<ExportOptions>(json!({"target":"linux"})).is_err());
+        assert!(
+            serde_json::from_value::<ExportOptions>(json!({"target":"web","unknown":true}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn invalid_desktop_metadata_is_rejected_before_building() {
+        let (_directory, project, _) = fixture();
+        for value in [
+            json!({"target":"macos"}),
+            json!({"target":"macos","app_id":"../escape"}),
+            json!({"target":"macos","app_id":"com.example.game","app_name":"../Game"}),
+            json!({"target":"macos","app_id":"com.example.game","app_name":"CON.exe"}),
+            json!({"target":"macos","app_id":"com.example.game","app_version":"1.2"}),
+            json!({"target":"macos","app_id":"com.example.game","width":0}),
+        ] {
+            let options = serde_json::from_value(value).unwrap();
+            assert!(desktop_config(&project, &options).is_err());
+        }
+        assert!(!project.root().join(".engine/desktop-target").exists());
+    }
+
+    #[test]
+    fn unsupported_host_and_existing_output_are_cheap_rejections() {
+        let (_directory, project, web) = fixture();
+        let target = if cfg!(target_os = "macos") {
+            ExportTarget::Windows
+        } else {
+            ExportTarget::Macos
+        };
+        let output = project.root().join("exports/game");
+        assert_eq!(
+            project
+                .export_with_options("missing.json", &web, &output, options(target))
+                .unwrap_err()
+                .code,
+            "export_target_unavailable"
+        );
+        fs::create_dir_all(&output).unwrap();
+        fs::write(output.join("owned.txt"), "keep me").unwrap();
+        assert_eq!(
+            project
+                .export("missing.json", &web, &output)
+                .unwrap_err()
+                .code,
+            "output_exists"
+        );
+        assert_eq!(
+            fs::read_to_string(output.join("owned.txt")).unwrap(),
+            "keep me"
+        );
+        assert!(!project.root().join(".engine/desktop-target").exists());
+    }
+
+    #[test]
+    fn fixture_shell_packaging_checks_both_layouts_without_claiming_native_execution() {
+        for target in [ExportTarget::Macos, ExportTarget::Windows] {
+            let (_directory, project, web) = fixture();
+            let output = project.root().join(format!("exports/{}", target.name()));
+            let config = desktop_config(&project, &options(target)).unwrap();
+            let source = project.root().join("fixture-shell");
+            fs::write(&source, "layout fixture; not a native executable").unwrap();
+            let value = package_desktop(&project, "scene.json", &web, &output, target, config, |project| {
+                // The compiler callback must not inherit the web export's source
+                // guard. A separate thread can acquire the shared reader lock.
+                let peer = project.clone();
+                let (sender, receiver) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let guard = peer.authored_guard();
+                    sender.send(guard.is_ok()).unwrap();
+                });
+                assert!(receiver.recv_timeout(Duration::from_secs(2)).unwrap());
+                Ok(json!({"executable":source,"sha256":digest(b"layout fixture; not a native executable"),"test_fixture":true}))
+            }).unwrap();
+            assert_eq!(value["manifest"]["package_kind"], "desktop_player");
+            assert_eq!(
+                value["manifest"]["target"],
+                serde_json::to_value(target).unwrap()
+            );
+            assert_eq!(value["manifest"]["application_build"], Value::Null);
+            assert!(value["manifest"]["shell_build"].get("executable").is_none());
+            assert_eq!(
+                value["manifest"]["shell_build"]["sha256"],
+                digest(b"layout fixture; not a native executable")
+            );
+            let manifest: Value =
+                serde_json::from_slice(&fs::read(output.join("export-manifest.json")).unwrap())
+                    .unwrap();
+            let nested = output.join(manifest["web_manifest"].as_str().unwrap());
+            let web_manifest: Value = serde_json::from_slice(&fs::read(&nested).unwrap()).unwrap();
+            assert_eq!(web_manifest["package_kind"], "standalone_player");
+            let config_path =
+                fs::canonicalize(output.join(manifest["desktop_config"].as_str().unwrap()))
+                    .unwrap();
+            let verified = engine_desktop::verify_package(
+                &config_path,
+                &config_path.parent().unwrap().join("player"),
+            )
+            .unwrap();
+            assert_eq!(verified.config.app_id, "com.example.test-game");
+            assert!(
+                verified
+                    .config
+                    .payloads
+                    .iter()
+                    .any(|payload| payload.path == "CREDITS.md")
+            );
+            assert!(
+                verified
+                    .config
+                    .payloads
+                    .iter()
+                    .any(|payload| payload.path == "desktop-storage.js")
+            );
+            assert!(!nested.parent().unwrap().join("app.js").exists());
+            assert_eq!(
+                project.describe().unwrap()["scenes"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
+            if target == ExportTarget::Macos {
+                assert!(
+                    output
+                        .join("Example Game.app/Contents/Info.plist")
+                        .is_file()
+                );
+                assert!(
+                    output
+                        .join("Example Game.app/Contents/MacOS/engine-game")
+                        .is_file()
+                );
+            } else {
+                assert!(output.join("engine-game.exe").is_file());
+            }
+            let existing = fs::read(output.join("export-manifest.json")).unwrap();
+            assert_eq!(
+                publish_desktop(project.root(), &output).unwrap_err().code,
+                "output_exists"
+            );
+            assert_eq!(
+                fs::read(output.join("export-manifest.json")).unwrap(),
+                existing
+            );
+        }
+    }
+
+    #[test]
+    fn failed_shell_build_cleans_private_stage_and_does_not_publish() {
+        let (_directory, project, web) = fixture();
+        let output = project.root().join("exports/game");
+        let config = desktop_config(&project, &options(ExportTarget::Windows)).unwrap();
+        let error = package_desktop(
+            &project,
+            "scene.json",
+            &web,
+            &output,
+            ExportTarget::Windows,
+            config,
+            |_| {
+                Err(CliError::new(
+                    "fixture_failure",
+                    "Injected build failure",
+                    json!({}),
+                ))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "fixture_failure");
+        assert!(!output.exists());
+        assert_eq!(fs::read_dir(output.parent().unwrap()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dangling_output_links_and_linked_payloads_are_rejected() {
+        use std::os::unix::fs::symlink;
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("output");
+        symlink(directory.path().join("missing"), &output).unwrap();
+        assert_eq!(
+            require_fresh_output(&output).unwrap_err().code,
+            "output_exists"
+        );
+        let payload = directory.path().join("payload");
+        fs::create_dir(&payload).unwrap();
+        symlink(directory.path().join("missing"), payload.join("linked")).unwrap();
+        assert_eq!(
+            payload_index(&payload).unwrap_err().code,
+            "desktop_payload_invalid"
+        );
+    }
+}

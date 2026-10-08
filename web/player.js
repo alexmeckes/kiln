@@ -1,4 +1,5 @@
 import { GameHost, SaveSlots } from './game-host.js';
+import { createDesktopStorage } from './desktop-storage.js';
 import {
   configureGameCamera,
   RuntimeGeneration,
@@ -46,7 +47,8 @@ const clockAccounting = new FixedStepAccounting();
 let transitionLoading = false;
 let faulted = false;
 let operationBusy = false,
-  saves;
+  saves,
+  desktopStorage = null;
 let running = true,
   loadingAssets = false,
   accumulator = 0,
@@ -308,7 +310,8 @@ async function saveSlot() {
     const slot = selectedSlot();
     const json = profiler.span('save.serialize', () => simulation.save_game(slot));
     const result = await profiler.spanAsync('save.storage', () => saves.write(slot, json));
-    saveMessage(`Saved “${slot}” at tick ${result.tick}. Stored in this browser.`);
+    const destination = desktopStorage ? 'Stored on this device.' : 'Stored in this browser.';
+    saveMessage(`Saved “${slot}” at tick ${result.tick}. ${destination}`);
   });
 }
 async function loadSlot() {
@@ -605,9 +608,11 @@ async function boot() {
   imported.initialize();
   marks.wasm_ready = performance.now();
   [scene, manifest] = await Promise.all([scenePromise, manifestPromise]);
+  desktopStorage = createDesktopStorage();
   saves = new SaveSlots(
-    `standalone:${location.pathname}`,
+    desktopStorage ? `desktop:${desktopStorage.appId}` : `standalone:${location.pathname}`,
     scene.format === 'engine-world' ? `world:${scene.root_scene}` : scene.id,
+    desktopStorage,
   );
   document.title = scene.label || 'Game';
   document.getElementById('game-title').textContent = scene.label || 'Game';

@@ -237,6 +237,7 @@ impl Fixture {
             "game-host.js",
             "game-host-audio.js",
             "game-host-ui.js",
+            "desktop-storage.js",
             "pkg/engine_web.js",
         ] {
             fs::write(web.join(file), "/* runtime fixture */").unwrap();
@@ -1209,4 +1210,81 @@ fn dormant_particle_atlases_are_validated_and_exported() {
     let index: Value =
         serde_json::from_slice(&fs::read(output.join("assets.index.json")).unwrap()).unwrap();
     assert_eq!(index.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn export_targets_are_discoverable_and_transport_rejections_match() {
+    let fixture = Fixture::new();
+    let discovery = fixture.project.describe().unwrap();
+    let targets = &discovery["capabilities"]["export_targets"];
+    assert_eq!(targets["default"], "web");
+    assert_eq!(targets["targets"].as_array().unwrap().len(), 3);
+    let unavailable = if cfg!(target_os = "macos") {
+        "windows"
+    } else {
+        "macos"
+    };
+    let request = json!({"path":"scenes/test.scene.json","output":"exports/desktop","target":unavailable,"app_id":"com.example.game","app_name":"Example Game","backend":"webgl"});
+    let server = HttpServer::new(&fixture);
+    let (_, bytes) = server.request(
+        "POST",
+        "/api/export",
+        "application/json",
+        &serde_json::to_vec(&request).unwrap(),
+        "",
+    );
+    let http: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(http["error"]["code"], "export_target_unavailable", "{http}");
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_export","arguments":request}})).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"], "export_target_unavailable",
+        "{reply}"
+    );
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["export", "--project"])
+        .arg(&fixture.root)
+        .args(["--scene", "scenes/test.scene.json", "--output"])
+        .arg(fixture.root.join("exports/desktop"))
+        .args(["--target", unavailable, "--app-id", "com.example.game"])
+        .output()
+        .unwrap();
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(cli["error"]["code"], "export_target_unavailable", "{cli}");
+    assert!(!fixture.root.join("exports/desktop").exists());
+    assert!(!fixture.root.join(".engine/desktop-target").exists());
+}
+
+#[test]
+fn default_web_export_still_matches_http_and_mcp() {
+    let fixture = Fixture::new();
+    let server = HttpServer::new(&fixture);
+    let (status, bytes) = server.request(
+        "POST",
+        "/api/export",
+        "application/json",
+        &serde_json::to_vec(&json!({"path":"scenes/test.scene.json","output":"exports/http"}))
+            .unwrap(),
+        "",
+    );
+    let http: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, 200, "{http}");
+    assert_eq!(
+        http["result"]["manifest"]["package_kind"],
+        "standalone_player"
+    );
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_export","arguments":{"path":"scenes/test.scene.json","output":"exports/mcp"}}})).unwrap();
+    assert_eq!(
+        reply["result"]["structuredContent"]["result"]["manifest"], http["result"]["manifest"],
+        "{reply}"
+    );
+    let (_, bytes) = server.request("POST", "/api/export", "application/json", &serde_json::to_vec(&json!({"path":"scenes/test.scene.json","output":"exports/unknown","unknown_option":true})).unwrap(), "");
+    let rejected: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(rejected["ok"], false, "{rejected}");
+    assert!(!fixture.root.join("exports/unknown").exists());
 }

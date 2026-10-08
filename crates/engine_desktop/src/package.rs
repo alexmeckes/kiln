@@ -1,0 +1,394 @@
+use crate::{Result, digest};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Component, Path},
+    sync::Arc,
+};
+
+const MAX_PACKAGE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_PAYLOAD_BYTES: u64 = 128 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum RendererBackend {
+    Auto,
+    #[default]
+    Webgl,
+    Webgpu,
+}
+impl RendererBackend {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Webgl => "webgl",
+            Self::Webgpu => "webgpu",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopPayload {
+    pub path: String,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopConfig {
+    pub format: String,
+    pub version: u32,
+    pub app_id: String,
+    pub app_name: String,
+    pub app_version: String,
+    #[serde(default)]
+    pub backend: RendererBackend,
+    pub width: u32,
+    pub height: u32,
+    pub payloads: Vec<DesktopPayload>,
+}
+
+impl DesktopConfig {
+    pub fn validate(&self) -> Result<()> {
+        self.validate_metadata()?;
+        self.validate_payloads()
+    }
+
+    pub fn validate_metadata(&self) -> Result<()> {
+        if self.format != "engine-desktop" || self.version != 1 {
+            return Err("Unsupported desktop package format/version".into());
+        }
+        validate_app_id(&self.app_id)?;
+        if self.app_name.is_empty()
+            || self.app_name.len() > 80
+            || !self
+                .app_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b" ._-".contains(&b))
+            || self.app_name.ends_with([' ', '.'])
+            || self.app_name.starts_with('.')
+            || windows_reserved(&self.app_name)
+        {
+            return Err(
+                "Application name must be a portable name of 1..80 ASCII characters".into(),
+            );
+        }
+        let version: Vec<_> = self.app_version.split('.').collect();
+        if self.app_version.len() > 32
+            || version.len() != 3
+            || version.iter().any(|part| {
+                part.is_empty()
+                    || !part.bytes().all(|b| b.is_ascii_digit())
+                    || part.parse::<u32>().is_err()
+            })
+        {
+            return Err("Application version requires three unsigned numeric components".into());
+        }
+        if !(320..=8192).contains(&self.width) || !(240..=8192).contains(&self.height) {
+            return Err("Window width must be 320..8192 and height 240..8192".into());
+        }
+        Ok(())
+    }
+
+    fn validate_payloads(&self) -> Result<()> {
+        if self.payloads.is_empty() || self.payloads.len() > 4096 {
+            return Err("Desktop package requires 1..4096 payload files".into());
+        }
+        let mut paths = BTreeMap::new();
+        let mut total = 0u64;
+        for payload in &self.payloads {
+            if !allowed_payload(&payload.path)
+                || !is_hash(&payload.sha256)
+                || payload.bytes > MAX_PAYLOAD_BYTES
+                || paths.insert(&payload.path, ()).is_some()
+            {
+                return Err(format!(
+                    "Invalid or duplicate desktop payload: {}",
+                    payload.path
+                ));
+            }
+            total = total
+                .checked_add(payload.bytes)
+                .ok_or("Package byte count overflow")?;
+        }
+        if total > MAX_PACKAGE_BYTES {
+            return Err("Desktop player exceeds 256 MiB".into());
+        }
+        for required in [
+            "index.html",
+            "player.js",
+            "player.css",
+            "player-runtime.js",
+            "game-host.js",
+            "game-host-audio.js",
+            "game-host-ui.js",
+            "desktop-storage.js",
+            "pkg/engine_web.js",
+            "pkg/engine_web_bg.wasm",
+            "export-manifest.json",
+            "scene.json",
+            "assets.index.json",
+        ] {
+            if !paths.contains_key(&required.to_string()) {
+                return Err(format!("Missing desktop payload: {required}"));
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn validate_app_id(id: &str) -> Result<()> {
+    let segments: Vec<_> = id.split('.').collect();
+    if id.len() > 200
+        || segments.len() < 2
+        || segments.iter().any(|segment| {
+            segment.is_empty()
+                || !segment.as_bytes()[0].is_ascii_lowercase()
+                || segment.ends_with('-')
+                || !segment
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+    {
+        return Err("Application ID requires a stable lowercase reverse-DNS identifier".into());
+    }
+    Ok(())
+}
+
+fn windows_reserved(name: &str) -> bool {
+    let base = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM", "LPT"].iter().any(|prefix| {
+            base.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9")
+            })
+        })
+}
+
+fn is_hash(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+pub(crate) fn allowed_payload(path: &str) -> bool {
+    if matches!(
+        path,
+        "index.html"
+            | "player.js"
+            | "player.css"
+            | "player-runtime.js"
+            | "game-host.js"
+            | "game-host-audio.js"
+            | "game-host-ui.js"
+            | "desktop-storage.js"
+            | "package.json"
+            | "pkg/engine_web.js"
+            | "pkg/engine_web_bg.wasm"
+            | "export-manifest.json"
+            | "scene.json"
+            | "world.json"
+            | "assets.index.json"
+            | "CREDITS.md"
+    ) {
+        return true;
+    }
+    let Some(asset) = path.strip_prefix("assets/") else {
+        return false;
+    };
+    let (hash, extension) = asset.split_once('.').unwrap_or((asset, ""));
+    is_hash(hash) && matches!(extension, "" | "wav" | "glb" | "png" | "jpg" | "jpeg")
+}
+
+/// Refuse links at every component, including the caller's parent directories.
+/// The resulting bytes are retained, so later file changes cannot alter a live package.
+pub(crate) fn reject_symlinks(path: &Path) -> Result<()> {
+    let absolute = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| e.to_string())?
+            .join(path)
+    };
+    let mut current = std::path::PathBuf::new();
+    for part in absolute.components() {
+        if matches!(part, Component::ParentDir) {
+            return Err("Parent directory components are forbidden".into());
+        }
+        current.push(part);
+        // A Windows drive/verbatim prefix alone is not an absolute directory.
+        // Inspect it only after the following root separator has been appended.
+        if matches!(part, Component::Prefix(_)) {
+            continue;
+        }
+        let metadata =
+            fs::symlink_metadata(&current).map_err(|e| format!("{}: {e}", current.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("Symlink is forbidden: {}", current.display()));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn read_regular(path: &Path, maximum: u64) -> Result<Vec<u8>> {
+    use std::io::Read;
+    reject_symlinks(path)?;
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let metadata = file.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() || metadata.len() > maximum {
+        return Err(format!("Invalid or oversized file: {}", path.display()));
+    }
+    let mut bytes = Vec::new();
+    file.take(maximum + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > maximum {
+        return Err("File grew past byte limit".into());
+    }
+    Ok(bytes)
+}
+
+#[derive(Clone)]
+pub struct VerifiedPackage {
+    pub config: DesktopConfig,
+    pub(crate) files: BTreeMap<String, Arc<[u8]>>,
+}
+
+pub fn verify_package(config_path: &Path, player_root: &Path) -> Result<VerifiedPackage> {
+    let config: DesktopConfig = serde_json::from_slice(&read_regular(config_path, 1024 * 1024)?)
+        .map_err(|e| format!("Invalid desktop config: {e}"))?;
+    config.validate()?;
+    reject_symlinks(player_root)?;
+    let mut files = BTreeMap::new();
+    for payload in &config.payloads {
+        let bytes = read_regular(&player_root.join(&payload.path), payload.bytes)?;
+        if bytes.len() as u64 != payload.bytes || digest(&bytes) != payload.sha256 {
+            return Err(format!(
+                "Desktop payload integrity failure: {}",
+                payload.path
+            ));
+        }
+        files.insert(payload.path.clone(), Arc::from(bytes));
+    }
+    Ok(VerifiedPackage { config, files })
+}
+
+#[cfg(test)]
+pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, VerifiedPackage) {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fs::canonicalize(temp.path()).unwrap();
+    let player = root.join("player");
+    fs::create_dir_all(player.join("pkg")).unwrap();
+    let names = [
+        "index.html",
+        "player.js",
+        "player.css",
+        "player-runtime.js",
+        "game-host.js",
+        "game-host-audio.js",
+        "game-host-ui.js",
+        "desktop-storage.js",
+        "pkg/engine_web.js",
+        "pkg/engine_web_bg.wasm",
+        "export-manifest.json",
+        "scene.json",
+        "assets.index.json",
+    ];
+    let payloads = names
+        .into_iter()
+        .map(|path| {
+            let bytes = format!("fixture {path}").into_bytes();
+            fs::write(player.join(path), &bytes).unwrap();
+            DesktopPayload {
+                path: path.into(),
+                sha256: digest(&bytes),
+                bytes: bytes.len() as u64,
+            }
+        })
+        .collect();
+    let config = DesktopConfig {
+        format: "engine-desktop".into(),
+        version: 1,
+        app_id: "com.example.game".into(),
+        app_name: "Test Game".into(),
+        app_version: "1.0.0".into(),
+        backend: RendererBackend::Webgl,
+        width: 960,
+        height: 640,
+        payloads,
+    };
+    fs::write(
+        root.join("desktop.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    let verified = verify_package(&root.join("desktop.json"), &player).unwrap();
+    (temp, root, verified)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn immutable_verified_bytes_survive_source_changes_but_reverification_fails() {
+        let (_temp, root, package) = test_package();
+        let original = package.files["player.js"].clone();
+        fs::write(root.join("player/player.js"), "changed").unwrap();
+        assert_eq!(package.files["player.js"], original);
+        assert!(verify_package(&root.join("desktop.json"), &root.join("player")).is_err());
+    }
+
+    #[test]
+    fn metadata_and_payload_bounds_are_explicit() {
+        let (_temp, _root, package) = test_package();
+        for id in [
+            "game",
+            "com.Example.game",
+            "com..game",
+            "com.example.",
+            "com.example/game",
+            "com.-bad",
+            "com.bad-",
+        ] {
+            let mut config = package.config.clone();
+            config.app_id = id.into();
+            assert!(config.validate().is_err(), "{id}");
+        }
+        for name in ["../Game", "CON", "aux.exe", "Game.", "Game/Other"] {
+            let mut config = package.config.clone();
+            config.app_name = name.into();
+            assert!(config.validate().is_err(), "{name}");
+        }
+        let mut config = package.config.clone();
+        config.payloads.push(config.payloads[0].clone());
+        assert!(config.validate().is_err());
+        let mut config = package.config.clone();
+        config.payloads[0].bytes = MAX_PAYLOAD_BYTES + 1;
+        assert!(config.validate().is_err());
+        let mut config = package.config.clone();
+        config.payloads[0].path = "../outside".into();
+        assert!(config.validate().is_err());
+        let mut config = package.config.clone();
+        config.payloads.clear();
+        assert!(config.validate_metadata().is_ok());
+        assert!(config.validate().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn payload_and_ancestor_symlinks_are_rejected() {
+        use std::os::unix::fs::symlink;
+        let (_temp, root, _package) = test_package();
+        let player = root.join("player");
+        fs::rename(player.join("player.js"), root.join("real.js")).unwrap();
+        symlink(root.join("real.js"), player.join("player.js")).unwrap();
+        assert!(verify_package(&root.join("desktop.json"), &player).is_err());
+        symlink(&player, root.join("linked-player")).unwrap();
+        assert!(verify_package(&root.join("desktop.json"), &root.join("linked-player")).is_err());
+    }
+}

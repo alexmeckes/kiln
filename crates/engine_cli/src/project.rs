@@ -381,14 +381,24 @@ impl Project {
         Ok(())
     }
 
+    /// Compatibility entrypoint for the original standalone web package.
     pub fn export(&self, relative: &str, web: &Path, output: &Path) -> Result<Value, CliError> {
-        if let Some(result) = crate::toolchain::dispatch(
-            &self.root,
-            "export",
-            json!({"path":relative,"web":web,"output":output}),
-        ) {
-            return result;
-        }
+        self.export_with_options(
+            relative,
+            web,
+            output,
+            crate::export::ExportOptions::default(),
+        )
+    }
+
+    /// Prepare the existing web payload. Desktop packaging uses this same path,
+    /// preserving scene admission, complete worlds and every dormant asset.
+    pub(crate) fn export_web_payload(
+        &self,
+        relative: &str,
+        web: &Path,
+        output: &Path,
+    ) -> Result<Value, CliError> {
         let application_build = if crate::toolchain::has_manifest(&self.root) {
             Some(crate::toolchain::production_build(&self.root)?)
         } else {
@@ -639,6 +649,7 @@ fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
         ("game-host.js", "game-host.js"),
         ("game-host-audio.js", "game-host-audio.js"),
         ("game-host-ui.js", "game-host-ui.js"),
+        ("desktop-storage.js", "desktop-storage.js"),
         ("package.json", "package.json"),
         ("pkg/engine_web.js", "pkg/engine_web.js"),
         ("pkg/engine_web_bg.wasm", "pkg/engine_web_bg.wasm"),

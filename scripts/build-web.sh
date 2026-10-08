@@ -12,7 +12,11 @@ elif [[ $# -gt 0 ]]; then
   exit 2
 fi
 
-bindgen="${WASM_BINDGEN:-$PWD/.tools/bin/wasm-bindgen}"
+executable_suffix=
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) executable_suffix=.exe ;;
+esac
+bindgen="${WASM_BINDGEN:-$PWD/.tools/bin/wasm-bindgen$executable_suffix}"
 if [[ ! -x "$bindgen" ]]; then
   echo "Installing the workspace's pinned wasm-bindgen CLI (local .tools directory)."
   cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools

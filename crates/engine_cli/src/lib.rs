@@ -6,6 +6,7 @@ pub mod character;
 pub mod content;
 pub mod debug;
 pub mod effects;
+pub mod export;
 pub mod mcp;
 pub mod navigation;
 pub mod profile;
@@ -149,6 +150,8 @@ pub enum Command {
         web: PathBuf,
         #[arg(long)]
         output: PathBuf,
+        #[command(flatten)]
+        options: export::ExportOptions,
     },
     /// Create a new directory containing a playable sample scene.json.
     New {
@@ -335,6 +338,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "max_seed": u32::MAX,
             "max_asset_bytes": project::MAX_ASSET_BYTES,
             "max_export_content_bytes": project::MAX_EXPORT_BYTES,
+            "export_targets": export::targets(),
+            "export_options_schema": export::options_schema(),
             "max_document_bytes": MAX_DOCUMENT_BYTES,
             "max_world_bytes": world::MAX_WORLD_BYTES,
             "max_operations": store::MAX_OPERATIONS,
@@ -471,7 +476,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             scene,
             web,
             output,
-        } => project::Project::open(&project)?.export(&scene, &web, &output),
+            options,
+        } => project::Project::open(&project)?.export_with_options(&scene, &web, &output, options),
         Command::Prefab {
             operation,
             project,

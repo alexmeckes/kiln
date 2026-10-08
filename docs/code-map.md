@@ -20,10 +20,13 @@ still include the vendored code.
 5. `engine_web::WasmSimulation` exposes that runtime. `ArenaRenderer` renders its presentation; its historical name does not imply arena-specific simulation behavior.
 6. `web/game-host.js` adapts keyboard/mouse/gamepad samples, DOM UI and IndexedDB to serialized engine contracts; its `AudioDevice` base in `web/game-host-audio.js` renders audio intent. `web/app.js` coordinates Studio and the project service.
 
+7. Optional `engine_desktop` hosts the exact exported player in an OS WebView. `web/desktop-storage.js` adapts its bounded native save store; gameplay and save validation remain in Wasm. See [desktop exports](desktop-exports.md).
+
 ## Where to make a change
 
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
+| Package or host desktop games | `crates/engine_cli/src/export.rs`, `toolchain/desktop.rs`, `crates/engine_desktop/src`, `web/desktop-storage.js` | Desktop/CLI unit tests, host tests, `scripts/check-desktop-export.py` on each native OS |
 | Add game rules | `examples/workshop-game/game/src/lib.rs`, or a scaffolded project's game crate | Game Rust tests, project scenarios, project native/Wasm comparison |
 | Change ECS registration, scheduling or checkpoints | `crates/engine_core/src/lib.rs` | `crates/engine_core/tests/plugins.rs`, MotionPlugin comparison |
 | Change world lifecycle or progression transfer | `crates/engine_runtime/src/session.rs`, `crates/engine_features/src/world.rs` | Runtime session tests, core resource-scope tests, `scripts/check-world-bindings.mjs`, Signal Run campaign conformance |

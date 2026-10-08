@@ -57,6 +57,8 @@ struct DebugFrameBody {
 struct ExportBody {
     path: String,
     output: String,
+    #[serde(flatten)]
+    options: crate::export::ExportOptions,
 }
 fn default_seed() -> u64 {
     1
@@ -292,9 +294,12 @@ impl ProjectService {
             ("POST", "/api/export") => {
                 let body: ExportBody = read_json(request)?;
                 let output = confined_path(self.project.root(), &body.output, true)?;
-                Ok(Reply::Json(
-                    self.project.export(&body.path, &self.web, &output)?,
-                ))
+                Ok(Reply::Json(self.project.export_with_options(
+                    &body.path,
+                    &self.web,
+                    &output,
+                    body.options,
+                )?))
             }
             ("POST", "/api/assets/import") => {
                 let content_type = request

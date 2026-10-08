@@ -2069,30 +2069,103 @@ $('agent-button').addEventListener('click', () => {
 });
 for (const button of document.querySelectorAll('[data-close]'))
   button.addEventListener('click', () => $(button.dataset.close).close());
+
+function exportTargets() {
+  const discovered = state.project?.capabilities?.export_targets?.targets;
+  if (Array.isArray(discovered)) return discovered;
+  // Older project services retain their existing web export contract. Desktop
+  // availability must be advertised by the service that will perform the build.
+  return [
+    { target: 'web', label: 'Web', available: true },
+    { target: 'macos', label: 'macOS app', available: false },
+    { target: 'windows', label: 'Windows app', available: false },
+  ];
+}
+
+function selectedExportTarget() {
+  return exportTargets().find((target) => target.target === $('export-target').value);
+}
+
+function updateExportTarget() {
+  const target = selectedExportTarget();
+  const desktop = $('export-target').value !== 'web';
+  $('export-desktop-options').hidden = !desktop;
+  $('export-desktop-options').disabled = !desktop;
+  $('export-submit').disabled = !target?.available || state.busy;
+  const notes = [];
+  if (!target?.available) {
+    notes.push(target?.reason || 'This project service does not support this export target.');
+  }
+  if (target?.runtime_requirement) notes.push(target.runtime_requirement);
+  if (desktop) notes.push('Desktop packages are unsigned.');
+  $('export-target-status').textContent = notes.join(' ');
+}
+
+function exportRequest() {
+  const target = selectedExportTarget();
+  if (!target?.available) {
+    throw new Error(target?.reason || 'This export target is unavailable on this host.');
+  }
+  const request = { path: state.path, output: $('export-path').value };
+  if (target.target !== 'web') {
+    const appId = $('export-app-id').value.trim();
+    if (!appId) throw new Error('Enter a stable app identifier such as com.example.my-game.');
+    Object.assign(request, {
+      target: target.target,
+      app_id: appId,
+      app_version: $('export-app-version').value.trim(),
+      backend: $('export-backend').value,
+    });
+    const appName = $('export-app-name').value.trim();
+    if (appName) request.app_name = appName;
+  }
+  return request;
+}
+
+$('export-target').addEventListener('change', updateExportTarget);
 $('export-button').addEventListener('click', () => {
   if (!state.connected)
     return notify('Persistent exports require the local project service.', true);
   $('export-result').textContent = '';
+  if (!$('export-app-name').value) $('export-app-name').value = state.project?.name || '';
+  updateExportTarget();
   $('export-dialog').showModal();
 });
 $('export-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   try {
     ensureEditable();
+    const request = exportRequest();
     busy(true, 'Exporting saved game…');
-    const result = await api('/api/export', { path: state.path, output: $('export-path').value });
+    updateExportTarget();
+    const result = await api('/api/export', request);
+    const desktop = request.target && request.target !== 'web';
     $('export-result').textContent = pretty({
       output: result.output,
       scene: state.path,
-      scene_revision: result.manifest.scene_revision,
-      message: 'Ready to serve on a static host. Open ?play=1 to play.',
+      scene_revision: result.manifest?.scene_revision,
+      ...(desktop
+        ? {
+            launch_path: result.launch_path,
+            app_id: request.app_id,
+            version: request.app_version,
+          }
+        : {}),
+      message: desktop
+        ? 'Desktop app exported. Save slots stay on this device under the app identifier.'
+        : 'Ready to serve on a static host. Open ?play=1 to play.',
     });
     record('export', result.output);
-    notify('Web game exported with its scene, assets and hash manifest.');
+    notify(
+      desktop
+        ? 'Desktop game exported with its scene, assets and runtime.'
+        : 'Web game exported with its scene, assets and hash manifest.',
+    );
   } catch (error) {
     fail(error);
   } finally {
     busy(false);
+    updateExportTarget();
     savedStatus();
   }
 });

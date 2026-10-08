@@ -17,7 +17,7 @@
       </div>
       <div class="menu-actions">
         <button id="new-scene">New scene</button><button id="download-scene">Download JSON</button
-        ><button id="export-button">Export web game ↗</button
+        ><button id="export-button">Export game ↗</button
         ><button id="agent-button" class="accent-outline">Agent contract</button>
       </div>
     </header>
@@ -626,21 +626,49 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
     </dialog>
     <dialog id="export-dialog">
       <div class="dialog-header">
-        <h2>Export web game</h2>
+        <h2>Export game</h2>
         <button data-close="export-dialog">×</button>
       </div>
       <form id="export-form">
+        <label
+          >Target<select id="export-target">
+            <option value="web">Web</option>
+            <option value="macos">macOS app</option>
+            <option value="windows">Windows app</option>
+          </select></label
+        >
+        <p id="export-target-status" role="status"></p>
         <label
           >New project-relative output folder<input
             id="export-path"
             value="exports/workshop"
             required
         /></label>
+        <fieldset id="export-desktop-options" hidden disabled>
+          <label>App name<input id="export-app-name" maxlength="80" /></label>
+          <label
+            >App identifier<input
+              id="export-app-id"
+              placeholder="com.example.my-game"
+              maxlength="200"
+              required
+          /></label>
+          <p>Keep this identifier stable across releases so players retain their save slots.</p>
+          <label
+            >Version<input id="export-app-version" value="0.1.0" maxlength="32" required
+          /></label>
+          <label
+            >Graphics backend<select id="export-backend">
+              <option value="webgl">WebGL2</option>
+              <option value="webgpu">WebGPU</option>
+            </select></label
+          >
+        </fieldset>
         <p>
-          Exports the saved scene, referenced assets, and browser runtime. The destination must not
+          Exports the saved scene, referenced assets, and game runtime. The destination must not
           already exist.
         </p>
-        <button class="primary" type="submit">Build export</button>
+        <button id="export-submit" class="primary" type="submit">Build export</button>
       </form>
       <pre id="export-result"></pre>
     </dialog>

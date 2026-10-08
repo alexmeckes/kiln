@@ -375,6 +375,7 @@ fn dormant_cue_variants_are_in_export_manifest_and_verified_payload() {
         "game-host.js",
         "game-host-audio.js",
         "game-host-ui.js",
+        "desktop-storage.js",
         "package.json",
         "pkg/engine_web.js",
     ] {

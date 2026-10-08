@@ -164,6 +164,13 @@ cargo engine export --project . --scene examples/physics.scene.json --web web --
 
 Export requires a fresh output directory. It includes the selected scene or complete reachable world, referenced content-addressed assets, standalone browser runtime, and a manifest of payload hashes. An optional UTF-8 project `CREDITS.md` (at most 64 KiB) is copied and hashed in that manifest. Serve the result on any static host with Wasm MIME support; use HTTPS on public hosts. Studio authoring code is excluded.
 
+Optional [desktop exports](docs/desktop-exports.md) wrap that exact player in a Rust
+application: `--target macos` produces an `.app`, and `--target windows` produces
+a portable executable folder. Supply a stable `--app-id com.example.game`; build
+on the matching OS. Studio offers the same targets. Desktop saves survive
+relaunches and moving the app. Exports use the host architecture and are unsigned;
+installers and notarization are separate distribution steps.
+
 ## Contributor navigation
 
 Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They identify ownership, state/revision contracts and the relevant verification command for each kind of change. Browser source uses pinned Prettier: `npm ci`, then `npm run format:check` or `npm run format`.
@@ -182,6 +189,7 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `engine_runtime` | Application factories, scene sessions, candidate admission, campaign saves and bundled compatibility façade |
 | `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
 | `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
+| `engine_desktop` | Optional native player window, verified local payload transport and application-scoped saves |
 
 This is an engine under active development. Its 3D profile includes capsule controllers, motorized jointed mechanisms, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Bounded 1D/2D animation blend graphs, masked override/additive layers and translation/yaw root motion, dedicated 2D rigid bodies and swept capsule controllers, fixed tile collision, normal/metallic-roughness/emissive maps, material alpha and point/spot lights are implemented. Unified graph-state controllers add explicit phase synchronization, event ownership and inspectable transition decisions; Signal Run uses them for locomotion and actions. Explicit retargeting and two-bone IK are implemented. Constrained/full-body IK, foot planting, one-way platforms, save migrations and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.
 
