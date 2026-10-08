@@ -1,4 +1,5 @@
 //! Example controls for the development lab. Engine behavior lives in plugins.
+pub mod sprite_course;
 use engine_core::{
     Component, EngineBuilder, EngineWorld, SystemDescriptor, TickContext, Transform,
 };
@@ -58,6 +59,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
     builder.add_plugin(engine_physics2d::Physics2dPlugin)?;
     builder.add_plugin(engine_physics::PhysicsRootMotionPlugin)?;
+    sprite_course::register(&mut builder)?;
     builder.register_component::<ControlledBody>(
         "lab.controlled_body@1",
         json!({"requires":["engine.rigid_body2d@1"], "fields":{}}),

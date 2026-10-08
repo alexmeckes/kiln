@@ -214,6 +214,8 @@ impl SystemDescriptor {
 }
 pub type SystemFn = fn(&mut EngineWorld, &TickContext) -> Result<(), String>;
 pub type WorldValidator = fn(&EngineWorld) -> Result<(), String>;
+/// Read-only projection of typed feature state into ordinary render entities.
+pub type PresentationModifier = fn(&EngineWorld, &mut [RenderEntity]) -> Result<(), String>;
 type ResourceValidator = Arc<dyn Fn(&dyn Any) -> Result<(), String> + Send + Sync>;
 pub trait Plugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String>;
@@ -253,6 +255,7 @@ struct Registry {
     components: BTreeMap<String, ComponentBinding>,
     resources: BTreeMap<String, ResourceBinding>,
     actions: BTreeMap<String, ActionDescriptor>,
+    presentation_modifiers: BTreeMap<String, PresentationModifier>,
 }
 #[derive(Clone)]
 struct RegisteredSystem {
@@ -281,6 +284,7 @@ impl EngineBuilder {
                 components: BTreeMap::new(),
                 resources: BTreeMap::new(),
                 actions: BTreeMap::new(),
+                presentation_modifiers: BTreeMap::new(),
             },
             systems: vec![],
             startup: vec![],
@@ -500,6 +504,26 @@ impl EngineBuilder {
         self.startup.push(RegisteredSystem { descriptor, run });
         Ok(self)
     }
+    /// Register a named, versioned read-only presentation projection. Modifiers run
+    /// in name order, including authoring previews and restored candidates. Errors
+    /// fail admission or quarantine a stepping engine through its normal path.
+    /// Version the name whenever behavior changes in a legacy direct builder.
+    pub fn add_presentation_modifier(
+        &mut self,
+        name: &str,
+        modifier: PresentationModifier,
+    ) -> Result<&mut Self, String> {
+        if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
+            return Err("Presentation modifier names must contain 1..128 printable bytes".into());
+        }
+        if self.registry.presentation_modifiers.contains_key(name) {
+            return Err(format!("Duplicate presentation modifier {name}"));
+        }
+        self.registry
+            .presentation_modifiers
+            .insert(name.into(), modifier);
+        Ok(self)
+    }
     pub fn add_restore_validator(&mut self, validator: WorldValidator) -> &mut Self {
         self.restore_validators.push(validator);
         self
@@ -637,6 +661,7 @@ fn catalog(
         "execution": "serial",
         "access_declarations": "advisory",
         "actions": registry.actions,
+        "presentation_modifiers": registry.presentation_modifiers.keys().collect::<Vec<_>>(),
         "integer_transport": "Integers outside JavaScript safe range must use decimal string serde adapters",
         "components": registry.model.catalog()["components"],
         "scene_validators": registry.model.catalog()["scene_validators"],
@@ -1104,7 +1129,8 @@ impl EngineWorld {
         })
     }
     pub fn presentation(&self) -> Result<Vec<RenderEntity>, String> {
-        self.entities
+        let mut entities = self
+            .entities
             .iter()
             .map(|(id, meta)| {
                 let transform = self.world_transform(id)?;
@@ -1141,7 +1167,12 @@ impl EngineWorld {
                     camera2d: self.get::<Camera2d>(id).cloned(),
                 })
             })
-            .collect()
+            .collect::<Result<Vec<_>, String>>()?;
+        for (name, modifier) in &self.registry.presentation_modifiers {
+            modifier(self, &mut entities)
+                .map_err(|error| format!("Presentation {name}: {error}"))?;
+        }
+        Ok(entities)
     }
 }
 

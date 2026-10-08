@@ -1,0 +1,201 @@
+use super::*;
+use engine_core::EngineWorld;
+use engine_model::{Diagnostic, ValidationContext};
+
+pub fn sprite_animation_source_hash(source: &SpriteAnimation) -> Result<String, String> {
+    engine_core::canonical_hash(&("engine-sprite-animation-v1", source))
+}
+/// One caller-local source memo. Exact typed equality permits reuse only within
+/// this immutable observation or serial pass. Nothing survives a tick/draw or
+/// enters a checkpoint, and every actor's state is checked against the digest.
+#[derive(Default)]
+pub(super) struct SourceMemo {
+    source: Option<SpriteAnimation>,
+    hash: String,
+}
+impl SourceMemo {
+    pub fn hash(&mut self, source: &SpriteAnimation) -> Result<&str, String> {
+        if self.source.as_ref() != Some(source) {
+            validate_sprite_animation(source)?;
+            let hash = sprite_animation_source_hash(source)?;
+            self.source = Some(source.clone());
+            self.hash = hash;
+        }
+        Ok(&self.hash)
+    }
+}
+fn name(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 96 && !value.chars().any(char::is_control)
+}
+pub fn validate_sprite_animation(source: &SpriteAnimation) -> Result<(), String> {
+    if source.frames.is_empty()
+        || source.frames.len() > MAX_SPRITE_FRAMES
+        || source.clips.is_empty()
+        || source.clips.len() > MAX_SPRITE_CLIPS
+        || !source.clips.contains_key(&source.initial_clip)
+        || source
+            .clips
+            .values()
+            .map(|clip| clip.frames.len())
+            .sum::<usize>()
+            > MAX_SPRITE_STEPS
+    {
+        return Err("Sprite animation needs 1..256 named frames, 1..64 named clips, <=1024 total steps and an existing initial_clip".into());
+    }
+    for (id, frame) in &source.frames {
+        if !name(id) {
+            return Err("Sprite frame names require 1..96 printable bytes".into());
+        }
+        let sprite = engine_model::Sprite {
+            texture: "0".repeat(64),
+            uv_rect: frame.uv_rect,
+            anchor: frame.pivot,
+            size: frame.size.unwrap_or([1.; 2]),
+            ..Default::default()
+        };
+        sprite
+            .validate()
+            .map_err(|error| format!("Frame {id}: {error}"))?;
+    }
+    for (id, clip) in &source.clips {
+        if !name(id) || clip.frames.is_empty() {
+            return Err("Sprite clips require a bounded name and at least one frame step".into());
+        }
+        let mut duration = 0u32;
+        for (index, step) in clip.frames.iter().enumerate() {
+            if !source.frames.contains_key(&step.frame)
+                || step.duration_ticks == 0
+                || step.duration_ticks > MAX_SPRITE_CLIP_TICKS
+                || step.marker.as_ref().is_some_and(|value| !name(value))
+            {
+                return Err(format!(
+                    "Clip {id} step {index} requires an existing frame, 1..216000 ticks and an optional 1..96-byte marker"
+                ));
+            }
+            duration = duration
+                .checked_add(step.duration_ticks)
+                .ok_or("Sprite clip duration overflow")?;
+        }
+        if duration > MAX_SPRITE_CLIP_TICKS {
+            return Err(format!("Clip {id} exceeds 216000 ticks"));
+        }
+    }
+    Ok(())
+}
+pub fn validate_sprite_animation_state(state: &SpriteAnimationState) -> Result<(), String> {
+    if !crate::asset_id(&state.source_hash)
+        || !name(&state.clip)
+        || state.position_ticks > MAX_SPRITE_CLIP_TICKS
+        || state.cycles > engine_core::MAX_TICK
+    {
+        return Err(
+            "Sprite animation state has invalid source identity, clip or clock bounds".into(),
+        );
+    }
+    Ok(())
+}
+pub(super) fn validate_pair(
+    source: &SpriteAnimation,
+    state: &SpriteAnimationState,
+) -> Result<(), String> {
+    validate_pair_hash(source, state, &sprite_animation_source_hash(source)?)
+}
+pub(super) fn validate_pair_hash(
+    source: &SpriteAnimation,
+    state: &SpriteAnimationState,
+    source_hash: &str,
+) -> Result<(), String> {
+    validate_sprite_animation_state(state)?;
+    if state.source_hash != source_hash {
+        return Err(
+            "Sprite animation source changed; restart explicitly before advancing or restoring"
+                .into(),
+        );
+    }
+    let clip = source
+        .clips
+        .get(&state.clip)
+        .ok_or("Sprite state names a missing clip")?;
+    let duration = clip.duration_ticks();
+    if state.position_ticks > duration
+        || (clip.looped && state.position_ticks == duration)
+        || (!clip.looped
+            && (state.cycles != 0 || (state.position_ticks == duration && state.playing)))
+    {
+        return Err(
+            "Sprite animation clock disagrees with clip duration, loop or completion".into(),
+        );
+    }
+    Ok(())
+}
+pub(super) fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    let scene = context.scene();
+    let mut source_memo = SourceMemo::default();
+    let mut errors = Vec::new();
+    let mut count = 0;
+    for (id, entity) in &scene.entities {
+        let source = entity.components.get(SPRITE_ANIMATION);
+        if source.is_some() {
+            count += 1;
+            if !entity.components.contains_key("engine.sprite@1") {
+                errors.push(Diagnostic::new(
+                    "sprite_animation_dependency",
+                    format!("/entities/{id}/components/{SPRITE_ANIMATION}"),
+                    "Sprite animation requires engine.sprite@1 on the same entity",
+                ));
+            }
+        }
+        if entity.components.contains_key(SPRITE_ANIMATION_STATE) {
+            let result = (|| {
+                let source = context
+                    .decode::<SpriteAnimation>(id, SPRITE_ANIMATION)?
+                    .ok_or("Sprite state requires an animation source")?;
+                let state = context
+                    .decode::<SpriteAnimationState>(id, SPRITE_ANIMATION_STATE)?
+                    .ok_or("Sprite state is missing")?;
+                let hash = source_memo.hash(&source)?;
+                validate_pair_hash(&source, &state, hash)
+            })();
+            if let Err(error) = result {
+                errors.push(Diagnostic::new(
+                    "sprite_animation_state",
+                    format!("/entities/{id}/components/{SPRITE_ANIMATION_STATE}"),
+                    error,
+                ));
+            }
+        }
+    }
+    if count > MAX_ANIMATED_SPRITES {
+        errors.push(Diagnostic::new(
+            "sprite_animation_limit",
+            "/entities",
+            "At most 4096 animated sprites per scene",
+        ));
+    }
+    errors
+}
+pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    let mut source_memo = SourceMemo::default();
+    let ids = world.query::<SpriteAnimation>();
+    if ids.len() > MAX_ANIMATED_SPRITES {
+        return Err("At most 4096 animated sprites per world".into());
+    }
+    for id in ids {
+        let source = world.get::<SpriteAnimation>(&id).unwrap();
+        if world.get::<engine_core::Sprite>(&id).is_none() {
+            return Err("Sprite animation requires a Sprite".into());
+        }
+        if let Some(state) = world.get::<SpriteAnimationState>(&id) {
+            validate_pair_hash(source, state, source_memo.hash(source)?)?;
+            if state.cycles > world.tick() {
+                return Err("Sprite cycles exceed the world clock".into());
+            }
+        }
+    }
+    for id in world.query::<SpriteAnimationState>() {
+        if world.get::<SpriteAnimation>(&id).is_none() {
+            return Err("Sprite animation state has no source".into());
+        }
+    }
+    Ok(())
+}

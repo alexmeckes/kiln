@@ -9,6 +9,13 @@ atlas animation, curves, complete saves, and shared agent/Studio previews.
 See [the particle guide](docs/particles.md), the `Effects` tab, and the two
 `examples/particles*.scene.json` galleries.
 
+The [2D content pipeline](docs/tilesets.md) gives agents and Studio shared named
+tilesets, collision generation, paint/fill/rectangle edits, and room stamps.
+[Sprite animation](docs/sprites.md) adds named clips, events, pivots/flips and
+exact saved playback. Open Studio's `Sprites` and `Level maps` tabs, or use
+`engine sprites` / `engine tiles`. The Engine Lab courier course
+(`scenes/sprites.scene.json`) and Lumen Tactics units exercise these features.
+
 ## Create an independent game
 
 ```sh
@@ -124,6 +131,7 @@ node scripts/check-ui-conformance.mjs
 node scripts/check-character-assets.mjs
 node crates/engine_core/examples/verify_motion.mjs
 node crates/engine_features/examples/verify_features.mjs
+node crates/engine_features/examples/verify_sprite_animation.mjs
 node crates/engine_features/examples/verify_rig_camera.mjs
 python3 scripts/check-agent-workflow.py
 node scripts/check-editor-recovery.mjs
@@ -140,6 +148,8 @@ node examples/action-game/tools/check_campaign_conformance.mjs
 node scripts/check-character-authoring.mjs
 node scripts/check-player.mjs
 python3 scripts/check-project-workflow.py
+node scripts/check-sprites-browser.mjs --output test-results/sprites-browser --backend all
+node scripts/check-content2d-studio.mjs --output test-results/content2d-studio --backend all
 cargo engine export --project . --scene examples/physics.scene.json --web web --output dist
 ```
 

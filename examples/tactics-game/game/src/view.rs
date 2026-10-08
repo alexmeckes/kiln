@@ -4,6 +4,7 @@ use engine_core::{Sprite, Tilemap, Transform};
 pub fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let mut state = world.resource::<TacticsState>().unwrap().clone();
     for entity in world.query::<Unit>() {
+        crate::unit_animation::update(world, &state, &entity, context.tick)?;
         let unit = world.get::<Unit>(&entity).unwrap().clone();
         let target = world_point(cell(world, &entity));
         let position = if let Some(motion) = state.motions.get(&entity) {

@@ -912,6 +912,7 @@ dependencies = [
  "bevy_ecs",
  "engine_core",
  "engine_features",
+ "engine_model",
  "engine_physics",
  "engine_physics2d",
  "serde",

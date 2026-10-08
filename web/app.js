@@ -6,6 +6,9 @@ import init, {
 } from './pkg/engine_web.js';
 import { GameHost, SaveSlots } from './game-host.js';
 import { EffectsPanel, matchesEffectObservation } from './effects-panel.js';
+import { SpritesPanel } from './sprites-panel.js';
+import { TilesPanel } from './tiles-panel.js';
+import { matchesContentObservation } from './content2d-preview.js';
 import { NavigationOverlay } from './navigation-overlay.js';
 import { mountDebugger, verifyDebugFrame } from './debug-panel.js';
 import {
@@ -354,6 +357,45 @@ const effectsPanel = new EffectsPanel({
     candidate.entities[report.entity].components['engine.particle_emitter@1'] =
       report.candidate_component['engine.particle_emitter@1'];
     await commit([{ op: 'scene.replace', value: candidate }], 'Update particle effect');
+  },
+  onError: fail,
+});
+// All prepared candidates retain the observation that produced them. commit() owns
+// persistence, uncertain request retries and the ordinary Studio undo journal.
+const content2dContext = () => ({
+  selectedEntity: state.scene?.entities[state.selected],
+  defaultTexture: [...state.assets.values()].find((asset) => asset.kind === 'texture')?.asset_id,
+  connected: state.connected,
+  path: state.path,
+  documentId: state.scene?.id,
+  revision: state.revision,
+  catalog: state.catalog,
+  selected: state.selected,
+});
+const spritesPanel = new SpritesPanel({
+  root: $('sprites-panel'),
+  api,
+  context: content2dContext,
+  createRenderer: (canvas) => ArenaRenderer.create(canvas, query.get('backend') || 'auto'),
+  createSimulation: (scene) => WasmSimulation.editor(JSON.stringify(scene), 17),
+  publish: async (report) => {
+    if (!matchesContentObservation(report, content2dContext()))
+      throw new Error('Sprite preview is stale. Preview again before applying.');
+    const candidate = clone(state.scene);
+    candidate.entities[report.entity].components['engine.sprite_animation@1'] =
+      report.candidate_component['engine.sprite_animation@1'];
+    await commit([{ op: 'scene.replace', value: candidate }], 'Update sprite animation');
+  },
+  onError: fail,
+});
+const tilesPanel = new TilesPanel({
+  root: $('tiles-panel'),
+  api,
+  context: content2dContext,
+  publish: async (report) => {
+    if (!matchesContentObservation(report, content2dContext()))
+      throw new Error('Tile preview is stale. Prepare again before applying.');
+    await commit(report.operations, 'Update level map');
   },
   onError: fail,
 });
@@ -2350,6 +2392,8 @@ if (!playMode)
     uiState: () => gameHost.uiState(),
     navigationOverlay: () => navigationOverlay.observation(),
     effects: () => effectsPanel.observation(),
+    sprites: () => spritesPanel.observation(),
+    tiles: () => tilesPanel.observation(),
     profile: studioProfile,
     setProfiling: (enabled) => {
       profiler.setEnabled(enabled);

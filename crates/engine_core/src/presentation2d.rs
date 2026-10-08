@@ -12,6 +12,10 @@ pub struct Sprite {
     pub anchor: [f32; 2],
     #[serde(default = "full_uv")]
     pub uv_rect: [f32; 4],
+    #[serde(default)]
+    pub flip_x: bool,
+    #[serde(default)]
+    pub flip_y: bool,
     #[serde(default = "white")]
     pub tint: [f32; 4],
     #[serde(default)]
@@ -26,6 +30,8 @@ impl Default for Sprite {
             size: unit_size(),
             anchor: center_anchor(),
             uv_rect: full_uv(),
+            flip_x: false,
+            flip_y: false,
             tint: white(),
             layer: 0,
             filter: nearest(),

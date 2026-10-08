@@ -1,0 +1,137 @@
+# Sprite animation
+
+`engine.sprite_animation@1` adds named atlas frames and deterministic fixed-tick
+clips to an ordinary `engine.sprite@1` entity. Its texture, tint, layer and filter
+remain on the Sprite. Existing static sprites need no animation component.
+
+```json
+{
+  "frames": {
+    "idle": {"uv_rect": [0, 0, 0.25, 1], "pivot": [0.5, 0]},
+    "step": {"uv_rect": [0.25, 0, 0.5, 1], "pivot": [0.5, 0]}
+  },
+  "clips": {
+    "walk": {
+      "looped": true,
+      "frames": [
+        {"frame": "idle", "duration_ticks": 6},
+        {"frame": "step", "duration_ticks": 6, "marker": "footstep"}
+      ]
+    }
+  },
+  "initial_clip": "walk",
+  "autoplay": true
+}
+```
+
+UV rectangles are normalized `[left, top, right, bottom]` coordinates from the
+image's top-left. Pivots are normalized `[x,y]` anchors measured from the quad's
+bottom-left. Frame `size` optionally overrides the Sprite's world dimensions;
+otherwise its original dimensions are retained. Optional `flip_x` / `flip_y`
+flags reverse texture sampling within those fixed geometric bounds. Sprite,
+frame and runtime flip flags combine with XOR. Picking and collision remain
+geometric; alpha pixels and visual flips do not redefine hit boxes.
+
+The bounds are 256 frames, 64 clips, 1024 total frame steps, 216000 ticks per clip
+and 4096 animated sprites per world. Names and markers contain 1–96 printable
+UTF-8 bytes. A clip must contain at least one step, each lasting at least one tick.
+A frame rectangle must have positive area within `[0,1]`. Pivots stay within
+`[0,1]`, and optional dimensions within `[0.001,1000]`.
+
+## Runtime contract
+
+`engine.sprite_animation_state@1` stores source hash, selected clip, integer
+`position_ticks`, completed loop `cycles`, `playing`, and runtime flip flags.
+The first frame is sampled at tick zero. Each simulation tick advances one clip
+tick; a step owns its half-open interval. A loop wraps to position zero. A
+nonloop reaches its duration, stops and continues displaying the last frame.
+Paused and hidden sprites retain their clocks; hidden sprites continue advancing
+unless explicitly paused.
+
+Game plugins schedule controls before `features.sprite_animation`. Public Rust
+helpers in `engine_features` are:
+
+- `sprite_set_clip(world, entity, clip, restart)`: select and play a clip at zero.
+  Selecting the current clip with `restart = false` changes nothing, including a
+  paused clock; this is safe to call from per-tick locomotion decisions.
+- `sprite_play` / `sprite_pause`: retain the selected clip and clock. Playing a
+  completed nonloop leaves it complete.
+- `sprite_restart`: restart and play the current clip. This explicitly adopts a
+  changed source; if that source removed the selected clip, its initial clip is
+  used. Existing runtime flips survive.
+- `sprite_seek(world, entity, position_ticks)`: sample directly without emitting
+  crossed markers. A loop's position must be below its duration. A nonloop may
+  seek to its endpoint, which pauses playback. Other seeks retain play state.
+- `sprite_set_flips(world, entity, flip_x, flip_y)`: change orientation without
+  restarting animation.
+- `sprite_frame(source, state)`: return the current named frame without mutation.
+
+`features.initialize` installs missing state and emits the initial frame events.
+Later dynamically spawned sources may lack state until their first update; their
+read-only presentation already shows the initial frame. Restore does not run
+startup. Complete source/clock validation rejects changed definitions, missing
+clips, impossible loop positions and playing terminal nonloops before admitting
+a checkpoint. A rejected restore leaves the original runtime intact.
+
+The engine emits `sprite.frame` when entering a step, `sprite.marker` for its
+optional marker, `sprite.loop` on wrapping and `sprite.finished` once on nonloop
+completion. Frame/marker messages contain JSON with clip, frame, step index and
+cycle; marker messages also contain `marker`. Loop/finish messages contain the
+clip name. Explicit clip changes/restarts enter their first frame immediately;
+seeks and pure observation emit no events. Events use the ordinary bounded
+256-entry engine history, so game consumers should process events at their tick
+and must not treat that history as an unbounded event queue.
+
+Presentation is a read-only projection. `EngineWorld::presentation` invokes
+named, versioned modifiers in stable name order; the sprite modifier clones and
+updates only the render Sprite. Its authored component never accumulates sampled
+UVs, pivots, dimensions or flip flags. Modifier names participate in the runtime
+catalog, and modifier errors use the ordinary admission/quarantine path.
+
+Each serial update or observation may reuse validation and the source digest for
+consecutive exactly equal typed definitions. This memo holds at most one source,
+lives only for that call, and still checks every actor's state against its source.
+No persistent cache is mutated by drawing or retained across ticks. Scene
+validation also shares typed decoding only within its existing immutable
+validation context; semantic validators still run.
+
+## Agent and Studio preview
+
+`Project::sprites`, `engine sprites`, MCP `engine_sprites` and HTTP `/api/sprites`
+share read-only inspection and detached preview. The request identifies a scene,
+entity, optional clip and up to 600 ticks. Candidate definitions must carry their
+original document revision and validation catalog. Persist the returned candidate
+with ordinary guarded scene operations; preview clocks and clip overrides are
+not authored changes.
+
+The reusable Rust `preview_sprite_animation(scene, entity, clip, ticks)` keeps
+only the selected Sprite and transform ancestors in an isolated FeaturesPlugin
+world. It never calls game startup, simulates physics or steps the live runtime.
+It returns the current named frame, complete playback state, render presentation
+and a static sampled scene with animation components removed. Studio can draw
+that scene through its normal renderer without duplicating animation logic.
+
+The returned state describes the private preview source: an optional clip and
+forced autoplay can change its source hash. Never copy that state into authored
+content. The original source passed to the helper is unchanged.
+
+## Verification
+
+```sh
+cargo test -p engine_core --test presentation_modifiers --locked
+cargo test -p engine_features --test sprite_animation --locked
+node crates/engine_features/examples/verify_sprite_animation.mjs
+cargo test -p engine_web --lib --locked
+node scripts/check-sprites-browser.mjs --output .engine/scratch/sprites-browser-NEW
+cargo clippy -p engine_web --target wasm32-unknown-unknown --locked -- -D warnings
+```
+
+The conformance harness compares complete native/Wasm catalogs, snapshots,
+events, checkpoints, paused continuation and isolated preview output with exact
+JSON equality. Renderer tests verify UV reversal with unchanged bounds and
+translate the shader for WebGL; actual texture orientation and atlas filtering
+also require browser verification on both backends.
+
+This milestone supports explicit rectangular frames. It does not trim or pack
+images, infer sprite sheets, implement skeletal 2D deformation, animate collision
+shapes, or perform pixel-perfect picking.

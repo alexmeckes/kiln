@@ -53,6 +53,15 @@ World-space births capture their frame; local births follow the current hierarch
 Candidate previews require original scene/catalog guards. Rendering and preview
 inspection never step the live game, and dormant atlas assets still ship in exports.
 
+`docs/sprites.md` defines named rectangular frames and fixed-tick sprite clips.
+Playback projects into presentation; never overwrite authored Sprite UVs/pivots
+with sampled frames. Game clip decisions run before `features.sprite_animation`.
+`docs/tilesets.md` defines named level maps, semantic tags and room stamps. The
+map owns its generated tilemap and fixed collision components. Prepare the complete
+source/projection edit through `engine tiles`; partial projection edits are rejected.
+Sprite and map previews retain the original document/catalog guards and run no
+game startup. New map ownership requires an otherwise unowned destination entity.
+
 ## Build and run
 
 ```sh

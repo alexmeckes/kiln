@@ -158,6 +158,7 @@ fn spawn_unit(
             ]),
         },
     )?;
+    crate::unit_animation::install(world, &entity, spawn.role)?;
     for (slot, y, width, tint) in [
         (0, -0.39, 0.76, [0.04, 0.07, 0.10, 1.]),
         (

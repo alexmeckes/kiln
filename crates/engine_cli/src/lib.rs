@@ -10,7 +10,9 @@ pub mod profile;
 pub mod project;
 pub mod scenario;
 pub mod service;
+pub mod sprites;
 pub mod store;
+pub mod tiles;
 pub mod toolchain;
 pub mod transaction;
 pub mod ui;
@@ -38,6 +40,20 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect or prepare named tile maps without building or writing.
+    Tiles {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Inspect or preview deterministic sprite clips without running game startup.
+    Sprites {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Inspect or preview one isolated particle effect without running game startup.
     Effects {
         #[arg(long, default_value = ".")]
@@ -292,6 +308,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "character_schema": character::request_schema(),
             "navigation_schema": navigation::request_schema(),
             "effects_schema": effects::request_schema(),
+            "tiles_schema": tiles::request_schema(),
+            "sprites_schema": sprites::request_schema(),
             "world_schema": world::request_schema(),
             "ui_layout_schema": ui::request_schema(),
             "transaction_schema": transaction::request_schema(),
@@ -341,6 +359,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "scene.create",
                 "assets.import",
                 "assets.list",
+                "tiles.inspect",
+                "tiles.prepare",
+                "sprites.inspect",
+                "sprites.preview",
                 "effects.inspect",
                 "effects.preview",
                 "navigation.inspect",
@@ -394,6 +416,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project::Project::open(&project)?.profile(request)
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
+        Command::Tiles { project, request } => project::Project::open(&project)?.tiles(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
+        Command::Sprites { project, request } => project::Project::open(&project)?.sprites(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
         Command::Effects { project, request } => project::Project::open(&project)?.effects(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,

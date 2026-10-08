@@ -1555,3 +1555,149 @@ body.play-mode .viewport-bottom #interaction-hint {
 #effects-panel [role='status'] {
   flex-shrink: 0;
 }
+
+/* These panels display isolated Project preparations, never the live game. */
+.bottom-panel:has(.content2d-panel.active) {
+  height: 440px;
+  flex-shrink: 0;
+}
+.content2d-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  padding: 8px 10px;
+  flex-shrink: 0;
+}
+.content2d-controls label,
+.content2d-workspace label,
+.content2d-preview {
+  display: grid;
+  gap: 5px;
+  color: #abb4c5;
+  font-size: 11px;
+  min-width: 0;
+}
+.content2d-controls input[type='number'] {
+  width: 58px;
+}
+.content2d-controls select {
+  max-width: 165px;
+}
+.content2d-controls .content2d-checkbox {
+  display: flex;
+  align-items: center;
+  padding-bottom: 6px;
+}
+.content2d-workspace {
+  display: grid;
+  gap: 12px;
+  padding: 0 10px;
+  min-height: 0;
+  flex: 1;
+}
+.sprite-workspace {
+  grid-template-columns: minmax(150px, 1fr) minmax(150px, 1fr) minmax(200px, 1.2fr);
+}
+.content2d-preview {
+  align-content: start;
+}
+.content2d-preview canvas {
+  width: 100%;
+  height: 200px;
+  background: #111820;
+  border-radius: 5px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.content2d-workspace textarea {
+  width: 100%;
+  height: 210px;
+  resize: vertical;
+  font: 11px/1.5 monospace;
+}
+.content2d-panel [role='status'] {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 8px 10px;
+  color: #abb4c5;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  max-height: 65px;
+  overflow: auto;
+}
+.tile-workspace {
+  grid-template-columns: minmax(220px, 1.5fr) minmax(260px, 1fr);
+}
+.tile-map-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+.tile-palette {
+  display: flex;
+  gap: 5px;
+  overflow: auto;
+  flex-shrink: 0;
+  min-height: 40px;
+}
+.tile-palette button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.tile-palette canvas {
+  width: 28px;
+  height: 28px;
+  image-rendering: pixelated;
+}
+.tile-canvas-scroll {
+  flex: 1;
+  min-height: 100px;
+  overflow: auto;
+  background: #121820;
+  border: 1px solid #344252;
+}
+.tile-canvas-scroll canvas {
+  display: block;
+  max-width: none;
+  touch-action: none;
+  cursor: crosshair;
+  image-rendering: pixelated;
+}
+.tile-map-workspace > span {
+  color: #abb4c5;
+  font-size: 11px;
+}
+.tile-edit-workspace {
+  overflow: auto;
+}
+.tile-edit-workspace .content2d-controls {
+  padding: 0 0 8px;
+}
+.tile-edit-workspace details {
+  margin-bottom: 10px;
+  color: #abb4c5;
+  font-size: 11px;
+}
+.tile-edit-workspace summary {
+  cursor: pointer;
+  padding-bottom: 8px;
+}
+.tile-edit-workspace pre {
+  white-space: pre-wrap;
+  max-height: 200px;
+  overflow: auto;
+}
+@media (max-width: 1000px) {
+  .sprite-workspace {
+    grid-template-columns: minmax(150px, 1fr) minmax(190px, 1fr);
+    overflow: auto;
+  }
+  .sprite-workspace > label {
+    grid-column: 1 / -1;
+  }
+}

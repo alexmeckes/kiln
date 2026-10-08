@@ -358,3 +358,46 @@ harness and raw reports, preserves earlier failed fixture runs, and records all
 32 final browser gates plus exact pre/post-optimization state comparisons.
 Reproduce with `cargo run -p engine_features --example particles_bench --release
 --locked` and `node scripts/check-particles-browser.mjs --output NEW_DIRECTORY`.
+
+## Sprite animation workload (October 8, 2026)
+
+A native release diagnostic on Apple M5 Pro, arm64 macOS 26.6.2, measured 100
+sprites after 30 warmup ticks over 240 complete engine steps. Animated actors each
+use the same eight named frames and two looping clips; the controlled arm also
+calls `sprite_set_clip` and `sprite_set_flips` for every actor every tick. Timings
+include all systems, source/state validation, and presentation projection.
+
+| Workload | Before median | After median | After p95 |
+| --- | ---: | ---: | ---: |
+| 100 static sprites | 0.418 ms | 0.452 ms | 0.568 ms |
+| 100 animated sprites | 10.595 ms | 1.972 ms | 2.424 ms |
+| 100 animated sprites with per-tick controls | 15.126 ms | 8.116 ms | 11.762 ms |
+
+The optimization reuses a validated source and canonical digest only for exactly
+equal typed sources within one serial update, validation, or presentation call.
+The memo never survives that call or enters checkpoint state. Every actor's clock
+and source identity remain validated. Shared validation decoding avoids duplicate
+JSON trees, and borrowed helpers avoid source clones. Complete final snapshots
+(including presentation and events) and checkpoints remained byte-identical for
+all three arms; the comparison does not omit fields or round numbers.
+
+The controlled arm still spends roughly 5.6 ms in individual public helper calls.
+Distinct or alternating animation sources do not obtain the same adjacent-source
+reuse benefit. Other builds overlapped the measurements and elevated some tails;
+the static arm's variation is retained above. These are a single desktop CPU
+workload, not browser/GPU measurements, mobile results, or a universal 60 Hz claim.
+The in-progress uncached prototype is the baseline; this compares implementations
+within the milestone, not a previously published engine release.
+
+[Sprite performance evidence](sprite-animation-performance.json) records raw
+report hashes, exact state comparisons, and limits. Reproduce the current
+workload with:
+
+```sh
+cargo run -p engine_features --example sprite_animation_bench --release --locked \
+  -- --output .engine/scratch/sprite-benchmark-new
+```
+
+The output directory must be new. It contains phase timings and complete final
+snapshot/checkpoint pairs for the static, animated, and controlled arms. Asset
+loading, texture upload, browser observation and rendering are outside this probe.

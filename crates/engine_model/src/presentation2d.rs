@@ -11,6 +11,10 @@ pub struct Sprite {
     pub anchor: [f32; 2],
     #[serde(default = "full_uv")]
     pub uv_rect: [f32; 4],
+    #[serde(default)]
+    pub flip_x: bool,
+    #[serde(default)]
+    pub flip_y: bool,
     #[serde(default = "white")]
     pub tint: [f32; 4],
     #[serde(default)]
@@ -25,6 +29,8 @@ impl Default for Sprite {
             size: unit_size(),
             anchor: center_anchor(),
             uv_rect: full_uv(),
+            flip_x: false,
+            flip_y: false,
             tint: white(),
             layer: 0,
             filter: nearest(),
@@ -185,6 +191,8 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
         json!({"type":"number_array","length":2,"minimum":0,"maximum":1,"default":[0.5,0.5]});
     sprite["uv_rect"] =
         json!({"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[0,0,1,1]});
+    sprite["flip_x"] = json!({"type":"boolean","default":false});
+    sprite["flip_y"] = json!({"type":"boolean","default":false});
     registry.register::<Sprite>("engine.sprite@1", json!({
         "requires":[crate::TRANSFORM], "description":"Unlit transparent XY sprite. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Nearest by default; linear clamps to atlas frame edges without mip bleeding.", "fields":sprite
     }), Sprite::validate).expect("unique sprite registration");

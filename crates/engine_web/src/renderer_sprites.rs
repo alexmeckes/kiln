@@ -50,6 +50,13 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
     let model = world
         * Mat4::from_translation(min)
         * Mat4::from_scale(Vec3::new(sprite.size[0], sprite.size[1], 1.));
+    let mut uv_rect = sprite.uv_rect;
+    if sprite.flip_x {
+        uv_rect.swap(0, 2);
+    }
+    if sprite.flip_y {
+        uv_rect.swap(1, 3);
+    }
     Quad {
         entity: &entity.id,
         texture: Some(&sprite.texture),
@@ -60,7 +67,7 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
         index: 0,
         instance: Instance {
             model: model.to_cols_array_2d(),
-            uv_rect: sprite.uv_rect,
+            uv_rect,
             tint: sprite.tint,
         },
     }

@@ -15,6 +15,8 @@ pub mod particles;
 pub mod prefab;
 pub mod rig;
 pub mod root_motion;
+pub mod sprite_animation;
+pub mod tiles;
 pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
@@ -38,6 +40,8 @@ pub use prefab::*;
 pub use rig::*;
 pub use root_motion::*;
 use serde_json::{Value, json};
+pub use sprite_animation::*;
+pub use tiles::*;
 pub use ui::*;
 pub use ui_control::*;
 pub use ui_layout::*;
@@ -327,6 +331,8 @@ impl Plugin for FeaturesTypesPlugin {
         camera::register(builder)?;
         navigation::register(builder)?;
         particles::register(builder)?;
+        sprite_animation::register(builder)?;
+        tiles::register(builder)?;
         world::register(builder)?;
         builder.register_component::<AnimationClip>(
             ANIMATION,
@@ -494,6 +500,7 @@ impl Plugin for FeaturesPlugin {
             SystemDescriptor::new("features.initialize")
                 .writes(ANIMATION_STATE)
                 .writes(PARTICLE_STATE)
+                .writes(SPRITE_ANIMATION_STATE)
                 .writes(AUDIO_STATE)
                 .writes(RIG_STATE)
                 .writes(ANIMATION_BLEND_STATE)
@@ -587,6 +594,12 @@ impl Plugin for FeaturesPlugin {
             particles = particles.after("physics.step");
         }
         builder.add_system(particles, particles::update)?;
+        builder.add_system(
+            SystemDescriptor::new("features.sprite_animation")
+                .reads(SPRITE_ANIMATION)
+                .writes(SPRITE_ANIMATION_STATE),
+            sprite_animation::update,
+        )?;
         builder.add_restore_validator(validate_world);
         Ok(())
     }
@@ -602,6 +615,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
     camera::initialize(world, context)?;
     audio::initialize(world, context)?;
     particles::initialize(world, context)?;
+    sprite_animation::initialize(world, context)?;
     ui::update(world, context)
 }
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
@@ -615,6 +629,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     camera::validate_world(world)?;
     audio::validate_world(world)?;
     particles::validate_world(world)?;
+    sprite_animation::validate_world(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)
 }

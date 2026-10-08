@@ -88,10 +88,19 @@ jobs:
         run: >-
           node scripts/check-ui-browser.mjs
           --output test-results/ui-browser --backend webgl --software
+      - name: Sprite atlas playback, flips and active saves
+        run: >-
+          node scripts/check-sprites-browser.mjs
+          --output test-results/sprites-browser --backend webgl --software
+      - name: Shared sprite and map Studio authoring
+        run: >-
+          node scripts/check-content2d-studio.mjs
+          --output test-results/content2d-studio --backend webgl --software
       - run: node crates/engine_core/examples/verify_motion.mjs
       - run: node crates/engine_features/examples/verify_features.mjs
       - run: node crates/engine_features/examples/verify_navigation.mjs
       - run: node crates/engine_features/examples/verify_particles.mjs
+      - run: node crates/engine_features/examples/verify_sprite_animation.mjs
       - run: node crates/engine_features/examples/verify_rig_camera.mjs
       - run: node crates/engine_features/examples/verify_animation_blend.mjs
       - run: node crates/engine_features/examples/verify_controller_conformance.mjs
@@ -198,6 +207,12 @@ jobs:
           node scripts/check-game-effects.mjs
           --game ${{ matrix.game == 'action-game' && 'signal' || 'tactics' }}
           --output test-results/game-effects
+      - name: Animated units and courier course native/Wasm saves
+        if: matrix.game == 'engine-lab' || matrix.game == 'tactics-game'
+        run: >-
+          node scripts/check-content2d-games.mjs
+          --game ${{ matrix.game == 'engine-lab' && 'lab' || 'tactics' }}
+          --output test-results/content2d-games
       - name: Signal Run navigation and saved continuation
         if: matrix.game == 'action-game'
         run: node scripts/check-signal-navigation.mjs --output test-results/signal-navigation

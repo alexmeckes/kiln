@@ -31,8 +31,10 @@ struct SpriteOutput {
 @fragment fn sprite_fragment(input:SpriteOutput) -> @location(0) vec4<f32> {
     let texel = 0.5 / vec2<f32>(textureDimensions(atlas,0));
     // Sampling mip zero and clamping inside the selected frame prevents adjacent atlas bleed.
-    let inset = min(texel,(input.uv_rect.zw-input.uv_rect.xy)*0.5);
-    let uv = clamp(input.uv,input.uv_rect.xy+inset,input.uv_rect.zw-inset);
+    let frame_min = min(input.uv_rect.xy,input.uv_rect.zw);
+    let frame_max = max(input.uv_rect.xy,input.uv_rect.zw);
+    let inset = min(texel,(frame_max-frame_min)*0.5);
+    let uv = clamp(input.uv,frame_min+inset,frame_max-inset);
     let color = textureSampleLevel(atlas,atlas_sampler,uv,0.) * input.tint;
     return color;
 }

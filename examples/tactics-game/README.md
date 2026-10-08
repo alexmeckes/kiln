@@ -71,3 +71,20 @@ node scripts/check-game-effects.mjs --game tactics --output test-results/tactics
 Run from the SDK root and choose a fresh output directory. The check uses the
 existing input-only campaign tape, complete native/Wasm snapshots and saved
 continuation during attack and restoration particles.
+
+## Animated units
+
+Each role now has an authored dormant sprite template. Campaign spawning clones
+that template, and game rules select idle, walking and nonlooping attack clips
+through the generic sprite controls. Texture IDs and frame rectangles remain in
+the scene; combat rules do not depend on atlas coordinates. Static scenes without
+these templates remain supported.
+
+After regenerating older campaign content, run
+`python3 scripts/author-content2d.py --project tactics-game` from the SDK root
+with a current compiled project. It imports the original procedural atlas and
+installs all four templates in one guarded transaction.
+
+`node scripts/check-content2d-games.mjs --game tactics --output NEW_DIRECTORY`
+compares complete native/Wasm walking, attack and campaign state, including exact
+saves during playback.

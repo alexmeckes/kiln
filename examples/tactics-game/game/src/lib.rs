@@ -3,6 +3,7 @@
 pub mod campaign;
 pub mod effects;
 pub mod rules;
+mod unit_animation;
 mod view;
 
 use engine_core::{Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
@@ -317,6 +318,7 @@ impl Plugin for TacticsPlugin {
         )?;
         builder.add_system(
             SystemDescriptor::new("tactics.rules")
+                .before("features.sprite_animation")
                 .before("features.particles")
                 .before("features.ui")
                 .before("features.audio")
@@ -328,6 +330,7 @@ impl Plugin for TacticsPlugin {
         builder.add_system(
             SystemDescriptor::new("tactics.presentation")
                 .after("tactics.rules")
+                .before("features.sprite_animation")
                 .before("features.ui")
                 .writes("engine.transform3d@1")
                 .writes("engine.sprite@1")

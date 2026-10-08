@@ -1,0 +1,508 @@
+{
+  "format": "engine-content2d-acceptance-v1",
+  "date": "2026-10-08",
+  "passed": true,
+  "scope": "Bounded rectangular sprite animation and named level authoring, shared agent/Studio operations, two playable independent game integrations",
+  "base_commit": "fd5788fa45184bc59ca668ab5e1f765f514241cd",
+  "contracts": {
+    "sprites": "docs/sprites.md",
+    "tilesets": "docs/tilesets.md"
+  },
+  "authoring": [
+    {
+      "project": "engine-lab",
+      "texture": "e36223131a3935c58a283ef85b6d3f6ee290db4a82170100f426b4b788f27089",
+      "creation": {
+        "documents": [
+          {
+            "after_revision": "db3f8bd4894dd580aa9313d0c6f0f2f5c45cb8b9989baa3c450ea895116d3a24",
+            "before_revision": null,
+            "document_id": "89000000-0000-4000-8000-000000000900",
+            "path": "scenes/sprites.scene.json",
+            "scene_revision": "e74627f653cc7bbdf8efff4466b69ec4bbb6b596bdd298f93e03446779a13329",
+            "write": true
+          }
+        ],
+        "kind": "apply",
+        "protocol_version": "1.0",
+        "request_digest": "77c744f94b9100dc7eb27eb059a9be6fbc1585da9e9320ccac1a7fc58b4d2532",
+        "request_id": "7da1a57d-6b30-4c79-96a7-1b76b2ef0222",
+        "runtime": "not_attached",
+        "status": "committed",
+        "transaction_id": "98b1a0c2-f0b6-41bc-b450-0c2ea3ecd0f8",
+        "undo_of": null,
+        "validated_worlds": [],
+        "validation_catalog": "ac81f7d5d37d739bb971cd47a6fdc095058f9adbfaf165ae85541535c757c4fa",
+        "visibility": "cooperative_project_lock"
+      },
+      "map": {
+        "after_revision": "411dbf51f22e0825b56f3ca15805d4cf11a42b816acdf9eda0399cd221e6698b",
+        "before_revision": "db3f8bd4894dd580aa9313d0c6f0f2f5c45cb8b9989baa3c450ea895116d3a24",
+        "document_id": "89000000-0000-4000-8000-000000000900",
+        "kind": "apply",
+        "protocol_version": "1.0",
+        "request_digest": "42303441e31800a6ed5e4fc7f9f064d5accbcd3790817d52560b37460527fff5",
+        "request_id": "a08f9926-9a71-49df-ac2a-3db488625bb4",
+        "runtime": "not_attached",
+        "scene_revision": "b52e4a9fd4716473edc4a3953db9838e7599efb133a15e1cce7690ed0493e187",
+        "status": "committed",
+        "transaction_id": "d3b8fc70-231a-4791-85d6-ef3ba7773a0a",
+        "undo_of": null,
+        "validation_catalog": "ac81f7d5d37d739bb971cd47a6fdc095058f9adbfaf165ae85541535c757c4fa"
+      }
+    },
+    {
+      "project": "tactics-game",
+      "texture": "e36223131a3935c58a283ef85b6d3f6ee290db4a82170100f426b4b788f27089",
+      "receipt": {
+        "documents": [
+          {
+            "after_revision": "7dcfc1370ba30440b0bc30566f828539f387ec9d7bad858b6a4beeff3cc46302",
+            "before_revision": "1a7f7bc9a57c7221e553596a3d374ffb206e39ce89ce69b71db77eed373a8163",
+            "document_id": "20000000-0000-4000-8000-000000000000",
+            "path": "scenes/main.scene.json",
+            "scene_revision": "7a855da8d516f279b14c135b93d278d6e864c5bba25ce10b40dbbf03b8147e14",
+            "write": true
+          }
+        ],
+        "kind": "apply",
+        "protocol_version": "1.0",
+        "request_digest": "25a6e5a5f1071ee1c25aa08165843b07e27e28e258168b3448d60e710999dc68",
+        "request_id": "6ef94450-d44d-485c-bdde-d340b9ae40f7",
+        "runtime": "not_attached",
+        "status": "committed",
+        "transaction_id": "f822dca8-64f4-4f48-9747-e00b97e803f7",
+        "undo_of": null,
+        "validated_worlds": [],
+        "validation_catalog": "62499ff0bdc49e7d566ac554a41972bb2679b597945a94313ef0a3cf9fa54061",
+        "visibility": "cooperative_project_lock"
+      }
+    }
+  ],
+  "validation": {
+    "workspace_tests": 580,
+    "workspace_test_command": "cargo test --workspace --locked -- --test-threads=1",
+    "workspace_clippy": true,
+    "wasm_clippy_webgl": true,
+    "game_clippy": true,
+    "format": true,
+    "host_tests": true,
+    "sprite_tests": 8,
+    "presentation_modifier_tests": 2,
+    "renderer_shader_tests": 46,
+    "tiles_feature_tests": 4,
+    "tiles_project_tests": 4,
+    "tiles_byte_limit_test": 1,
+    "sprites_project_tests": 3,
+    "native_wasm": [
+      "sprite catalogs/snapshots/events/checkpoints/preview",
+      "core and physics regressions",
+      "FeaturesPlugin regressions",
+      "courier walk/airborne/completion with 30-tick save continuations",
+      "Tactics walk/attack/full campaign with 30-tick save continuations"
+    ]
+  },
+  "browser": {
+    "gpu_sprite_checks": 22,
+    "studio_checks": 10,
+    "standalone_checks": 24,
+    "backends": [
+      "WebGPU",
+      "WebGL2"
+    ],
+    "sprite_optimization_equal": {
+      "complete_snapshot_checkpoint_pairs": 20,
+      "save_continuations": 2,
+      "pngs_byte_identical": 20
+    },
+    "courier": "Physical keys collect 3 energy cells, avoid hazards and finish with 0 deaths; airborne UI save/load and full IndexedDB reload compare complete snapshots exactly",
+    "tactics": "Physical keys complete all 3 missions through 74 decisions; active attack UI save/load and full IndexedDB reload compare complete snapshots exactly",
+    "visual_review": "Representative courier, Tactics, sprite-flip and Studio screenshots inspected"
+  },
+  "games": {
+    "lab": {
+      "project": "examples/engine-lab",
+      "development_build": "b84e3e0200aeaff21fd47f6ef05894a293639f46372fd76d9ceb0b8c87543070",
+      "release_build": "ba9f440a6aa8e25ecaa6954614a6f060d88c1244c3d2f7f71f01f29d5a5020ca",
+      "headless": {
+        "ok": true,
+        "game": "lab",
+        "build_id": "b84e3e0200aeaff21fd47f6ef05894a293639f46372fd76d9ceb0b8c87543070",
+        "profile": "dev",
+        "ticks": 246,
+        "clips": [
+          "cheer",
+          "jump",
+          "walk"
+        ],
+        "captures": [
+          {
+            "label": "walking",
+            "tick": 8,
+            "state_hash": "685a51c92c80ecd06afc0efd9a6c63b99b4c6dce40900e28889a70f3ccffa435",
+            "exact_save_continuation_ticks": 30
+          },
+          {
+            "label": "airborne",
+            "tick": 69,
+            "state_hash": "fbeebd0b024694b9665e8486da55db9c325432ef3e04249218d37e15af330450",
+            "exact_save_continuation_ticks": 30
+          },
+          {
+            "label": "complete",
+            "tick": 246,
+            "state_hash": "5164a1357c2a827610e9836efd632cd7ed2670e44c71c466bbe87003554e4c6c",
+            "exact_save_continuation_ticks": 30
+          }
+        ]
+      },
+      "browser_runs": [
+        {
+          "backend": "webgpu",
+          "passed": true,
+          "checks": [
+            "physical controls trigger sprite clips",
+            "shipped renderer draws sprites",
+            "active animation UI save/load",
+            "exact complete snapshot equality after IndexedDB reload",
+            "complete game via physical controls",
+            "requested renderer backend"
+          ],
+          "save": {
+            "tick": 72,
+            "state_hash": "e3626c6c1f68a35db3e4368e448d68918b1e118299cfb0f42e99ea9d4b785a78",
+            "animation": {
+              "clip": "jump",
+              "cycles": 3,
+              "flip_x": false,
+              "flip_y": false,
+              "playing": true,
+              "position_ticks": 0,
+              "source_hash": "2e22122270946fc7d6c53c9032c0e0276de7da45d84e10bc1f8d00e74d3ff6fc"
+            },
+            "exact_snapshot_reload": true
+          },
+          "completion": {
+            "tick": 249,
+            "course": {
+              "collected": [
+                "89000000-0000-4000-8000-000000000010",
+                "89000000-0000-4000-8000-000000000011",
+                "89000000-0000-4000-8000-000000000012"
+              ],
+              "deaths": 0,
+              "message": "DELIVERY COMPLETE \u00b7 R to play again",
+              "respawn_pending": false,
+              "restart_held": false,
+              "won": true
+            },
+            "clips": [
+              "cheer",
+              "jump",
+              "walk"
+            ]
+          }
+        },
+        {
+          "backend": "webgl",
+          "passed": true,
+          "checks": [
+            "physical controls trigger sprite clips",
+            "shipped renderer draws sprites",
+            "active animation UI save/load",
+            "exact complete snapshot equality after IndexedDB reload",
+            "complete game via physical controls",
+            "requested renderer backend"
+          ],
+          "save": {
+            "tick": 72,
+            "state_hash": "e3626c6c1f68a35db3e4368e448d68918b1e118299cfb0f42e99ea9d4b785a78",
+            "animation": {
+              "clip": "jump",
+              "cycles": 3,
+              "flip_x": false,
+              "flip_y": false,
+              "playing": true,
+              "position_ticks": 0,
+              "source_hash": "2e22122270946fc7d6c53c9032c0e0276de7da45d84e10bc1f8d00e74d3ff6fc"
+            },
+            "exact_snapshot_reload": true
+          },
+          "completion": {
+            "tick": 249,
+            "course": {
+              "collected": [
+                "89000000-0000-4000-8000-000000000010",
+                "89000000-0000-4000-8000-000000000011",
+                "89000000-0000-4000-8000-000000000012"
+              ],
+              "deaths": 0,
+              "message": "DELIVERY COMPLETE \u00b7 R to play again",
+              "respawn_pending": false,
+              "restart_held": false,
+              "won": true
+            },
+            "clips": [
+              "cheer",
+              "jump",
+              "walk"
+            ]
+          }
+        }
+      ]
+    },
+    "tactics": {
+      "project": "examples/tactics-game",
+      "development_build": "b74c9c75f2c4726668d2b9ce6d933d681794a9da793b5749de64547dee5768c3",
+      "release_build": "aa125817e68cdc35ce35f8367e45327f48a1dceba0a6e9a436f42c4f9b4fd2ad",
+      "headless": {
+        "ok": true,
+        "game": "tactics",
+        "build_id": "b74c9c75f2c4726668d2b9ce6d933d681794a9da793b5749de64547dee5768c3",
+        "profile": "dev",
+        "ticks": 691,
+        "clips": [
+          "attack",
+          "idle",
+          "walk"
+        ],
+        "captures": [
+          {
+            "label": "walk",
+            "tick": 3,
+            "state_hash": "bc5ef4e95f11183104529f9947d820d130818dadcee6fd3bb7c3183523e88985",
+            "exact_save_continuation_ticks": 30
+          },
+          {
+            "label": "attack",
+            "tick": 15,
+            "state_hash": "6a175c188ae0273495f99bd085bc971f728870b9203549e941b3edf9f7e947ff",
+            "exact_save_continuation_ticks": 30
+          },
+          {
+            "label": "campaign",
+            "tick": 691,
+            "state_hash": "80da055e6fdee3e59079bea08f49cf88c944701d2308cc7e01045f0abbe9a872",
+            "exact_save_continuation_ticks": 30
+          }
+        ]
+      },
+      "browser_runs": [
+        {
+          "backend": "webgpu",
+          "passed": true,
+          "checks": [
+            "physical controls trigger sprite clips",
+            "shipped renderer draws sprites",
+            "active animation UI save/load",
+            "exact complete snapshot equality after IndexedDB reload",
+            "complete game via physical controls",
+            "requested renderer backend"
+          ],
+          "save": {
+            "tick": 33,
+            "state_hash": "f7096bfcc7ab6dafb4d9efc5b28321d1cf48757b05111ea497050f85ba8d6735",
+            "animation": {
+              "clip": "attack",
+              "cycles": 0,
+              "flip_x": false,
+              "flip_y": false,
+              "playing": true,
+              "position_ticks": 3,
+              "source_hash": "0a0e4dbe2de070c3350ad9af596d55fd1570b6bf50fa3771fbf28b5d799cc857"
+            },
+            "exact_snapshot_reload": true
+          },
+          "completion": {
+            "tick": 1781,
+            "phase": "complete",
+            "missions_completed": 3,
+            "decisions": 74
+          }
+        },
+        {
+          "backend": "webgl",
+          "passed": true,
+          "checks": [
+            "physical controls trigger sprite clips",
+            "shipped renderer draws sprites",
+            "active animation UI save/load",
+            "exact complete snapshot equality after IndexedDB reload",
+            "complete game via physical controls",
+            "requested renderer backend"
+          ],
+          "save": {
+            "tick": 32,
+            "state_hash": "3de66e93f62be4619ff34f261b01d014768f30b2c2b265f648ebb4da0fec3165",
+            "animation": {
+              "clip": "attack",
+              "cycles": 0,
+              "flip_x": false,
+              "flip_y": false,
+              "playing": true,
+              "position_ticks": 3,
+              "source_hash": "0a0e4dbe2de070c3350ad9af596d55fd1570b6bf50fa3771fbf28b5d799cc857"
+            },
+            "exact_snapshot_reload": true
+          },
+          "completion": {
+            "tick": 1791,
+            "phase": "complete",
+            "missions_completed": 3,
+            "decisions": 74
+          }
+        }
+      ]
+    }
+  },
+  "performance": {
+    "record": "docs/sprite-animation-performance.json",
+    "actors": 100,
+    "animated_tick_median_before_ms": 10.595,
+    "animated_tick_median_after_ms": 1.972,
+    "controlled_tick_median_before_ms": 15.126,
+    "controlled_tick_median_after_ms": 8.116,
+    "complete_state_and_checkpoints_identical": true,
+    "limits": "Native desktop CPU shared-source workload; no GPU/mobile/universal60Hz guarantee. Public control helpers retain full validation."
+  },
+  "retained_failures": [
+    {
+      "phase": "initial course hazard test",
+      "result": "Post-physics respawn transform conflicted with solver checkpoint",
+      "resolution": "Checkpointed pending respawn consumed before physics; regression now verifies contact save continuation and held restart edge"
+    },
+    {
+      "phase": "initial Studio browser fixture",
+      "result": "Sparse authored candidate compared to normalized serde candidate",
+      "resolution": "Harness compares persisted content to reviewed server candidate; both final backends pass"
+    },
+    {
+      "phase": "game source admission",
+      "result": "Initial build referenced scenario before its file existed; later conformance refused stale builds after benchmark source addition",
+      "resolution": "Created declared scenario, rebuilt final dev/release factories and reran exact comparisons; no freshness bypass"
+    },
+    {
+      "phase": "strict game Clippy",
+      "result": "len_zero and collapsible_if readability findings",
+      "resolution": "Corrected and reran both game Clippy checks"
+    },
+    {
+      "phase": "promoted benchmark capture",
+      "result": "Capturing through serde_json::Value widened f32 display values",
+      "resolution": "Direct typed serialization restores exact byte equality; earlier evidence retained in performance record"
+    }
+  ],
+  "limits": [
+    "Explicit rectangular atlases; no packing/trimming, skeletal2D or animated collision shapes",
+    "Static full-cell rectangular collision; no autotiling, one-way tiles, rotated stamps or additive streaming",
+    "Tilesets/stamps are reusable inline values without automatic cross-scene propagation",
+    "Browser acceptance on desktop Chromium/Apple M5 Pro; physical mobile/Safari/Firefox remain unverified"
+  ],
+  "evidence": [
+    {
+      "path": ".engine/scratch/content2d-workspace-tests.log",
+      "sha256": "fb8872784c787410a177981f385810b217f322a14035f3c8240b8e4753a1138d",
+      "bytes": 64128
+    },
+    {
+      "path": ".engine/scratch/content2d-clippy.log",
+      "sha256": "1e8ab308af944cb0908cfef42135cd68d110a2c6542fee6dbdec0bd2c2fa2aeb",
+      "bytes": 1924
+    },
+    {
+      "path": ".engine/scratch/content2d-wasm-clippy.log",
+      "sha256": "d1f7feef8e9a7c7f6403cb1891fe5b94dbff03297e7ff0ff219db64d48ce4c01",
+      "bytes": 962
+    },
+    {
+      "path": ".engine/scratch/content2d-lab-clippy-final.log",
+      "sha256": "15125808b1a7ea4975453e10243c4bb378db2947c9e0fc49c7c1de8286e7095d",
+      "bytes": 328
+    },
+    {
+      "path": ".engine/scratch/content2d-tactics-clippy-final.log",
+      "sha256": "113ea4fd567cf3bb24427fc73d52c4b9ee28621e62c641ab1149ec1542be42c8",
+      "bytes": 382
+    },
+    {
+      "path": ".engine/scratch/content2d-format-final.log",
+      "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178",
+      "bytes": 231
+    },
+    {
+      "path": ".engine/scratch/content2d-host.log",
+      "sha256": "5fc2700796a901824f9e34e64d382913c8b58eb273a3e1a264c2e1b2d4eac6aa",
+      "bytes": 8608
+    },
+    {
+      "path": "target/sprite_animation-conformance.json",
+      "sha256": "1adb4cf403bdeff46cc36918cc23a3af49be8b8da52ccde0fbfcf7e1af77500a",
+      "bytes": 332
+    },
+    {
+      "path": ".engine/scratch/content2d-studio-delivery/report.json",
+      "sha256": "9113c9dc57ab95aa34230f6bbc18a304f50afbaa6b1460002cb7007c7becf521",
+      "bytes": 78740
+    },
+    {
+      "path": ".engine/scratch/sprites-browser-2/report.json",
+      "sha256": "f1e7f2084e39381b7286e3d1c0deed7d3c2c73d0d3d322a2da4349f6049873e7",
+      "bytes": 19071
+    },
+    {
+      "path": ".engine/scratch/sprites-browser-2/optimization-comparison.json",
+      "sha256": "d22a6829e78b85eccbe8789baf1f2bc66dc6c5284c710cab8757df5c898d546b",
+      "bytes": 4407
+    },
+    {
+      "path": ".engine/scratch/content2d-games-lab-delivery/report.json",
+      "sha256": "b4dc9cf343835455fc024e772bc6ec3aafbefeddfd8c5a47f97d28886aba3af7",
+      "bytes": 789
+    },
+    {
+      "path": ".engine/scratch/content2d-games-tactics-delivery/report.json",
+      "sha256": "ba70937919294cf70e12e7a6859dc639325b448c69409aab3c0f6621eb645c54",
+      "bytes": 789
+    },
+    {
+      "path": ".engine/scratch/content2d-lab-export-browser-1/report.json",
+      "sha256": "63a82eed8c4b5e01d2411d847c67d49fe799c7bd7a2674ab4d21514c5ece74f9",
+      "bytes": 22927
+    },
+    {
+      "path": ".engine/scratch/content2d-tactics-export-browser-1/report.json",
+      "sha256": "414b1bf2a37233312a092ec91dfc0a604928e64305ab6e87b8c4a7bc17a789c9",
+      "bytes": 23245
+    },
+    {
+      "path": ".engine/scratch/content2d-core-conformance.log",
+      "sha256": "b0c8c3036f8ea278727670e3caa92d16af1d2d51ce1b00e79350db0b9a5b29bc",
+      "bytes": 1003
+    },
+    {
+      "path": ".engine/scratch/content2d-physics-conformance.log",
+      "sha256": "a7559ccbf308e63565c5017bf22cdd29d24925410edb03075129890c6931d615",
+      "bytes": 8135
+    },
+    {
+      "path": ".engine/scratch/content2d-features-conformance.log",
+      "sha256": "6f7e4a2f7610440f792bd4bdb26ef6226bf81723b24cbc2be74eeb2faa9043ac",
+      "bytes": 1253
+    },
+    {
+      "path": ".engine/scratch/content2d-lab-project-tests.json",
+      "sha256": "d463b68100f949fb07d542fd8ccf56bf1a10257d271ca08f76507e8182a7e57a",
+      "bytes": 4308476
+    },
+    {
+      "path": ".engine/scratch/content2d-tactics-project-tests.json",
+      "sha256": "f7e5e0514405d691c2a38b41efb59bcbdd19106da95eb92522a747965da1ed57",
+      "bytes": 1864911
+    },
+    {
+      "path": ".engine/scratch/content2d-author.json",
+      "sha256": "59b0caa1828a44c4ec840aef8d249b72b4f088ecc0a5062255ac89e220d8ecfb",
+      "bytes": 3049
+    }
+  ]
+}

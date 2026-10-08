@@ -1154,3 +1154,23 @@ fn hidden_emitters_suppress_output_without_culling_or_mutating_particle_values()
     assert_eq!(frame.billboards[0].quad.entity, "shown");
     assert_eq!(input, before);
 }
+
+#[test]
+fn sprite_flip_reverses_atlas_sampling_without_moving_pivot_bounds() {
+    let mut actor = sprite_entity("flipped", 0, 0.);
+    let sprite = actor.sprite.as_mut().unwrap();
+    sprite.size = [4., 2.];
+    sprite.anchor = [0.25, 0.];
+    sprite.uv_rect = [0.25, 0.5, 0.75, 1.];
+    let entities = [actor.clone()];
+    let ordinary = sprites::quads(&entities).unwrap()[0].instance;
+    let bounds = sprites::local_bounds(&actor).unwrap();
+    actor.sprite.as_mut().unwrap().flip_x = true;
+    actor.sprite.as_mut().unwrap().flip_y = true;
+    let flipped = [actor];
+    let quad = sprites::quads(&flipped).unwrap()[0].instance;
+    assert_eq!(quad.model, ordinary.model);
+    assert_eq!(quad.uv_rect, [0.75, 1., 0.25, 0.5]);
+    assert_eq!(sprites::local_bounds(&flipped[0]).unwrap(), bounds);
+    assert_eq!(bounds, (Vec3::new(-1., 0., 0.), Vec3::new(3., 2., 0.)));
+}

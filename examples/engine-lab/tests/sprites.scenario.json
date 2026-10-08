@@ -1,0 +1,1500 @@
+{
+  "path": "scenes/sprites.scene.json",
+  "seed": 17,
+  "ticks": 246,
+  "actions": [
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    },
+    {
+      "actions": {
+        "lab.move": 1,
+        "lab.jump": 0
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/resources/lab.course_state@1/won",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "path": "/resources/lab.course_state@1/deaths",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/scene/entities/89000000-0000-4000-8000-000000000002/components/engine.sprite_animation_state@1/clip",
+      "op": "eq",
+      "value": "cheer"
+    }
+  ]
+}

@@ -682,6 +682,7 @@ const ASSET_FIELDS: &[(&str, &str, &str)] = &[
     ("engine.material@1", "/emissive_texture", "texture"),
     ("engine.sprite@1", "/texture", "texture"),
     ("engine.tilemap@1", "/texture", "texture"),
+    ("engine.level_map@1", "/tileset/texture", "texture"),
     ("engine.audio_source@1", "/asset", "audio"),
     ("engine.particle_emitter@1", "/texture/asset", "texture"),
 ];

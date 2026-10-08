@@ -150,6 +150,8 @@
             ><button data-bottom="tests">Scenario runner</button
             ><button data-bottom="debug">Debugger</button
             ><button data-bottom="effects">Effects</button>
+            <button data-bottom="sprites">Sprites</button>
+            <button data-bottom="tiles">Level maps</button>
             <div class="bottom-actions">
               <span id="tick-label" class="mono">TICK 0</span
               ><button id="checkpoint-button">Capture checkpoint</button
@@ -267,6 +269,155 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
             </div>
             <p data-effect="status" role="status">
               Refresh emitters to preview an effect without running gameplay.
+            </p>
+          </section>
+          <section id="sprites-panel" class="bottom-content content2d-panel">
+            <div class="content2d-controls">
+              <button data-sprite="refresh">Refresh sprites</button>
+              <label
+                >Sprite<select data-sprite="entity" aria-label="Animated sprite"></select
+              ></label>
+              <label
+                >Clip<select data-sprite="clip" aria-label="Sprite animation clip"></select
+              ></label>
+              <label
+                >Tick<input data-sprite="ticks" type="number" min="0" max="600" value="0"
+              /></label>
+              <button data-sprite="preview" disabled>Preview clip</button>
+              <button data-sprite="step" disabled>+1 tick</button>
+              <button data-sprite="restart" disabled>Restart</button>
+              <button data-sprite="apply" disabled>Apply animation</button>
+            </div>
+            <div class="content2d-workspace sprite-workspace">
+              <div class="content2d-preview">
+                <span>Isolated clip preview</span>
+                <canvas
+                  data-sprite="canvas"
+                  aria-label="Isolated sprite animation preview"
+                ></canvas>
+              </div>
+              <div class="content2d-preview">
+                <label
+                  >Atlas frame<select
+                    data-sprite="frame"
+                    aria-label="Atlas frame highlight"
+                  ></select
+                ></label>
+                <canvas data-sprite="atlas" aria-label="Sprite atlas with selected frame"></canvas>
+              </div>
+              <label
+                >Animation candidate<textarea
+                  data-sprite="candidate"
+                  spellcheck="false"
+                  aria-label="Sprite animation candidate JSON"
+                ></textarea>
+              </label>
+            </div>
+            <p data-sprite="status" role="status">
+              Inspect a sprite to author named frames and fixed-tick clips without running gameplay.
+            </p>
+          </section>
+          <section id="tiles-panel" class="bottom-content content2d-panel">
+            <div class="content2d-controls">
+              <button data-tile="refresh">Refresh maps</button>
+              <label>Map<select data-tile="map" aria-label="Level map"></select></label>
+              <label
+                >Brush<select data-tile="tool" aria-label="Tile brush">
+                  <option value="paint">Paint</option>
+                  <option value="fill">Flood fill</option>
+                  <option value="rectangle">Rectangle</option>
+                  <option value="stamp">Room stamp</option>
+                </select></label
+              >
+              <label
+                >Tile<select data-tile="tile" aria-label="Paint tile">
+                  <option value="">Erase / empty</option>
+                </select></label
+              >
+              <label>Stamp<select data-tile="stamp" aria-label="Room stamp"></select></label>
+              <label class="content2d-checkbox"
+                ><input data-tile="transparent" type="checkbox" checked />Skip empty stamp
+                cells</label
+              >
+              <button data-tile="preview" disabled>Prepare preview</button>
+              <button data-tile="apply" disabled>Apply map</button>
+            </div>
+            <div class="content2d-workspace tile-workspace">
+              <div class="tile-map-workspace">
+                <div data-tile="palette" class="tile-palette" aria-label="Tile palette"></div>
+                <span
+                  >Atlas brush grid · source colors (scene tint and transforms appear in the main
+                  viewport)</span
+                >
+                <div class="tile-canvas-scroll">
+                  <canvas
+                    data-tile="canvas"
+                    aria-label="Level map grid preview; use coordinate controls for keyboard editing"
+                  ></canvas>
+                </div>
+                <span data-tile="cell"
+                  >Grid preview uses source atlas colors. Hover to inspect semantic tags.</span
+                >
+              </div>
+              <div class="tile-edit-workspace">
+                <div class="content2d-controls">
+                  <label
+                    >X<input
+                      data-tile="x"
+                      aria-label="Tile column"
+                      type="number"
+                      min="0"
+                      max="127"
+                      value="0"
+                  /></label>
+                  <label
+                    >Y<input
+                      data-tile="y"
+                      aria-label="Tile row"
+                      type="number"
+                      min="0"
+                      max="127"
+                      value="0"
+                  /></label>
+                  <label
+                    >Width<input
+                      data-tile="width"
+                      aria-label="Rectangle width"
+                      type="number"
+                      min="1"
+                      max="128"
+                      value="1"
+                  /></label>
+                  <label
+                    >Height<input
+                      data-tile="height"
+                      aria-label="Rectangle height"
+                      type="number"
+                      min="1"
+                      max="128"
+                      value="1"
+                  /></label>
+                  <button data-tile="add" disabled>Add brush operation</button>
+                  <button data-tile="back" disabled>Remove last draft</button>
+                  <button data-tile="clear" disabled>Clear drafts</button>
+                </div>
+                <details>
+                  <summary>Map definition and reusable room stamps</summary>
+                  <textarea
+                    data-tile="candidate"
+                    spellcheck="false"
+                    aria-label="Level map candidate JSON"
+                  ></textarea>
+                </details>
+                <details>
+                  <summary>Draft operation requests</summary>
+                  <pre data-tile="operations">No draft edits.</pre>
+                </details>
+              </div>
+            </div>
+            <p data-tile="status" role="status">
+              Preview a map, select a tile, then click or drag on its grid. Apply saves visuals,
+              collision and tags together. Use Studio Undo after applying.
             </p>
           </section>
           <section id="tests-panel" class="bottom-content">

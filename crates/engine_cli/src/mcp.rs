@@ -185,6 +185,14 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_tiles" => self.project.tiles(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
+            "engine_sprites" => self.project.sprites(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_effects" => self.project.effects(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -356,6 +364,20 @@ pub fn tool_definitions() -> Vec<Value> {
             json!({"path":path,"template":{"enum":["empty","arena"]}}),
             vec!["path", "template"],
             false,
+        ),
+        (
+            "engine_tiles",
+            "Inspect named tile maps or prepare bounded paint, fill, rectangle and room stamp edits. Returns original guards, complete visual/collision projection and exact apply operations. Current application required; never builds, writes or runs startup. Persist all returned operations together with guarded apply/transact.",
+            json!({"request":crate::tiles::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_sprites",
+            "Inspect sprite clips or run an isolated fixed-tick preview without game startup. Returns original source guards and sampled state. Persist candidate animation through guarded apply/transact.",
+            json!({"request":crate::sprites::request_schema()}),
+            vec!["request"],
+            true,
         ),
         (
             "engine_effects",

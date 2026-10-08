@@ -30,6 +30,12 @@ pub fn attack(
     let a = world.get::<Unit>(attacker).unwrap().clone();
     let b = world.get::<Unit>(target).unwrap().clone();
     let target_cell = cell(world, target);
+    crate::unit_animation::attack(
+        world,
+        attacker,
+        world_point(target_cell)[0],
+        world_point(cell(world, attacker))[0],
+    )?;
     crate::effects::attack(world, target_cell)?;
     let damage = a.role.damage();
     world.get_mut::<Unit>(attacker).unwrap().ap -= 1;
