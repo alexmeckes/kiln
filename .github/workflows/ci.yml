@@ -96,11 +96,18 @@ jobs:
         run: >-
           node scripts/check-content2d-studio.mjs
           --output test-results/content2d-studio --backend webgl --software
+      - name: Browser audio graph and output
+        run: node scripts/check-audio-browser.mjs --output test-results/audio-browser
+      - name: Guarded mixer authoring and isolated audition
+        run: >-
+          node scripts/check-audio-studio.mjs --output test-results/audio-studio
+          --backend webgl --software
       - run: node crates/engine_core/examples/verify_motion.mjs
       - run: node crates/engine_features/examples/verify_features.mjs
       - run: node crates/engine_features/examples/verify_navigation.mjs
       - run: node crates/engine_features/examples/verify_particles.mjs
       - run: node crates/engine_features/examples/verify_sprite_animation.mjs
+      - run: node crates/engine_features/examples/verify_audio_mixer.mjs
       - run: node crates/engine_features/examples/verify_rig_camera.mjs
       - run: node crates/engine_features/examples/verify_animation_blend.mjs
       - run: node crates/engine_features/examples/verify_controller_conformance.mjs
@@ -216,6 +223,12 @@ jobs:
       - name: Signal Run navigation and saved continuation
         if: matrix.game == 'action-game'
         run: node scripts/check-signal-navigation.mjs --output test-results/signal-navigation
+      - name: Adaptive game music, overlapping cues and saved continuation
+        if: matrix.game != 'workshop-game'
+        run: >-
+          node scripts/check-audio-games.mjs
+          --game ${{ matrix.game == 'action-game' && 'signal' || matrix.game == 'engine-lab' && 'lab' || 'tactics' }}
+          --output test-results/audio-games
       - name: Navigation controls and overlay
         if: matrix.game == 'action-game'
         run: >-
@@ -248,6 +261,12 @@ jobs:
           --name '${{ matrix.game }} idle (shared CI CPU, software WebGL)'
           --backend webgl --software --runs 1 --warmup 30 --frames 120
           --output test-results/performance/player.json
+      - name: Standalone audio and saved device lifecycle
+        if: matrix.game == 'action-game' || matrix.game == 'tactics-game'
+        run: >-
+          node scripts/check-audio-export.mjs --package test-results/player
+          --game ${{ matrix.game == 'action-game' && 'signal' || 'tactics' }}
+          --output test-results/audio-export --backend webgl --software
       - name: Pinned debugger screenshot and rejection evidence
         run: >-
           node scripts/performance-capture-check.mjs --project examples/${{ matrix.game }}

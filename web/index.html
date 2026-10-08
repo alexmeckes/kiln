@@ -152,6 +152,7 @@
             ><button data-bottom="effects">Effects</button>
             <button data-bottom="sprites">Sprites</button>
             <button data-bottom="tiles">Level maps</button>
+            <button data-bottom="audio">Audio mixer</button>
             <div class="bottom-actions">
               <span id="tick-label" class="mono">TICK 0</span
               ><button id="checkpoint-button">Capture checkpoint</button
@@ -269,6 +270,104 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
             </div>
             <p data-effect="status" role="status">
               Refresh emitters to preview an effect without running gameplay.
+            </p>
+          </section>
+          <section id="audio-panel" class="bottom-content content2d-panel">
+            <div class="content2d-controls">
+              <button data-audio="refresh">Refresh mixers</button>
+              <label
+                >Mixer<select data-audio="entity" aria-label="Audio mixer entity"></select
+              ></label>
+              <label
+                >Tick<input data-audio="ticks" type="number" min="0" max="600" value="0"
+              /></label>
+              <button data-audio="preview" disabled>Preview mix</button>
+              <button data-audio="audition" disabled>Audition sampled mix</button>
+              <button data-audio="stop">Stop audition</button>
+              <button data-audio="apply" disabled>Apply mixer</button>
+            </div>
+            <div class="audio-workspace">
+              <div class="audio-mixer-controls">
+                <strong>Authored mixer</strong>
+                <label>Bus<select data-audio="bus" aria-label="Audio bus"></select></label>
+                <label
+                  >Gain<input data-audio="gain" type="number" min="0" max="4" step="0.05" value="1"
+                /></label>
+                <label><input data-audio="mute" type="checkbox" />Mute</label>
+                <label><input data-audio="solo" type="checkbox" />Solo</label>
+                <strong>Preview commands</strong>
+                <label
+                  >At tick<input data-audio="at" type="number" min="0" max="600" value="0"
+                /></label>
+                <label>Cue<select data-audio="cue" aria-label="Audio preview cue"></select></label>
+                <label
+                  >World position<input
+                    data-audio="position"
+                    placeholder="[0, 0, 0] (optional)"
+                    aria-label="Audio cue position"
+                /></label>
+                <button data-audio="trigger" disabled>Queue cue</button>
+                <label
+                  >Music state<select data-audio="music" aria-label="Preview music state"></select
+                ></label>
+                <label
+                  >Quantize ticks<input
+                    data-audio="quantize"
+                    type="number"
+                    min="0"
+                    max="216000"
+                    value="0"
+                /></label>
+                <label
+                  >Fade ticks<input
+                    data-audio="duration"
+                    type="number"
+                    min="0"
+                    max="216000"
+                    value="30"
+                /></label>
+                <button data-audio="transition" disabled>Queue music transition</button>
+                <label
+                  >Target bus gain<input
+                    data-audio="target"
+                    type="number"
+                    min="0"
+                    max="4"
+                    step="0.05"
+                    value="0.5"
+                /></label>
+                <button data-audio="fade">Queue bus fade</button>
+                <button data-audio="clear">Clear commands</button>
+              </div>
+              <label
+                >Mixer candidate<textarea
+                  data-audio="candidate"
+                  spellcheck="false"
+                  aria-label="Audio mixer candidate JSON"
+                ></textarea>
+              </label>
+              <div class="audio-evidence">
+                <label
+                  >Isolated command timeline<textarea
+                    data-audio="commands"
+                    spellcheck="false"
+                    aria-label="Audio preview commands JSON"
+                  >
+[]</textarea>
+                </label>
+                <details open>
+                  <summary>Sampled voices and mix</summary>
+                  <pre data-audio="mix" aria-label="Audio preview mix"></pre>
+                </details>
+                <details>
+                  <summary>Allocation and transition decisions</summary>
+                  <pre data-audio="receipts" aria-label="Audio preview decisions"></pre>
+                </details>
+              </div>
+            </div>
+            <p data-audio="status" role="status">
+              Inspect or create a mixer, then preview cue allocation and music transitions without
+              running gameplay.
             </p>
           </section>
           <section id="sprites-panel" class="bottom-content content2d-panel">

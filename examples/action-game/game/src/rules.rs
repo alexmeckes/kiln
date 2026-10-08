@@ -294,7 +294,12 @@ pub fn mission(world: &mut EngineWorld, context: &TickContext) -> Result<(), Str
                     Some(PLAYER),
                     "Checkpoint activated",
                 );
-                engine_features::play_audio(world, crate::SOUND)?;
+                if world
+                    .get::<engine_features::AudioMixer>(crate::audio::MIXER)
+                    .is_none()
+                {
+                    engine_features::play_audio(world, crate::SOUND)?;
+                }
             }
         }
         if state.relays == 3

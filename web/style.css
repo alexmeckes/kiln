@@ -1701,3 +1701,51 @@ body.play-mode .viewport-bottom #interaction-hint {
     grid-column: 1 / -1;
   }
 }
+
+/* Audio source controls and the immutable Rust preview share one observation. */
+.audio-workspace {
+  display: grid;
+  grid-template-columns: minmax(150px, 0.7fr) minmax(260px, 1.3fr) minmax(260px, 1.3fr);
+  gap: 12px;
+  margin-top: 10px;
+  align-items: start;
+}
+.audio-workspace label,
+.audio-mixer-controls,
+.audio-evidence {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.audio-mixer-controls {
+  max-height: 420px;
+  overflow: auto;
+}
+.audio-mixer-controls input[type='checkbox'] {
+  width: auto;
+  align-self: flex-start;
+}
+.audio-workspace textarea {
+  width: 100%;
+  min-height: 300px;
+  resize: vertical;
+  font: 11px/1.5 var(--mono);
+}
+.audio-evidence textarea {
+  min-height: 120px;
+}
+.audio-evidence pre {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 11px;
+}
+@media (max-width: 1000px) {
+  .audio-workspace {
+    grid-template-columns: minmax(150px, 0.7fr) minmax(260px, 1.3fr);
+  }
+  .audio-evidence {
+    grid-column: 1 / -1;
+  }
+}

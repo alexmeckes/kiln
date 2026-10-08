@@ -62,6 +62,14 @@ source/projection edit through `engine tiles`; partial projection edits are reje
 Sprite and map previews retain the original document/catalog guards and run no
 game startup. New map ownership requires an otherwise unowned destination entity.
 
+`docs/audio.md` defines deterministic cues, bus envelopes, ducking and synchronized
+music. Game requests run before `features.audio_mixer`; Web Audio only renders
+resolved intent. Voice admission, private variation counters and pending fades
+are checkpoint state. Device completion never drives gameplay. Isolated audio
+previews retain original guards and never run game startup; dormant cue assets
+remain export dependencies. Game event readers must filter the current tick,
+because the engine retains a bounded history rather than clearing events each tick.
+
 ## Build and run
 
 ```sh

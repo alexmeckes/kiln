@@ -367,18 +367,13 @@ impl Project {
             kinds.insert(id, asset_kind(asset_format(&bytes)?.0));
         }
         for (entity_id, entity) in &scene.entities {
-            for &(component, field, expected) in ASSET_FIELDS {
-                if let Some(id) = entity
-                    .components
-                    .get(component)
-                    .and_then(|value| value.pointer(field))
-                    .and_then(Value::as_str)
-                    && kinds.get(id).copied() != Some(expected)
-                {
+            for reference in entity_asset_references(entity)? {
+                if kinds.get(&reference.id).copied() != Some(reference.kind) {
                     return Err(CliError::new(
                         "asset_kind_mismatch",
                         "Referenced content has the wrong kind for this component",
-                        json!({"entity_id":entity_id,"component":component,"field":field,"asset_id":id,"expected":expected,"actual":kinds.get(id)}),
+                        json!({"entity_id":entity_id,"component":reference.component,"field":reference.field,
+                            "asset_id":reference.id,"expected":reference.kind,"actual":kinds.get(&reference.id)}),
                     ));
                 }
             }
@@ -642,6 +637,7 @@ fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
         ("player.css", "player.css"),
         ("player-runtime.js", "player-runtime.js"),
         ("game-host.js", "game-host.js"),
+        ("game-host-audio.js", "game-host-audio.js"),
         ("game-host-ui.js", "game-host-ui.js"),
         ("package.json", "package.json"),
         ("pkg/engine_web.js", "pkg/engine_web.js"),
@@ -687,25 +683,71 @@ const ASSET_FIELDS: &[(&str, &str, &str)] = &[
     ("engine.particle_emitter@1", "/texture/asset", "texture"),
 ];
 
+struct AssetReference {
+    component: &'static str,
+    field: String,
+    id: String,
+    kind: &'static str,
+}
+
+fn entity_asset_references(
+    entity: &engine_model::EntityDef,
+) -> Result<Vec<AssetReference>, CliError> {
+    let mut references = Vec::new();
+    for &(component, field, kind) in ASSET_FIELDS {
+        if let Some(value) = entity
+            .components
+            .get(component)
+            .and_then(|value| value.pointer(field))
+            .filter(|value| !value.is_null())
+        {
+            let id = value.as_str().filter(|id| is_asset_id(id)).ok_or_else(|| {
+                CliError::new(
+                    "invalid_asset_id",
+                    "Asset references require a content SHA256",
+                    json!({"component":component,"field":field}),
+                )
+            })?;
+            references.push(AssetReference {
+                component,
+                field: field.into(),
+                id: id.into(),
+                kind,
+            });
+        }
+    }
+    // A cue's dormant variants and music stems are dependencies even when no
+    // voice currently plays. Admission and export use this same source walk.
+    if let Some(value) = entity.components.get(crate::audio::AUDIO_MIXER_COMPONENT) {
+        let mixer: engine_features::audio_mixer::AudioMixer =
+            serde_json::from_value(value.clone()).map_err(crate::serialization_error)?;
+        for (cue, source) in &mixer.cues {
+            for (index, variant) in source.variants.iter().enumerate() {
+                if !is_asset_id(&variant.asset) {
+                    return Err(CliError::new(
+                        "invalid_asset_id",
+                        "Cue variants require content SHA256 assets",
+                        json!({"component":crate::audio::AUDIO_MIXER_COMPONENT,"cue":cue,"variant":index}),
+                    ));
+                }
+                let cue_pointer = cue.replace('~', "~0").replace('/', "~1");
+                references.push(AssetReference {
+                    component: crate::audio::AUDIO_MIXER_COMPONENT,
+                    field: format!("/cues/{cue_pointer}/variants/{index}/asset"),
+                    id: variant.asset.clone(),
+                    kind: "audio",
+                });
+            }
+        }
+    }
+    Ok(references)
+}
+
 fn referenced_assets(scene: &Scene) -> Result<BTreeSet<String>, CliError> {
     let mut ids = BTreeSet::new();
     for entity in scene.entities.values() {
-        for &(component, field, _) in ASSET_FIELDS {
-            if let Some(value) = entity
-                .components
-                .get(component)
-                .and_then(|value| value.pointer(field))
-                .filter(|value| !value.is_null())
-            {
-                let id = value.as_str().filter(|id| is_asset_id(id)).ok_or_else(|| {
-                    CliError::new(
-                        "invalid_asset_id",
-                        "Asset references require a content SHA256",
-                        json!({"component":component,"field":field}),
-                    )
-                })?;
-                ids.insert(id.into());
-            }
+        for reference in entity_asset_references(entity)? {
+            ids.insert(reference.id);
         }
     }
     Ok(ids)

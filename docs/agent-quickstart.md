@@ -170,7 +170,7 @@ The default workbench exposes `window.engineStudio` for local inspection and con
 | `engineStudio.progress()` | Read-only loading/build/frame telemetry; submitted frames do not establish physical display presentation |
 | `engineStudio.session()` | Cheap world control phase, epoch, pending edge and failure; does not hash the full state |
 
-Internally, `WasmSimulation.game_host_state_json()` supplies a typed device projection: input-map, UI/UI-state and audio/audio-state components plus presentation/events. It intentionally omits rigs, gameplay components and resources. It is neither a complete observation nor a save format; its partial `scene` must not be persisted as authored content.
+Internally, `WasmSimulation.game_host_state_json()` supplies a typed device projection: input-map, UI/UI-state and legacy audio/audio-state components plus presentation/events and an optional resolved `audio_mix`. It intentionally omits rigs, gameplay components, mixer source/receipt history and resources. It is neither a complete observation nor a save format; its partial `scene` must not be persisted as authored content.
 
 Use play/stop/pause, named `actionStep`, checkpoint/restore and `runScenario` for controlled experiments. Await `play()`, `actionStep(...)`, `actionTape(...)`, `restore(...)` and save loading before observing their results: world transitions and candidate admission can load assets asynchronously. `actionTape` accepts up to 3,600 ordinary `{actions:{...}}` frames and pauses at admission boundaries. Studio scenarios select session mode for a world root. Persistent changes use guarded `apply`. For bounded queries, replay and retained evidence through CLI/MCP, follow the [debugger guide](debugger.md).
 
@@ -226,5 +226,12 @@ Instantiate/rebase read the latest prefab source while holding the content lock,
 A linked instance has a stable anchor and deterministic child IDs. Override operations are `set_property`, `set_component`, `remove_component` and `set_label`; they address template-local UUIDs. Custom component descriptors may declare `entity_references` JSON pointers for reference remapping. Sources and instance updates are separate transactions; updating a source does not silently rewrite all scenes.
 
 The feature catalog documents `engine.animation@1`, `engine.ui@1`, `engine.audio_source@1` and `engine.input_map@1`. Their runtime state is serializable and observable through generic scenarios. UI binds a registered resource's scalar JSON pointer using a literal `{value}` format token. Device input maps produce named actions in Rust; scenarios can supply those actions directly without browser input emulation.
+
+`engine.audio_mixer@1` adds named overlapping cues, bus envelopes and synchronized
+adaptive music. Discover with `engine audio --project ROOT --request inspect.json`
+or MCP `engine_audio`; preview a candidate with the observed document/catalog
+guards, inspect its admission receipts and resolved voices, then apply the returned
+operations through the ordinary journal. Preview never rebuilds or runs game
+startup. See [the audio contract](audio.md) for exact request examples and limits.
 
 Materials reference PNG/JPEG asset IDs through `color_texture`; audio sources reference WAV IDs through `asset`. Content-addressed asset import, integrity checks, metadata and export support meshes, textures and audio. Engine saves contain complete checkpoints plus format/version/checksum. Browser `engineStudio.save(slot)`, `load(slot)`, `listSaves()`, `saveJson(label)` and `loadSaveJson(json)` expose the same validated save contract used by the UI. IndexedDB holds browser slots; native Rust applications can serialize `Simulation::save_game` and restore through `load_game`. Rebuilt code or a changed initial scene requires an explicit migration outside this initial save profile.

@@ -45,6 +45,15 @@ The [world guide](docs/worlds.md) covers scene graphs, persistent session resour
 
 The [debugger guide](docs/debugger.md) covers isolated scene and campaign experiments, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. Campaign experiments pin the complete world and retain progression across transitions; restoring a checkpoint does not rerun startup. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
 
+[Production audio](docs/audio.md) adds named overlapping cues, priority receipts,
+bus fades/ducking and synchronized adaptive music. `engine audio`, MCP
+`engine_audio` and Studio's Audio mixer share guarded isolated previews. Signal
+Run, Lumen Tactics and the Courier course include original synthesized soundtracks
+and gameplay cues. Run `node crates/engine_features/examples/verify_audio_mixer.mjs`,
+`node scripts/check-audio-browser.mjs --output NEW_DIRECTORY`, and
+`node scripts/check-audio-games.mjs --game lab --output NEW_DIRECTORY` after fresh
+SDK/project builds; use `signal` and `tactics` for the other game workloads.
+
 [Campaign tooling acceptance](docs/campaign-tools-acceptance.json) records grouped recovery, cross-scene debugger faults, exact native/Wasm replay and both desktop GPU backends. The [fresh-agent campaign results](docs/campaign-agent-results.json) separately record creation and repair outcomes, including incomplete repair replay and instruction limits, against the [prespecified protocol](docs/agent-campaign-evaluation.md).
 
 Agents can measure named simulation systems and validation phases with `engine profile --project ROOT --request REQUEST.json`, MCP `engine_profile`, or HTTP `/api/profile`. The [profiling contract](docs/performance-api.md) covers bounded reports, workload/build identities and exact replay checks. Browser `engineStudio.profile()` and `enginePlayer.profile()` expose bounded runtime, frame and lifecycle observations. Play mode interpolates presentation between fixed ticks; checkpoints and authoritative snapshots remain unchanged.

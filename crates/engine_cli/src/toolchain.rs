@@ -1020,6 +1020,7 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             project.transaction(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
         "tiles" => project.tiles(serde_json::from_value(args).map_err(crate::serialization_error)?),
+        "audio" => project.audio(serde_json::from_value(args).map_err(crate::serialization_error)?),
         "sprites" => {
             project.sprites(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }

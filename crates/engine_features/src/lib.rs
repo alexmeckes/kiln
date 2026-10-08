@@ -5,6 +5,7 @@ pub mod animation_blend;
 pub mod animation_controller;
 pub mod animation_machine;
 pub mod audio;
+pub mod audio_mixer;
 pub mod camera;
 pub mod grid;
 pub mod ik;
@@ -27,6 +28,7 @@ pub use animation_blend::*;
 pub use animation_controller::*;
 pub use animation_machine::*;
 pub use audio::*;
+pub use audio_mixer::*;
 pub use camera::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_model::{Diagnostic, Scene};
@@ -333,6 +335,7 @@ impl Plugin for FeaturesTypesPlugin {
         particles::register(builder)?;
         sprite_animation::register(builder)?;
         tiles::register(builder)?;
+        audio_mixer::register(builder)?;
         world::register(builder)?;
         builder.register_component::<AnimationClip>(
             ANIMATION,
@@ -502,6 +505,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(PARTICLE_STATE)
                 .writes(SPRITE_ANIMATION_STATE)
                 .writes(AUDIO_STATE)
+                .writes(AUDIO_MIXER_STATE)
                 .writes(RIG_STATE)
                 .writes(ANIMATION_BLEND_STATE)
                 .writes(ANIMATION_CONTROLLER_STATE)
@@ -580,6 +584,12 @@ impl Plugin for FeaturesPlugin {
             audio::update,
         )?;
         builder.add_system(
+            SystemDescriptor::new("features.audio_mixer")
+                .reads(AUDIO_MIXER)
+                .writes(AUDIO_MIXER_STATE),
+            audio_mixer::update,
+        )?;
+        builder.add_system(
             SystemDescriptor::new("features.ui")
                 .reads(UI)
                 .writes(UI_STATE),
@@ -614,6 +624,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
     animation_controller::initialize(world)?;
     camera::initialize(world, context)?;
     audio::initialize(world, context)?;
+    audio_mixer::initialize(world, context)?;
     particles::initialize(world, context)?;
     sprite_animation::initialize(world, context)?;
     ui::update(world, context)
@@ -628,6 +639,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     ik::validate_world(world)?;
     camera::validate_world(world)?;
     audio::validate_world(world)?;
+    audio_mixer::validate_world(world)?;
     particles::validate_world(world)?;
     sprite_animation::validate_world(world)?;
     ui::validate_actions(world)?;

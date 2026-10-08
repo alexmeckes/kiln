@@ -77,3 +77,55 @@ try {
 } finally {
   sim.free();
 }
+
+// The audio director is projected as bounded resolved voices, not cloned source
+// definitions or admission history. This observation must also survive restore.
+const mixerId = '50000000-0000-4000-8000-000000000002';
+scene.entities[mixerId] = {
+  label: 'Mixer device projection',
+  parent: null,
+  components: {
+    'engine.audio_mixer@1': {
+      buses: { master: {}, music: { parent: 'master', gain: 0.3 } },
+      cues: {
+        bed: {
+          bus: 'music',
+          looped: true,
+          variants: [{ asset: 'b'.repeat(64), duration_ticks: 120 }],
+        },
+      },
+      music: {
+        layers: { bed: { cue: 'bed' } },
+        states: { explore: { bed: 1 } },
+        initial_state: 'explore',
+      },
+    },
+  },
+};
+const mixed = new WasmSimulation(JSON.stringify(scene), 17);
+let restored;
+try {
+  mixed.action_step(7, '{"actions":{}}');
+  const before = mixed.state_json();
+  const view = JSON.parse(mixed.game_host_state_json());
+  assert.equal(view.audio_mix.clock, 7);
+  assert.equal(view.audio_mix.voices.length, 1);
+  assert.equal(view.audio_mix.voices[0].position_ticks, 7);
+  assert.equal(view.audio_mix.voices[0].gain, Math.fround(0.3));
+  assert.equal(view.audio_mix.voices[0].asset, 'b'.repeat(64));
+  assert.equal(view.scene.entities[mixerId], undefined);
+  assert.equal(view.audio_mix_error, undefined);
+  assert.equal(mixed.state_json(), before);
+  restored = mixed.saved_candidate(mixed.save_game('Audio projection restore'));
+  assert.equal(restored.game_host_state_json(), mixed.game_host_state_json());
+  mixed.action_step(19, '{"actions":{}}');
+  restored.action_step(19, '{"actions":{}}');
+  assert.equal(restored.game_host_state_json(), mixed.game_host_state_json());
+  assert.equal(restored.state_json(), mixed.state_json());
+  console.log(
+    'Compact typed mixer observation, immutable reads and exact saved continuation passed',
+  );
+} finally {
+  restored?.free();
+  mixed.free();
+}

@@ -329,3 +329,25 @@ console.log(
 );
 
 await import('./check-game-host-ui.mjs');
+
+const fatalDeviceErrors = [],
+  isolatedAudioErrors = [];
+const isolatedDevice = new GameHost(new Surface('CANVAS'), new Surface(), {
+  onError: (error) => fatalDeviceErrors.push(error.message),
+  onAudioError: (error) => isolatedAudioErrors.push(error.message),
+});
+isolatedDevice.enabled = true;
+window.AudioContext = undefined;
+window.emit('keydown', { code: 'KeyZ', repeat: false });
+await Promise.resolve();
+await Promise.resolve();
+window.AudioContext = Audio;
+assert.deepEqual(
+  fatalDeviceErrors,
+  [],
+  'Audio unlock failure must not use the fatal game callback',
+);
+assert.deepEqual(isolatedAudioErrors, ['Web Audio is unavailable in this browser']);
+assert.equal(isolatedDevice.enabled, true);
+assert.equal(isolatedDevice.audioDeviceState().audio_diagnostics[0].code, 'context_failed');
+console.log('Device failures use the separate audio warning callback and preserve gameplay input');

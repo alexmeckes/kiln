@@ -1,5 +1,6 @@
 //! Lumen Tactics: an independent, deterministic game plugin.
 //! Combat, missions and AI belong here; sprites, navigation and input remain engine facilities.
+pub mod audio;
 pub mod campaign;
 pub mod effects;
 pub mod rules;
@@ -281,6 +282,7 @@ impl Plugin for TacticsPlugin {
             campaign::validate,
         )?;
         builder.register_resource(STATE, TacticsState::default(), validate_state)?;
+        audio::register(builder)?;
         for (name, description) in [
             ("cursor_left", "Move cursor left"),
             ("cursor_right", "Move cursor right"),

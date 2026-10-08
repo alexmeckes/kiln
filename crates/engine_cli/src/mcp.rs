@@ -189,6 +189,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_audio" => self.project.audio(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_sprites" => self.project.sprites(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -369,6 +373,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_tiles",
             "Inspect named tile maps or prepare bounded paint, fill, rectangle and room stamp edits. Returns original guards, complete visual/collision projection and exact apply operations. Current application required; never builds, writes or runs startup. Persist all returned operations together with guarded apply/transact.",
             json!({"request":crate::tiles::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_audio",
+            "Inspect audio mixer buses, named cues and adaptive music, or preview bounded fixed-tick cue, mix and music decisions in isolation. Requires original document/catalog guards and a current application; never builds, writes or runs game startup. Returns complete validated candidate and guarded apply operations.",
+            json!({"request":crate::audio::request_schema()}),
             vec!["request"],
             true,
         ),

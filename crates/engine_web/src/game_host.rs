@@ -1,7 +1,10 @@
 //! A device-facing projection. Complete authoring/state/checkpoint observations
 //! remain separate; browser UI/audio/input never need to copy a rig's clip data.
 use engine_core::{Engine, GameEvent, RenderEntity};
-use engine_features::{AudioSource, AudioState, InputMap, UiControl, UiElement, UiLayout, UiState};
+use engine_features::{
+    AudioMixFrame, AudioSource, AudioState, InputMap, UiControl, UiElement, UiLayout, UiState,
+    extract_audio_mix,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -11,6 +14,10 @@ pub(crate) struct GameHostState<'a> {
     scene: GameHostScene<'a>,
     entities: &'a [RenderEntity],
     events: &'a [GameEvent],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_mix: Option<AudioMixFrame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio_mix_error: Option<String>,
 }
 
 /// This is a projection for GameHost, not an authored Scene or save format.
@@ -81,7 +88,15 @@ pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
             entities.insert(id, GameHostEntity { components });
         }
     }
+    // Projection errors remain visible to the device observer. Trusted game code
+    // may have changed a mixer after its system; never silently hide that fault.
+    let (audio_mix, audio_mix_error) = match extract_audio_mix(world) {
+        Ok(frame) => (frame, None),
+        Err(error) => (None, Some(error)),
+    };
     GameHostState {
+        audio_mix,
+        audio_mix_error,
         tick: engine.tick(),
         scene: GameHostScene { entities },
         // This observation is serialized before the immutable engine borrow ends.
@@ -201,5 +216,51 @@ mod tests {
         engine.step(InputState::default()).unwrap();
         let view = serde_json::to_value(observe(&engine)).unwrap();
         assert!(view["scene"]["entities"].as_object().unwrap().is_empty());
+    }
+    fn mixer_scene() -> Scene {
+        serde_json::from_value(json!({
+            "schema_version":1,"id":"50000000-0000-4000-8000-000000000000",
+            "label":"Mixer projection","entities":{
+                ID:{"label":"Mixer","parent":null,"components":{
+                    "engine.audio_mixer@1":{
+                        "buses":{"master":{},"music":{"parent":"master","gain":0.3}},
+                        "cues":{"bed":{"bus":"music","looped":true,"variants":[{"asset":"a".repeat(64),"duration_ticks":120}]}},
+                        "music":{"layers":{"bed":{"cue":"bed"}},"states":{"explore":{"bed":1}},"initial_state":"explore"}
+                    }
+                }}
+            }
+        })).unwrap()
+    }
+
+    #[test]
+    fn mixer_projection_contains_resolved_intent_without_source_or_receipts() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+        let mut engine = builder.build(mixer_scene(), 17).unwrap();
+        engine.step(InputState::default()).unwrap();
+        let before = serde_json::to_value(engine.snapshot().unwrap()).unwrap();
+        let view = serde_json::to_value(observe(&engine)).unwrap();
+        assert_eq!(
+            view["audio_mix"],
+            serde_json::to_value(extract_audio_mix(engine.world()).unwrap()).unwrap()
+        );
+        assert_eq!(view["audio_mix"]["voices"][0]["position_ticks"], 1);
+        assert_eq!(view["audio_mix"]["voices"][0]["asset"], "a".repeat(64));
+        assert!(view["scene"]["entities"].as_object().unwrap().is_empty());
+        assert!(view.get("audio_mix_error").is_none());
+        assert_eq!(
+            before,
+            serde_json::to_value(engine.snapshot().unwrap()).unwrap()
+        );
+    }
+
+    #[test]
+    fn invalid_mixer_projection_reports_a_device_error_instead_of_disappearing() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesTypesPlugin).unwrap();
+        let engine = builder.build(mixer_scene(), 17).unwrap();
+        let view = serde_json::to_value(observe(&engine)).unwrap();
+        assert!(view.get("audio_mix").is_none());
+        assert!(view["audio_mix_error"].as_str().is_some());
     }
 }

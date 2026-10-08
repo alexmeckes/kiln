@@ -227,6 +227,7 @@ impl ProjectService {
             ("GET", "/api/scene") => Ok(Reply::Json(self.project.inspect(&query_path(query)?)?)),
             ("GET", "/api/assets") => Ok(Reply::Json(json!(self.project.assets()?))),
             ("POST", "/api/tiles") => Ok(Reply::Json(self.project.tiles(read_json(request)?)?)),
+            ("POST", "/api/audio") => Ok(Reply::Json(self.project.audio(read_json(request)?)?)),
             ("POST", "/api/sprites") => Ok(Reply::Json(self.project.sprites(read_json(request)?)?)),
             ("POST", "/api/effects") => Ok(Reply::Json(self.project.effects(read_json(request)?)?)),
             ("POST", "/api/navigation") => {

@@ -1,0 +1,169 @@
+use super::*;
+use engine_core::{EngineBuilder, EngineWorld, InputState, SystemDescriptor, TickContext};
+use engine_model::{EntityDef, Scene};
+const MIXER: &str = "a0d10000-0000-4000-8000-000000000001";
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AudioPreviewCommand {
+    Play {
+        at: u32,
+        cue: String,
+        #[serde(default)]
+        options: AudioPlayOptions,
+    },
+    Bus {
+        at: u32,
+        bus: String,
+        gain: f32,
+        fade_ticks: u32,
+    },
+    BusFlags {
+        at: u32,
+        bus: String,
+        mute: bool,
+        solo: bool,
+    },
+    Music {
+        at: u32,
+        state: String,
+        quantize_ticks: u32,
+        fade_ticks: u32,
+    },
+    Pause {
+        at: u32,
+        paused: bool,
+    },
+    Stop {
+        at: u32,
+        voice: u64,
+    },
+}
+impl AudioPreviewCommand {
+    pub fn at(&self) -> u32 {
+        match self {
+            Self::Play { at, .. }
+            | Self::Bus { at, .. }
+            | Self::BusFlags { at, .. }
+            | Self::Music { at, .. }
+            | Self::Pause { at, .. }
+            | Self::Stop { at, .. } => *at,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioMixerPreview {
+    pub state: AudioMixerState,
+    pub mix: AudioMixFrame,
+    pub decisions: Vec<AudioDecision>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Commands {
+    entries: Vec<AudioPreviewCommand>,
+}
+fn apply(world: &mut EngineWorld, at: u32) -> Result<(), String> {
+    let commands = world
+        .resource::<Commands>()
+        .ok_or("Missing audio preview commands")?
+        .entries
+        .clone();
+    for command in commands.iter().filter(|c| c.at() == at) {
+        match command {
+            AudioPreviewCommand::Play { cue, options, .. } => {
+                play_cue(world, MIXER, cue, options.clone())?;
+            }
+            AudioPreviewCommand::Bus {
+                bus,
+                gain,
+                fade_ticks,
+                ..
+            } => set_audio_bus(world, MIXER, bus, *gain, *fade_ticks)?,
+            AudioPreviewCommand::BusFlags {
+                bus, mute, solo, ..
+            } => set_audio_bus_flags(world, MIXER, bus, *mute, *solo)?,
+            AudioPreviewCommand::Music {
+                state,
+                quantize_ticks,
+                fade_ticks,
+                ..
+            } => set_music_state(world, MIXER, state, *quantize_ticks, *fade_ticks)?,
+            AudioPreviewCommand::Pause { paused, .. } => {
+                set_audio_mixer_paused(world, MIXER, *paused)?
+            }
+            AudioPreviewCommand::Stop { voice, .. } => stop_audio_voice(world, MIXER, *voice)?,
+        }
+    }
+    Ok(())
+}
+fn startup(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    apply(world, 0)
+}
+fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    apply(world, (context.tick + 1) as u32)
+}
+/// Pure isolated audio experiment. `at:0` runs after mixer initialization;
+/// `at:N` runs after N fixed ticks. Pausing audio does not pause this command
+/// timeline, so a later command can resume it. No game systems are constructed.
+pub fn preview_audio_mixer(
+    source: &AudioMixer,
+    commands: &[AudioPreviewCommand],
+    ticks: u32,
+) -> Result<AudioMixerPreview, String> {
+    validate_audio_mixer(source)?;
+    if ticks > 600
+        || commands.len() > 128
+        || commands.iter().any(|c| c.at() > ticks)
+        || !commands.windows(2).all(|c| c[0].at() <= c[1].at())
+    {
+        return Err(
+            "Audio preview requires <=600 ticks and <=128 time-ordered commands within the preview"
+                .into(),
+        );
+    }
+    let scene = Scene {
+        schema_version: 1,
+        id: "a0d10000-0000-4000-8000-000000000000".into(),
+        label: "Isolated audio preview".into(),
+        entities: BTreeMap::from([(
+            MIXER.into(),
+            EntityDef {
+                label: "Mixer".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    AUDIO_MIXER.into(),
+                    serde_json::to_value(source).map_err(|e| e.to_string())?,
+                )]),
+            },
+        )]),
+    };
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(crate::FeaturesPlugin)?;
+    builder.register_resource(
+        "audio.preview_commands@1",
+        Commands {
+            entries: commands.to_vec(),
+        },
+        |_| Ok(()),
+    )?;
+    builder.add_startup_system(
+        SystemDescriptor::new("audio.preview.initialize").after("features.initialize"),
+        startup,
+    )?;
+    builder.add_system(
+        SystemDescriptor::new("audio.preview.commands").after("features.audio_mixer"),
+        step,
+    )?;
+    let mut run = builder.build(scene, 0)?;
+    run.advance(ticks, InputState::default())?;
+    let state = run
+        .world()
+        .get::<AudioMixerState>(MIXER)
+        .ok_or("Preview mixer state missing")?
+        .clone();
+    let mix = extract_audio_mix(run.world())?.ok_or("Preview mixer projection missing")?;
+    Ok(AudioMixerPreview {
+        decisions: state.decisions.clone(),
+        state,
+        mix,
+    })
+}

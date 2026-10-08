@@ -205,6 +205,15 @@ fn input(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
             motor.desired_velocity = 0.;
             motor.jump = false;
         }
+    } else {
+        for id in couriers {
+            let motor = world
+                .get::<CharacterMotor2d>(&id)
+                .ok_or("Missing courier motor")?;
+            if motor.jump && motor.grounded {
+                world.emit("course.jump", &id, None, "Grounded courier jump");
+            }
+        }
     }
     Ok(())
 }

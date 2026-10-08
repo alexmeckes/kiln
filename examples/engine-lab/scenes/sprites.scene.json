@@ -6,14 +6,14 @@
           "filter": 4294967295,
           "friction": 0.6000000238418579,
           "memberships": 4294967295,
-          "restitution": 0.0,
+          "restitution": 0,
           "sensor": false,
           "shape": "box"
         },
         "engine.level_map@1": {
           "cell_size": [
-            1.0,
-            1.0
+            1,
+            1
           ],
           "cells": [
             "wall",
@@ -398,27 +398,27 @@
             }
           },
           "tint": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
+            1,
+            1,
+            1,
+            1
           ]
         },
         "engine.rigid_body2d@1": {
-          "angular_velocity": 0.0,
-          "gravity_scale": 1.0,
+          "angular_velocity": 0,
+          "gravity_scale": 1,
           "kind": "fixed",
           "lock_rotation": false,
-          "mass": 1.0,
+          "mass": 1,
           "velocity": [
-            0.0,
-            0.0
+            0,
+            0
           ]
         },
         "engine.tile_collider2d@1": {
           "cell_size": [
-            1.0,
-            1.0
+            1,
+            1
           ],
           "cells": [
             true,
@@ -755,8 +755,8 @@
           "layer": 0,
           "texture": "e36223131a3935c58a283ef85b6d3f6ee290db4a82170100f426b4b788f27089",
           "tile_size": [
-            1.0,
-            1.0
+            1,
+            1
           ],
           "tiles": [
             1,
@@ -1081,10 +1081,10 @@
             0
           ],
           "tint": [
-            1.0,
-            1.0,
-            1.0,
-            1.0
+            1,
+            1,
+            1,
+            1
           ]
         },
         "engine.transform3d@1": {
@@ -1763,6 +1763,249 @@
         }
       },
       "label": "Collect three energy cells, jump the spikes, reach the gate",
+      "parent": null
+    },
+    "89000000-0000-4000-8000-000000000997": {
+      "components": {
+        "engine.audio_mixer@1": {
+          "buses": {
+            "ambience": {
+              "gain": 0.5,
+              "parent": "master"
+            },
+            "master": {
+              "gain": 0.65
+            },
+            "music": {
+              "gain": 0.55,
+              "parent": "master"
+            },
+            "sfx": {
+              "gain": 0.85,
+              "parent": "master"
+            },
+            "ui": {
+              "gain": 0.7,
+              "parent": "master"
+            }
+          },
+          "cues": {
+            "bass": {
+              "bus": "music",
+              "concurrency": 1,
+              "gain": [
+                1,
+                1
+              ],
+              "looped": true,
+              "priority": 100,
+              "variants": [
+                {
+                  "asset": "a67f2ccd050be7b8ec2854b4520a621c3512387e119efb05a4ce6f51baeb7ad5",
+                  "duration_ticks": 480
+                }
+              ]
+            },
+            "bed": {
+              "bus": "music",
+              "concurrency": 1,
+              "gain": [
+                1,
+                1
+              ],
+              "looped": true,
+              "priority": 100,
+              "variants": [
+                {
+                  "asset": "035c358be07619e9381f587558e2374817b6da665bbdaebabfa57f273c5a9572",
+                  "duration_ticks": 480
+                }
+              ]
+            },
+            "hurt": {
+              "bus": "sfx",
+              "concurrency": 4,
+              "cooldown_ticks": 0,
+              "gain": [
+                1,
+                1
+              ],
+              "priority": 10,
+              "variants": [
+                {
+                  "asset": "a5483b0b54de89ae40bb6dabe1e0f796e49c255ed292bd511fca7d93d5ea5840",
+                  "duration_ticks": 24
+                }
+              ]
+            },
+            "impact": {
+              "bus": "sfx",
+              "concurrency": 4,
+              "cooldown_ticks": 0,
+              "gain": [
+                1,
+                1
+              ],
+              "priority": 10,
+              "variants": [
+                {
+                  "asset": "803d7c21310b4c813d49984bb105e89c1faf67b1d575709302237a804119bd61",
+                  "duration_ticks": 24
+                }
+              ]
+            },
+            "jump": {
+              "bus": "sfx",
+              "concurrency": 4,
+              "cooldown_ticks": 0,
+              "gain": [
+                1,
+                1
+              ],
+              "priority": 10,
+              "variants": [
+                {
+                  "asset": "85b64252f9cb9bf475dd5e12d059825f684fd737d284259bb5f8a00b80bd7101",
+                  "duration_ticks": 18
+                }
+              ]
+            },
+            "pickup": {
+              "bus": "sfx",
+              "concurrency": 4,
+              "cooldown_ticks": 0,
+              "gain": [
+                1,
+                1
+              ],
+              "priority": 50,
+              "variants": [
+                {
+                  "asset": "d1730e2da1ec69ff866840cbe67aaee98da70f15778c2c27af72d3331180f282",
+                  "duration_ticks": 30
+                }
+              ]
+            },
+            "rhythm": {
+              "bus": "music",
+              "concurrency": 1,
+              "gain": [
+                1,
+                1
+              ],
+              "looped": true,
+              "priority": 100,
+              "variants": [
+                {
+                  "asset": "680e7eb7d59d5bb6b0e69fd27689d0eafb84e7c86d0fb1854e4c285edbed1bb3",
+                  "duration_ticks": 480
+                }
+              ]
+            },
+            "step": {
+              "bus": "sfx",
+              "concurrency": 4,
+              "cooldown_ticks": 4,
+              "gain": [
+                0.7,
+                1
+              ],
+              "priority": 10,
+              "variants": [
+                {
+                  "asset": "5dda889ddfca08b044d45ca69a0cc362c8789429f75646722a0ae370e2fd9a5a",
+                  "duration_ticks": 8
+                },
+                {
+                  "asset": "e875063e7e89fd91f8b195c3f75517746d9a76330e1c6289b5233751eb52f0e5",
+                  "duration_ticks": 8
+                }
+              ]
+            },
+            "ui": {
+              "bus": "ui",
+              "concurrency": 4,
+              "cooldown_ticks": 0,
+              "gain": [
+                1,
+                1
+              ],
+              "priority": 10,
+              "variants": [
+                {
+                  "asset": "b0788cdec4d4eb4d2a37506cebc707890846d479cc1ff600a204ea070bdeaf19",
+                  "duration_ticks": 6
+                }
+              ]
+            },
+            "victory": {
+              "bus": "ui",
+              "concurrency": 4,
+              "cooldown_ticks": 0,
+              "gain": [
+                1,
+                1
+              ],
+              "priority": 50,
+              "variants": [
+                {
+                  "asset": "07932685a0a367dfa18617c311b1e177d0e1ebcf773fa2b3e65f5c41d0e56d06",
+                  "duration_ticks": 90
+                }
+              ]
+            }
+          },
+          "ducks": [
+            {
+              "attack_ticks": 3,
+              "gain": 0.55,
+              "release_ticks": 18,
+              "source_bus": "sfx",
+              "target_bus": "music"
+            }
+          ],
+          "music": {
+            "autoplay": true,
+            "initial_state": "exploration",
+            "layers": {
+              "bass": {
+                "cue": "bass"
+              },
+              "bed": {
+                "cue": "bed"
+              },
+              "rhythm": {
+                "cue": "rhythm"
+              }
+            },
+            "states": {
+              "combat": {
+                "bass": 1,
+                "bed": 0.7,
+                "rhythm": 1
+              },
+              "exploration": {
+                "bass": 0.3,
+                "bed": 1,
+                "rhythm": 0
+              },
+              "quiet": {
+                "bass": 0,
+                "bed": 0.3,
+                "rhythm": 0
+              },
+              "victory": {
+                "bass": 0.5,
+                "bed": 1,
+                "rhythm": 0.65
+              }
+            }
+          },
+          "seed": 1729,
+          "voice_limit": 32
+        }
+      },
+      "label": "Audio director · cues and adaptive music",
       "parent": null
     }
   },

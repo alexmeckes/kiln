@@ -31,6 +31,7 @@ const slotInput = document.getElementById('save-slot');
 const saveStatus = document.getElementById('save-status');
 const host = new GameHost(canvas, document.getElementById('game-ui'), {
   onError: fail,
+  onAudioError: audioWarning,
   pointerWorld: (x, y) => {
     if (!renderer || JSON.parse(renderer.camera_json()).projection !== '2d') return null;
     return JSON.parse(renderer.screen_to_world_2d(x, y, 0));
@@ -75,6 +76,14 @@ function resetClock(reason, resetWall = false) {
     if (previous) clockAccounting.exclude((now - previous) / 1000);
     previous = now;
   }
+}
+
+function audioWarning(error) {
+  // Device availability must not pause, fault or alter authoritative gameplay.
+  // Full bounded diagnostics remain available through the read-only observer.
+  soundButton.textContent = 'Sound warning';
+  soundButton.title = error?.message || String(error);
+  soundButton.dataset.warning = 'true';
 }
 
 function fail(error) {
@@ -481,8 +490,10 @@ soundButton.addEventListener('click', async () => {
     else host.stopVoices();
     soundButton.setAttribute('aria-pressed', String(host.audioEnabled));
     soundButton.textContent = host.audioEnabled ? 'Mute sound' : 'Enable sound';
+    soundButton.title = '';
+    delete soundButton.dataset.warning;
   } catch (error) {
-    fail(error);
+    host.reportAudio('context_failed', error?.message || String(error));
   }
 });
 document

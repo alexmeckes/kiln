@@ -1,5 +1,6 @@
 mod entry;
 pub use entry::main_entry;
+pub mod audio;
 pub mod character;
 pub mod content;
 pub mod debug;
@@ -40,6 +41,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect or preview an isolated audio mixer without building or running game startup.
+    Audio {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Inspect or prepare named tile maps without building or writing.
     Tiles {
         #[arg(long, default_value = ".")]
@@ -310,6 +318,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "effects_schema": effects::request_schema(),
             "tiles_schema": tiles::request_schema(),
             "sprites_schema": sprites::request_schema(),
+            "audio_schema": audio::request_schema(),
             "world_schema": world::request_schema(),
             "ui_layout_schema": ui::request_schema(),
             "transaction_schema": transaction::request_schema(),
@@ -361,6 +370,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "assets.list",
                 "tiles.inspect",
                 "tiles.prepare",
+                "audio.inspect",
+                "audio.preview",
                 "sprites.inspect",
                 "sprites.preview",
                 "effects.inspect",
@@ -416,6 +427,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project::Project::open(&project)?.profile(request)
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
+        Command::Audio { project, request } => project::Project::open(&project)?.audio(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
         Command::Tiles { project, request } => project::Project::open(&project)?.tiles(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,

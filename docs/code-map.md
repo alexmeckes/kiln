@@ -18,7 +18,7 @@ still include the vendored code.
 4. `engine_core::Engine` owns the running world. It admits logical actions at fixed ticks, runs ordered systems, validates state and refreshes presentation. `EngineWorld` is the stable-ID interface available to plugins.
    A multi-scene `WorldSession` owns one active engine and a prepared replacement. Its scoped resources enter before startup; its save restores an admitted checkpoint without rerunning startup. See [world lifecycle](worlds.md).
 5. `engine_web::WasmSimulation` exposes that runtime. `ArenaRenderer` renders its presentation; its historical name does not imply arena-specific simulation behavior.
-6. `web/game-host.js` adapts keyboard/mouse/gamepad samples, DOM UI, Web Audio and IndexedDB to serialized engine contracts. `web/app.js` coordinates Studio and the project service.
+6. `web/game-host.js` adapts keyboard/mouse/gamepad samples, DOM UI and IndexedDB to serialized engine contracts; its `AudioDevice` base in `web/game-host-audio.js` renders audio intent. `web/app.js` coordinates Studio and the project service.
 
 ## Where to make a change
 
@@ -42,6 +42,9 @@ still include the vendored code.
 | Change sprite/map Studio tools | `web/sprites-panel.js`, `web/tiles-panel.js`, `web/content2d-preview.js`, `crates/engine_cli/src/sprites.rs` | `scripts/check-content2d-panels.mjs`, real Studio checks on both backends |
 | Verify 2D gameplay examples | `examples/engine-lab/game/src/sprite_course.rs`, `examples/tactics-game/game/src/unit_animation.rs`, `scripts/author-content2d.py` | Game Rust tests, `scripts/check-content2d-games.mjs --game lab\|tactics --output NEW_DIRECTORY` |
 | Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `crates/engine_features/tests/features.rs`, `crates/engine_features/examples/verify_features.mjs` |
+| Add sound cues, mixing or adaptive music | `crates/engine_features/src/audio_mixer{,_runtime,_validation,_preview}.rs` | Audio mixer Rust tests, `verify_audio_mixer.mjs`, `scripts/check-audio-games.mjs`; see [audio](audio.md) |
+| Author or audition a mixer | `crates/engine_cli/src/audio.rs`, `web/audio-panel.js` | CLI audio tests, `scripts/check-audio-panel.mjs`, real Studio workflow |
+| Change browser audio devices | `web/game-host-audio.js`, `crates/engine_web/src/game_host.rs` | `scripts/check-audio-host.mjs`, `scripts/check-audio-browser.mjs`, typed device projection and standalone save/lifecycle checks |
 | Change responsive UI or virtual controls | `crates/engine_features/src/{ui_layout,ui_control,ui_source}.rs`, `web/game-host-ui.js` | Layout/control and `ui_world_view` Rust tests, `scripts/check-ui-conformance.mjs`, `scripts/check-game-host-ui.mjs`, real browser touch/focus/scroll checks; see [UI contracts](ui.md) |
 | Measure UI/device observation costs | `scripts/performance-ui{,-probe}.mjs`, `crates/engine_web/src/game_host.rs` | Retained before/after exports with identical harness; complete query/state/DOM comparison. Use `scripts/check-export-replay.mjs` for exhaustive campaign state parity and the campaign harness for frame budgets. |
 | Inspect UI through agent tools | `crates/engine_cli/src/ui.rs`, `WasmSimulation::ui_layout` | Project/CLI/HTTP/MCP parity test in `project_service.rs`; native/Wasm UI conformance |
@@ -71,7 +74,7 @@ still include the vendored code.
 | Change compilation or code reload | `crates/engine_cli/src/toolchain.rs` and its `toolchain/` modules below | `scripts/check-project-workflow.py` from a fresh project |
 | Change HTTP/MCP/CLI surfaces | `crates/engine_cli/src/{service,mcp,lib,entry}.rs`; delegate behavior to `Project` | `crates/engine_cli/tests/project_service.rs` |
 | Change GPU assets or rendering | `crates/engine_web/src/renderer*.rs`, `crates/engine_web/src/arena.wgsl` | Renderer unit/shader tests, Wasm Clippy, both browser backends |
-| Change browser devices/persistence | `web/game-host.js` | `scripts/check-game-host.mjs` plus real browser behavior |
+| Change browser devices/persistence | `web/game-host.js`, `web/game-host-audio.js` | `scripts/check-game-host.mjs`, audio host/output checks, plus real browser behavior |
 | Change Studio authoring/recovery | `web/app.js` | `scripts/check-editor-recovery.mjs` and browser edit/retry/undo |
 
 ## Discover and build deliberately

@@ -1,13 +1,23 @@
 import { GameHostUi } from './game-host-ui.js';
+import { AudioDevice } from './game-host-audio.js';
+export { cameraListener, wavDecodedBytes } from './game-host-audio.js';
 
 // Browser devices, UI and local storage adapt the engine's serialized contracts.
 // Simulation decisions, input mapping and playback clocks remain in Rust.
-export class GameHost {
+export class GameHost extends AudioDevice {
   constructor(
     canvas,
     layer,
-    { onError = () => {}, assetUrl = (id) => `./assets/${id}`, pointerWorld = () => null } = {},
+    {
+      onError = () => {},
+      onAudioError = () => {},
+      assetUrl = (id) => `./assets/${id}`,
+      pointerWorld = () => null,
+    } = {},
   ) {
+    super({ onError: onAudioError, assetUrl });
+    const audioError = (error) =>
+      this.reportAudio('context_failed', error?.message || String(error));
     this.canvas = canvas;
     this.layer = layer;
     this.onError = onError;
@@ -23,25 +33,14 @@ export class GameHost {
     this.pulses = {};
     this.ui = new GameHostUi(layer, {
       pulse: (action, value) => this.pulse(action, value),
-      unlock: () => this.unlockAudio().catch(this.onError),
+      unlock: () => this.unlockAudio().catch(audioError),
       onError,
     });
     this.nodes = this.ui.nodes;
-    this.audioBuffers = new Map();
-    this.audioLoads = new Map();
-    this.audioFailures = new Set();
-    this.audioBytes = 0;
-    this.generation = 0;
-    this.voices = new Map();
-    this.audioContext = null;
     this.enabled = false;
-    this.audioEnabled = true;
-    this.masterGain = null;
-    this.lastTick = -1;
     this.keyboardCodes = new Set();
     this.gamepadButtons = new Set();
     this.mapsPresent = false;
-    this.audioStarted = false;
     const editing = (event) =>
       ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) ||
       event.target?.isContentEditable;
@@ -54,7 +53,7 @@ export class GameHost {
       }
       this.keys.add(event.code);
       if (!event.repeat) this.keysPressed.add(event.code);
-      if (!event.repeat) this.unlockAudio().catch(onError);
+      if (!event.repeat) this.unlockAudio().catch(audioError);
       if (this.keyboardCodes.has(event.code)) event.preventDefault();
     });
     window.addEventListener('keyup', (event) => {
@@ -69,7 +68,7 @@ export class GameHost {
         this.pointerButtons.add(event.button);
         canvas.setPointerCapture?.(event.pointerId);
         if (event.pointerType === 'touch') event.preventDefault();
-        this.unlockAudio().catch(onError);
+        this.unlockAudio().catch(audioError);
       }
     });
     window.addEventListener('pointerup', (event) => {
@@ -136,35 +135,17 @@ export class GameHost {
     }
   }
   configure(scene) {
-    this.generation++;
+    this.configureAudio(scene);
     this.ui.reset();
-    const retainedAudio = new Set(
-      Object.values(scene.entities)
-        .map((entity) => entity.components['engine.audio_source@1']?.asset)
-        .filter(Boolean),
-    );
-    for (const [id, buffer] of this.audioBuffers) {
-      if (!retainedAudio.has(id)) {
-        this.audioBytes -= buffer.length * buffer.numberOfChannels * 4;
-        this.audioBuffers.delete(id);
-      }
-    }
     this.clearInput();
-    this.stopVoices();
-    this.lastTick = -1;
     this.keyboardCodes.clear();
     this.mapsPresent = false;
-    this.audioFailures.clear();
     this.syncInputMaps(scene);
   }
   // Bounded read-only device counters; no mutation bridge or simulation state.
   deviceState() {
     return {
-      generation: this.generation,
-      voices: this.voices.size,
-      audio_buffers: this.audioBuffers.size,
-      audio_bytes: this.audioBytes,
-      audio_loads: this.audioLoads.size,
+      ...this.audioDeviceState(),
       held_keys: this.keys.size,
       held_buttons: this.buttons.size,
       queued_pulses: Object.keys(this.pulses).length,
@@ -255,88 +236,9 @@ export class GameHost {
     this.pulses = {};
     return result;
   }
-  async unlockAudio() {
-    if (!this.audioEnabled) return;
-    if (!this.audioContext) {
-      const Context = window.AudioContext || window.webkitAudioContext;
-      if (!Context) throw new Error('Web Audio is unavailable in this browser');
-      this.audioContext = new Context();
-      this.masterGain = this.audioContext.createGain();
-      this.masterGain.connect(this.audioContext.destination);
-    }
-    if (this.audioContext.state === 'suspended') await this.audioContext.resume();
-    this.audioStarted = this.audioContext.state === 'running';
-  }
-  async loadAudio(id) {
-    if (this.audioBuffers.has(id)) return this.audioBuffers.get(id);
-    if (!this.audioContext) return null;
-    if (this.audioLoads.has(id)) return this.audioLoads.get(id);
-    if (this.audioFailures.has(id)) return null;
-    const generation = this.generation;
-    const pending = (async () => {
-      const response = await fetch(this.assetUrl(id));
-      if (!response.ok) throw new Error(`Audio ${id.slice(0, 12)} failed to load`);
-      const bytes = await boundedBody(response, 32 * 1024 * 1024);
-      if (!globalThis.crypto?.subtle)
-        throw new Error('Asset integrity verification requires HTTPS or localhost');
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-      const actual = Array.from(digest, (byte) => byte.toString(16).padStart(2, '0')).join('');
-      if (actual !== id)
-        throw new Error(`Audio ${id.slice(0, 12)} failed its SHA256 integrity check`);
-      if (generation !== this.generation) return null;
-      // Only PCM/float WAV is part of the asset contract. Bound allocation before decode.
-      const estimate = wavDecodedBytes(bytes);
-      if (estimate > 32 * 1024 * 1024) throw new Error('Decoded sound exceeds 32 MiB');
-      if (this.audioBytes + estimate > 128 * 1024 * 1024)
-        throw new Error('Decoded audio cache exceeds 128 MiB; shorten or remove sounds');
-      this.audioBytes += estimate;
-      try {
-        const audio = await this.audioContext.decodeAudioData(bytes),
-          actual = audio.length * audio.numberOfChannels * 4;
-        if (actual > 32 * 1024 * 1024 || this.audioBytes - estimate + actual > 128 * 1024 * 1024)
-          throw new Error('Decoded audio exceeds the cache budget');
-        if (generation !== this.generation) {
-          this.audioBytes -= estimate;
-          return null;
-        }
-        this.audioBytes += actual - estimate;
-        this.audioBuffers.set(id, audio);
-        return audio;
-      } catch (error) {
-        this.audioBytes -= estimate;
-        throw error;
-      }
-    })();
-    this.audioLoads.set(id, pending);
-    try {
-      return await pending;
-    } catch (error) {
-      if (generation !== this.generation) return null;
-      this.audioFailures.add(id);
-      throw error;
-    } finally {
-      if (this.audioLoads.get(id) === pending) this.audioLoads.delete(id);
-    }
-  }
-  stopVoice(id) {
-    const voice = this.voices.get(id);
-    if (!voice) return;
-    try {
-      voice.source.stop();
-    } catch {}
-    voice.source.disconnect();
-    voice.gain.disconnect();
-    voice.panner?.disconnect();
-    this.voices.delete(id);
-  }
-  stopVoices() {
-    for (const id of [...this.voices.keys()]) this.stopVoice(id);
-  }
   reset() {
-    this.generation++;
+    this.resetAudio();
     this.clearInput();
-    this.stopVoices();
-    this.lastTick = -1;
     this.ui.reset();
   }
   update(snapshot, { simulation, running = false, playing = false, camera = null } = {}) {
@@ -349,189 +251,13 @@ export class GameHost {
     this.layer.hidden = false;
     this.syncInputMaps(snapshot.scene);
     this.renderUi(snapshot.scene, simulation);
-    if (snapshot.tick < this.lastTick) this.stopVoices();
-    this.lastTick = snapshot.tick;
-    if (
-      !running ||
-      !this.audioEnabled ||
-      !this.audioContext ||
-      this.audioContext.state !== 'running'
-    ) {
-      this.stopVoices();
-      return;
-    }
-    const poses = new Map(snapshot.entities.map((entity) => [entity.id, entity]));
-    const alive = new Set();
-    if (camera) {
-      const listener = this.audioContext.listener,
-        { eye, forward, up } = cameraListener(camera),
-        time = this.audioContext.currentTime;
-      setAudioPosition(listener, eye, time);
-      if (listener.forwardX) {
-        [listener.forwardX, listener.forwardY, listener.forwardZ].forEach((p, i) =>
-          p.setValueAtTime(forward[i], time),
-        );
-        [listener.upX, listener.upY, listener.upZ].forEach((p, i) => p.setValueAtTime(up[i], time));
-      } else listener.setOrientation?.(...forward, ...up);
-    }
-    for (const [id, entity] of Object.entries(snapshot.scene.entities)) {
-      const source = entity.components['engine.audio_source@1'],
-        transport = entity.components['engine.audio_state@1'];
-      if (!source || !transport?.playing) continue;
-      alive.add(id);
-      const token = `${source.asset}:${transport.generation}:${source.looped}:${source.spatial}`;
-      let voice = this.voices.get(id);
-      if (voice && voice.token !== token) {
-        this.stopVoice(id);
-        voice = null;
-      }
-      if (!voice) {
-        const buffer = this.audioBuffers.get(source.asset);
-        if (!buffer) {
-          if (
-            !this.audioFailures.has(source.asset) &&
-            !this.audioLoads.has(source.asset) &&
-            this.audioLoads.size < 4
-          )
-            this.loadAudio(source.asset).catch(this.onError);
-          continue;
-        }
-        const offset = transport.position_ticks / 60;
-        if (!source.looped && offset >= buffer.duration) continue;
-        if (this.voices.size >= 64) continue;
-        const audio = this.audioContext.createBufferSource(),
-          gain = this.audioContext.createGain();
-        audio.buffer = buffer;
-        audio.loop = source.looped;
-        audio.connect(gain);
-        let panner = null;
-        if (source.spatial) {
-          panner = this.audioContext.createPanner();
-          panner.panningModel = 'HRTF';
-          panner.distanceModel = 'inverse';
-          panner.refDistance = 1;
-          panner.maxDistance = 10000;
-          gain.connect(panner);
-          panner.connect(this.masterGain);
-        } else gain.connect(this.masterGain);
-        voice = { source: audio, gain, panner, token };
-        this.voices.set(id, voice);
-        audio.onended = () => {
-          if (this.voices.get(id) === voice) {
-            audio.disconnect();
-            gain.disconnect();
-            panner?.disconnect();
-            this.voices.delete(id);
-          }
-        };
-        audio.start(0, source.looped ? offset % buffer.duration : offset);
-      }
-      voice.gain.gain.setValueAtTime(source.gain, this.audioContext.currentTime);
-      if (voice.panner)
-        setAudioPosition(
-          voice.panner,
-          poses.get(id)?.translation || [0, 0, 0],
-          this.audioContext.currentTime,
-        );
-    }
-    for (const id of [...this.voices.keys()]) if (!alive.has(id)) this.stopVoice(id);
+    this.updateAudio(snapshot, { running, playing, camera });
   }
   renderUi(scene, simulation) {
     this.ui.render(scene, simulation);
   }
 }
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-function setAudioPosition(target, position, time) {
-  if (target.positionX) {
-    [target.positionX, target.positionY, target.positionZ].forEach((param, i) =>
-      param.setValueAtTime(position[i], time),
-    );
-  } else target.setPosition?.(...position);
-}
-
-export function cameraListener(camera) {
-  const { yaw = 0, pitch = 0, distance = 0, target = [0, 0, 0] } = camera;
-  const radial = [
-    Math.sin(yaw) * Math.cos(pitch),
-    Math.sin(pitch),
-    Math.cos(yaw) * Math.cos(pitch),
-  ];
-  return {
-    eye: target.map((v, i) => v + radial[i] * distance),
-    forward: radial.map((v) => -v),
-    up: [-Math.sin(yaw) * Math.sin(pitch), Math.cos(pitch), -Math.cos(yaw) * Math.sin(pitch)],
-  };
-}
-async function boundedBody(response, limit) {
-  if (Number(response.headers.get('content-length')) > limit)
-    throw new Error('Audio exceeds 32 MiB');
-  if (!response.body) throw new Error('Audio response has no body');
-  const reader = response.body.getReader(),
-    parts = [];
-  let size = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) throw new Error('Audio exceeds 32 MiB');
-      parts.push(value);
-    }
-  } catch (error) {
-    await reader.cancel().catch(() => {});
-    throw error;
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const part of parts) {
-    bytes.set(part, offset);
-    offset += part.length;
-  }
-  return bytes.buffer;
-}
-export function wavDecodedBytes(buffer) {
-  const bytes = new Uint8Array(buffer),
-    view = new DataView(buffer),
-    tag = (offset) => String.fromCharCode(...bytes.subarray(offset, offset + 4));
-  if (
-    bytes.length < 44 ||
-    tag(0) !== 'RIFF' ||
-    tag(8) !== 'WAVE' ||
-    view.getUint32(4, true) + 8 !== bytes.length
-  )
-    throw new Error('Expected a complete WAV sound');
-  let channels = 0,
-    rate = 0,
-    align = 0,
-    dataBytes = 0;
-  for (let offset = 12; offset + 8 <= bytes.length;) {
-    const length = view.getUint32(offset + 4, true),
-      end = offset + 8 + length;
-    if (end > bytes.length) throw new Error('Truncated WAV chunk');
-    if (tag(offset) === 'fmt ') {
-      if (length < 16) throw new Error('Invalid WAV format');
-      const format = view.getUint16(offset + 8, true);
-      channels = view.getUint16(offset + 10, true);
-      rate = view.getUint32(offset + 12, true);
-      align = view.getUint16(offset + 20, true);
-      if (
-        ![1, 3].includes(format) ||
-        channels < 1 ||
-        channels > 8 ||
-        rate < 8000 ||
-        rate > 192000 ||
-        !align
-      )
-        throw new Error('Unsupported WAV format');
-    }
-    if (tag(offset) === 'data') dataBytes += length;
-    offset = end + (length % 2);
-  }
-  if (!align || !dataBytes || dataBytes % align) throw new Error('Invalid WAV sample data');
-  // Web Audio resamples at the device rate (up to192kHz budgeted here).
-  return Math.ceil(((dataBytes / align) * 192000) / rate) * channels * 4;
-}
-
 export class SaveSlots {
   constructor(project, scene) {
     this.prefix = `${project}:${scene}:`;

@@ -7,6 +7,8 @@ import init, {
 import { GameHost, SaveSlots } from './game-host.js';
 import { EffectsPanel, matchesEffectObservation } from './effects-panel.js';
 import { SpritesPanel } from './sprites-panel.js';
+import { AudioPanel } from './audio-panel.js';
+import { MixerPreviewAudio } from './game-host-audio.js';
 import { TilesPanel } from './tiles-panel.js';
 import { matchesContentObservation } from './content2d-preview.js';
 import { NavigationOverlay } from './navigation-overlay.js';
@@ -95,6 +97,10 @@ const state = {
 };
 const gameHost = new GameHost(canvas, $('game-ui'), {
   onError: (error) => fail(error),
+  onAudioError: (error) => {
+    record('audio warning', error.message);
+    notify(`Sound warning: ${error.message}`, true);
+  },
   assetUrl: (id) => (state.connected ? `/assets/${id}` : `./assets/${id}`),
   pointerWorld: (x, y) =>
     state.renderer && JSON.parse(state.renderer.camera_json()).projection === '2d'
@@ -284,6 +290,7 @@ async function loadAssets(scene, options = {}) {
   renderAssets();
 }
 async function activateScene(scene, revision = '', preserveHistory = false) {
+  audioPanel.invalidate();
   const token = runtimeGeneration.begin(state.editor);
   const candidate = WasmSimulation.editor(JSON.stringify(scene), 17);
   try {
@@ -365,6 +372,7 @@ const effectsPanel = new EffectsPanel({
 const content2dContext = () => ({
   selectedEntity: state.scene?.entities[state.selected],
   defaultTexture: [...state.assets.values()].find((asset) => asset.kind === 'texture')?.asset_id,
+  defaultAudio: [...state.assets.values()].find((asset) => asset.kind === 'audio')?.asset_id,
   connected: state.connected,
   path: state.path,
   documentId: state.scene?.id,
@@ -396,6 +404,23 @@ const tilesPanel = new TilesPanel({
     if (!matchesContentObservation(report, content2dContext()))
       throw new Error('Tile preview is stale. Prepare again before applying.');
     await commit(report.operations, 'Update level map');
+  },
+  onError: fail,
+});
+const audioPreview = new MixerPreviewAudio({
+  assetUrl: (id) => `/assets/${id}`,
+  report: (message) => record('audio preview', message),
+});
+const audioPanel = new AudioPanel({
+  root: $('audio-panel'),
+  api,
+  context: content2dContext,
+  audition: (frame) => audioPreview.audition(frame),
+  stop: () => audioPreview.stop(),
+  publish: async (report) => {
+    if (!matchesContentObservation(report, content2dContext()))
+      throw new Error('Audio preview is stale. Preview again before applying.');
+    await commit(report.operations, 'Update audio mixer');
   },
   onError: fail,
 });
@@ -2394,6 +2419,7 @@ if (!playMode)
     effects: () => effectsPanel.observation(),
     sprites: () => spritesPanel.observation(),
     tiles: () => tilesPanel.observation(),
+    audio: () => ({ ...audioPanel.observation(), device: audioPreview.observation() }),
     profile: studioProfile,
     setProfiling: (enabled) => {
       profiler.setEnabled(enabled);

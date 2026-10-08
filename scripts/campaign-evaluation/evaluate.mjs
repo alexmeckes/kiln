@@ -223,6 +223,7 @@ try {
       'player.css',
       'player-runtime.js',
       'game-host.js',
+      'game-host-audio.js',
       'package.json',
       'pkg/engine_web.js',
     ]) {

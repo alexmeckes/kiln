@@ -64,8 +64,13 @@ pub fn attack(
     }
     state.effect = Some((target_cell, tick.saturating_add(10)));
     state.attacks = state.attacks.saturating_add(1);
-    stop_audio(world, SOUND)?;
-    play_audio(world, SOUND)?;
+    if world
+        .get::<engine_features::AudioMixer>(crate::audio::MIXER)
+        .is_none()
+    {
+        stop_audio(world, SOUND)?;
+        play_audio(world, SOUND)?;
+    }
     outcome(world, state)?;
     Ok(true)
 }
@@ -312,6 +317,9 @@ pub fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
         .collect::<BTreeSet<_>>();
     let previously_held = state.held.clone();
     let pressed = |name: &str| down.contains(name) && !previously_held.contains(name);
+    if BUTTONS.iter().any(|name| pressed(name)) {
+        world.emit("tactics.ui", CONTROLLER, None, "Tactical input accepted");
+    }
     if pressed("restart") {
         let index = state.level;
         campaign::load(world, &mut state, index)?;
@@ -372,6 +380,11 @@ pub fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
         }
     }
     state.held = down;
+    if world.resource::<TacticsState>().unwrap().phase != state.phase
+        && matches!(state.phase, Phase::Victory | Phase::Complete)
+    {
+        world.emit("tactics.victory", CONTROLLER, None, "Relay secured");
+    }
     *world.resource_mut::<TacticsState>().unwrap() = state;
     Ok(())
 }
