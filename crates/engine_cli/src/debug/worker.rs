@@ -23,6 +23,58 @@ pub fn run_stdio() -> Result<Value, CliError> {
     wire_value(&run(request)?)
 }
 
+/// Job workers receive one length-prefixed request while stdin stays open as a
+/// supervisor lifetime channel. EOF terminates this isolated process even when
+/// trusted game code is stuck in startup, validation or a tick callback.
+pub fn run_stdio_with_parent_watch() -> Result<Value, CliError> {
+    run_stdio_with_parent_watch_and_application(None)
+}
+
+pub(crate) fn run_stdio_with_parent_watch_and_application(
+    factory: Option<engine_runtime::ApplicationFactory>,
+) -> Result<Value, CliError> {
+    let mut input = std::io::stdin();
+    let bytes = read_parent_watched_frame(&mut input)?;
+    std::thread::Builder::new()
+        .name("debug-parent-watch".into())
+        .spawn(move || {
+            // No further bytes are part of this protocol. EOF, a pipe error or
+            // unexpected input all revoke the worker's lifetime authority.
+            let _ = input.read_exact(&mut [0u8; 1]);
+            std::process::exit(74);
+        })
+        .map_err(|cause| super::error("debug_input", cause.to_string()))?;
+    let request: WorkerRequest =
+        serde_json::from_slice(&bytes).map_err(crate::serialization_error)?;
+    if let Some(factory) = factory {
+        engine_runtime::install_application(factory).map_err(crate::runtime_error)?;
+    }
+    wire_value(&run(request)?)
+}
+
+fn read_parent_watched_frame(input: &mut impl Read) -> Result<Vec<u8>, CliError> {
+    let mut header = [0u8; 8];
+    input
+        .read_exact(&mut header)
+        .map_err(|cause| super::error("debug_input", cause.to_string()))?;
+    let length = u64::from_le_bytes(header);
+    if length > MAX_SESSION_BYTES {
+        return Err(super::error("debug_limit", "Worker input exceeds 128 MiB"));
+    }
+    let mut bytes = Vec::new();
+    input
+        .take(length)
+        .read_to_end(&mut bytes)
+        .map_err(|cause| super::error("debug_input", cause.to_string()))?;
+    if bytes.len() as u64 != length {
+        return Err(super::error(
+            "debug_input",
+            "Worker request frame was truncated",
+        ));
+    }
+    Ok(bytes)
+}
+
 /// Both variants expose complete authoritative snapshots. Session stepping uses
 /// the normal prepared-scene ownership path before a tick becomes durable.
 enum Runtime {
@@ -310,4 +362,189 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         failure,
         replay,
     })
+}
+
+#[cfg(test)]
+mod parent_watch_tests {
+    use super::*;
+    use std::{
+        io::{Cursor, Write},
+        process::{Child, Command, Stdio},
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn framed_input_is_bounded_exact_and_does_not_wait_for_eof() {
+        let payload = b"{\"seed\":1}";
+        let mut bytes = (payload.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(payload);
+        bytes.push(99);
+        let mut input = Cursor::new(bytes);
+        assert_eq!(read_parent_watched_frame(&mut input).unwrap(), payload);
+        assert_eq!(input.position(), 8 + payload.len() as u64);
+        assert_eq!(
+            read_parent_watched_frame(&mut Cursor::new((MAX_SESSION_BYTES + 1).to_le_bytes()))
+                .unwrap_err()
+                .code,
+            "debug_limit"
+        );
+        for truncated in [vec![0; 7], 1u64.to_le_bytes().to_vec()] {
+            assert_eq!(
+                read_parent_watched_frame(&mut Cursor::new(truncated))
+                    .unwrap_err()
+                    .code,
+                "debug_input"
+            );
+        }
+    }
+
+    struct TestChild(Child);
+
+    impl Drop for TestChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn parent_pipe_closure_terminates_a_worker_inside_factory_or_startup() {
+        for phase in ["factory", "startup"] {
+            assert_parent_pipe_closure(phase);
+        }
+    }
+
+    fn request_bytes() -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "scene":{"schema_version":1,"id":"10000000-0000-4000-8000-000000000001","label":"Parent fence","entities":{}},
+            "seed":1,"checkpoint":null,"actions":[],"ticks":0,"assertions":[],"watch":[],
+            "replay_hashes":null,"baseline_hash":null
+        })).unwrap()
+    }
+
+    fn assert_parent_pipe_closure(phase: &str) {
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("callback-entered");
+        let mut child = TestChild(
+            Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "debug::worker::parent_watch_tests::hanging_worker_fixture",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env("ENGINE_PARENT_WATCH_TEST_MARKER", &marker)
+                .env("ENGINE_PARENT_WATCH_TEST_PHASE", phase)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::inherit())
+                .spawn()
+                .unwrap(),
+        );
+        let request = request_bytes();
+        let mut input = child.0.stdin.take().unwrap();
+        input
+            .write_all(&(request.len() as u64).to_le_bytes())
+            .unwrap();
+        input.write_all(&request).unwrap();
+        let started = Instant::now();
+        while !marker.exists() {
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "Worker exited before entering {phase}"
+            );
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "Worker never entered {phase}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        // Closing the only writer has the same pipe semantics as supervisor
+        // process death. No PID is sent to a different process for termination.
+        drop(input);
+        let closed = Instant::now();
+        loop {
+            if let Some(status) = child.0.try_wait().unwrap() {
+                assert_eq!(status.code(), Some(74));
+                break;
+            }
+            assert!(
+                closed.elapsed() < Duration::from_secs(2),
+                "Orphan worker survived stdin closure"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn supervisor_deadline_terminates_a_worker_stuck_in_factory_registration() {
+        use std::os::unix::fs::PermissionsExt;
+        fn shell_quote(path: &std::path::Path) -> String {
+            format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
+        }
+        let root = tempfile::tempdir().unwrap();
+        let marker = root.path().join("factory-entered");
+        let executable = root.path().join("factory-worker");
+        let script = format!(
+            "#!/bin/sh\nexport ENGINE_PARENT_WATCH_TEST_MARKER={}\nexport ENGINE_PARENT_WATCH_TEST_PHASE=factory\nexec {} --exact debug::worker::parent_watch_tests::hanging_worker_fixture --ignored --nocapture\n",
+            shell_quote(&marker),
+            shell_quote(&std::env::current_exe().unwrap())
+        );
+        std::fs::write(&executable, &script).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let started = Instant::now();
+        let cause = super::super::process::invoke_controlled(
+            &executable,
+            &crate::store::digest(script.as_bytes()),
+            &serde_json::from_slice(&request_bytes()).unwrap(),
+            2000,
+            2000,
+            &mut |_| Ok(super::super::process::WorkerControl::Continue),
+        )
+        .unwrap_err();
+        assert_eq!(cause.code, "debug_timeout");
+        assert!(
+            marker.exists(),
+            "The deadline must cover actual factory execution"
+        );
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    #[ignore = "Subprocess fixture; the parent-watch test supplies its lifetime pipe"]
+    fn hanging_worker_fixture() {
+        if std::env::var_os("ENGINE_PARENT_WATCH_TEST_MARKER").is_none() {
+            return;
+        }
+        fn application() -> Result<engine_core::EngineBuilder, String> {
+            if std::env::var("ENGINE_PARENT_WATCH_TEST_PHASE").as_deref() == Ok("factory") {
+                mark_and_hang()?;
+            }
+            let mut builder = engine_core::EngineBuilder::new();
+            builder.add_startup_system(
+                engine_core::SystemDescriptor::new("fixture.parent_watch"),
+                |_, _| mark_and_hang(),
+            )?;
+            Ok(builder)
+        }
+        fn mark_and_hang() -> Result<(), String> {
+            std::fs::write(
+                std::env::var_os("ENGINE_PARENT_WATCH_TEST_MARKER").unwrap(),
+                b"entered",
+            )
+            .map_err(|cause| cause.to_string())?;
+            loop {
+                thread::park();
+            }
+        }
+        crate::entry::execute_with_application(
+            crate::Cli {
+                command: crate::Command::DebugWorker { parent_watch: true },
+            },
+            Some(application),
+        )
+        .unwrap();
+    }
 }

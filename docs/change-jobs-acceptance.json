@@ -1,0 +1,754 @@
+{
+  "format": "engine-change-jobs-acceptance",
+  "version": 1,
+  "recorded_at": "2026-10-09T07:48:18.196489+00:00",
+  "status": "passed_recorded_scope",
+  "passed": true,
+  "scope": "Durable detached evaluation of fixed change-plan cases, observable progress, generation-guarded controls, recovery without replay of uncertain callbacks, and publication through existing source/evidence guards.",
+  "evidence_storage": "Raw evidence remains in ignored test-results/change-jobs/20261009-1. This checked-in record preserves artifact hashes and the verification stage of each run.",
+  "evidence_index": {
+    "path": "test-results/change-jobs/20261009-1/evidence-index.json",
+    "sha256": "51dc544c64c09c65b12c402dd65365918978326c3862a7378827d6d78ba4e73c",
+    "bytes": 32042
+  },
+  "evidence_artifact_count": 151,
+  "previous_milestone": {
+    "record": {
+      "path": "docs/change-suites-acceptance.json",
+      "sha256": "de86dd3c912f7c416f9f9c6aa3894b62be579449e30701a69b6b38d841022564",
+      "bytes": 96949
+    },
+    "scope": "Required-suite and earlier browser evidence remain separate. No previous GPU capture is relabeled as this background-job proof."
+  },
+  "native": {
+    "passed": true,
+    "stage": "after_bootstrap_attestation_and_existing_host_migration",
+    "game": "Lumen Tactics",
+    "profile": "dev",
+    "report": {
+      "path": "test-results/change-jobs/20261009-1/tactics/report.json",
+      "sha256": "464093511f568b8e569c02fbe23aa5e2dca5b6eee2ed038802172cf2bb5d2a6c",
+      "bytes": 155603
+    },
+    "harness": {
+      "path": "scripts/check-change-jobs.py",
+      "sha256": "41a91c8037713b15124ac5348c164868346905083845456bb27e369caded9f1c",
+      "bytes": 12160
+    },
+    "build": {
+      "build_id": "31cacd0684f4bbe4f987a136ffe87456bf6b11d418aabf1b30d40962642a94e4",
+      "source_hash": "dbe20c383204d23e5eabf8e19388a9b476599b4d7048cf55ddc4aaf41b490929",
+      "identities": {
+        "authoring": "5a0b7e285105d11ba09aa272de92e52aed0a26b0507c682790ec8ceb2d5bc2c4",
+        "editor": "fb6fe4809bd8293baf17f459081c546ec4eaa52453478859c3e71aebf9a1d8db",
+        "native": "3f2b5fb407f59f0d7980f9b9ddb27b5dd02fcfbcc0c7c6333d66d9854af4b498",
+        "presentation": "d9e0afd5b7b53d4049610f404a0a47b00cf14e4c80d977fecde696869ea6b65a",
+        "simulation": "b2f9d1707c72bcd449a1820833757ac7538f941255ab587e72061faeee4de832",
+        "wasm": "0fee09a0a8c0cbc0a25b3f97fa8f885319009dc9ec71c5152d369778d8a325a9"
+      },
+      "native": "test-results/change-jobs/20261009-1/tactics/game/.engine/builds/31cacd0684f4bbe4f987a136ffe87456bf6b11d418aabf1b30d40962642a94e4/engine_project",
+      "web": "test-results/change-jobs/20261009-1/tactics/game/.engine/builds/31cacd0684f4bbe4f987a136ffe87456bf6b11d418aabf1b30d40962642a94e4/web"
+    },
+    "private_fixture": {
+      "source": "examples/tactics-game",
+      "project": "test-results/change-jobs/20261009-1/tactics/game",
+      "original_unchanged": true,
+      "cache_warmup": {
+        "source": "test-results/change-suites/20261008-1/tactics/game/.engine/target",
+        "target": "test-results/change-jobs/20261009-1/tactics/game/.engine/target",
+        "separate_inodes": true,
+        "witness": "wasm32-unknown-unknown/release/deps/libuuid-3620749391c24634.rlib",
+        "scope": "Cargo compilation cache only; no old build selection or provenance copied"
+      },
+      "source_files": {
+        "path": "test-results/change-jobs/20261009-1/tactics/source-files.json",
+        "sha256": "3f2cc6977ee7be08633897d636528d2ed4eb2cfaacebe2c4eaa4d0e7373bc872",
+        "bytes": 7004
+      },
+      "before": {
+        "path": "test-results/change-jobs/20261009-1/tactics/project-files-before.json",
+        "sha256": "0623cb89ad26f2620d2b27f7ad4db650b18a9d8a2a4f03468efab1273ebace9f",
+        "bytes": 7004
+      },
+      "after_undo": {
+        "path": "test-results/change-jobs/20261009-1/tactics/project-files-after-undo.json",
+        "sha256": "0623cb89ad26f2620d2b27f7ad4db650b18a9d8a2a4f03468efab1273ebace9f",
+        "bytes": 7004
+      }
+    },
+    "coverage": {
+      "mandatory_cases": 5,
+      "additional_preview_cases": 1,
+      "case_side_runs": 12,
+      "completed_ticks": 2408,
+      "endpoint_assertions": 30,
+      "failed_runs": 0,
+      "interrupted_runs": 0,
+      "public_cli_calls": 35,
+      "status_snapshots": 14,
+      "check_groups": 5
+    },
+    "suite": {
+      "case_count": 5,
+      "cases": [
+        {
+          "action_frames": 6,
+          "assertion_count": 2,
+          "mode": "scene",
+          "name": "project/1",
+          "path": "tests/movement.scenario.json",
+          "revision": "b8ed9b36ae7aa384bb6fe67ed1fd2646d2476bd247a5a799bf0fb8f4b74717f9",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 6
+        },
+        {
+          "action_frames": 10,
+          "assertion_count": 3,
+          "mode": "scene",
+          "name": "project/2",
+          "path": "tests/combat.scenario.json",
+          "revision": "b58f849837ee76ec284e12c3a85502a86c4e251167cbfcc5a77f3656b578c630",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 10
+        },
+        {
+          "action_frames": 46,
+          "assertion_count": 3,
+          "mode": "scene",
+          "name": "project/3",
+          "path": "tests/restart.scenario.json",
+          "revision": "742de48250404f33043f98203837d7c00a2bcb13c423ca66ac7ea5523e94d83a",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 46
+        },
+        {
+          "action_frames": 691,
+          "assertion_count": 4,
+          "mode": "scene",
+          "name": "project/4",
+          "path": "tests/campaign.scenario.json",
+          "revision": "0b6ac979f5dbaefc3e15ddf37d3dcebbd1d32bbf192fab9cc904caf80dcad7e6",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 691
+        },
+        {
+          "action_frames": 391,
+          "assertion_count": 2,
+          "mode": "scene",
+          "name": "project/5",
+          "path": "tests/defeat.scenario.json",
+          "revision": "30506887f38fc6f401ae5f7e71a20f65680c4041f30f4813418f4e1f1c249668",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 391
+        }
+      ],
+      "default_timeout_ms": 5000,
+      "manifest_revision": "335f16136c2233a3441ae8e789e353931c70f3707b4abdf88c13c1b6fe1c3602",
+      "mode": "project",
+      "source_bytes": 48352,
+      "suite_id": "854799f06d6f3c338915ae402374defb08cbaa1b7d34c2eca2bc526cf832dec5",
+      "total_ticks": 1144
+    },
+    "cases": [
+      {
+        "name": "project/1",
+        "mandatory": true,
+        "baseline": {
+          "advanced": 6,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 2
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "8a5033b0a3694fd0b40a7900cd4c7caa0d7b9b5fae125d63c8e0649e2a84bb8a",
+          "wall_time_ms": 124
+        },
+        "candidate": {
+          "advanced": 6,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 2
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "36da6d8967c0fa1c9c3a30cd8b33d9abf4b80bd7692700c2fbe0d46d151a115c",
+          "wall_time_ms": 121
+        }
+      },
+      {
+        "name": "project/2",
+        "mandatory": true,
+        "baseline": {
+          "advanced": 10,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "bb5b722cc1bc7074f0daaf4d237caa4e552f73b4f2966da6f2c9c0eea3938b7d",
+          "wall_time_ms": 134
+        },
+        "candidate": {
+          "advanced": 10,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "a6e761e177ba3ee9110213137f9a9e62878a3dbd01fe00b5c82a8d8e890fdef6",
+          "wall_time_ms": 133
+        }
+      },
+      {
+        "name": "project/3",
+        "mandatory": true,
+        "baseline": {
+          "advanced": 46,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "dd28311d516c992f1394b6244ca445c62f8b4a2348d9508912fb17b6fb2bae03",
+          "wall_time_ms": 281
+        },
+        "candidate": {
+          "advanced": 46,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "97c4b9550a7d848dc0107ba8e785af39545d07ec75674057f6076a77ccd65941",
+          "wall_time_ms": 279
+        }
+      },
+      {
+        "name": "project/4",
+        "mandatory": true,
+        "baseline": {
+          "advanced": 691,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 4
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "e90201393a47c3859874d5a5578564d5220497a7e18d709771807ecb739516bd",
+          "wall_time_ms": 3620
+        },
+        "candidate": {
+          "advanced": 691,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 4
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "6d64778145a6547f7781b6df4ff79efc719afdf97d1c46cc00bec7a931844932",
+          "wall_time_ms": 3679
+        }
+      },
+      {
+        "name": "project/5",
+        "mandatory": true,
+        "baseline": {
+          "advanced": 391,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 2
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "462775a4bbd7f016cc6fed105c15ea17b1be18d5338556ecbf581a2b79ef9845",
+          "wall_time_ms": 1787
+        },
+        "candidate": {
+          "advanced": 391,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 2
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "09f6ecb6bb6d97c5592773f6e55ff0b8c6bb88d709458202c2b80279e589c4fb",
+          "wall_time_ms": 1783
+        }
+      },
+      {
+        "name": "preview",
+        "mandatory": false,
+        "baseline": {
+          "advanced": 60,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 1
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "36b1423edf3b87169a81c8bb75b62f6a80709872fe4078d658ddcb195d76187f",
+          "wall_time_ms": 321
+        },
+        "candidate": {
+          "advanced": 60,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 1
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "1310f473d1a8095b0eba9de725b50c3d41a606f4488bcffade3e17236735491d",
+          "wall_time_ms": 328
+        }
+      }
+    ],
+    "candidate_version": 3,
+    "background_jobs": true,
+    "candidate_id": "95444c49990793bcd25224f214b085447f9e0a8f21568aba02395cfcdd060653",
+    "job_start": {
+      "accepted": true,
+      "candidate_id": "95444c49990793bcd25224f214b085447f9e0a8f21568aba02395cfcdd060653",
+      "generation": 1,
+      "job_id": "b064bb10b97d3547c797a625236c6ad2a07816e96280d14cbdd9de2373ddc590",
+      "status": "queued",
+      "status_operation": "job_status"
+    },
+    "final_job": {
+      "job_id": "b064bb10b97d3547c797a625236c6ad2a07816e96280d14cbdd9de2373ddc590",
+      "candidate_id": "95444c49990793bcd25224f214b085447f9e0a8f21568aba02395cfcdd060653",
+      "generation": 1,
+      "status": "completed",
+      "runner_active": false,
+      "progress": {
+        "active": null,
+        "completed_runs": 12,
+        "completed_ticks": 2408,
+        "failed_runs": 0,
+        "interrupted_runs": 0,
+        "total_runs": 12
+      },
+      "evaluation_id": "64fdfc7dbdf1b08b53400bc324982e30277a2b8b473085bd041879dfe1713bd7",
+      "failure": null,
+      "unclaimed": false
+    },
+    "guards_and_retries": {
+      "stale_running_control": {
+        "code": "change_job_conflict",
+        "details": {
+          "actual_generation": 1,
+          "expected_generation": 2
+        },
+        "message": "Job control generation changed; inspect status before reconsidering this control"
+      },
+      "checks": [
+        "The immutable candidate includes every declared regression plus preview",
+        "Status remains accessible during the complete suite; progress and retries preserve generation 1",
+        "The completed job exposes ordinary bounded evidence and a matching immutable bundle",
+        "Exact tested bytes publish through the shared journal with stable retries",
+        "Grouped undo restores the private clone and preserves the original game"
+      ],
+      "publication": {
+        "candidate_id": "95444c49990793bcd25224f214b085447f9e0a8f21568aba02395cfcdd060653",
+        "evaluation_id": "64fdfc7dbdf1b08b53400bc324982e30277a2b8b473085bd041879dfe1713bd7",
+        "status": "published",
+        "transaction": {
+          "documents": [
+            {
+              "after_revision": "a9dfceed56e57c308af0919fabbef520c1e5344aa62b32853cc67391cc28ab1f",
+              "before_revision": "34354ad3509afc5443affb881d4c4b27dfc775407ccd6012291f55b5fe61128e",
+              "document_id": "20000000-0000-4000-8000-000000000000",
+              "path": "scenes/main.scene.json",
+              "scene_revision": "485ea961306288957449e02fbf4441d525bd6459f0b05b85c9126e19180d8ca8",
+              "write": true
+            }
+          ],
+          "kind": "apply_content",
+          "protocol_version": "1.0",
+          "request_context_digest": "a3a57f17d475d14456e289572c13918cee0585dfa31f44b40368a167701cd0c6",
+          "request_digest": "39dfe8da236068c898d55f954ba341bc1fa7e67ab2d96aaf70695150f465ca8d",
+          "request_id": "publish-background-suite",
+          "runtime": "not_attached",
+          "status": "committed",
+          "transaction_id": "79300a96-b7bb-4fe9-9572-bda7417239e4",
+          "undo_of": null,
+          "validated_worlds": [],
+          "validation_catalog": "80539c74a60a4b93b4346a61faa40eccf9b86f7941b26eb3d33f8ad7078eb8dd",
+          "visibility": "cooperative_project_lock"
+        }
+      },
+      "grouped_undo": {
+        "documents": [
+          {
+            "after_revision": "34354ad3509afc5443affb881d4c4b27dfc775407ccd6012291f55b5fe61128e",
+            "before_revision": "a9dfceed56e57c308af0919fabbef520c1e5344aa62b32853cc67391cc28ab1f",
+            "document_id": "20000000-0000-4000-8000-000000000000",
+            "path": "scenes/main.scene.json",
+            "scene_revision": "f355344d644b47baedaca2d4727ae076e45eda821666340d822f6e617dd72022",
+            "write": true
+          }
+        ],
+        "kind": "undo",
+        "protocol_version": "1.0",
+        "request_digest": "ed33e5127f9165d749a421c7837b8c51e59c9ff98158b04fd5c9f71824c6c64e",
+        "request_id": "undo-background-suite",
+        "runtime": "not_attached",
+        "status": "committed",
+        "transaction_id": "04e648ad-3a63-46c1-9d47-675d360ce0f9",
+        "undo_of": "79300a96-b7bb-4fe9-9572-bda7417239e4",
+        "validated_worlds": [],
+        "validation_catalog": "35af6bd769fd7742cee57156610ac795cf788df59ca0d62eac9f3234aeefa130",
+        "visibility": "cooperative_project_lock"
+      }
+    },
+    "bundle": {
+      "path": "test-results/change-jobs/20261009-1/tactics/game/.engine/changes/bundles/ff551273153187c045a32ac8c1108d1d558052820cd9fcff4782c031c4722d74.json",
+      "sha256": "ff551273153187c045a32ac8c1108d1d558052820cd9fcff4782c031c4722d74",
+      "bytes": 5496441
+    },
+    "bundle_limit_bytes": 134217728,
+    "pinned_native": {
+      "build_id": "31cacd0684f4bbe4f987a136ffe87456bf6b11d418aabf1b30d40962642a94e4",
+      "executable": "test-results/change-jobs/20261009-1/tactics/game/.engine/builds/31cacd0684f4bbe4f987a136ffe87456bf6b11d418aabf1b30d40962642a94e4/engine_project",
+      "executable_hash": "8a5bc2c28b55d18f5d08beb3b254f44eb6bc1081b4d1470f69c1823a35ed8b55",
+      "web_root": "test-results/change-jobs/20261009-1/tactics/game/.engine/builds/31cacd0684f4bbe4f987a136ffe87456bf6b11d418aabf1b30d40962642a94e4/web"
+    },
+    "runtime_scalar": {
+      "pointer": "/scene/entities/20000000-0000-4000-8000-000000000002/components/engine.grid_map@1/costs/0",
+      "candidate": 2,
+      "baseline": 1
+    },
+    "presentation_evidence": {
+      "passed": true,
+      "case": "preview",
+      "tick": 60,
+      "entity": "20000000-0000-4000-8000-000000000301",
+      "expected_typed": {
+        "text": "LUMEN / FIELD TEST",
+        "color": [
+          0.9399999976158142,
+          0.6800000071525574,
+          0.2800000011920929,
+          1.0
+        ]
+      },
+      "baseline": {
+        "text": "LUMEN / TACTICS",
+        "color": [
+          0.44999998807907104,
+          0.9100000262260437,
+          0.9599999785423279,
+          1.0
+        ]
+      },
+      "candidate": {
+        "text": "LUMEN / FIELD TEST",
+        "color": [
+          0.9399999976158142,
+          0.6800000071525574,
+          0.2800000011920929,
+          1.0
+        ]
+      },
+      "scope": "Exact native snapshot UI fields; GPU pixels and layout are separate evidence"
+    },
+    "observations": {
+      "start_request_seconds": 0.094,
+      "status_request_seconds": {
+        "count": 14,
+        "minimum": 0.005,
+        "maximum": 0.009
+      },
+      "scope": "One local dev/release fixture observation, including CLI process startup and transport; no general responsiveness or productivity conclusion"
+    }
+  },
+  "verification": {
+    "counting": "Layered runs overlap. Counts are stated per invocation and are not added together. No final full-workspace test run is claimed.",
+    "runs": [
+      {
+        "command": "cargo test -p engine_cli --locked",
+        "stage": "after_parent_watch_bootstrap_and_nonblocking_progress_before_final_capability_attestation",
+        "passed": true,
+        "scope": "Broad CLI regression run: 322 passed, 4 ignored. It predates the final host capability gate and reference-host migration; the focused final checks below cover those changes.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/cli-final.log",
+          "sha256": "4457ae36c5d4cea24ae9427e9f5ebf1db062ad822c0723fc9d13c025c5249c09",
+          "bytes": 36945
+        },
+        "tests": {
+          "passed": 322,
+          "failed": 0,
+          "ignored": 4
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --locked changes:: --lib",
+        "stage": "after_bootstrap_attestation_and_existing_host_migration",
+        "passed": true,
+        "scope": "All change module tests, including 13 job journal/control/recovery tests. Includes contention while supervising deadlines, corrupt and swapped artifacts, control receipts, queued capacity, and distinct lost baseline/candidate behavior.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/changes-final.log",
+          "sha256": "797933ff0bc7a447476848979376b9d3a300d86e64239472db575f78a5e0202f",
+          "bytes": 6039
+        },
+        "tests": {
+          "passed": 49,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --test change_jobs --locked",
+        "stage": "after_bootstrap_attestation_and_existing_host_migration",
+        "passed": true,
+        "scope": "Strict request schemas and public command discovery; detached completion, stable retries, actual HTTP and in-process MCP adapter, shared publication. Two explicitly invoked subprocess fault tests are ignored in this ordinary run.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/jobs-final.log",
+          "sha256": "8305ed44117e1975d94347415546cbf986b3cccb4f09e74b563e49f709930a9f",
+          "bytes": 1531
+        },
+        "tests": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 2
+        }
+      },
+      {
+        "command": "cargo build -p engine_cli --example debug_faults --locked",
+        "stage": "after_bootstrap_attestation_and_existing_host_migration",
+        "passed": true,
+        "scope": "Build the real trusted callback fault fixture with the bootstrap helper.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/fault-build-final.log",
+          "sha256": "03dc8b134de2cba0090bb2ce1cd3f3d59d1e2b510fc1fdfa9b27b7cd3c444947",
+          "bytes": 853
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --test change_jobs --test changes_evaluation --locked -- --ignored",
+        "stage": "after_bootstrap_attestation_and_existing_host_migration",
+        "passed": true,
+        "scope": "Two job fault tests count callbacks through cancellation/resumption and actual coordinator SIGKILL; watched child exit, retained sides and no replay of uncertain admitted work. One existing evaluation test covers returned errors, panics, timeouts and large fault output.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/fault-tests-final.log",
+          "sha256": "ef76864ec9b7a0fde1e9a2255669b4553e382281d32fa139daf98208f46227f3",
+          "bytes": 1504
+        },
+        "tests": {
+          "passed": 3,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --locked entry::tests --lib",
+        "stage": "after_bootstrap_attestation_and_existing_host_migration",
+        "passed": true,
+        "scope": "Safe helper/fallback capability, legacy eager registration rejection, failed helper non-attestation, coordinator skipping application factory, and ordinary application validation.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/bootstrap-entry-attestation.log",
+          "sha256": "4ab112fd6b6ee4876dce142f237531425b1c04101f757eb5ac535a90e2e2edb5",
+          "bytes": 1488
+        },
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --locked debug::worker::parent_watch_tests --lib",
+        "stage": "after_bootstrap_attestation_and_existing_host_migration",
+        "passed": true,
+        "scope": "Framed input bounds; closing coordinator pipe kills workers hung inside factory/startup; explicit deadline kills hanging factory. The ignored test is the child fixture invoked by these tests.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/bootstrap-parent-watch-attestation.log",
+          "sha256": "fe69812526771b7a8562cac3afbb075df94665a1878c4370252f96ab48360bb0",
+          "bytes": 1491
+        },
+        "tests": {
+          "passed": 3,
+          "failed": 0,
+          "ignored": 1
+        }
+      },
+      {
+        "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "stage": "after_bootstrap_attestation_and_existing_host_migration",
+        "passed": true,
+        "scope": "Workspace all-target Clippy completed; pre-existing vendor tiny_http warnings are retained in the log.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/engine-job-clippy-verified.log",
+          "sha256": "c6662dbc7bb37ccf08f1137ec5cd88d28ebf68b0e0cc91b6769d4b24e9f7b176",
+          "bytes": 878
+        }
+      },
+      {
+        "command": "npm run format:check",
+        "stage": "after_bootstrap_attestation_and_existing_host_migration",
+        "passed": true,
+        "scope": "Rust formatting and configured JavaScript Prettier checks.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/engine-job-format-verified.log",
+          "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178",
+          "bytes": 231
+        }
+      },
+      {
+        "command": "cargo build -p engine_cli --locked",
+        "stage": "after_bootstrap_attestation_and_existing_host_migration",
+        "passed": true,
+        "scope": "Fresh native engine used by the complete Tactics manifest proof.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/engine-job-build-verified.log",
+          "sha256": "39ec575e31d0c5e8c8c6c1f4421e3111df2c3e4cc53f6a4532cb37a00dd39455",
+          "bytes": 853
+        }
+      }
+    ],
+    "historical_runs": [
+      {
+        "command": "cargo test -p engine_cli --locked",
+        "stage": "before_bootstrap_and_nonblocking_progress_fixes",
+        "passed": true,
+        "scope": "Earlier 303-passing CLI run, 3 ignored; superseded for current coverage by the 322-passing run and final focused checks.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/engine-job-cli-tests.log",
+          "sha256": "671eda90262a5170ae034caff9c7f3b70fe9b0040636da9a574f1ba0a4ae8b13",
+          "bytes": 34880
+        },
+        "tests": {
+          "passed": 303,
+          "failed": 0,
+          "ignored": 3
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --locked changes::jobs::tests --lib",
+        "stage": "before_final_host_capability_attestation",
+        "passed": true,
+        "scope": "Earlier 13 job tests; all are rerun inside the final 49-test change-module suite.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/engine-change-job-unit-tests.log",
+          "sha256": "350c3b3ea76b83a687dd05d2721b82b55c12d576a9f2260f92de2eda3cb3a92e",
+          "bytes": 2332
+        },
+        "tests": {
+          "passed": 13,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --test change_jobs --locked",
+        "stage": "before_factory_bootstrap_fix",
+        "passed": true,
+        "scope": "Earlier normal external test run; final rerun is above.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/engine-change-jobs-transports.log",
+          "sha256": "8c5f0029bbf7d18d6fdb054f6436d18d9b0e433d48e6ab45291f717054599aa7",
+          "bytes": 1586
+        },
+        "tests": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 2
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --test change_jobs --locked -- --ignored",
+        "stage": "before_factory_bootstrap_fix",
+        "passed": true,
+        "scope": "Earlier cancellation/coordinator death proofs; final rerun is above.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/engine-change-jobs-fault-tests.log",
+          "sha256": "13e6f73d688c03f5b0066aa6fb9489bd4fc3f07b8734c92c99341425cb22540e",
+          "bytes": 1220
+        },
+        "tests": {
+          "passed": 2,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --locked changes::evaluation::tests --lib",
+        "stage": "after_factory_bootstrap_before_final_capability_attestation",
+        "passed": true,
+        "scope": "Eight evaluator tests, subsequently included in final changes-module tests.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/bootstrap-evaluation.log",
+          "sha256": "933b7273c94c63a77371b41a3ee8b4f49f9832db6db90ceaaf45eb08e77f200a",
+          "bytes": 1911
+        },
+        "tests": {
+          "passed": 8,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --locked debug::process::tests --lib",
+        "stage": "after_factory_bootstrap_before_final_capability_attestation",
+        "passed": true,
+        "scope": "Four supervision tests; no blanket final workspace test claim.",
+        "log": {
+          "path": "test-results/change-jobs/20261009-1/validation/bootstrap-supervision.log",
+          "sha256": "182c0bcf92ad22db22939cab0b7e5cfb33d4e6a38d88b902d4a7b0157c0165ac",
+          "bytes": 1404
+        },
+        "tests": {
+          "passed": 4,
+          "failed": 0,
+          "ignored": 0
+        }
+      }
+    ]
+  },
+  "retained_initial_failure": {
+    "log": {
+      "path": "test-results/change-jobs/20261009-1/validation/bootstrap-entry.log",
+      "sha256": "6c05b39e67feee9a9e7dcf8c53d48c4c5f679de0f057ab25504976f927c80bde",
+      "bytes": 1727
+    },
+    "classification": "Test expectation mismatch",
+    "observed": "Ordinary application validation returned simulation_error; the new test incorrectly expected runtime_error.",
+    "correction": "The test expectation was corrected; entry-fixed passed 2 tests and final entry-attestation passed 5. No runtime behavior was changed to match the mistaken expectation.",
+    "corrected_log": {
+      "path": "test-results/change-jobs/20261009-1/validation/bootstrap-entry-fixed.log",
+      "sha256": "b4c13027a039442b0a30aba029cbc1edcbcbd3b42f835de5c9d859b17e239ee4",
+      "bytes": 1273
+    }
+  },
+  "contract_boundaries": [
+    "Completed side counts include synthetic interrupted outcomes; failed_runs and interrupted_runs disclose them separately. The positive fixture had none.",
+    "An admitted side without durable output is never silently replayed. Resume retains committed outcomes and executes only untouched sides. A new explicit job is needed to rerun uncertain work.",
+    "An interrupted candidate blocks publication. An interrupted baseline remains disclosed and may coexist with a passing candidate, preserving existing repair semantics.",
+    "An inactive queued job is unclaimed and may safely resume. Control generations fence stale coordinators. Retained process IDs are diagnostic only; production lifetime control uses a runner lease and parent-watch pipe.",
+    "New helper-based or fallback hosts prepare version 3 candidates. Eager legacy custom wrappers remain version 2 and cannot start background jobs until migrated, rebuilt and prepared anew. Historical synchronous evaluation remains available.",
+    "Trusted Rust callbacks may perform external side effects. Deadline and parent-watch process isolation is not a security sandbox and does not roll back those effects.",
+    "This milestone includes native orchestration and retained native snapshot UI checks. It adds no GPU, browser, visual-quality, runtime-performance or general agent-productivity claim.",
+    "Fixed scenario cases establish only their declared input tapes and assertions; they do not prove all game behavior."
+  ]
+}

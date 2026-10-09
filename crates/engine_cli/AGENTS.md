@@ -27,5 +27,10 @@ Manifest plans must pin the complete declared regression suite. Test JSON can
 change without changing compiled build freshness; retain its exact source guards
 and recheck them at publication. Additional cases supplement, never replace, the
 suite. Suite discovery is source-only and must not compile or invoke callbacks.
+`changes/jobs/` owns background evaluation journals, control generations and
+per-job runner leases. Keep the global record lock short and release it before
+game workers. Commit control receipts atomically with their journal transition;
+never replay an admitted side with no durable outcome. A stored process ID is
+diagnostic only: the runner lease and parent-watch pipe own worker lifetimes.
 
 Keep stdout reserved for JSON/JSON-RPC. Compiler progress belongs on stderr and diagnostics in structured results. Check both custom applications and the bundled fallback; success on one registry does not establish success on the other.

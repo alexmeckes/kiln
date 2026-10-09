@@ -134,6 +134,96 @@ candidate's cases must all pass for publication. A failing baseline remains
 recorded evidence and can demonstrate a repair; it does not veto a passing
 candidate.
 
+## Run a background evaluation
+
+For a longer suite, `job_start` creates a durable job and returns a short receipt
+while a detached coordinator runs the pinned cases:
+
+```json
+{
+  "operation": "job_start",
+  "candidate_id": "CANDIDATE_ID_FROM_PREPARE",
+  "request_id": "evaluate-jump-background-1"
+}
+```
+
+Poll `{"operation":"job_status","job_id":"JOB_ID_FROM_START"}` through the same
+CLI, MCP or HTTP operation. Status remains available while simulation runs. It
+reports the candidate, control `generation`, `status`, `runner_active` and progress:
+total/completed case-side runs, completed ticks, and the active case name, side and
+elapsed milliseconds. Completed totals include retained interruption failures;
+`failed_runs` and `interrupted_runs` disclose those separately. These totals do
+not estimate ticks inside the currently running callback. A completed job exposes
+an `evaluation_id` and the ordinary evaluation summary in `result`; use that ID
+for the existing `bundle` and `publish` operations. Publication still checks every
+original source/build/suite guard and the fixed candidate assertions.
+The start receipt confirms durable admission, not successful process launch or
+passing tests. Poll status for launch failures, and check `result.passed` after
+completion: `completed` means the evaluation finished, including failed cases.
+
+Control generations start at 1. Progress updates do not change the generation;
+accepted cancellation or resumption advances it. Cancel using the generation
+observed in status:
+
+```json
+{
+  "operation": "job_cancel",
+  "job_id": "JOB_ID_FROM_START",
+  "generation": 1,
+  "request_id": "cancel-jump-background-1"
+}
+```
+
+An active job may report `cancelling` before it becomes `cancelled`. A lost
+coordinator is reported as `interrupted` once its runner lock is no longer held.
+Use `job_resume` with the latest generation and a new request ID to resume an
+inactive `queued`, `cancelled` or `interrupted` job. `completed` and `failed` jobs
+cannot resume. Control generations are bounded to 1–32; create a new job when the
+control budget is exhausted.
+An inactive `queued` job is reported as `unclaimed` and can be resumed without
+assuming its delayed coordinator ran. Reported worker process IDs are diagnostics;
+production controls use the lease and generation journal rather than signaling
+a stored PID.
+
+Each case-side run has durable admission and result records. Resume retains
+completed sides and runs only sides that were never admitted. An admitted run
+without a durable result becomes failed interruption evidence; it is never
+silently replayed. Start a new job with a new request ID to deliberately rerun
+uncertain work. Cancellation and process supervision do not roll back external
+effects from trusted Rust callbacks.
+An interrupted candidate side blocks publication. An interrupted baseline remains
+disclosed evidence and can coexist with a passing candidate, following the same
+repair semantics as an ordinary failing baseline.
+
+Repeat the identical mutation request after an uncertain response. `job_start`,
+`job_cancel` and `job_resume` return their original receipt on an exact retry,
+including its original status and generation. Use `job_status` for the current
+state. A stale control generation or incompatible state rejects a new mutation.
+Jobs use retained candidates and pinned workers without rebuilding or selecting a
+different application, so status and recovery remain available after source edits.
+The synchronous `evaluate` operation remains available for short experiments.
+Preparation records version 3 only when the native host attests parent-watched
+bootstrap support, or when using the bundled fallback. Preparation/status expose
+`candidate_version` and `background_jobs` so callers can inspect support before
+starting a job. Historical versions 1 and
+2 remain readable and synchronously evaluable; `job_start` rejects them with
+`change_job_unsupported`. An existing custom native host that eagerly calls
+`install_application` before `main_entry` still produces version 2 after an SDK
+update. Migrate its `app_native/src/main.rs` to the bootstrap helper and explicitly
+rebuild before preparing a new candidate:
+
+```rust
+fn main() {
+    engine_cli::main_entry_with_application(game::application);
+}
+```
+
+The helper parses the command before registration, skips game registration for a
+detached coordinator, and arms a watched worker's parent pipe before invoking the
+game factory. New project scaffolds use it automatically. Each project retains
+at most 16 jobs and admits at most two active coordinators. Archive inactive
+experiment evidence explicitly when the retained-job bound is reached.
+
 ## Inspect, preview and publish
 
 `status` retrieves a candidate's preparation summary without changing its inputs.
@@ -291,11 +381,14 @@ and explicitly invoked fault test. These checks establish the recorded cases,
 not performance or agent productivity.
 
 ```sh
-cargo test -p engine_cli --test changes_evaluation --test change_transports --locked
+cargo test -p engine_cli --test changes_evaluation --test change_transports --test change_jobs --locked
+cargo build -p engine_cli --example debug_faults --locked
+cargo test -p engine_cli --test change_jobs --locked -- --ignored
 node scripts/check-build-publication.mjs
 python3 scripts/check-change-plans.py --game action --output NEW_ACTION_DIRECTORY --cache-from examples/action-game
 python3 scripts/check-change-plans.py --game tactics --output NEW_TACTICS_DIRECTORY --cache-from examples/tactics-game
 python3 scripts/check-change-suites.py --game tactics --output NEW_SUITE_DIRECTORY --cache-from examples/tactics-game
+python3 scripts/check-change-jobs.py --output NEW_JOB_DIRECTORY --cache-from examples/tactics-game
 node scripts/capture-change.mjs --bundle RETAINED_BUNDLE_ARTIFACT --case preview --side candidate --output NEW_CAPTURE_DIRECTORY --backend webgpu
 ```
 
@@ -315,3 +408,18 @@ checkpoint, then restores and renders that checkpoint in a real browser with
 audio disabled. Repeat with `--side baseline` and the affected `webgl` backend
 when reviewing a visual change. Capture covers its selected case and backend;
 it does not claim visual quality or runtime performance.
+
+The job harness uses a fresh Lumen Tactics copy and every declared scenario plus
+preview. It retains status snapshots during execution, checks stable generations
+and exact retries, then publishes and undoes the tested bytes. Start/status
+latencies are recorded as local observations. The separate fault integration
+tests count trusted callback invocations through cancellation and coordinator
+death; they verify that resumption executes only untouched sides and that a
+worker exits when its coordinator's parent-watch pipe closes.
+
+The [background-job acceptance record](change-jobs-acceptance.json) retains the
+complete Tactics proof: 12 passing case-side runs, 2,408 ticks, 14 status snapshots,
+stale-control rejection, exact publication/retries and grouped undo. It separates
+the earlier 322-test CLI run from the final focused checks after host capability
+attestation, including real cancellation and coordinator-death tests. This native
+orchestration milestone adds no browser or performance claim.

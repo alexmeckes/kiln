@@ -1,6 +1,6 @@
 # Implementation status
 
-Date: October 8, 2026. Stage: guarded multi-scene authoring, isolated campaign debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, a shared skinned-character pipeline, and multi-scene campaign sessions. Imported-character game integration and standalone save/reload pass on both desktop GPU backends. Twelve earlier fresh-agent submissions passed independent simulation checks and 47/48 browser runs; conflicting fixture instructions invalidate that cohort's strict clean admission. Twenty complete edit-to-play samples measured 7.87s median and 10.14s p95, narrowly missing the 10s target. The full public-preview design gates remain open.
+Date: October 9, 2026. Stage: guarded multi-scene authoring, isolated campaign debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, a shared skinned-character pipeline, and multi-scene campaign sessions. Imported-character game integration and standalone save/reload pass on both desktop GPU backends. Twelve earlier fresh-agent submissions passed independent simulation checks and 47/48 browser runs; conflicting fixture instructions invalidate that cohort's strict clean admission. Twenty complete edit-to-play samples measured 7.87s median and 10.14s p95, narrowly missing the 10s target. The full public-preview design gates remain open.
 
 The profiling/interpolation milestone is verified: eight 120-active-second Signal
 Run trials passed the declared local desktop campaign gates on WebGPU and WebGL2,
@@ -166,6 +166,19 @@ declared tests across both games plus two previews, 26 passing baseline/candidat
 runs, stale-test conflicts with fresh builds, a failing mandatory regression,
 publication/retry/undo and five matching Wasm/browser captures. It distinguishes
 the frozen gameplay proof from later diagnostic-bound verification.
+
+Long change evaluations can run as durable background jobs through the same
+CLI/MCP/HTTP operation. Status reports completed case-side runs and current work
+while generation-guarded controls cancel or resume the job. Resume preserves
+completed results and runs untouched sides; admitted work without a durable
+result becomes failed interruption evidence rather than being replayed. Exact
+control retries retain their original acknowledgment, and publication still uses
+the existing fixed-evidence and source guards. See [background evaluations](changes.md#run-a-background-evaluation).
+The [job acceptance record](change-jobs-acceptance.json) covers all five declared
+Tactics scenarios plus preview on both sides, 2,408 native ticks, observed live
+status, guarded publication/retry/undo, and subprocess cancellation/death recovery.
+Its test counts distinguish the earlier broad CLI run from final focused checks;
+it does not add browser or performance evidence.
 
 Tracked source assets now have stable authoring recipes and immutable runtime
 content hashes. Shared CLI/MCP/HTTP operations inspect bounded declared component

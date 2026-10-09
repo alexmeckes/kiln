@@ -125,12 +125,13 @@ impl ProjectService {
                     | "forbidden_host"
                     | "path_outside_project"
                     | "reserved_path" => 403,
-                    "route_not_found" | "change_not_found" => 404,
+                    "route_not_found" | "change_not_found" | "change_job_not_found" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
                     | "change_build_conflict"
                     | "change_suite_conflict"
+                    | "change_job_conflict"
                     | "change_candidate_mismatch"
                     | "change_evaluation_mismatch"
                     | "change_tests_failed"
@@ -152,7 +153,9 @@ impl ProjectService {
                     | "change_limit"
                     | "change_case_limit"
                     | "change_suite_limit"
+                    | "change_job_limit"
                     | "change_tick_limit"
+                    | "change_evidence_limit"
                     | "change_storage_limit" => 413,
                     _ => 400,
                 };

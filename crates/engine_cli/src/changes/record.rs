@@ -18,6 +18,18 @@ use std::{
 
 const MAX_STORE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_FILES: usize = 512;
+// Creation and accounting share one inventory: no experiment type may silently
+// escape the aggregate storage bound when a new artifact directory is added.
+const DIRECTORIES: &[&str] = &[
+    "plans",
+    "evaluations",
+    "receipts",
+    "bundles",
+    "bin",
+    "jobs",
+    "runs",
+    "job-locks",
+];
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +52,16 @@ pub(super) struct Records {
 
 impl Records {
     pub fn open(project: &Path) -> Result<Self, CliError> {
+        Ok(Self::open_lock(project, false)?.expect("Blocking acquisition owns the record lock"))
+    }
+
+    /// Supervision must never wait behind another authoring operation's lock.
+    /// Missing progress observations are preferable to disabling a worker deadline.
+    pub fn try_open(project: &Path) -> Result<Option<Self>, CliError> {
+        Self::open_lock(project, true)
+    }
+
+    fn open_lock(project: &Path, nonblocking: bool) -> Result<Option<Self>, CliError> {
         let engine = project.join(".engine");
         create_durable_directory(&engine)?;
         let root = engine.join("changes");
@@ -53,11 +75,19 @@ impl Records {
             .truncate(false)
             .open(&lock)
             .map_err(|e| CliError::io(&lock, e))?;
-        fs2::FileExt::lock_exclusive(&file).map_err(|e| CliError::io(&lock, e))?;
-        for name in ["plans", "evaluations", "receipts", "bundles", "bin"] {
+        if nonblocking {
+            match fs2::FileExt::try_lock_exclusive(&file) {
+                Ok(()) => {}
+                Err(cause) if cause.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
+                Err(cause) => return Err(CliError::io(&lock, cause)),
+            }
+        } else {
+            fs2::FileExt::lock_exclusive(&file).map_err(|e| CliError::io(&lock, e))?;
+        }
+        for name in DIRECTORIES {
             create_durable_directory(&root.join(name))?;
         }
-        Ok(Self { root, _lock: file })
+        Ok(Some(Self { root, _lock: file }))
     }
 
     pub fn path(&self, kind: &str, id: &str) -> PathBuf {
@@ -114,7 +144,10 @@ impl Records {
     ) -> Result<Option<Value>, CliError> {
         let path = self.path("receipts", &digest(request_id.as_bytes()));
         if !history_file_exists(&path)? {
-            return Ok(None);
+            // Job controls commit their receipt in the same atomic document as
+            // the state transition. A crash cannot separate acceptance from the
+            // job it controls, or permit this request ID to be reused elsewhere.
+            return super::jobs::receipt(self, request_id, request_digest);
         }
         let bytes = read_history_file(&path, 512 * 1024)?;
         let record: ReceiptEnvelope =
@@ -217,10 +250,10 @@ impl Records {
         Ok((path, hash))
     }
 
-    fn reserve(&self, additional: u64) -> Result<(), CliError> {
+    pub(super) fn reserve(&self, additional: u64) -> Result<(), CliError> {
         let mut bytes = additional;
         let mut count = 1usize;
-        for name in ["plans", "evaluations", "receipts", "bundles", "bin"] {
+        for name in DIRECTORIES {
             let directory = self.root.join(name);
             for entry in fs::read_dir(&directory).map_err(|e| CliError::io(&directory, e))? {
                 let entry = entry.map_err(|e| CliError::io(&directory, e))?;

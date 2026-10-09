@@ -1,12 +1,59 @@
 use crate::{Cli, CliError, Command, execute};
 use clap::{Parser, error::ErrorKind};
+use std::cell::Cell;
+
+thread_local! {
+    static SAFE_APPLICATION_ENTRY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The bundled host has no eager game registration. Custom hosts must use the
+/// guarded entrypoint before installing their application; linking the new CLI
+/// alone does not make an older native wrapper safe for detached jobs.
+pub(crate) fn supports_background_workers() -> bool {
+    !engine_runtime::has_application() || SAFE_APPLICATION_ENTRY.with(Cell::get)
+}
+
+struct ApplicationEntryAttestation {
+    previous: bool,
+}
+
+impl ApplicationEntryAttestation {
+    fn enter(has_factory: bool) -> Self {
+        let previous = SAFE_APPLICATION_ENTRY.with(Cell::get);
+        if has_factory && !engine_runtime::has_application() {
+            SAFE_APPLICATION_ENTRY.with(|safe| safe.set(true));
+        }
+        Self { previous }
+    }
+}
+
+impl Drop for ApplicationEntryAttestation {
+    fn drop(&mut self) {
+        // A failed or unwound helper registration cannot attest a future eager
+        // install on the same thread. Successful registration keeps its marker.
+        if !engine_runtime::has_application() {
+            SAFE_APPLICATION_ENTRY.with(|safe| safe.set(self.previous));
+        }
+    }
+}
 
 pub fn main_entry() {
+    main_entry_for_application(None);
+}
+
+/// Parse the host operation before invoking a game's eager factory. Detached
+/// coordinators run no application code, and watched workers establish their
+/// parent lifetime fence before registration can call trusted game code.
+pub fn main_entry_with_application(factory: engine_runtime::ApplicationFactory) {
+    main_entry_for_application(Some(factory));
+}
+
+fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory>) {
     let mut protocol_stdout = false;
     let result = match Cli::try_parse() {
         Ok(cli) => {
             protocol_stdout = matches!(&cli.command, Command::Mcp { .. });
-            execute(cli)
+            execute_with_application(cli, factory)
         }
         Err(error)
             if matches!(
@@ -40,5 +87,106 @@ pub fn main_entry() {
     );
     if !success {
         std::process::exit(1);
+    }
+}
+
+pub(crate) fn execute_with_application(
+    cli: Cli,
+    factory: Option<engine_runtime::ApplicationFactory>,
+) -> Result<serde_json::Value, CliError> {
+    let _attestation = ApplicationEntryAttestation::enter(factory.is_some());
+    if matches!(&cli.command, Command::ChangeJobWorker { .. }) {
+        return execute(cli);
+    }
+    if matches!(&cli.command, Command::DebugWorker { parent_watch: true }) {
+        return crate::debug::worker::run_stdio_with_parent_watch_and_application(factory);
+    }
+    if let Some(factory) = factory {
+        engine_runtime::install_application(factory).map_err(crate::runtime_error)?;
+    }
+    execute(cli)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forbidden_factory() -> Result<engine_core::EngineBuilder, String> {
+        panic!("Detached coordinator must not invoke the game factory");
+    }
+
+    fn empty_factory() -> Result<engine_core::EngineBuilder, String> {
+        Ok(engine_core::EngineBuilder::new())
+    }
+
+    fn capabilities() -> Cli {
+        Cli {
+            command: Command::Capabilities,
+        }
+    }
+
+    #[test]
+    fn background_capability_distinguishes_fallback_from_legacy_registration() {
+        assert!(!engine_runtime::has_application());
+        assert!(supports_background_workers());
+        engine_runtime::install_application(empty_factory).unwrap();
+        assert!(!supports_background_workers());
+        // main_entry passes None; merely reaching the new CLI cannot upgrade
+        // an application whose native wrapper already invoked the factory.
+        execute_with_application(capabilities(), None).unwrap();
+        assert!(!supports_background_workers());
+        assert!(execute_with_application(capabilities(), Some(empty_factory)).is_err());
+        assert!(!supports_background_workers());
+    }
+
+    #[test]
+    fn helper_entry_attests_registration_before_application_commands() {
+        execute_with_application(capabilities(), Some(empty_factory)).unwrap();
+        assert!(engine_runtime::has_application());
+        assert!(supports_background_workers());
+    }
+
+    #[test]
+    fn failed_helper_cannot_attest_a_later_legacy_install() {
+        fn invalid_factory() -> Result<engine_core::EngineBuilder, String> {
+            Err("Fixture registration failed".into())
+        }
+        assert!(execute_with_application(capabilities(), Some(invalid_factory)).is_err());
+        assert!(!engine_runtime::has_application());
+        engine_runtime::install_application(empty_factory).unwrap();
+        assert!(!supports_background_workers());
+    }
+
+    #[test]
+    fn detached_job_coordinator_never_registers_the_application() {
+        let root = tempfile::tempdir().unwrap();
+        let cause = execute_with_application(
+            Cli {
+                command: Command::ChangeJobWorker {
+                    project: root.path().to_owned(),
+                    job_id: "0".repeat(64),
+                    generation: 1,
+                },
+            },
+            Some(forbidden_factory),
+        )
+        .unwrap_err();
+        assert_eq!(cause.code, "change_job_not_found");
+    }
+
+    #[test]
+    fn ordinary_commands_still_validate_the_application_factory() {
+        fn invalid_factory() -> Result<engine_core::EngineBuilder, String> {
+            Err("Fixture registration failed".into())
+        }
+        let cause = execute_with_application(
+            Cli {
+                command: Command::Capabilities,
+            },
+            Some(invalid_factory),
+        )
+        .unwrap_err();
+        assert_eq!(cause.code, "simulation_error");
+        assert!(cause.message.contains("Fixture registration failed"));
     }
 }

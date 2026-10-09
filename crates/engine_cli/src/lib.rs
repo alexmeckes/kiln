@@ -1,5 +1,5 @@
 mod entry;
-pub use entry::main_entry;
+pub use entry::{main_entry, main_entry_with_application};
 pub mod asset_pipeline;
 mod asset_references;
 pub mod audio;
@@ -147,7 +147,19 @@ pub enum Command {
         request: PathBuf,
     },
     #[command(hide = true)]
-    DebugWorker,
+    DebugWorker {
+        #[arg(long, hide = true)]
+        parent_watch: bool,
+    },
+    #[command(hide = true)]
+    ChangeJobWorker {
+        #[arg(long)]
+        project: PathBuf,
+        #[arg(long)]
+        job_id: String,
+        #[arg(long)]
+        generation: u64,
+    },
     /// Discover component schemas and the validation catalog identity.
     Schema,
     /// List the capabilities implemented by this local CLI.
@@ -347,7 +359,18 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .map_err(|e| CliError::new("invalid_debug_request", e.to_string(), json!({})))?;
             project::Project::open(&project)?.debug(request)
         }
-        Command::DebugWorker => debug::worker::run_stdio(),
+        Command::DebugWorker { parent_watch } => {
+            if parent_watch {
+                debug::worker::run_stdio_with_parent_watch()
+            } else {
+                debug::worker::run_stdio()
+            }
+        }
+        Command::ChangeJobWorker {
+            project,
+            job_id,
+            generation,
+        } => changes::run_job_worker(&project, &job_id, generation),
         Command::UiLayout { project, request } => {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|e| CliError::new("invalid_ui_request", e.to_string(), json!({})))?;
@@ -490,6 +513,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                     json!("change.prepare"),
                     json!("change.status"),
                     json!("change.evaluate"),
+                    json!("change.job_start"),
+                    json!("change.job_status"),
+                    json!("change.job_cancel"),
+                    json!("change.job_resume"),
                     json!("change.bundle"),
                     json!("change.publish"),
                     json!("query.entities"),

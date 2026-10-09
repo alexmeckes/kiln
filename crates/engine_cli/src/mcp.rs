@@ -373,7 +373,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_change",
-            "Prepare immutable guarded scene changes, evaluate fixed baseline/candidate scenarios in isolated pinned workers, inspect evidence and publish exactly the passing tested candidate. New preparation/publication require a current selected application; retained evaluation/status/bundles and exact retries remain available after source changes. Never builds. Original observations and complete guards reject stale publication. Writes candidate/evaluation records; publish writes scenes.",
+            "Prepare immutable guarded scene changes and evaluate fixed baseline/candidate scenarios in isolated pinned workers. Use job_start for durable background work, job_status for current progress, and generation-guarded job_cancel/job_resume controls; progress does not advance the control generation. Inspect evidence and publish exactly the passing tested candidate. New preparation/publication require a current selected application; retained evaluation/jobs/status/bundles and exact retries remain available after source changes. Never builds. Original observations and complete guards reject stale publication. Writes candidate/evaluation/job records; publish writes scenes.",
             json!({"request":crate::changes::request_schema()}),
             vec!["request"],
             false,

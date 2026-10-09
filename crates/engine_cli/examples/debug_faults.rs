@@ -12,6 +12,14 @@ struct Progress {
     value: u32,
 }
 fn application() -> Result<EngineBuilder, String> {
+    if std::env::var("ENGINE_DEBUG_FACTORY_FAULT").as_deref() == Ok("hang") {
+        if let Ok(path) = std::env::var("ENGINE_DEBUG_FACTORY_ENTERED") {
+            std::fs::write(path, b"factory entered").expect("fixture marker");
+        }
+        loop {
+            std::thread::park();
+        }
+    }
     let mut builder = EngineBuilder::new();
     FeaturesPlugin.build(&mut builder)?;
     builder
@@ -147,6 +155,5 @@ fn application() -> Result<EngineBuilder, String> {
     Ok(builder)
 }
 fn main() {
-    engine_runtime::install_application(application).unwrap();
-    engine_cli::main_entry();
+    engine_cli::main_entry_with_application(application);
 }

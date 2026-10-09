@@ -6,11 +6,24 @@ use std::{
     fs,
     io::{Read, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
+
+/// Observed supervisor progress, never an estimate of committed simulation ticks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WorkerProgress {
+    pub process_id: Option<u32>,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WorkerControl {
+    Continue,
+    Cancel,
+}
 
 pub fn invoke(
     executable: &Path,
@@ -30,12 +43,51 @@ pub(crate) fn invoke_with_timeout_limit(
     timeout_ms: u64,
     maximum_timeout_ms: u64,
 ) -> Result<WorkerResult, CliError> {
+    invoke_supervised(
+        executable,
+        expected_hash,
+        request,
+        timeout_ms,
+        maximum_timeout_ms,
+        None,
+    )
+}
+
+/// Controlled jobs retain an open stdin lifetime channel. The isolated worker
+/// exits when this supervisor process disappears, even inside a stuck callback.
+pub(crate) fn invoke_controlled(
+    executable: &Path,
+    expected_hash: &str,
+    request: &WorkerRequest,
+    timeout_ms: u64,
+    maximum_timeout_ms: u64,
+    control: &mut impl FnMut(WorkerProgress) -> Result<WorkerControl, CliError>,
+) -> Result<WorkerResult, CliError> {
+    invoke_supervised(
+        executable,
+        expected_hash,
+        request,
+        timeout_ms,
+        maximum_timeout_ms,
+        Some(control),
+    )
+}
+
+fn invoke_supervised(
+    executable: &Path,
+    expected_hash: &str,
+    request: &WorkerRequest,
+    timeout_ms: u64,
+    maximum_timeout_ms: u64,
+    mut control: Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
+) -> Result<WorkerResult, CliError> {
     if !(100..=maximum_timeout_ms).contains(&timeout_ms) {
         return Err(error(
             "invalid_timeout",
             format!("Timeout must be 100–{maximum_timeout_ms} milliseconds"),
         ));
     }
+    poll_control(&mut control, None, Duration::ZERO)?;
     let bytes = fs::read(executable).map_err(|e| CliError::io(executable, e))?;
     if digest(&bytes) != expected_hash {
         return Err(error(
@@ -47,28 +99,58 @@ pub(crate) fn invoke_with_timeout_limit(
     if input.len() as u64 > MAX_SESSION_BYTES {
         return Err(error("debug_limit", "Worker input exceeds 128 MiB"));
     }
-    let mut child = Command::new(executable)
-        .arg("debug-worker")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| CliError::io(executable, e))?;
-    let mut stdin = child.stdin.take().unwrap();
-    thread::spawn(move || {
-        let _ = stdin.write_all(&input);
-    });
-    let stdout = reader(child.stdout.take().unwrap(), MAX_SESSION_BYTES as usize);
-    let stderr = reader(child.stderr.take().unwrap(), 64 * 1024);
+    let parent_watch = control.is_some();
+    let mut command = Command::new(executable);
+    command.arg("debug-worker");
+    if parent_watch {
+        command.arg("--parent-watch");
+    }
+    let mut child = WorkerChild {
+        child: command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| CliError::io(executable, e))?,
+        reaped: false,
+    };
     let start = Instant::now();
+    poll_control(&mut control, Some(child.child.id()), start.elapsed())?;
+    let mut stdin = child.child.stdin.take().unwrap();
+    // The queued handle keeps stdin open after the writer finishes. Dropping the
+    // receiver closes it; process death closes every copy at the OS boundary.
+    let (stdin_sender, _stdin_lifetime) = mpsc::sync_channel::<ChildStdin>(1);
+    thread::spawn(move || {
+        if parent_watch
+            && stdin
+                .write_all(&(input.len() as u64).to_le_bytes())
+                .is_err()
+        {
+            return;
+        }
+        if stdin.write_all(&input).is_ok() && parent_watch {
+            let _ = stdin_sender.send(stdin);
+        }
+    });
+    let stdout = reader(
+        child.child.stdout.take().unwrap(),
+        MAX_SESSION_BYTES as usize,
+    );
+    let stderr = reader(child.child.stderr.take().unwrap(), 64 * 1024);
     let deadline = Duration::from_millis(timeout_ms);
+    let mut last_progress = Instant::now();
     let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
+        if last_progress.elapsed() >= Duration::from_millis(100) {
+            poll_control(&mut control, Some(child.child.id()), start.elapsed())?;
+            last_progress = Instant::now();
+        }
+        match child.child.try_wait() {
+            Ok(Some(status)) => {
+                child.reaped = true;
+                break status;
+            }
             Ok(None) if start.elapsed() < deadline => thread::sleep(Duration::from_millis(5)),
             Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
                 return Err(CliError::new(
                     "debug_timeout",
                     "Game worker exceeded its deadline and was terminated; last committed state is intact",
@@ -76,8 +158,6 @@ pub(crate) fn invoke_with_timeout_limit(
                 ));
             }
             Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
                 return Err(error("debug_worker", e.to_string()));
             }
         }
@@ -107,6 +187,42 @@ pub(crate) fn invoke_with_timeout_limit(
     }
     serde_json::from_value(envelope["result"].clone()).map_err(crate::serialization_error)
 }
+
+fn poll_control(
+    control: &mut Option<&mut dyn FnMut(WorkerProgress) -> Result<WorkerControl, CliError>>,
+    process_id: Option<u32>,
+    elapsed: Duration,
+) -> Result<(), CliError> {
+    if let Some(control) = control
+        && control(WorkerProgress {
+            process_id,
+            elapsed_ms: elapsed.as_millis().min(u128::from(u64::MAX)) as u64,
+        })? == WorkerControl::Cancel
+    {
+        return Err(error(
+            "debug_cancelled",
+            "Game worker was cancelled; no completed result was retained",
+        ));
+    }
+    Ok(())
+}
+
+/// Every early return and unwind terminates and reaps the owned worker. Do not
+/// signal a persisted PID: the live Child handle is this process's authority.
+struct WorkerChild {
+    child: Child,
+    reaped: bool,
+}
+
+impl Drop for WorkerChild {
+    fn drop(&mut self) {
+        if !self.reaped {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 fn reader(
     mut stream: impl Read + Send + 'static,
     maximum: usize,
@@ -138,6 +254,88 @@ fn reader(
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    fn request() -> WorkerRequest {
+        serde_json::from_value(json!({"scene":{},"seed":1,"checkpoint":null,
+            "actions":[],"ticks":0,"assertions":[],"watch":[],
+            "replay_hashes":null,"baseline_hash":null}))
+        .unwrap()
+    }
+
+    #[test]
+    fn preflight_cancellation_does_not_open_or_spawn_the_executable() {
+        let mut polls = 0;
+        let cause = invoke_controlled(
+            Path::new("/unused-cancelled-worker"),
+            "unused",
+            &request(),
+            5000,
+            5000,
+            &mut |progress| {
+                polls += 1;
+                assert!(progress.process_id.is_none());
+                assert_eq!(progress.elapsed_ms, 0);
+                Ok(WorkerControl::Cancel)
+            },
+        )
+        .unwrap_err();
+        assert_eq!(cause.code, "debug_cancelled");
+        assert_eq!(polls, 1);
+    }
+
+    #[test]
+    fn cancellation_control_errors_and_unwinds_terminate_and_reap_the_active_child() {
+        let temp = tempfile::tempdir().unwrap();
+        let executable = temp.path().join("loop");
+        let bytes = b"#!/bin/sh\nwhile :; do :; done\n";
+        fs::write(&executable, bytes).unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        for outcome in ["cancel", "error", "unwind"] {
+            let mut process_id = None;
+            let mut observed_elapsed = 0;
+            let started = Instant::now();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                invoke_controlled(
+                    &executable,
+                    &digest(bytes),
+                    &request(),
+                    5000,
+                    5000,
+                    &mut |progress| {
+                        assert!(progress.elapsed_ms >= observed_elapsed);
+                        observed_elapsed = progress.elapsed_ms;
+                        process_id = progress.process_id.or(process_id);
+                        if progress.elapsed_ms < 100 {
+                            return Ok(WorkerControl::Continue);
+                        }
+                        match outcome {
+                            "cancel" => Ok(WorkerControl::Cancel),
+                            "error" => {
+                                Err(error("fixture_control_failed", "Cannot retain progress"))
+                            }
+                            _ => panic!("fixture coordinator unwind"),
+                        }
+                    },
+                )
+            }));
+            match outcome {
+                "cancel" => assert_eq!(result.unwrap().unwrap_err().code, "debug_cancelled"),
+                "error" => assert_eq!(result.unwrap().unwrap_err().code, "fixture_control_failed"),
+                _ => assert!(result.is_err()),
+            }
+            assert!(observed_elapsed >= 100);
+            assert!(started.elapsed() < Duration::from_secs(2));
+            let observed = Command::new("ps")
+                .args(["-p", &process_id.unwrap().to_string(), "-o", "pid="])
+                .output()
+                .unwrap();
+            assert!(
+                observed.stdout.is_empty(),
+                "Owned child remains alive or unreaped"
+            );
+        }
+    }
+
     #[test]
     fn out_of_process_deadline_terminates_a_worker_that_never_returns() {
         let temp = tempfile::tempdir().unwrap();

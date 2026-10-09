@@ -2,6 +2,7 @@
 //! Source locks pin admission only; isolated workers execute after they are gone.
 mod diff;
 mod evaluation;
+mod jobs;
 mod record;
 mod suite;
 mod types;
@@ -14,6 +15,7 @@ use crate::{
 };
 pub use evaluation::EvaluationCase;
 use evaluation::EvaluationEvidence;
+pub use jobs::run_job_worker;
 use record::Records;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -34,6 +36,9 @@ pub fn limits() -> Value {
         "cases":MAX_CASES,"ticks_per_case":10000,"ticks_per_side":20000,
         "timeout_ms_per_worker":[100,evaluation::MAX_TIMEOUT_MS],
         "suite_source_bytes":MAX_REQUEST_BYTES,
+        "jobs":{"retained":16,"queued_or_active":2,"control_generations":32,
+            "journal_bytes":MAX_REPORT_BYTES,"progress_interval_ms":1000,
+            "cancellation_poll_ms":100,"recovery":"Completed sides are reused; admitted sides without durable results are failed, never automatically repeated"},
         "project_suite":"Manifest projects require the observed suite ID; all declared tests plus additional cases share the case/tick limits",
         "scope":"scene creates/replacements/deletes with complete authored inventory guards; no Rust, recipe, prefab source or asset blob writes",
         "verification":"fixed native scenario tapes and endpoint assertions, optional post-tick invariants; GPU capture is separate evidence",
@@ -79,6 +84,9 @@ impl Project {
             let summary = suite::observe(self.root())?.summary();
             require_report_bound(&summary)?;
             return Ok(summary);
+        }
+        if jobs::is_job_request(&request) {
+            return jobs::operate(self, &request);
         }
         let request_digest = engine_core::canonical_hash(&request).map_err(crate::runtime_error)?;
         // Exact immutable receipts are available even after edits make the build
@@ -167,7 +175,14 @@ impl Project {
                 verify_build(self, &build)?;
                 regression_suite.verify_current(self.root())?;
                 let candidate = Candidate {
-                    version: 2,
+                    // Older custom native hosts may eagerly register the game
+                    // before entering our CLI. Keep their synchronous protocol
+                    // available, but never promise a bootstrap fence they lack.
+                    version: if crate::entry::supports_background_workers() {
+                        3
+                    } else {
+                        2
+                    },
                     project_id: project_id(self),
                     build,
                     request: ChangeRequest::from_json(
@@ -193,6 +208,9 @@ impl Project {
                 // coordinator must not replay those effects on an exact retry.
                 let admission = evaluation_admission(candidate_id, request_id);
                 records.save_receipt(request_id, &request_digest, &admission)?;
+                // A synchronous caller keeps its exact durable admission, but
+                // must not block background status/cancel while workers run.
+                drop(records);
                 // No project/content/scene guard survives into these workers.
                 let outcome = (|| {
                     let evidence = evaluation::evaluate(
@@ -207,6 +225,7 @@ impl Project {
                         candidate_id: candidate_id.clone(),
                         evidence,
                     };
+                    let records = Records::open(self.root())?;
                     let evaluation_id = records.save("evaluations", &evaluation)?;
                     let mut result = evaluation.evidence.summary();
                     result["candidate_id"] = json!(candidate_id);
@@ -225,13 +244,14 @@ impl Project {
                     "candidate_id":candidate_id,"status":"failed","passed":false,
                     "interrupted":false,"failure":bounded_cause(&cause)})
                 });
+                let records = Records::open(self.root())?;
                 match records.finish_evaluation(request_id, &request_digest, &admission, &result) {
-                    Ok(()) => result,
+                    Ok(()) => return Ok(result),
                     Err(cause) => {
                         let mut result = admission;
                         result["receipt_recording"] = json!({"status":"failed","cause":bounded_cause(&cause),
                             "message":"Evaluation completion could not be recorded; retry this exact request to inspect its durable outcome. A new request ID is required to rerun workers."});
-                        result
+                        return Ok(result);
                     }
                 }
             }
@@ -324,6 +344,12 @@ impl Project {
             ChangeRequest::Suite => {
                 unreachable!("Source-only discovery returns before opening records")
             }
+            ChangeRequest::JobStart { .. }
+            | ChangeRequest::JobStatus { .. }
+            | ChangeRequest::JobCancel { .. }
+            | ChangeRequest::JobResume { .. } => {
+                unreachable!("Job operations return through their coordinator")
+            }
         };
         require_report_bound(&result)?;
         if let ChangeRequest::Publish { request_id, .. } = &request {
@@ -333,9 +359,6 @@ impl Project {
                 &request_digest,
                 result,
             ));
-        }
-        if matches!(&request, ChangeRequest::Evaluate { .. }) {
-            return Ok(result);
         }
         if let Some(id) = request.request_id() {
             records.save_receipt(id, &request_digest, &result)?;
@@ -500,8 +523,8 @@ fn require_current_application(executable: &std::path::Path) -> Result<(), CliEr
 
 fn load_candidate(project: &Project, records: &Records, id: &str) -> Result<Candidate, CliError> {
     let candidate: Candidate = records.load("plans", id)?;
-    if ![1, 2].contains(&candidate.version)
-        || (candidate.version == 2 && candidate.regression_suite.is_none())
+    if ![1, 2, 3].contains(&candidate.version)
+        || (candidate.version >= 2 && candidate.regression_suite.is_none())
         || candidate.project_id != project_id(project)
         || !matches!(&candidate.request, ChangeRequest::Prepare { .. })
     {
@@ -545,6 +568,7 @@ fn candidate_summary(id: &str, candidate: &Candidate) -> Result<Value, CliError>
         .collect();
     Ok(
         json!({"candidate_id":id,"status":"prepared","build_id":candidate.build.build_id,
+        "candidate_version":candidate.version,"background_jobs":candidate.version >= 3,
         "observation":observation,"documents":documents,"validated_worlds":candidate.overlay.validated_worlds,
         "regression_suite":candidate.regression_suite.as_ref().map(suite::SuitePin::summary),
         "cases":cases.iter().map(|case|json!({"name":case.name,"path":case.scenario.path,"mode":case.scenario.mode,

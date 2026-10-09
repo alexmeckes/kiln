@@ -40,6 +40,23 @@ pub enum ChangeRequest {
         candidate_id: String,
         request_id: String,
     },
+    JobStart {
+        candidate_id: String,
+        request_id: String,
+    },
+    JobStatus {
+        job_id: String,
+    },
+    JobCancel {
+        job_id: String,
+        generation: u64,
+        request_id: String,
+    },
+    JobResume {
+        job_id: String,
+        generation: u64,
+        request_id: String,
+    },
     Bundle {
         candidate_id: String,
         evaluation_id: String,
@@ -70,6 +87,9 @@ impl ChangeRequest {
         match self {
             Self::Prepare { request_id, .. }
             | Self::Evaluate { request_id, .. }
+            | Self::JobStart { request_id, .. }
+            | Self::JobCancel { request_id, .. }
+            | Self::JobResume { request_id, .. }
             | Self::Publish { request_id, .. } => Some(request_id),
             _ => None,
         }
@@ -141,8 +161,23 @@ impl ChangeRequest {
                     }
                 }
             }
-            Self::Status { candidate_id } | Self::Evaluate { candidate_id, .. } => {
-                valid_id(candidate_id)?
+            Self::Status { candidate_id }
+            | Self::Evaluate { candidate_id, .. }
+            | Self::JobStart { candidate_id, .. } => valid_id(candidate_id)?,
+            Self::JobStatus { job_id } => valid_id(job_id)?,
+            Self::JobCancel {
+                job_id, generation, ..
+            }
+            | Self::JobResume {
+                job_id, generation, ..
+            } => {
+                valid_id(job_id)?;
+                if !(1..=32).contains(generation) {
+                    return Err(error(
+                        "invalid_change",
+                        "Job control generation must be within 1..32",
+                    ));
+                }
             }
             Self::Bundle {
                 candidate_id,
@@ -179,6 +214,7 @@ pub(super) fn valid_id(id: &str) -> Result<(), CliError> {
 pub fn request_schema() -> Value {
     let hash = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
     let id = json!({"type":"string","minLength":1,"maxLength":256});
+    let generation = json!({"type":"integer","minimum":1,"maximum":32});
     let transaction = crate::transaction::request_schema();
     let apply = &transaction["oneOf"][0]["properties"];
     let mut scenario = crate::scenario::request_schema();
@@ -194,8 +230,12 @@ pub fn request_schema() -> Value {
                 "invariants":{"type":"array","maxItems":128,"items":scenario["properties"]["assertions"]["items"]},"timeout_ms":{"type":"integer","minimum":100,"maximum":super::evaluation::MAX_TIMEOUT_MS,"default":5000}}}}}},
         {"type":"object","additionalProperties":false,"required":["operation","candidate_id"],"properties":{"operation":{"const":"status"},"candidate_id":hash}},
         {"type":"object","additionalProperties":false,"required":["operation","candidate_id","request_id"],"properties":{"operation":{"const":"evaluate"},"candidate_id":hash,"request_id":id}},
+        {"type":"object","additionalProperties":false,"required":["operation","candidate_id","request_id"],"properties":{"operation":{"const":"job_start"},"candidate_id":hash,"request_id":id}},
+        {"type":"object","additionalProperties":false,"required":["operation","job_id"],"properties":{"operation":{"const":"job_status"},"job_id":hash}},
+        {"type":"object","additionalProperties":false,"required":["operation","job_id","generation","request_id"],"properties":{"operation":{"const":"job_cancel"},"job_id":hash,"generation":generation,"request_id":id}},
+        {"type":"object","additionalProperties":false,"required":["operation","job_id","generation","request_id"],"properties":{"operation":{"const":"job_resume"},"job_id":hash,"generation":generation,"request_id":id}},
         {"type":"object","additionalProperties":false,"required":["operation","candidate_id","evaluation_id"],"properties":{"operation":{"const":"bundle"},"candidate_id":hash,"evaluation_id":hash}},
         {"type":"object","additionalProperties":false,"required":["operation","candidate_id","evaluation_id","request_id"],"properties":{"operation":{"const":"publish"},"candidate_id":hash,"evaluation_id":hash,"request_id":id}},
         {"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"const":"suite"}}}
-    ],"description":"Prepare immutable scene/world changes, compare fixed tests in isolated workers, export pinned inputs for separate Wasm evidence, and publish the exact passing candidate with original guards. No source-code or asset-blob writes."})
+    ],"description":"Prepare immutable scene/world changes, compare fixed tests synchronously or through durable background jobs, inspect progress and guarded cancellation/resumption, export pinned inputs for separate Wasm evidence, and publish the exact passing candidate with original guards. No source-code or asset-blob writes."})
 }

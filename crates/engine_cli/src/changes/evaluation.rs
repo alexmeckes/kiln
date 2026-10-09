@@ -135,12 +135,40 @@ pub(crate) fn evaluate(
     candidate: &Documents,
 ) -> Result<EvaluationEvidence, CliError> {
     validate_cases(cases)?;
+    let runs = cases.iter().map(|case| {
+        // Baseline faults are observations, not a veto on testing a repair.
+        (
+            execute_case(executable, executable_hash, case, baseline),
+            execute_case(executable, executable_hash, case, candidate),
+        )
+    });
+    assemble_runs(cases, runs)
+}
+
+/// Combine completed, durably retained sides without invoking any game code.
+/// The coordinator authenticates each side artifact against its immutable
+/// candidate, case index and side before supplying it here.
+pub(crate) fn assemble(
+    cases: &[EvaluationCase],
+    runs: Vec<(RunEvidence, RunEvidence)>,
+) -> Result<EvaluationEvidence, CliError> {
+    validate_cases(cases)?;
+    if runs.len() != cases.len() {
+        return Err(error(
+            "change_incomplete_evidence",
+            "Every fixed case requires both baseline and candidate evidence",
+        ));
+    }
+    assemble_runs(cases, runs)
+}
+
+fn assemble_runs(
+    cases: &[EvaluationCase],
+    runs: impl IntoIterator<Item = (RunEvidence, RunEvidence)>,
+) -> Result<EvaluationEvidence, CliError> {
     let mut evidence = Vec::new();
     let mut budget = EvidenceBudget { bytes: 0 };
-    for case in cases {
-        // Baseline faults are observations, not a veto on testing a repair.
-        let baseline = execute_case(executable, executable_hash, case, baseline);
-        let candidate = execute_case(executable, executable_hash, case, candidate);
+    for (case, (baseline, candidate)) in cases.iter().zip(runs) {
         let comparison = compare_runs(&baseline, &candidate)?;
         let retained = CaseEvidence {
             name: case.name.clone(),
@@ -165,6 +193,58 @@ pub(crate) fn evaluate(
         passed: evidence.iter().all(|case| case.candidate.passed),
         cases: evidence,
     })
+}
+
+/// Execute one admitted side with cancellation and a parent-lifetime fence.
+/// Control errors and cancellation are interruptions, not completed game
+/// observations. The coordinator must durably resolve that admitted side and
+/// must not automatically rerun it after an uncertain outcome.
+pub(crate) fn execute_case_controlled(
+    executable: &Path,
+    executable_hash: &str,
+    case: &EvaluationCase,
+    documents: &Documents,
+    control: &mut impl FnMut(process::WorkerProgress) -> Result<process::WorkerControl, CliError>,
+) -> Result<RunEvidence, CliError> {
+    validate_cases(std::slice::from_ref(case))?;
+    let started = Instant::now();
+    let request = match worker_request(documents, case) {
+        Ok(request) => request,
+        Err(error) => return Ok(failed_run(None, error, started)),
+    };
+    let mut interrupted = false;
+    let result = process::invoke_controlled(
+        executable,
+        executable_hash,
+        &request,
+        case.timeout_ms,
+        MAX_TIMEOUT_MS,
+        &mut |progress| {
+            let decision = control(progress);
+            interrupted = !matches!(decision, Ok(process::WorkerControl::Continue));
+            decision
+        },
+    );
+    match result {
+        Ok(output) => Ok(finish_run(request, output, case, started)),
+        Err(error) if interrupted => Err(error),
+        Err(error) => Ok(failed_run(Some(request), error, started)),
+    }
+}
+
+/// An admitted side with no durable completion is never positive evidence.
+/// Recovery can retain this observation and continue only untouched sides.
+pub(crate) fn interrupted_run(reason: &str) -> RunEvidence {
+    RunEvidence {
+        passed: false,
+        wall_time_ms: 0,
+        request: None,
+        result: None,
+        failure: Some(json!({"kind":"change_interrupted",
+            "message":reason.chars().take(512).collect::<String>(),
+            "execution_outcome":"unknown","wall_time_observed":false})),
+        endpoint_assertions: vec![],
+    }
 }
 
 struct EvidenceBudget {
@@ -559,6 +639,112 @@ mod tests {
             evidence.cases[0].candidate.failure.as_ref().unwrap()["kind"],
             "io_error"
         );
+    }
+
+    fn completed_run(case: &EvaluationCase) -> RunEvidence {
+        let request = worker_request(&documents(), case).unwrap();
+        let output =
+            crate::debug::worker::run(worker_request(&documents(), case).unwrap()).unwrap();
+        finish_run(request, output, case, Instant::now())
+    }
+
+    #[test]
+    fn assembly_reuses_complete_serialized_side_evidence_without_execution() {
+        let mut case = case();
+        case.invariants.clear();
+        let baseline = completed_run(&case);
+        let candidate = completed_run(&case);
+        let baseline_bytes = serde_json::to_vec(&baseline).unwrap();
+        let candidate_bytes = serde_json::to_vec(&candidate).unwrap();
+        let evidence = assemble(
+            &[case],
+            vec![(
+                serde_json::from_slice(&baseline_bytes).unwrap(),
+                serde_json::from_slice(&candidate_bytes).unwrap(),
+            )],
+        )
+        .unwrap();
+        assert!(evidence.candidate_passed());
+        assert_eq!(
+            serde_json::to_vec(&evidence.cases[0].baseline).unwrap(),
+            baseline_bytes
+        );
+        assert_eq!(
+            serde_json::to_vec(&evidence.cases[0].candidate).unwrap(),
+            candidate_bytes
+        );
+        assert!(
+            evidence.cases[0]
+                .comparison
+                .state
+                .as_ref()
+                .unwrap()
+                .changes
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn assembly_requires_every_side_and_interrupted_candidates_cannot_pass() {
+        let mut case = case();
+        case.invariants.clear();
+        assert_eq!(
+            assemble(std::slice::from_ref(&case), vec![])
+                .unwrap_err()
+                .code,
+            "change_incomplete_evidence"
+        );
+        let repaired = assemble(
+            std::slice::from_ref(&case),
+            vec![(
+                interrupted_run("Baseline admission had no durable completion"),
+                completed_run(&case),
+            )],
+        )
+        .unwrap();
+        assert!(repaired.candidate_passed());
+        let interrupted = assemble(
+            std::slice::from_ref(&case),
+            vec![(
+                completed_run(&case),
+                interrupted_run("Candidate admission had no durable completion"),
+            )],
+        )
+        .unwrap();
+        assert!(!interrupted.candidate_passed());
+        assert!(interrupted.cases[0].candidate.result.is_none());
+        assert_eq!(
+            interrupted.cases[0].candidate.failure.as_ref().unwrap()["execution_outcome"],
+            "unknown"
+        );
+    }
+
+    #[test]
+    fn controlled_side_distinguishes_cancellation_and_coordinator_failure_from_game_failure() {
+        let executable = Path::new("/definitely-missing-change-worker");
+        let case = case();
+        let cancelled =
+            execute_case_controlled(executable, "unused", &case, &documents(), &mut |_| {
+                Ok(process::WorkerControl::Cancel)
+            })
+            .unwrap_err();
+        assert_eq!(cancelled.code, "debug_cancelled");
+        let coordinator =
+            execute_case_controlled(executable, "unused", &case, &documents(), &mut |_| {
+                Err(error(
+                    "fixture_storage_failure",
+                    "Progress could not be retained",
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(coordinator.code, "fixture_storage_failure");
+        let worker =
+            execute_case_controlled(executable, "unused", &case, &documents(), &mut |_| {
+                Ok(process::WorkerControl::Continue)
+            })
+            .unwrap();
+        assert!(!worker.passed);
+        assert_eq!(worker.failure.unwrap()["kind"], "io_error");
     }
 
     #[test]

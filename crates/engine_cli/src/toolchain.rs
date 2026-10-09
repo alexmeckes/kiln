@@ -102,6 +102,11 @@ pub fn has_manifest(root: &Path) -> bool {
 /// File-oriented commands discover the nearest game manifest without changing
 /// legacy single-file behavior for scenes outside an application project.
 pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
+    // A job coordinator uses its recorded candidate and pinned worker. It must
+    // not select a different application or rebuild after source changes.
+    if matches!(cli.command, Command::ChangeJobWorker { .. }) {
+        return None;
+    }
     if engine_runtime::has_application() {
         return None;
     }
