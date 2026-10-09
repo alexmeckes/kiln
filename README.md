@@ -202,6 +202,12 @@ Start with `{"operation":"suite"}` to discover the project's declared regression
 tests. Manifest projects must pin that suite; additional checks supplement it,
 and changed test files block publication even when the compiled build is fresh.
 
+[Tested prefab rollouts](docs/prefab-changes.md) use the same workflow to update
+all scene instances of an observed template. Supply `prepare_prefab_rebase` with
+the source path and original query observation; the engine derives guarded
+writes, preserves explicit overrides and rejects conflicting local edits before
+running the pinned suite and publishing the group.
+
 ## Contributor navigation
 
 Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They identify ownership, state/revision contracts and the relevant verification command for each kind of change. Browser source uses pinned Prettier: `npm ci`, then `npm run format:check` or `npm run format`.

@@ -33,6 +33,17 @@ pub enum ChangeRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suite: Option<SuiteSelection>,
     },
+    /// Derive all scene writes from one observed prefab source and its archives.
+    /// Selection is deliberately complete; a conflict cannot silently skip an instance.
+    PreparePrefabRebase {
+        request_id: String,
+        observation: ProjectObservation,
+        source: String,
+        #[serde(default)]
+        cases: Vec<EvaluationCase>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suite: Option<SuiteSelection>,
+    },
     Status {
         candidate_id: String,
     },
@@ -86,6 +97,7 @@ impl ChangeRequest {
     pub(super) fn request_id(&self) -> Option<&str> {
         match self {
             Self::Prepare { request_id, .. }
+            | Self::PreparePrefabRebase { request_id, .. }
             | Self::Evaluate { request_id, .. }
             | Self::JobStart { request_id, .. }
             | Self::JobCancel { request_id, .. }
@@ -108,6 +120,29 @@ impl ChangeRequest {
             crate::store::check_request_id(id)?;
         }
         match self {
+            Self::PreparePrefabRebase {
+                observation,
+                source,
+                cases,
+                suite,
+                ..
+            } => {
+                crate::query::validate_observation_shape(observation)?;
+                if source.len() > 1024
+                    || !source.ends_with(".prefab.json")
+                    || source.contains('\\')
+                    || source.chars().any(char::is_control)
+                    || source
+                        .split('/')
+                        .any(|part| part.is_empty() || part == "." || part == "..")
+                {
+                    return Err(error(
+                        "invalid_change",
+                        "Source must be a canonical project-relative .prefab.json path within 1024 bytes",
+                    ));
+                }
+                validate_case_selection(cases, suite.as_ref())?;
+            }
             Self::Prepare {
                 observation,
                 validation_catalog,
@@ -134,24 +169,7 @@ impl ChangeRequest {
                         "Prepare requires 1..64 guarded documents and scene writes",
                     ));
                 }
-                if (cases.is_empty() && suite.is_none()) || cases.len() > MAX_CASES {
-                    return Err(error(
-                        "change_limit",
-                        "Prepare requires a pinned suite or 1..8 fixed test cases",
-                    ));
-                }
-                if !cases.is_empty() {
-                    super::evaluation::validate_cases(cases)?;
-                }
-                if let Some(suite) = suite {
-                    valid_id(&suite.suite_id)?;
-                    if !(100..=super::evaluation::MAX_TIMEOUT_MS).contains(&suite.timeout_ms) {
-                        return Err(error(
-                            "invalid_timeout",
-                            "Suite worker deadline must be 100–300000 milliseconds",
-                        ));
-                    }
-                }
+                validate_case_selection(cases, suite.as_ref())?;
                 for case in cases {
                     if !read_set.contains_key(&case.scenario.path) {
                         return Err(error(
@@ -197,6 +215,31 @@ impl ChangeRequest {
     }
 }
 
+fn validate_case_selection(
+    cases: &[EvaluationCase],
+    suite: Option<&SuiteSelection>,
+) -> Result<(), CliError> {
+    if (cases.is_empty() && suite.is_none()) || cases.len() > MAX_CASES {
+        return Err(error(
+            "change_limit",
+            "Prepare requires a pinned suite or 1..8 fixed test cases",
+        ));
+    }
+    if !cases.is_empty() {
+        super::evaluation::validate_cases(cases)?;
+    }
+    if let Some(suite) = suite {
+        valid_id(&suite.suite_id)?;
+        if !(100..=super::evaluation::MAX_TIMEOUT_MS).contains(&suite.timeout_ms) {
+            return Err(error(
+                "invalid_timeout",
+                "Suite worker deadline must be 100–300000 milliseconds",
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn valid_id(id: &str) -> Result<(), CliError> {
     if id.len() != 64
         || !id
@@ -220,7 +263,7 @@ pub fn request_schema() -> Value {
     let mut scenario = crate::scenario::request_schema();
     scenario["properties"]["ticks"]["maximum"] = json!(crate::debug::types::MAX_TICKS);
     scenario["properties"]["actions"]["maxItems"] = json!(crate::debug::types::MAX_TICKS);
-    json!({"oneOf":[
+    let mut schema = json!({"oneOf":[
         {"type":"object","additionalProperties":false,"required":["operation","request_id","observation","validation_catalog","read_set","writes"],"properties":{
             "operation":{"const":"prepare"},"request_id":id,"observation":crate::query::observation_schema(),
             "validation_catalog":hash,"read_set":apply["read_set"],"writes":apply["writes"],"world_roots":apply["world_roots"],
@@ -237,5 +280,18 @@ pub fn request_schema() -> Value {
         {"type":"object","additionalProperties":false,"required":["operation","candidate_id","evaluation_id"],"properties":{"operation":{"const":"bundle"},"candidate_id":hash,"evaluation_id":hash}},
         {"type":"object","additionalProperties":false,"required":["operation","candidate_id","evaluation_id","request_id"],"properties":{"operation":{"const":"publish"},"candidate_id":hash,"evaluation_id":hash,"request_id":id}},
         {"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"const":"suite"}}}
-    ],"description":"Prepare immutable scene/world changes, compare fixed tests synchronously or through durable background jobs, inspect progress and guarded cancellation/resumption, export pinned inputs for separate Wasm evidence, and publish the exact passing candidate with original guards. No source-code or asset-blob writes."})
+    ],"description":"Prepare immutable scene/world changes, including all linked instances of an observed prefab source; compare fixed tests synchronously or through durable background jobs, and publish the exact passing candidate with original guards. No prefab-source, code or asset-blob writes."});
+    // Both preparation forms use exactly the same fixed-case and suite contract.
+    let prepare = &schema["oneOf"][0]["properties"];
+    let prefab = json!({"type":"object","additionalProperties":false,
+        "required":["operation","request_id","observation","source"],
+        "properties":{"operation":{"const":"prepare_prefab_rebase"},"request_id":id,
+            "observation":crate::query::observation_schema(),
+            "source":{"type":"string","minLength":1,"maxLength":1024,"pattern":"\\.prefab\\.json$"},
+            "cases":prepare["cases"],"suite":prepare["suite"]}});
+    schema["oneOf"]
+        .as_array_mut()
+        .expect("request variants")
+        .push(prefab);
+    schema
 }

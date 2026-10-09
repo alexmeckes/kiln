@@ -1,0 +1,1042 @@
+{
+  "format": "engine-prefab-changes-acceptance",
+  "version": 1,
+  "recorded_at": "2026-10-09T08:16:42.517177+00:00",
+  "status": "passed_recorded_scope",
+  "passed": true,
+  "scope": "Explicit all-instance prefab rollout into immutable scene candidates, preserving overrides and original guards; testing through the existing complete regression suite/background job, then exact grouped publication and undo.",
+  "evidence_storage": "Raw ignored evidence remains under test-results/prefab-changes/20261009-1 and 20261009-2. This checked-in record retains hashes, coverage, expected baseline failures and verification stages.",
+  "evidence_index": {
+    "path": "test-results/prefab-changes/20261009-2/evidence-index.json",
+    "sha256": "5d30fda2f5fbed60df833d26de3ed64acdd975b1dad17411442b4ea494cc00b0",
+    "bytes": 78692
+  },
+  "indexed_artifact_count": 370,
+  "previous_milestone": {
+    "record": {
+      "path": "docs/change-jobs-acceptance.json",
+      "sha256": "60d50383a08e3aa450034d055c52e5408fd353b8b47c8f50cf2fa5edbe07c524",
+      "bytes": 31069
+    },
+    "scope": "Earlier durable-job orchestration proof. Its counts and earlier browser records are not relabeled as prefab-rollout acceptance."
+  },
+  "native": {
+    "passed": true,
+    "stage": "final_source_after_declared_reference_fix_report_hash_fix_and_test_only_lint_refactor",
+    "game": "Lumen Tactics",
+    "profile": "dev",
+    "report": {
+      "path": "test-results/prefab-changes/20261009-2/tactics/report.json",
+      "sha256": "968d3d673345df3293dfee7e22c948c8a349498589afbf16e147a546e7279b9b",
+      "bytes": 227686
+    },
+    "harness": {
+      "path": "scripts/check-prefab-changes.py",
+      "sha256": "9f22c3357197b4ce2335bc947f661fd2999ad2234899af12231380052e02fff6",
+      "bytes": 14137
+    },
+    "build": {
+      "build_id": "6601d421499b723e6f8bf3b90cc358cc6dce6559d009ea16608485354551b294",
+      "source_hash": "366da70eeb4b1c279f430043d634aebad481daae9078445b089afb7976709eb6",
+      "identities": {
+        "authoring": "7a68c5beff08e6eeafbb9cff7055c9bfba97814c8812bc6ecdc378f940d372b8",
+        "editor": "fb6fe4809bd8293baf17f459081c546ec4eaa52453478859c3e71aebf9a1d8db",
+        "native": "872243c158295c3810209e517366c0c41b44cad646a1876f200fd39683db00af",
+        "presentation": "65405976a737b70652a2067ed3f067e9ed4e539a4fe7b2082186c76d1bf36298",
+        "simulation": "d8b0d97773da9d2f5394d5ae4b4e3e85017357ae1a75e56eb605fdd9b2fc5016",
+        "wasm": "a2c8cb24ef16737830d1486ce88fd7b50311f20594031d6ac08cf7d2e15505b4"
+      },
+      "native": "test-results/prefab-changes/20261009-2/tactics/game/.engine/builds/6601d421499b723e6f8bf3b90cc358cc6dce6559d009ea16608485354551b294/engine_project",
+      "web": "test-results/prefab-changes/20261009-2/tactics/game/.engine/builds/6601d421499b723e6f8bf3b90cc358cc6dce6559d009ea16608485354551b294/web",
+      "profile": "dev"
+    },
+    "fixture": {
+      "source": "examples/tactics-game",
+      "project": "test-results/prefab-changes/20261009-2/tactics/game",
+      "construction": "Fresh private clone; public apply_content creates a second scene from the first. Public prefab put/instantiate operations create two decorative UI markers with explicit label, translation and text overrides, then update their shared source. No original game files are edited.",
+      "cache_warmup": {
+        "source": "test-results/prefab-changes/20261009-1/tactics/game/.engine/target",
+        "target": "test-results/prefab-changes/20261009-2/tactics/game/.engine/target",
+        "separate_inodes": true,
+        "witness": "wasm32-unknown-unknown/release/deps/libuuid-3620749391c24634.rlib",
+        "scope": "Cargo compilation cache only; no old build selection or provenance copied"
+      },
+      "source_snapshot": {
+        "path": "test-results/prefab-changes/20261009-2/tactics/source-files.json",
+        "sha256": "3f2cc6977ee7be08633897d636528d2ed4eb2cfaacebe2c4eaa4d0e7373bc872",
+        "bytes": 7004
+      },
+      "before_rollout": {
+        "path": "test-results/prefab-changes/20261009-2/tactics/project-files-before.json",
+        "sha256": "d87ad2a047e1c8826f4534bb502ccc60b660eed02655ae7ffccd03eb1eac6f7e",
+        "bytes": 7215
+      },
+      "after_grouped_undo": {
+        "path": "test-results/prefab-changes/20261009-2/tactics/project-files-after-undo.json",
+        "sha256": "d87ad2a047e1c8826f4534bb502ccc60b660eed02655ae7ffccd03eb1eac6f7e",
+        "bytes": 7215
+      },
+      "original_unchanged": true
+    },
+    "coverage": {
+      "matched_instances": 2,
+      "changed_scenes": 2,
+      "mandatory_cases": 5,
+      "additional_preview_cases": 2,
+      "case_side_runs": 14,
+      "completed_ticks": 2292,
+      "candidate_sides_passed": 7,
+      "baseline_sides_passed": 5,
+      "expected_baseline_assertion_failures": 2,
+      "endpoint_assertions": 40,
+      "expected_failed_baseline_assertions": 5,
+      "failed_candidate_assertions": 0,
+      "interrupted_runs": 0,
+      "public_cli_calls": 51,
+      "status_snapshots": 14,
+      "check_groups": 4
+    },
+    "baseline_failure_interpretation": "Both new-value previews intentionally fail against old expanded instances. All five mandatory scenarios pass on both sides; every candidate case passes. The two failed baseline sides are disclosed comparison evidence and do not veto the passing candidate.",
+    "suite": {
+      "case_count": 5,
+      "cases": [
+        {
+          "action_frames": 6,
+          "assertion_count": 2,
+          "mode": "scene",
+          "name": "project/1",
+          "path": "tests/movement.scenario.json",
+          "revision": "b8ed9b36ae7aa384bb6fe67ed1fd2646d2476bd247a5a799bf0fb8f4b74717f9",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 6
+        },
+        {
+          "action_frames": 10,
+          "assertion_count": 3,
+          "mode": "scene",
+          "name": "project/2",
+          "path": "tests/combat.scenario.json",
+          "revision": "b58f849837ee76ec284e12c3a85502a86c4e251167cbfcc5a77f3656b578c630",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 10
+        },
+        {
+          "action_frames": 46,
+          "assertion_count": 3,
+          "mode": "scene",
+          "name": "project/3",
+          "path": "tests/restart.scenario.json",
+          "revision": "742de48250404f33043f98203837d7c00a2bcb13c423ca66ac7ea5523e94d83a",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 46
+        },
+        {
+          "action_frames": 691,
+          "assertion_count": 4,
+          "mode": "scene",
+          "name": "project/4",
+          "path": "tests/campaign.scenario.json",
+          "revision": "0b6ac979f5dbaefc3e15ddf37d3dcebbd1d32bbf192fab9cc904caf80dcad7e6",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 691
+        },
+        {
+          "action_frames": 391,
+          "assertion_count": 2,
+          "mode": "scene",
+          "name": "project/5",
+          "path": "tests/defeat.scenario.json",
+          "revision": "30506887f38fc6f401ae5f7e71a20f65680c4041f30f4813418f4e1f1c249668",
+          "scene_path": "scenes/main.scene.json",
+          "seed": 17,
+          "ticks": 391
+        }
+      ],
+      "default_timeout_ms": 5000,
+      "manifest_revision": "335f16136c2233a3441ae8e789e353931c70f3707b4abdf88c13c1b6fe1c3602",
+      "mode": "project",
+      "source_bytes": 48352,
+      "suite_id": "b51fcf3c7f123d5e58a894fb181745010dc313acb600de91b49ad53237d80462",
+      "total_ticks": 1144
+    },
+    "cases": [
+      {
+        "name": "project/1",
+        "mandatory": true,
+        "baseline_expected_to_pass": true,
+        "baseline": {
+          "advanced": 6,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 2
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "40037913c4e31b737d6f8cbb5b9ea61ed699d4568694c0ebc7f9c8aea38c3b38",
+          "wall_time_ms": 118
+        },
+        "candidate": {
+          "advanced": 6,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 2
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "881a9d607871e4920094a3c0045456177dc57317dbae27a3d69fbda26305fff5",
+          "wall_time_ms": 115
+        }
+      },
+      {
+        "name": "project/2",
+        "mandatory": true,
+        "baseline_expected_to_pass": true,
+        "baseline": {
+          "advanced": 10,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "8fe8982996dd35ec3fb4503b2c8647cbae79f07c60c75973a0df21ec0ee553be",
+          "wall_time_ms": 134
+        },
+        "candidate": {
+          "advanced": 10,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "bc3e611f8ffef81b0a1419a004fe6636ed9262b8d6fe0f2f38a40f271483727d",
+          "wall_time_ms": 135
+        }
+      },
+      {
+        "name": "project/3",
+        "mandatory": true,
+        "baseline_expected_to_pass": true,
+        "baseline": {
+          "advanced": 46,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "1d1b26d4f364dfb9cf5630f1e9e29ffcb9ddfa8fd6212c7cbfb00bea91462878",
+          "wall_time_ms": 278
+        },
+        "candidate": {
+          "advanced": 46,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "055bd6f27d955ecf0223f634334b9227f14928a52404d5486839aab9f8092654",
+          "wall_time_ms": 279
+        }
+      },
+      {
+        "name": "project/4",
+        "mandatory": true,
+        "baseline_expected_to_pass": true,
+        "baseline": {
+          "advanced": 691,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 4
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "5f1bb8f6c26cf25bdad8ca755c4d3658f8422d5b8c18ade4263d56426b4fac68",
+          "wall_time_ms": 3498
+        },
+        "candidate": {
+          "advanced": 691,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 4
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "c621493b83f7615e7a74f064c1ede157b786788b9c95f15d79745768e974d5a8",
+          "wall_time_ms": 3537
+        }
+      },
+      {
+        "name": "project/5",
+        "mandatory": true,
+        "baseline_expected_to_pass": true,
+        "baseline": {
+          "advanced": 391,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 2
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "35fe86a4f6633eba79661e5bda6266c5cf1577bd3bf7025dd5e7333a7df9a520",
+          "wall_time_ms": 1719
+        },
+        "candidate": {
+          "advanced": 391,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 2
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "3763768a67811b8e1d44e42e1bd69d461f4ac0b0b20fa85190ee4b9c395e20a2",
+          "wall_time_ms": 1762
+        }
+      },
+      {
+        "name": "prefab/1",
+        "mandatory": false,
+        "baseline_expected_to_pass": false,
+        "baseline": {
+          "advanced": 1,
+          "endpoint_assertions": {
+            "failed": 3,
+            "retained_failed": [
+              {
+                "actual_exists": true,
+                "op": "eq",
+                "passed": false,
+                "path": "/scene/entities/8b39829b-12b5-8849-b806-ea5f33293fba/components/engine.transform3d@1/translation/1",
+                "path_truncated": false,
+                "values_in_artifact": true
+              },
+              {
+                "actual_exists": true,
+                "op": "eq",
+                "passed": false,
+                "path": "/scene/entities/8b39829b-12b5-8849-b806-ea5f33293fba/components/engine.ui@1/color",
+                "path_truncated": false,
+                "values_in_artifact": true
+              },
+              {
+                "actual_exists": true,
+                "op": "eq",
+                "passed": false,
+                "path": "/scene/entities/8b39829b-12b5-8849-b806-ea5f33293fba/components/engine.ui@1/text",
+                "path_truncated": false,
+                "values_in_artifact": true
+              }
+            ],
+            "total": 3
+          },
+          "failure": {
+            "attempted_tick": null,
+            "details_in_artifact": true,
+            "first_failing_tick": null,
+            "kind": "endpoint_assertion_failed",
+            "message": null
+          },
+          "passed": false,
+          "state_hash": "277bdbbdbd99270610b14bfeb9ed5d409d54a2e48dfdcc87b4963642f4967994",
+          "wall_time_ms": 94
+        },
+        "candidate": {
+          "advanced": 1,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "ad75009f47454b8f0eb0d98368fdaa9dda3bdba67ce7ca670aecd7baab60b5d2",
+          "wall_time_ms": 93
+        }
+      },
+      {
+        "name": "prefab/2",
+        "mandatory": false,
+        "baseline_expected_to_pass": false,
+        "baseline": {
+          "advanced": 1,
+          "endpoint_assertions": {
+            "failed": 2,
+            "retained_failed": [
+              {
+                "actual_exists": true,
+                "op": "eq",
+                "passed": false,
+                "path": "/scene/entities/c92695de-c765-8bbe-8b7d-a29c15998077/components/engine.transform3d@1/translation/1",
+                "path_truncated": false,
+                "values_in_artifact": true
+              },
+              {
+                "actual_exists": true,
+                "op": "eq",
+                "passed": false,
+                "path": "/scene/entities/c92695de-c765-8bbe-8b7d-a29c15998077/components/engine.ui@1/color",
+                "path_truncated": false,
+                "values_in_artifact": true
+              }
+            ],
+            "total": 3
+          },
+          "failure": {
+            "attempted_tick": null,
+            "details_in_artifact": true,
+            "first_failing_tick": null,
+            "kind": "endpoint_assertion_failed",
+            "message": null
+          },
+          "passed": false,
+          "state_hash": "f7e534ba05a5eac34f357009186d91b4fdb9e776843550bee8b37e360ff1b3d4",
+          "wall_time_ms": 99
+        },
+        "candidate": {
+          "advanced": 1,
+          "endpoint_assertions": {
+            "failed": 0,
+            "retained_failed": [],
+            "total": 3
+          },
+          "failure": null,
+          "passed": true,
+          "state_hash": "997863b36efc0e955d8850baf907fe4fdee2d0b9c0f7db7b77b3c4f45a1c105a",
+          "wall_time_ms": 95
+        }
+      }
+    ],
+    "candidate_id": "d21c58f2847f4bbd824c4c96be24d24923080abe2d90be39a5d322f16ade7ee6",
+    "candidate_version": 3,
+    "prefab_rebase": {
+      "changed_scenes": 2,
+      "current_instances": 0,
+      "entity_count_scope": "generated children; instance anchors are reported separately",
+      "full_report_hash_encoding": "engine canonical JSON",
+      "full_report_sha256": "34a5e7986c08d360c47abfbf4f758a94bc99773844dbe4dcd8fb0fb67b03d391",
+      "instances": [
+        {
+          "anchor_changed": true,
+          "entities_added": 0,
+          "entities_after": 1,
+          "entities_before": 1,
+          "entities_changed": 1,
+          "entities_removed": 0,
+          "instance_id": "af100000-0000-4000-8000-000000000001",
+          "overrides": 2,
+          "previous_document_revision": "fa94c3cfd3ac1db49b82cb732edefb2211493115c538b4a4c799409f102b0fa7",
+          "previous_template_revision": "0e30e3ead85c7d595315fa65e1894de62d612e9e8c1b9a1c5de24cbf6e59ddb0",
+          "scene": "scenes/main.scene.json",
+          "status": "rebased",
+          "template_revision": "89187e2f8622e06eb7c9b1a780f0cd01dfe7e0bc2a46d75ec0ecd79b2dbab21d"
+        },
+        {
+          "anchor_changed": true,
+          "entities_added": 0,
+          "entities_after": 1,
+          "entities_before": 1,
+          "entities_changed": 1,
+          "entities_removed": 0,
+          "instance_id": "af100000-0000-4000-8000-000000000002",
+          "overrides": 2,
+          "previous_document_revision": "fa94c3cfd3ac1db49b82cb732edefb2211493115c538b4a4c799409f102b0fa7",
+          "previous_template_revision": "0e30e3ead85c7d595315fa65e1894de62d612e9e8c1b9a1c5de24cbf6e59ddb0",
+          "scene": "scenes/prefab-annex.scene.json",
+          "status": "rebased",
+          "template_revision": "89187e2f8622e06eb7c9b1a780f0cd01dfe7e0bc2a46d75ec0ecd79b2dbab21d"
+        }
+      ],
+      "matched_instances": 2,
+      "omitted_instances": 0,
+      "rebased_instances": 2,
+      "source": "prefabs/review-marker.prefab.json",
+      "source_document_revision": "61a465665b1beed47d06bf23f7b5b5b1656737ccc7edc444e2e56784b648d6b4",
+      "template_id": "af000000-0000-4000-8000-000000000001",
+      "template_revision": "89187e2f8622e06eb7c9b1a780f0cd01dfe7e0bc2a46d75ec0ecd79b2dbab21d",
+      "truncated": false
+    },
+    "job_start": {
+      "accepted": true,
+      "candidate_id": "d21c58f2847f4bbd824c4c96be24d24923080abe2d90be39a5d322f16ade7ee6",
+      "generation": 1,
+      "job_id": "9ac7bbf6110d76c4ed5c3563d9176935726a6d999107f221fb8cc3444091154c",
+      "status": "queued",
+      "status_operation": "job_status"
+    },
+    "final_job": {
+      "job_id": "9ac7bbf6110d76c4ed5c3563d9176935726a6d999107f221fb8cc3444091154c",
+      "candidate_id": "d21c58f2847f4bbd824c4c96be24d24923080abe2d90be39a5d322f16ade7ee6",
+      "generation": 1,
+      "status": "completed",
+      "runner_active": false,
+      "progress": {
+        "active": null,
+        "completed_runs": 14,
+        "completed_ticks": 2292,
+        "failed_runs": 2,
+        "interrupted_runs": 0,
+        "total_runs": 14
+      },
+      "evaluation_id": "04148bcb3415a6c09816dda72d1f267379a2d080f60598426f9be2fc80d03a6b",
+      "failure": null
+    },
+    "checks": [
+      "Read-only preparation derives both scene writes and retains explicit instance overrides",
+      "All mandatory native regressions pass; both previews observe source changes and preserved overrides",
+      "Both tested scenes publish together with exact retries and unchanged prefab source",
+      "Grouped undo restores both scene instances and preserves the original game"
+    ],
+    "source_document": {
+      "path": "test-results/prefab-changes/20261009-2/tactics/game/prefabs/review-marker.prefab.json",
+      "sha256": "61a465665b1beed47d06bf23f7b5b5b1656737ccc7edc444e2e56784b648d6b4",
+      "bytes": 1116
+    },
+    "bundle": {
+      "path": "test-results/prefab-changes/20261009-2/tactics/game/.engine/changes/bundles/5f30bef3b3a7505a6a749916cf68278367f26b33d29c4e66bdeb2425b3940a0a.json",
+      "sha256": "5f30bef3b3a7505a6a749916cf68278367f26b33d29c4e66bdeb2425b3940a0a",
+      "bytes": 5614133
+    },
+    "bundle_limit_bytes": 134217728,
+    "pinned_native": {
+      "build_id": "6601d421499b723e6f8bf3b90cc358cc6dce6559d009ea16608485354551b294",
+      "executable": "test-results/prefab-changes/20261009-2/tactics/game/.engine/builds/6601d421499b723e6f8bf3b90cc358cc6dce6559d009ea16608485354551b294/engine_project",
+      "executable_hash": "6e7bd52490fb125ff8d5c81e39feb6efbf33f0dfe81e0303ed717d86960b3f40",
+      "web_root": "test-results/prefab-changes/20261009-2/tactics/game/.engine/builds/6601d421499b723e6f8bf3b90cc358cc6dce6559d009ea16608485354551b294/web"
+    },
+    "native_prefab_evidence": [
+      {
+        "case": "prefab/1",
+        "generated_child": "8b39829b-12b5-8849-b806-ea5f33293fba",
+        "baseline": {
+          "components": {
+            "engine.transform3d@1": {
+              "rotation": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "translation": [
+                7.0,
+                0.0,
+                0.0
+              ]
+            },
+            "engine.ui@1": {
+              "action": null,
+              "anchor": "top_left",
+              "background": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "binding": null,
+              "color": [
+                0.25,
+                0.75,
+                1.0,
+                1.0
+              ],
+              "fit_viewport": false,
+              "font_size": 14.0,
+              "kind": "text",
+              "rect": [
+                20.0,
+                80.0,
+                300.0,
+                26.0
+              ],
+              "text": "ROLLOUT / BASELINE",
+              "visible": true,
+              "z_index": 20
+            },
+            "engine.ui_state@1": {
+              "text": "ROLLOUT / BASELINE",
+              "visible": true
+            }
+          },
+          "label": "Private marker",
+          "parent": "af100000-0000-4000-8000-000000000001"
+        },
+        "candidate": {
+          "components": {
+            "engine.transform3d@1": {
+              "rotation": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "translation": [
+                7.0,
+                2.0,
+                0.0
+              ]
+            },
+            "engine.ui@1": {
+              "action": null,
+              "anchor": "top_left",
+              "background": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "binding": null,
+              "color": [
+                1.0,
+                0.25,
+                0.5,
+                1.0
+              ],
+              "fit_viewport": false,
+              "font_size": 14.0,
+              "kind": "text",
+              "rect": [
+                20.0,
+                80.0,
+                300.0,
+                26.0
+              ],
+              "text": "ROLLOUT / READY",
+              "visible": true,
+              "z_index": 20
+            },
+            "engine.ui_state@1": {
+              "text": "ROLLOUT / READY",
+              "visible": true
+            }
+          },
+          "label": "Private marker",
+          "parent": "af100000-0000-4000-8000-000000000001"
+        }
+      },
+      {
+        "case": "prefab/2",
+        "generated_child": "c92695de-c765-8bbe-8b7d-a29c15998077",
+        "baseline": {
+          "components": {
+            "engine.transform3d@1": {
+              "rotation": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "translation": [
+                1.0,
+                0.0,
+                0.0
+              ]
+            },
+            "engine.ui@1": {
+              "action": null,
+              "anchor": "top_left",
+              "background": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "binding": null,
+              "color": [
+                0.25,
+                0.75,
+                1.0,
+                1.0
+              ],
+              "fit_viewport": false,
+              "font_size": 14.0,
+              "kind": "text",
+              "rect": [
+                20.0,
+                80.0,
+                300.0,
+                26.0
+              ],
+              "text": "ANNEX / OVERRIDE",
+              "visible": true,
+              "z_index": 20
+            },
+            "engine.ui_state@1": {
+              "text": "ANNEX / OVERRIDE",
+              "visible": true
+            }
+          },
+          "label": "Private marker",
+          "parent": "af100000-0000-4000-8000-000000000002"
+        },
+        "candidate": {
+          "components": {
+            "engine.transform3d@1": {
+              "rotation": [
+                0.0,
+                0.0,
+                0.0,
+                1.0
+              ],
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "translation": [
+                1.0,
+                2.0,
+                0.0
+              ]
+            },
+            "engine.ui@1": {
+              "action": null,
+              "anchor": "top_left",
+              "background": [
+                0.0,
+                0.0,
+                0.0,
+                0.0
+              ],
+              "binding": null,
+              "color": [
+                1.0,
+                0.25,
+                0.5,
+                1.0
+              ],
+              "fit_viewport": false,
+              "font_size": 14.0,
+              "kind": "text",
+              "rect": [
+                20.0,
+                80.0,
+                300.0,
+                26.0
+              ],
+              "text": "ANNEX / OVERRIDE",
+              "visible": true,
+              "z_index": 20
+            },
+            "engine.ui_state@1": {
+              "text": "ANNEX / OVERRIDE",
+              "visible": true
+            }
+          },
+          "label": "Private marker",
+          "parent": "af100000-0000-4000-8000-000000000002"
+        }
+      }
+    ],
+    "anchor_interpretation": "Native snapshots prove anchor transforms survive. The report separately marks anchor_changed=true because the anchor contains updated prefab revision/link metadata; this does not mean its placement changed.",
+    "publication": {
+      "candidate_id": "d21c58f2847f4bbd824c4c96be24d24923080abe2d90be39a5d322f16ade7ee6",
+      "evaluation_id": "04148bcb3415a6c09816dda72d1f267379a2d080f60598426f9be2fc80d03a6b",
+      "status": "published",
+      "transaction": {
+        "documents": [
+          {
+            "after_revision": "61a465665b1beed47d06bf23f7b5b5b1656737ccc7edc444e2e56784b648d6b4",
+            "before_revision": "61a465665b1beed47d06bf23f7b5b5b1656737ccc7edc444e2e56784b648d6b4",
+            "document_id": "af000000-0000-4000-8000-000000000001",
+            "path": "prefabs/review-marker.prefab.json",
+            "scene_revision": null,
+            "write": false
+          },
+          {
+            "after_revision": "c45faec286e8b5ead234540a87c8a13f6010d8cc0c19101e9382a8d3f780d7d8",
+            "before_revision": "6ae20399aa2366ac21455c3786b6775f802efc22f659a1fda38c7b201a5da0c5",
+            "document_id": "20000000-0000-4000-8000-000000000000",
+            "path": "scenes/main.scene.json",
+            "scene_revision": "ea65cbb4d11be66b5ac987c134208f3de4a2c9ee6b850d37faa226012467d795",
+            "write": true
+          },
+          {
+            "after_revision": "e110b9827da38986cf18c595c1dd673365e3fe30ce4f34830a8549e688bce9d2",
+            "before_revision": "e6fd259c468f5ac68afea948709db5237d18bbad2f485ce8fcc101eea2fa171f",
+            "document_id": "af200000-0000-4000-8000-000000000001",
+            "path": "scenes/prefab-annex.scene.json",
+            "scene_revision": "2f46b23799420fa8e197c2471c7bf1fae2421a7fb09e772457c650a6ef13a258",
+            "write": true
+          }
+        ],
+        "kind": "apply_content",
+        "protocol_version": "1.0",
+        "request_context_digest": "b820e4ddf74d9abbb284481d582ead3a22e6fdd0f8ac56fc0371975830c38307",
+        "request_digest": "21c64b92d5b80b8b1973559d9123b02569782532631c8152bf1dcd6152a3b8ec",
+        "request_id": "publish-prefab-rollout",
+        "runtime": "not_attached",
+        "status": "committed",
+        "transaction_id": "8c124b09-ff71-4445-a2d1-727991f9c682",
+        "undo_of": null,
+        "validated_worlds": [],
+        "validation_catalog": "89974b803f9e1f91b49ba1d292ce96be3ed3bd15cf5fbd16b79ce9e7cbef2c4e",
+        "visibility": "cooperative_project_lock"
+      }
+    },
+    "undo": {
+      "documents": [
+        {
+          "after_revision": "61a465665b1beed47d06bf23f7b5b5b1656737ccc7edc444e2e56784b648d6b4",
+          "before_revision": "61a465665b1beed47d06bf23f7b5b5b1656737ccc7edc444e2e56784b648d6b4",
+          "document_id": "af000000-0000-4000-8000-000000000001",
+          "path": "prefabs/review-marker.prefab.json",
+          "scene_revision": null,
+          "write": false
+        },
+        {
+          "after_revision": "6ae20399aa2366ac21455c3786b6775f802efc22f659a1fda38c7b201a5da0c5",
+          "before_revision": "c45faec286e8b5ead234540a87c8a13f6010d8cc0c19101e9382a8d3f780d7d8",
+          "document_id": "20000000-0000-4000-8000-000000000000",
+          "path": "scenes/main.scene.json",
+          "scene_revision": "f08c7027469cb45732f0de7d9d21ceb25a89fd2687fb2a21c56ad45af71854d0",
+          "write": true
+        },
+        {
+          "after_revision": "e6fd259c468f5ac68afea948709db5237d18bbad2f485ce8fcc101eea2fa171f",
+          "before_revision": "e110b9827da38986cf18c595c1dd673365e3fe30ce4f34830a8549e688bce9d2",
+          "document_id": "af200000-0000-4000-8000-000000000001",
+          "path": "scenes/prefab-annex.scene.json",
+          "scene_revision": "dc93ba37745667ec6f48cef2915232420a0df2d2efa0a81ebce3585fc5edaf47",
+          "write": true
+        }
+      ],
+      "kind": "undo",
+      "protocol_version": "1.0",
+      "request_digest": "b4962af1d30ab65b189480b48fdc60a8d8aa964860aca24e138f16d61e93313f",
+      "request_id": "undo-prefab-rollout",
+      "runtime": "not_attached",
+      "status": "committed",
+      "transaction_id": "ed8cdbaf-93a7-4276-9e2c-b0ce13a26b70",
+      "undo_of": "8c124b09-ff71-4445-a2d1-727991f9c682",
+      "validated_worlds": [],
+      "validation_catalog": "dc5d779dea8ee4c077af605b5989097a2e9226a77b77cabb2ebc53f9327c7caa",
+      "visibility": "cooperative_project_lock"
+    },
+    "timing_observation": {
+      "total_harness_seconds": 86.176,
+      "scope": "One local development-profile run including private cache copying, builds, public setup operations, polling and proof. This is not a performance budget or agent-productivity measurement."
+    }
+  },
+  "earlier_passing_proof": {
+    "passed": true,
+    "stage": "after_final_production_fixes_before_test_only_range_loop_lint_refactor",
+    "report": {
+      "path": "test-results/prefab-changes/20261009-1/tactics/report.json",
+      "sha256": "94ec2f849cd0532eb0dd3ab18ab5efcdc12dd30b51e6bc168b8123b40b402e56",
+      "bytes": 239548
+    },
+    "bundle": {
+      "path": "test-results/prefab-changes/20261009-1/tactics/game/.engine/changes/bundles/c4474ae7c0af9ca7eed6574d60f50e2f47c28f7d5ae9eaa97822d5280d440a02.json",
+      "sha256": "c4474ae7c0af9ca7eed6574d60f50e2f47c28f7d5ae9eaa97822d5280d440a02",
+      "bytes": 5614135
+    },
+    "build_id": "c13f67b2e646ed6c733c1e285dd132b9de71fc40a992b9912f9d7ae007d3702c",
+    "candidate_id": "5401a0fa51bfff1dc1fa892c46a97c6929fc78996b5202884b379fdd75e572f9",
+    "evaluation_id": "815d9282039692d0eeddb24503580c62627c30eeb5284486bd8ecc0034629e9e",
+    "public_cli_calls": 58,
+    "status_snapshots": 21,
+    "completed_ticks": 2292,
+    "case_side_runs": 14,
+    "original_unchanged": true,
+    "reason_for_fresh_final_run": "The later test-only loop refactor changes SDK native/authoring identity even though runtime behavior is unchanged. The first proof had already published and undone successfully before that edit. A fresh clone was built and the entire proof rerun on final source; this earlier passing result is retained separately."
+  },
+  "verification": {
+    "counting": "Layered test invocations overlap and their counts are not summed. The 339-test CLI run covers final production behavior before the later test-only loop refactor; the five public tests were rerun after it. No final full-workspace test run is claimed.",
+    "runs": [
+      {
+        "command": "cargo test -p engine_cli --locked",
+        "passed": true,
+        "stage": "final_production_before_test_only_lint_refactor",
+        "scope": "339 passed, 4 ignored. Includes the nine prefab unit tests and five public rollout integration tests.",
+        "log": {
+          "path": "test-results/prefab-changes/20261009-1/validation/cli-final.log",
+          "sha256": "e1a5a97e8fd8415154723b9955ae90b3550e640db347111e149c198fa21e4dee",
+          "bytes": 38716
+        },
+        "tests": {
+          "passed": 339,
+          "failed": 0,
+          "ignored": 4
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --test prefab_changes --locked",
+        "passed": true,
+        "stage": "final_source_after_test_only_lint_refactor",
+        "scope": "All five public integration tests rerun after the loop refactor. Includes strict schemas; CLI/MCP/HTTP receipt and error parity; preserved overrides; exact bundled report hash; old archive removal after preparation; native evidence; exact publish/retry/undo; stale observations, later source/new instances; dirty current instances; stale overrides; and ambiguous legacy source aliases.",
+        "log": {
+          "path": "test-results/prefab-changes/20261009-1/validation/prefab-post-lint.log",
+          "sha256": "d1c777d966b47f1b51ce2f3e0d6af07fdcadc0c026fc2bc6b33cd7e302aad0cb",
+          "bytes": 1487
+        },
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --lib changes::prefab::tests --locked",
+        "passed": true,
+        "stage": "final_production",
+        "scope": "Nine helper tests include mixed revisions, additions/removals, empty selections, unchanged current links, missing/corrupt archives, authored limits, ambiguous detached links, unrelated entity preservation and removed declared entity references.",
+        "log": {
+          "path": "test-results/prefab-changes/20261009-1/validation/prefab-unit-tests.log",
+          "sha256": "84f892913ba7f334324633470012bf9de1174b9651e4c5cfdee6797c54053eaa",
+          "bytes": 1928
+        },
+        "tests": {
+          "passed": 9,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      {
+        "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "passed": true,
+        "stage": "final_source_after_test_only_lint_refactor",
+        "scope": "Workspace all-target Clippy passes. Pre-existing vendor tiny_http warnings remain visible in the retained log.",
+        "log": {
+          "path": "test-results/prefab-changes/20261009-1/validation/clippy-final.log",
+          "sha256": "a87fd220d32595a62c0e89c3630ac70f3dc126a2a3c8321e5fadf1466f46c192",
+          "bytes": 877
+        }
+      },
+      {
+        "command": "npm run format:check",
+        "passed": true,
+        "stage": "final_source_after_test_only_lint_refactor",
+        "scope": "Rust formatting and configured JavaScript Prettier checks pass.",
+        "log": {
+          "path": "test-results/prefab-changes/20261009-1/validation/format-final.log",
+          "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178",
+          "bytes": 231
+        }
+      },
+      {
+        "command": "cargo build -p engine_cli --locked",
+        "passed": true,
+        "stage": "final_production_before_test_only_lint_refactor",
+        "scope": "Fresh root CLI build before the first proof. The final post-lint integration command builds the current CLI used to build and operate the second private project.",
+        "log": {
+          "path": "test-results/prefab-changes/20261009-1/validation/build-final.log",
+          "sha256": "4947d0b024b935cb13f4496297619406a4777ac59448909ceb74c51bef64b1f4",
+          "bytes": 754
+        }
+      }
+    ],
+    "earlier_focused_runs": [
+      {
+        "command": "cargo test -p engine_cli --test prefab_changes --locked",
+        "passed": true,
+        "stage": "before_report_hash_assertion_and_declared_reference_hardening",
+        "scope": "First five public tests passed.",
+        "log": {
+          "path": "test-results/prefab-changes/20261009-1/validation/prefab-integration-initial.log",
+          "sha256": "538eea0f62efe3c29409f99a1d598917d964ff0552d6dba19bd8a12ec19f19b1",
+          "bytes": 1488
+        },
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "ignored": 0
+        }
+      },
+      {
+        "command": "cargo test -p engine_cli --test prefab_changes --locked",
+        "passed": true,
+        "stage": "after_report_hash_assertion_before_declared_reference_hardening",
+        "scope": "Five public tests passed, including the bundled full-report canonical hash assertion. Later full CLI and post-lint runs cover the final test code.",
+        "log": {
+          "path": "test-results/prefab-changes/20261009-1/validation/prefab-integration-final.log",
+          "sha256": "aeff347ef716b8af3cf202edf110fe81bada9d651805aa0e7ee1c374d73b724b",
+          "bytes": 1487
+        },
+        "tests": {
+          "passed": 5,
+          "failed": 0,
+          "ignored": 0
+        }
+      }
+    ]
+  },
+  "retained_findings_and_repairs": [
+    {
+      "classification": "Test fixture assertion mismatch",
+      "evidence": {
+        "path": "test-results/prefab-changes/20261009-1/validation/prefab-initial-failures.txt",
+        "sha256": "d40d72df2457958aadbaba92e53de07e59e703cabf19bf45e0bad11f03859906",
+        "bytes": 1496
+      },
+      "evidence_completeness": "Retained excerpt and explanation; not a complete redirected initial Cargo log.",
+      "initial_run": {
+        "passed": 7,
+        "failed": 2,
+        "ignored": 0
+      },
+      "finding": "A unit assertion compared pre-serialization floating number spellings against observed serialized integer spellings.",
+      "repair": "Read the actual observed scene before checking exact preservation of unrelated entities. No production behavior was changed for this assertion."
+    },
+    {
+      "classification": "Production referential-integrity defect found by a focused negative test",
+      "evidence": {
+        "path": "test-results/prefab-changes/20261009-1/validation/prefab-initial-failures.txt",
+        "sha256": "d40d72df2457958aadbaba92e53de07e59e703cabf19bf45e0bad11f03859906",
+        "bytes": 1496
+      },
+      "evidence_completeness": "Same partial initial-run evidence, not a separate failed run.",
+      "finding": "A rollout could remove a generated child while an unrelated entity retained a declared custom reference to that child. The component validator checked UUID syntax without checking referential existence.",
+      "repair": "Inspect declared scalar/flat-array references in the completed candidate scene and reject references to entities removed by the proposal with prefab_removed_reference. The entire rollout is rejected before source publication.",
+      "verified_by": "Final nine-test helper run and broad CLI run."
+    },
+    {
+      "classification": "Clippy failure in new test code",
+      "evidence": {
+        "path": "test-results/prefab-changes/20261009-1/validation/clippy-initial.log",
+        "sha256": "1dbf8c7dbc9062160fd9c000dc3b30a8e08b65926e0aef99e09e2bcb16884255",
+        "bytes": 1574
+      },
+      "finding": "needless_range_loop in the fixture indexed INSTANCES.",
+      "repair": "Use INSTANCES.iter().enumerate(); final Clippy and the five public tests pass. Because test files affect SDK identity, the complete native proof was repeated on final source."
+    }
+  ],
+  "contract_boundaries": [
+    "Template source creation/update and its immutable archive history remain separate prefab operations. The rollout source is read-only; only derived scene writes are tested and published.",
+    "Preparation admits all exact-source linked instances against the original complete observation, including nonmatching authored documents. Dirty generated children, stale overrides, missing/corrupt old archives, ambiguous same-template provenance and removed declared references reject the entire batch.",
+    "Resolved writes and the full prefab report are retained in the immutable candidate. Evaluation/publication do not reopen old prefab archives or rebase a second time; public tests remove the old archive after preparation to establish this contract.",
+    "The report counts generated children separately from anchors. Up to 256 instances and a 1 MiB full report are admitted; compact summaries retain at most 32 instance rows with explicit omission metadata and a canonical semantic hash.",
+    "Existing suite, build, original observation and complete read-set guards remain publication requirements. Exact retries retrieve original receipts rather than refreshing their decision basis.",
+    "Trusted callbacks are not sandboxed and may perform external side effects. The existing background-job process and admission guarantees apply unchanged.",
+    "The compiled proof establishes these fixed native scenarios and exact native snapshot fields. It does not establish GPU pixels, browser UI behavior, visual quality, untested gameplay, runtime performance or general agent productivity."
+  ]
+}

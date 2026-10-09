@@ -90,8 +90,12 @@ Manifest projects also pin their complete declared scenario suite, with exact
 test-file guards independent of build freshness. Edit-specific cases supplement
 that suite; agents cannot omit an existing regression merely by supplying a
 smaller `cases` array. A changed test requires a new reviewed proposal.
-Measured query scalability and additional reusable compound operations remain
-separate investments.
+[Tested prefab rollouts](prefab-changes.md) add a reusable compound operation:
+one observed source derives every linked scene instance, preserves explicit
+overrides and enters that same fixed-test publication path. Its compact request
+avoids requiring an agent to reconstruct every affected scene. This is a workflow
+capability, not a measured productivity improvement. Query scalability and further
+compound operations remain separate investments.
 
 Parallel authors need explicit ownership and guarded read sets. Use transactions
 for publication and separate candidate workspaces for experiments; a successful

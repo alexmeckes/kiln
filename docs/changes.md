@@ -352,6 +352,11 @@ budgets or a general agent-productivity measurement.
 
 ## Scope
 
+[`prepare_prefab_rebase`](prefab-changes.md) derives the complete set of scene
+writes for every instance linked to one observed prefab source. It records
+derivation evidence and uses the same preparation, evaluation and publication
+contracts below; the source itself remains a guarded, unchanged dependency.
+
 This workflow tests authored scene changes against a fixed compiled application.
 The deadline-supervised processes isolate runtime instances; they are not a sandbox
 for untrusted plugins. Trusted Rust callbacks can have external side effects,

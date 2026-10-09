@@ -3,6 +3,7 @@
 mod diff;
 mod evaluation;
 mod jobs;
+mod prefab;
 mod record;
 mod suite;
 mod types;
@@ -36,6 +37,7 @@ pub fn limits() -> Value {
         "cases":MAX_CASES,"ticks_per_case":10000,"ticks_per_side":20000,
         "timeout_ms_per_worker":[100,evaluation::MAX_TIMEOUT_MS],
         "suite_source_bytes":MAX_REQUEST_BYTES,
+        "prefab_rebase":prefab::limits(),
         "jobs":{"retained":16,"queued_or_active":2,"control_generations":32,
             "journal_bytes":MAX_REPORT_BYTES,"progress_interval_ms":1000,
             "cancellation_poll_ms":100,"recovery":"Completed sides are reused; admitted sides without durable results are failed, never automatically repeated"},
@@ -66,6 +68,10 @@ struct Candidate {
     overlay: PreparedChangeOverlay,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     regression_suite: Option<suite::SuitePin>,
+    /// Derivation evidence accompanies the resolved scene writes. Evaluation and
+    /// publication use those pinned writes and never regenerate from newer prefabs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prefab_rebase: Option<prefab::PrefabRebaseReport>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -136,7 +142,9 @@ impl Project {
         }
         if matches!(
             &request,
-            ChangeRequest::Prepare { .. } | ChangeRequest::Publish { .. }
+            ChangeRequest::Prepare { .. }
+                | ChangeRequest::PreparePrefabRebase { .. }
+                | ChangeRequest::Publish { .. }
         ) && let Some(result) = crate::toolchain::dispatch_read_only(
             self.root(),
             "change",
@@ -150,6 +158,35 @@ impl Project {
         {
             return Ok(result);
         }
+        // Request identity still hashes the caller's compound operation. The
+        // immutable candidate stores ordinary explicit writes, allowing every
+        // existing evaluator, job, capture and publisher to use the same path.
+        let (request, prefab_rebase) = match request {
+            ChangeRequest::PreparePrefabRebase {
+                request_id,
+                observation,
+                source,
+                cases,
+                suite,
+            } => {
+                let prepared = prefab::prepare(self, &observation, &source)?;
+                let resolved = ChangeRequest::Prepare {
+                    request_id,
+                    validation_catalog: observation.validation_catalog.clone(),
+                    observation,
+                    read_set: prepared.read_set,
+                    writes: prepared.writes,
+                    world_roots: prepared.world_roots,
+                    cases,
+                    suite,
+                };
+                // Derived writes retain the same document/request bounds and
+                // test admission as manually authored scene changes.
+                resolved.validate()?;
+                (resolved, Some(prepared.report))
+            }
+            request => (request, None),
+        };
         let result = match &request {
             ChangeRequest::Prepare {
                 observation,
@@ -190,6 +227,7 @@ impl Project {
                     )?,
                     overlay,
                     regression_suite: Some(regression_suite),
+                    prefab_rebase,
                 };
                 let id = records.save("plans", &candidate)?;
                 candidate_summary(&id, &candidate)?
@@ -343,6 +381,9 @@ impl Project {
             }
             ChangeRequest::Suite => {
                 unreachable!("Source-only discovery returns before opening records")
+            }
+            ChangeRequest::PreparePrefabRebase { .. } => {
+                unreachable!("Compound preparation resolves to explicit scene writes")
             }
             ChangeRequest::JobStart { .. }
             | ChangeRequest::JobStatus { .. }
@@ -571,6 +612,7 @@ fn candidate_summary(id: &str, candidate: &Candidate) -> Result<Value, CliError>
         "candidate_version":candidate.version,"background_jobs":candidate.version >= 3,
         "observation":observation,"documents":documents,"validated_worlds":candidate.overlay.validated_worlds,
         "regression_suite":candidate.regression_suite.as_ref().map(suite::SuitePin::summary),
+        "prefab_rebase":candidate.prefab_rebase.as_ref().map(prefab::PrefabRebaseReport::summary),
         "cases":cases.iter().map(|case|json!({"name":case.name,"path":case.scenario.path,"mode":case.scenario.mode,
             "ticks":case.scenario.ticks,"seed":case.scenario.seed,"endpoint_assertions":case.scenario.assertions.len(),"invariants":case.invariants.len()})).collect::<Vec<_>>(),
         "source_published":false,"capture_status":"not_captured",

@@ -62,6 +62,7 @@ impl Fixture {
                 validated_worlds: json!([]),
             },
             regression_suite: Some(suite::observe(project.root()).unwrap()),
+            prefab_rebase: None,
         };
         let records = Records::open(project.root()).unwrap();
         let candidate_id = records.save("plans", &candidate).unwrap();

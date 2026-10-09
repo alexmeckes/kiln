@@ -23,6 +23,10 @@ and complete guards through `transaction/`. Reuse one request ID only for the sa
 payload. Release authored locks before supervised baseline/candidate simulation.
 Compact evidence must report truncation explicitly; browser bundles are opt-in and
 native scenario success is not GPU or play-quality evidence. See `docs/changes.md`.
+`changes/prefab.rs` derives complete prefab rollouts under the original query
+observation. Preserve explicit overrides and reject the entire proposal on any
+instance conflict. Store resolved scene writes in the ordinary candidate;
+evaluation/publication must never regenerate them from live source or archives.
 Manifest plans must pin the complete declared regression suite. Test JSON can
 change without changing compiled build freshness; retain its exact source guards
 and recheck them at publication. Additional cases supplement, never replace, the

@@ -260,6 +260,13 @@ For characters, discover `engine_character` or the `character_schema` returned b
 
 Instantiate/rebase read the latest prefab source while holding the content lock, then record the exact generated intent for retries. `expected_revision` guards the destination scene; it does not pin a previously inspected prefab source version.
 
+For a tested rollout across the project, use `change.prepare_prefab_rebase` with
+the source path and an original complete query observation after updating the
+source. It derives all linked scene instances, preserves explicit overrides,
+rejects conflicting local edits, and feeds the existing mandatory-suite,
+background-evaluation and grouped-publication workflow. See
+[tested prefab rollouts](prefab-changes.md).
+
 A linked instance has a stable anchor and deterministic child IDs. Override operations are `set_property`, `set_component`, `remove_component` and `set_label`; they address template-local UUIDs. Custom component descriptors may declare `entity_references` JSON pointers for reference remapping. Sources and instance updates are separate transactions; updating a source does not silently rewrite all scenes.
 
 The feature catalog documents `engine.animation@1`, `engine.ui@1`, `engine.audio_source@1` and `engine.input_map@1`. Their runtime state is serializable and observable through generic scenarios. UI binds a registered resource's scalar JSON pointer using a literal `{value}` format token. Device input maps produce named actions in Rust; scenarios can supply those actions directly without browser input emulation.

@@ -226,6 +226,7 @@ fn retained_candidate_cases_use_pinned_inputs_after_the_live_suite_changes() {
             validated_worlds: json!([]),
         },
         regression_suite: Some(pin),
+        prefab_rebase: None,
     };
     let retained: Candidate =
         serde_json::from_slice(&serde_json::to_vec(&candidate).unwrap()).unwrap();

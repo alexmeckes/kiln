@@ -135,6 +135,7 @@ impl ProjectService {
                     | "change_candidate_mismatch"
                     | "change_evaluation_mismatch"
                     | "change_tests_failed"
+                    | "change_prefab_conflict"
                     | "world_revision_conflict"
                     | "catalog_conflict"
                     | "document_identity_conflict"
