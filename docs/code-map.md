@@ -27,6 +27,7 @@ still include the vendored code.
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
 | Package or host desktop games | `crates/engine_cli/src/export.rs`, `toolchain/desktop.rs`, `crates/engine_desktop/src`, `web/desktop-storage.js` | Desktop/CLI unit tests, host tests, `scripts/check-desktop-export.py` on each native OS |
+| Track asset sources or review reimport | `crates/engine_cli/src/asset_pipeline/{types,graph,prepare,merge,record}.rs`, mixed project transactions, `crates/engine_assets/src/texture_inspect.rs` | Asset pipeline/character/transaction tests, `scripts/check-asset-reimport.py`; see [asset pipeline](asset-pipeline.md) |
 | Add game rules | `examples/workshop-game/game/src/lib.rs`, or a scaffolded project's game crate | Game Rust tests, project scenarios, project native/Wasm comparison |
 | Change ECS registration, scheduling or checkpoints | `crates/engine_core/src/lib.rs` | `crates/engine_core/tests/plugins.rs`, MotionPlugin comparison |
 | Change durable saves or migrations | `crates/engine_core/src/progress.rs`, `crates/engine_runtime/src/progress.rs`, `crates/engine_cli/src/progress.rs`, `web/progress-{storage,panel}.js` | Progress core/runtime/transport tests, `scripts/check-progress-storage.mjs`, `scripts/check-progress-upgrade.py` for both games; see [progress saves](progress-saves.md) |

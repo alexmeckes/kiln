@@ -6,6 +6,8 @@ Date: October 4, 2026
 
 Audience: Engine implementers, coding agents, and developers creating games
 
+The [agent-first architecture decision](agent-first-architecture.md) refines the development surface for coding-agent authorship. The current [tracked asset workflow](asset-pipeline.md) implements reviewed import plans, ownership-aware merges and atomic recipe/scene publication; broader design statements remain subject to implementation status.
+
 ## Purpose and product direction
 
 Build a Rust game engine for complete 2D and 3D browser games, with coding agents as primary users of its development tools. A successful agent can understand a project, implement substantial gameplay, inspect the running game, reproduce failures, and deliver a playable browser build with evidence that the change works. A human can inspect, edit, and review the same project through a browser editor.

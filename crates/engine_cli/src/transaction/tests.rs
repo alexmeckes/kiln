@@ -105,7 +105,7 @@ impl Fixture {
             validation_catalog,
             &documents,
             world_roots,
-            None,
+            Publication::default(),
         )
         .unwrap();
         (stored, documents)
@@ -414,7 +414,7 @@ fn unchanged_dependencies_are_guarded_during_recovery() {
         catalog_revision(),
         &documents,
         vec![],
-        None,
+        Publication::default(),
     )
     .unwrap();
     let mut external = fixture.scene(B);
@@ -614,7 +614,7 @@ fn deleted_documents_still_sync_parent_and_creation_ancestors() {
         catalog_revision(),
         &documents,
         vec![],
-        None,
+        Publication::default(),
     )
     .unwrap();
     fs::remove_file(fixture.project.root().join(A)).unwrap();
@@ -673,4 +673,456 @@ fn neutral_recovery_and_status_work_when_the_game_manifest_is_broken() {
             .join(".engine/build-status.json")
             .exists()
     );
+}
+
+const RECIPE: &str = "asset-sources/texture.asset.json";
+const RECIPE_ID: &str = "ea000000-0000-4000-8000-000000000001";
+const PREFAB: &str = "prefabs/object.prefab.json";
+const PREFAB_ID: &str = "ea000000-0000-4000-8000-000000000002";
+
+fn recipe(label: &str) -> Value {
+    let hash = "a".repeat(64);
+    json!({"format":"engine-asset-recipe","version":1,"id":RECIPE_ID,"label":label,
+        "source_path":"sources/texture.png","source_hash":hash,"asset_id":hash,
+        "importer":{"kind":"copy"},"bindings":[{"kind":"reference","scene":A,
+            "entity_id":META,"component":"engine.sprite@1","field":"/texture"}],"generated":[hash]})
+}
+
+fn mixed_request(fixture: &Fixture, request_id: &str) -> TransactionRequest {
+    let mut read_set = fixture.guards();
+    read_set.insert(
+        RECIPE.into(),
+        DocumentGuard {
+            document_id: RECIPE_ID.into(),
+            revision: None,
+        },
+    );
+    let mut scene = fixture.scene(A);
+    scene.label = "Updated with tracked recipe".into();
+    TransactionRequest::ApplyContent {
+        request_id: request_id.into(),
+        validation_catalog: catalog_revision(),
+        read_set,
+        writes: BTreeMap::from([
+            (A.into(), Some(json!(scene))),
+            (RECIPE.into(), Some(recipe("Texture"))),
+        ]),
+        world_roots: vec![],
+        request_context_digest: Some("c".repeat(64)),
+    }
+}
+
+fn decide_mixed(fixture: &Fixture, request_id: &str) -> (StoredDecision, Vec<StagedDocument>) {
+    let request = mixed_request(fixture, request_id);
+    let digest = digest(&encode(&request).unwrap());
+    let TransactionRequest::ApplyContent {
+        request_id,
+        validation_catalog,
+        read_set,
+        writes,
+        world_roots,
+        request_context_digest,
+    } = request
+    else {
+        unreachable!()
+    };
+    let documents = validation::stage_content(
+        &fixture.project,
+        &validation_catalog,
+        &read_set,
+        document::encode_writes(&writes).unwrap(),
+    )
+    .unwrap();
+    let stored = decide(
+        &fixture.project,
+        request_id,
+        digest,
+        validation_catalog,
+        &documents,
+        world_roots,
+        Publication {
+            content: true,
+            request_context_digest,
+            undo_of: None,
+        },
+    )
+    .unwrap();
+    (stored, documents)
+}
+
+#[test]
+fn mixed_recipe_scene_publication_retry_replay_and_grouped_undo_are_one_decision() {
+    let fixture = Fixture::new();
+    let before = fixture.bytes(A);
+    let request = serde_json::to_value(mixed_request(&fixture, "mixed")).unwrap();
+    let receipt = fixture.apply(request.clone()).unwrap();
+    assert_eq!(receipt["kind"], "apply_content");
+    assert_eq!(receipt["request_context_digest"], "c".repeat(64));
+    let recipe_receipt = receipt["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|document| document["path"] == RECIPE)
+        .unwrap();
+    assert!(recipe_receipt["scene_revision"].is_null());
+    assert_eq!(fixture.apply(request.clone()).unwrap(), receipt);
+    assert_eq!(
+        fixture
+            .project
+            .transaction_replay("mixed", &"c".repeat(64))
+            .unwrap(),
+        Some(receipt.clone())
+    );
+    assert_eq!(
+        fixture
+            .project
+            .transaction_replay("mixed", &"d".repeat(64))
+            .unwrap_err()
+            .code,
+        "request_id_conflict"
+    );
+    let mut changed = request.clone();
+    changed["writes"][RECIPE]["label"] = json!("Different proposal");
+    assert_eq!(
+        fixture.apply(changed).unwrap_err().code,
+        "request_id_conflict"
+    );
+    let mut stale = request;
+    stale["request_id"] = json!("stale-mixed");
+    assert_eq!(fixture.apply(stale).unwrap_err().code, "revision_conflict");
+    let mut guards = fixture.guards();
+    guards.insert(
+        RECIPE.into(),
+        DocumentGuard {
+            document_id: RECIPE_ID.into(),
+            revision: Some(digest(&fixture.bytes(RECIPE))),
+        },
+    );
+    fixture.apply(json!({"operation":"undo","request_id":"undo-mixed","transaction_id":receipt["transaction_id"],"validation_catalog":catalog_revision(),"read_set":guards})).unwrap();
+    assert_eq!(fixture.bytes(A), before);
+    assert!(!fixture.project.root().join(RECIPE).exists());
+    // Committed retry must not re-plan/reapply after a later guarded undo.
+    assert_eq!(
+        fixture
+            .project
+            .transaction_replay("mixed", &"c".repeat(64))
+            .unwrap(),
+        Some(receipt)
+    );
+    assert!(!fixture.project.root().join(RECIPE).exists());
+}
+
+#[test]
+fn mixed_recovery_finishes_before_partial_or_complete_publication() {
+    for published in 0..=2 {
+        let fixture = Fixture::new();
+        let guard = fixture.project.authored_guard().unwrap();
+        let (stored, documents) = decide_mixed(&fixture, "mixed-crash");
+        for document in documents
+            .iter()
+            .filter(|document| document.write)
+            .take(published)
+        {
+            let path = fixture.project.root().join(&document.path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            atomic_write(&path, document.after.as_ref().unwrap()).unwrap();
+        }
+        // Neutral recovery must not attempt to compile a now-broken application.
+        fs::write(
+            fixture.project.root().join("engine.toml"),
+            "not a valid manifest",
+        )
+        .unwrap();
+        drop(guard);
+        let replay = fixture
+            .project
+            .transaction_replay("mixed-crash", &"c".repeat(64))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            replay["transaction_id"],
+            stored.decision.receipt.transaction_id
+        );
+        for document in documents {
+            assert_eq!(fixture.bytes(&document.path), document.after.unwrap());
+        }
+        assert!(!has_pending(&fixture.project).unwrap());
+    }
+}
+
+#[test]
+fn mixed_recovery_detects_a_late_scene_third_value_before_publishing_the_recipe() {
+    let fixture = Fixture::new();
+    let guard = fixture.project.authored_guard().unwrap();
+    let (_, documents) = decide_mixed(&fixture, "mixed-third-value");
+    let mut outside = fixture.scene(B);
+    outside.label = "External edit to unchanged dependency".into();
+    fs::write(
+        fixture.project.root().join(B),
+        outside.to_pretty_json().unwrap(),
+    )
+    .unwrap();
+    drop(guard);
+    assert_eq!(
+        fixture
+            .project
+            .transaction_replay("mixed-third-value", &"c".repeat(64))
+            .unwrap_err()
+            .code,
+        "reconciliation_required"
+    );
+    assert!(!fixture.project.root().join(RECIPE).exists());
+    let original = documents
+        .iter()
+        .find(|document| document.path == A)
+        .unwrap();
+    assert_eq!(fixture.bytes(A), *original.before.as_ref().unwrap());
+    assert!(has_pending(&fixture.project).unwrap());
+}
+
+#[test]
+fn mixed_readonly_prefab_guards_are_validated_but_never_writable() {
+    let fixture = Fixture::new();
+    // Seed a real template through the existing public prefab operation.
+    let template = json!({"schema_version":1,"id":PREFAB_ID,"label":"Dependency","entities":{
+        META:{"label":"Object","parent":null,"components":{}}
+    }});
+    fixture.project.prefab_operation("put",json!({"request_id":"seed-prefab","path":PREFAB,"expected_revision":null,"template":template})).unwrap();
+    let mut request = serde_json::to_value(mixed_request(&fixture, "mixed-prefab")).unwrap();
+    request["read_set"][PREFAB] =
+        json!({"document_id":PREFAB_ID,"revision":digest(&fixture.bytes(PREFAB))});
+    let mut forbidden = request.clone();
+    forbidden["writes"][PREFAB] = template;
+    assert_eq!(fixture.apply(forbidden).unwrap_err().code, "document_scope");
+    let receipt = fixture.apply(request).unwrap();
+    let dependency = receipt["documents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|document| document["path"] == PREFAB)
+        .unwrap();
+    assert_eq!(dependency["write"], false);
+    assert!(dependency["scene_revision"].is_null());
+}
+
+#[test]
+fn mixed_groups_keep_complete_world_validation_and_recipe_path_scope() {
+    let fixture = Fixture::new();
+    let before = fixture.bytes(A);
+    let mut request = serde_json::to_value(mixed_request(&fixture, "mixed-world")).unwrap();
+    let hub = fixture.scene(A).id;
+    let mission = fixture.scene(B).id;
+    request["writes"][A]["entities"][META] = json!({"label":"World","parent":null,"components":{"engine.world@1":{
+        "entry_scene":hub,"scenes":{hub.clone():{"path":A},mission.clone():{"path":B}},
+        "transitions":{EDGE:{"label":"Go","from":hub,"to":mission}}
+    }}});
+    let mut incomplete = request.clone();
+    incomplete["read_set"].as_object_mut().unwrap().remove(B);
+    assert_eq!(
+        fixture.apply(incomplete).unwrap_err().code,
+        "read_set_incomplete"
+    );
+    assert_eq!(fixture.bytes(A), before);
+    assert!(!fixture.project.root().join(RECIPE).exists());
+    let mut outside = request.clone();
+    let guard = outside["read_set"]
+        .as_object_mut()
+        .unwrap()
+        .remove(RECIPE)
+        .unwrap();
+    let candidate = outside["writes"]
+        .as_object_mut()
+        .unwrap()
+        .remove(RECIPE)
+        .unwrap();
+    outside["read_set"]["sources/texture.asset.json"] = guard;
+    outside["writes"]["sources/texture.asset.json"] = candidate;
+    assert_eq!(
+        fixture.apply(outside).unwrap_err().code,
+        "invalid_document_path"
+    );
+    let receipt = fixture.apply(request).unwrap();
+    assert_eq!(receipt["validated_worlds"].as_array().unwrap().len(), 1);
+    assert_eq!(receipt["validated_worlds"][0]["world_id"], hub);
+}
+
+fn preflight_import(fixture: &Fixture, request: &TransactionRequest) -> Result<Value, CliError> {
+    let TransactionRequest::ApplyContent {
+        validation_catalog,
+        read_set,
+        writes,
+        world_roots,
+        ..
+    } = request
+    else {
+        unreachable!()
+    };
+    fixture.project.validate_import_transaction(
+        validation_catalog,
+        read_set,
+        writes,
+        world_roots,
+        |scene| fixture.project.validate_assets(scene),
+    )
+}
+
+#[test]
+fn import_preflight_never_recovers_pending_group_or_scene_decisions() {
+    for group_pending in [false, true] {
+        let fixture = Fixture::new();
+        let original = fixture.bytes(A);
+        let request = mixed_request(&fixture, "preflight");
+        let guard = fixture.project.authored_guard().unwrap();
+        let pending_path = if group_pending {
+            decide_mixed(&fixture, "pending-import");
+            pending(&fixture.project)
+        } else {
+            let scene_path = fixture.project.root().join(A);
+            let history = scene_path
+                .parent()
+                .unwrap()
+                .join(".engine/scenes")
+                .join(digest(scene_path.to_str().unwrap().as_bytes()));
+            let pending_path = history.join("pending.json");
+            fs::write(&pending_path, "pending-scene-sentinel").unwrap();
+            pending_path
+        };
+        let pending_bytes = fs::read(&pending_path).unwrap();
+        drop(guard);
+        assert_eq!(
+            preflight_import(&fixture, &request).unwrap_err().code,
+            "pending_recovery"
+        );
+        assert_eq!(fs::read(pending_path).unwrap(), pending_bytes);
+        assert_eq!(fixture.bytes(A), original);
+        assert!(!fixture.project.root().join(RECIPE).exists());
+    }
+}
+
+#[test]
+fn import_preflight_checks_path_count_request_and_staged_byte_bounds() {
+    let fixture = Fixture::new();
+    let original = fixture.bytes(A);
+    let base = serde_json::to_value(mixed_request(&fixture, "preflight-bounds")).unwrap();
+    for (case, expected) in [
+        ("alias", "document_path_alias"),
+        ("count", "transaction_limit"),
+        ("request", "transaction_limit"),
+        ("ascii", "invalid_scene_path"),
+    ] {
+        let mut request = base.clone();
+        match case {
+            "alias" => request["read_set"]["scenes/A.scene.json"] = request["read_set"][A].clone(),
+            "count" => {
+                for index in 0..super::MAX_DOCUMENTS {
+                    request["read_set"][format!("scenes/{index}.scene.json")] = json!({
+                        "document_id":uuid::Uuid::new_v4().to_string(),"revision":null
+                    });
+                }
+            }
+            "request" => {
+                request["writes"][A]["label"] =
+                    json!("x".repeat(crate::transaction::MAX_REQUEST_BYTES))
+            }
+            "ascii" => {
+                let writes = request["writes"].as_object_mut().unwrap();
+                let recipe = writes.remove(RECIPE).unwrap();
+                writes.insert("asset-sources/世界.asset.json".into(), recipe);
+                let guards = request["read_set"].as_object_mut().unwrap();
+                let guard = guards.remove(RECIPE).unwrap();
+                guards.insert("asset-sources/世界.asset.json".into(), guard);
+            }
+            _ => unreachable!(),
+        }
+        let request = serde_json::from_value(request).unwrap();
+        assert_eq!(
+            preflight_import(&fixture, &request).unwrap_err().code,
+            expected,
+            "{case}"
+        );
+    }
+
+    // Unchanged dependencies count both their before and after bytes. Their
+    // whitespace is insignificant to JSON but remains real journal storage.
+    let mut request = base;
+    for index in 0..9 {
+        let path = format!("scenes/large-{index}.scene.json");
+        let mut scene = fixture.scene(B);
+        scene.id = uuid::Uuid::new_v4().to_string();
+        let bytes = format!(
+            "{}{}",
+            " ".repeat(4 * 1024 * 1024),
+            scene.to_pretty_json().unwrap()
+        );
+        fs::write(fixture.project.root().join(&path), &bytes).unwrap();
+        request["read_set"][&path] =
+            json!({"document_id":scene.id,"revision":digest(bytes.as_bytes())});
+    }
+    let request = serde_json::from_value(request).unwrap();
+    let error = preflight_import(&fixture, &request).unwrap_err();
+    assert_eq!(error.code, "transaction_limit");
+    assert!(error.message.contains("Combined before/after"));
+    assert_eq!(fixture.bytes(A), original);
+    assert!(!fixture.project.root().join(RECIPE).exists());
+    assert!(!has_pending(&fixture.project).unwrap());
+}
+
+#[test]
+fn import_preflight_checks_prefab_assets_with_the_detached_resolver() {
+    let fixture = Fixture::new();
+    let template = json!({"schema_version":1,"id":PREFAB_ID,"label":"Dependency","entities":{
+        META:{"label":"Object","parent":null,"components":{}}
+    }});
+    fixture.project.prefab_operation("put",json!({"request_id":"preflight-prefab","path":PREFAB,"expected_revision":null,"template":template})).unwrap();
+    let TransactionRequest::ApplyContent {
+        validation_catalog,
+        mut read_set,
+        writes,
+        world_roots,
+        ..
+    } = mixed_request(&fixture, "preflight-prefab")
+    else {
+        unreachable!()
+    };
+    read_set.insert(
+        PREFAB.into(),
+        DocumentGuard {
+            document_id: PREFAB_ID.into(),
+            revision: Some(digest(&fixture.bytes(PREFAB))),
+        },
+    );
+    let error = fixture
+        .project
+        .validate_import_transaction(
+            &validation_catalog,
+            &read_set,
+            &writes,
+            &world_roots,
+            |scene| {
+                if scene.id == PREFAB_ID {
+                    Err(CliError::new(
+                        "detached_asset_failure",
+                        "Prefab asset check sentinel",
+                        json!({}),
+                    ))
+                } else {
+                    fixture.project.validate_assets(scene)
+                }
+            },
+        )
+        .unwrap_err();
+    assert_eq!(error.code, "detached_asset_failure");
+    let worlds = fixture
+        .project
+        .validate_import_transaction(
+            &validation_catalog,
+            &read_set,
+            &writes,
+            &world_roots,
+            |scene| fixture.project.validate_assets(scene),
+        )
+        .unwrap();
+    assert_eq!(worlds, json!([]));
+    assert!(!has_pending(&fixture.project).unwrap());
+    assert!(!fixture.project.root().join(RECIPE).exists());
 }

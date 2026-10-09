@@ -1081,6 +1081,8 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "scenario" => {
             project.scenario(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "asset_pipeline" => project
+            .asset_pipeline(serde_json::from_value(args).map_err(crate::serialization_error)?),
         "progress" => {
             project.progress(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }

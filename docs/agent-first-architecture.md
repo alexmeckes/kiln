@@ -1,0 +1,99 @@
+# Development driven by coding agents
+
+Decision: preserve the conventional runtime foundations—typed gameplay systems,
+physics, rendering, animation, audio, input and resource ownership—but make
+structured authoring operations the primary development surface. Studio is a
+client for inspection, review and visual debugging. An agent must not need to
+manipulate editor controls to perform an otherwise supported authoring task.
+
+This is an architectural direction, not evidence that agents outperform another
+engine. The existing [evaluation protocol](agent-evaluation.md) remains the way to
+measure verified completion, intervention, failures and edit-to-evidence cost.
+
+## What changes
+
+1. **Authoring has explicit ownership and provenance.** Stable semantic identities,
+   typed recipes and generated baselines distinguish an importer's output from
+   local gameplay/content decisions. Runtime content hashes remain immutable.
+   The [asset pipeline](asset-pipeline.md) is the first new implementation of this
+   rule: reimport explains and merges its effect before publication.
+2. **Compound operations produce reviewable plans.** Prefer operations such as
+   prepare-character, reimport-source and transact-world over scripts of pointer
+   clicks. The contract for new compound plans is a complete consumed read set,
+   bounded structured changes, conflicts and original guards. These operations
+   reuse one application-owned validation boundary rather than duplicating rules
+   in individual transports.
+   Existing immutable-asset fragment preparation remains read-only; its later
+   scene publication must acquire the destination's observed guards.
+3. **Observation is an API contract.** Agents need identities, dependency edges,
+   failure paths and selective state queries. Large JSON dumps should not become
+   the default interaction. The current conservative asset scan is bounded; an
+   indexed/paged query layer is a future scalability improvement, not implemented
+   by this milestone.
+4. **Verification is part of ordinary iteration.** A workflow can inspect, propose,
+   validate, simulate and publish with recorded evidence. Static admission,
+   successful simulation, actual browser rendering and subjective play review are
+   different claims. No operation may silently strengthen one into another.
+5. **Failures support deliberate repair.** Unknown references, stale revisions,
+   ambiguous node identities and competing edits should return actionable paths
+   and expected/actual data. A conflict does not authorize silently selecting a
+   newer guard or guessing an asset mapping.
+
+## What stays conventional
+
+Use readable Rust for algorithms and plugins, with schema-backed data for tuning,
+content and composition. A bespoke natural-language runtime or opaque prompt DSL
+would add ambiguity to compilation and debugging. The planning agent lives outside
+the engine; the runtime does not need a model to render or simulate a finished game.
+
+Keep exact replay where the engine currently promises it. GPU presentation and
+physical audio need device-aware evidence rather than an invented cross-device
+bit-identity guarantee. Keep clear capability/resource bounds. Agent authorship
+does not remove the need for fast builds, efficient assets, robust target support
+or understandable APIs.
+
+Human-facing tools still matter for reviewing art, control feel and the playable
+result. Elaborate drag-heavy authoring tools have lower priority when their work
+is already expressible through good structured operations. Pure tool compliance
+cannot establish whether a game is enjoyable.
+
+## Priorities for an agent-only authoring workflow
+
+Optimize the complete edit-to-evidence loop: relevant context bytes, build latency,
+repair attempts and verified result quality. Runtime frame time remains essential,
+but it is a separate performance budget from the developer's iteration loop.
+The current conservative build identity includes the browser authoring sources;
+even a Studio-only mute control changes that identity. A future dependency-aware
+build graph should separate editor, presentation and simulation inputs without
+weakening checkpoint compatibility or accepting stale validators. This milestone
+keeps the existing strict build identity unchanged.
+
+The next architectural investments should be semantic project queries, reusable
+typed compound operations and isolated candidate experiments. An agent should be
+able to ask which scenes depend on a changed rig, propose a bounded update, run a
+scenario against it and receive the first failing invariant with reproduction
+inputs. A large editor automation API alone would not provide those contracts.
+
+Parallel authors need explicit ownership and guarded read sets. Use transactions
+for publication and separate candidate workspaces for experiments; a successful
+simulation must never silently overwrite another agent's intervening edits.
+Persist recipes, decisions and reproducible evidence in the project. Do not make
+correctness depend on a particular agent's conversation history.
+
+Plugin contracts also need explicit dependency declarations. The reimport proof
+exposed a custom Tactics campaign texture used to spawn sprites at runtime: changing
+the built-in scene references did not change that game-owned field. An explicit
+guarded game-config edit is required today. A future typed asset-reference registry
+should let plugins declare such dependencies once for inspection, import planning
+and export closure. Inferring meaning from arbitrary hash-shaped strings would be
+an unreliable substitute. This registration mechanism is not implemented here.
+
+## Next evidence
+
+Freeze a version of the SDK and give unfamiliar agents asset update and repair
+tasks: replace a character source while preserving custom action clips, update a
+shared atlas without breaking collision/projections, and diagnose a conflicting
+reimport. Compare matched workflows under the prespecified evaluation rules.
+Record failures, unrelated edits, intervention and time to independently verified
+completion. The automated game harness is implementation acceptance; it is not
+this future productivity evaluation.

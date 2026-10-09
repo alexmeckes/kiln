@@ -2,7 +2,7 @@
 
 Use a project transaction when one authoring change spans several scene documents: for example, create a mission, connect it to the hub's world graph, and update the hub's UI together. `Project::transaction` is the shared implementation behind `engine transact`, MCP `engine_transact`, and HTTP `POST /api/transact`.
 
-A successful receipt means the entire declared scene group was published. It does not activate the new scenes in a running game, compile Rust, or migrate a save. The receipt's `runtime` is `not_attached`.
+A successful receipt means the entire declared document group was published. It does not activate the new scenes in a running game, compile Rust, or migrate a save. The receipt's `runtime` is `not_attached`.
 
 ## Observe, propose, publish
 
@@ -46,11 +46,53 @@ The request below illustrates the shape. Replace the scene placeholders with com
 
 The final combined candidate is validated before any scene is changed. A newly added world edge can point to an anchor in a newly created scene in the same group. The registry's normal scene/component/entity-reference checks, referenced asset integrity and type checks, and selected world graph/member/anchor checks still apply. Expanded prefab-instance components and linked instance metadata are ordinary scene content and may be included in the candidate.
 
-`read_set_incomplete` identifies a world dependency that was not guarded. The operation does not silently read that scene and invent a guard. `validated_worlds` in the receipt identifies exactly which roots and final bundle revisions were checked. Unrelated worlds outside the observed read set are not globally validated: callers editing a member scene must include the roots whose consistency they intend to preserve. Prefab source files and archives, Rust source, assets, manifests, arbitrary files, and build selection are not transaction writes.
+`read_set_incomplete` identifies a world dependency that was not guarded. The operation does not silently read that scene and invent a guard. `validated_worlds` in the receipt identifies exactly which roots and final bundle revisions were checked. Unrelated worlds outside the observed read set are not globally validated: callers editing a member scene must include the roots whose consistency they intend to preserve. Prefab source files and archives, Rust source, immutable asset blobs, manifests, arbitrary files, and build selection are not transaction writes.
+
+## Tracked asset recipes and scene changes
+
+`operation: "apply_content"` extends the same journal to a narrowly defined mixed
+group. Its `writes` contains complete scene objects, complete tracked asset recipe
+objects under `asset-sources/*.asset.json`, or explicit null deletions. The other
+fields retain the ordinary `apply` contract. Existing `apply` requests remain
+scene-only.
+
+Each recipe has a canonical UUID in its top-level `id`; guard it with that UUID
+and the exact source-byte revision, or null for an absent recipe. Current recipe
+format, bounds, importer and generated-baseline validation run before publication.
+The asset authoring operation additionally validates its source hash, dependency
+inventory and generated scene changes. This transaction layer does not compile
+recipes or copy source files.
+
+Mixed read sets may include existing `.prefab.json` dependencies. Their template
+UUID, exact bytes, current component validation and referenced assets are checked.
+Prefab sources are always unchanged read dependencies: even an identical prefab
+write is rejected. They remain managed by the prefab authoring API. World
+validation uses only actual scenes and still requires every final member guard.
+
+The mutable recipe and its affected scenes share one decision, recovery and undo.
+Immutable content-addressed blobs are installed separately before publication;
+a failed precommit may leave an unreferenced blob but cannot publish half the
+mutable group. A recipe or prefab document has `scene_revision: null` in its
+receipt. Their byte revisions and document UUIDs remain fully guarded.
+
+`apply_content` may also carry `request_context_digest`, a lowercase SHA256 of an
+immutable enclosing authoring request. It is retained in the committed receipt.
+An enclosing operation uses this digest to look up its original result before
+recomputing a plan against source already changed by the first attempt. Changed
+context returns `request_id_conflict`; a matching retry returns the earlier
+receipt even after later edits or undo. This does not replace the transaction's
+own full `request_digest` check. Keep the original prepared request and guards.
+
+Import preparation uses the same document admission before reporting a candidate
+ready. It checks path aliases, document counts, byte and receipt limits, complete
+world graphs, and scene/prefab assets with its detached proposed-asset resolver.
+This observation refuses pending scene or group decisions instead of recovering
+them. Request and receipt size preflight reserve the maximum legal request ID
+and enclosing digest so later publication metadata fits within the same bounds.
 
 ## Receipt, retry, and grouped undo
 
-A receipt contains the request and transaction IDs, request digest, admitting catalog, operation kind, optional `undo_of`, and a `documents` array. Each document records its before/after byte revisions, final semantic scene revision, and whether it was a write or an unchanged read dependency. Null revisions denote absence. `visibility: "cooperative_project_lock"` describes the isolation boundary.
+A receipt contains the request and transaction IDs, request digest, admitting catalog, operation kind, optional `undo_of`, and a `documents` array. Each document records its before/after byte revisions, final semantic scene revision when applicable, and whether it was a write or an unchanged read dependency. Null byte revisions denote absence. `visibility: "cooperative_project_lock"` describes the isolation boundary.
 
 ```json
 {"operation":"status","request_id":"add-canal-loop-01"}
@@ -84,7 +126,7 @@ Undo is another guarded, validated group. Inspect the current documents, supply 
 }
 ```
 
-Undo restores exact archived before bytes and deletes a scene created by the original group. Undoing a deletion restores its bytes. An undo can itself be undone using its receipt and current guards. Do not name a root in `world_roots` if that undo removes its world definition or deletes the root.
+Undo restores exact archived before bytes and deletes a scene or recipe created by the original group. Undoing a deletion restores its bytes. An undo can itself be undone using its receipt and current guards. Do not name a root in `world_roots` if that undo removes its world definition or deletes the root. Undoing recipe metadata does not remove an immutable asset blob or rewrite the external source file.
 
 ## Recovery and visibility
 
@@ -108,14 +150,14 @@ This is cooperative atomic visibility, not a filesystem-wide atomic rename. Read
 
 - At most 64 guarded documents, 64 writes, and 64 explicit world roots.
 - Compact serialized request: at most 8 MiB. Existing transport wire limits still apply. Large scenes therefore permit fewer writes per group.
-- Each scene: at most 8 MiB. Combined archived before **plus** after bytes, including unchanged read dependencies: at most 64 MiB.
-- Receipt: at most 128 KiB. Relative scene path: at most 1,024 bytes.
-- Paths must use canonical relative spelling and single `/` separators, end in `.scene.json` (or be named `scene.json`), and contain no hidden, dot, parent, absolute, or symlink components.
+- Each document: at most 8 MiB; kind-specific recipe/template bounds also apply. Combined archived before **plus** after bytes, including unchanged read dependencies: at most 64 MiB.
+- Receipt: at most 128 KiB. Relative document path: at most 1,024 bytes.
+- Scene paths end in `.scene.json` (or are named `scene.json`). Mixed groups additionally admit `asset-sources/*.asset.json` writes and `.prefab.json` reads. All paths use canonical relative spelling and single `/` separators, with no hidden, dot, parent, absolute, or symlink components.
 - Declared paths must be distinct after canonical resolution and case-insensitive comparison. Existing physical aliases are also rejected on Unix. Existing Unicode scene paths are supported; missing components of a newly created path must be ASCII, avoiding ambiguous case/normalization aliases on different filesystems.
 
 ## Code and focused checks
 
-`crates/engine_cli/src/transaction/mod.rs` defines requests, schema, limits, and dispatch. `lock.rs` owns the advisory lock; `validation.rs` admits the guarded final overlay; `journal.rs` owns decisions, publication, recovery, and grouped undo. Existing `store.rs` continues to own the single-scene journal.
+`crates/engine_cli/src/transaction/mod.rs` defines requests, schema, limits, and dispatch. `lock.rs` owns the advisory lock; `document.rs` defines allowed kinds and typed source validation; `validation.rs` admits the guarded final overlay; `journal.rs` owns decisions, publication, recovery, and grouped undo. Existing `store.rs` continues to own the single-scene journal.
 
 ```sh
 cargo test -p engine_cli --lib transaction --locked
@@ -124,4 +166,4 @@ cargo test -p engine_cli --test worlds --locked
 cargo clippy -p engine_cli --all-targets --locked -- -D warnings
 ```
 
-Recovery tests retain actual staged files and stop at before/partial/complete publication boundaries. They cover complete-read-set conflict preflight, interrupted commit markers, corrupt snapshots, changed catalog admission, cooperating reader exclusion, alias rejection, world-plus-new-scene publication, exact grouped undo, and retry compatibility with the single-scene journal. Native tests establish these filesystem contracts; they do not establish browser UI behavior.
+Recovery tests retain actual staged files and stop at before/partial/complete publication boundaries. They cover complete-read-set conflict preflight, interrupted commit markers, corrupt snapshots, changed catalog admission, cooperating reader exclusion, alias rejection, world-plus-new-scene publication, mixed recipe/scene decisions, read-only prefab guards, exact grouped undo, context-bound retry, and compatibility with the single-scene journal. Native tests establish these filesystem contracts; they do not establish browser UI behavior.

@@ -1,0 +1,350 @@
+{
+  "date": "2026-10-08",
+  "status": "Tracked asset operations, guarded publication, complete game campaign conformance, release exports and scoped browser interaction verified",
+  "scope": "Tracked source recipes, guarded reimport, mixed scene/recipe publication and compact agent observations. Runtime assets remain immutable hashes.",
+  "contracts": {
+    "transports": [
+      "CLI engine asset-pipeline",
+      "MCP engine_asset_pipeline",
+      "HTTP POST /api/asset-pipeline"
+    ],
+    "operations": [
+      "inspect",
+      "prepare",
+      "apply"
+    ],
+    "identity": "Stable recipe UUID, exact source bytes, immutable runtime asset hash, original document revisions and preparation hash",
+    "ownership": "Explicit bindings and pinned generated baselines; conservative unchanged character topology and ordered skin palettes",
+    "publication": "Read-only preparation; one durable mixed scene/recipe transaction per apply, exact retry and grouped undo",
+    "observations": "Compact changes, candidate semantic hashes and sizes by default; complete candidates opt-in"
+  },
+  "checks": [
+    {
+      "command": "cargo test -p engine_cli --locked",
+      "passed": true,
+      "tests": 206,
+      "evidence": ".engine/scratch/asset-pipeline-cli-tests-final.log"
+    },
+    {
+      "command": "cargo test -p engine_assets --locked",
+      "passed": true,
+      "tests": 25,
+      "evidence": ".engine/scratch/asset-pipeline-assets-tests.log"
+    },
+    {
+      "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "passed": true,
+      "evidence": ".engine/scratch/asset-pipeline-clippy-final.log",
+      "note": "Vendored tiny_http emitted its existing dependency warnings; workspace command succeeded."
+    },
+    {
+      "command": "cargo build -p engine_cli --locked",
+      "passed": true,
+      "evidence": ".engine/scratch/asset-pipeline-build-final.log"
+    },
+    {
+      "command": "./scripts/build-web.sh",
+      "passed": true,
+      "evidence": ".engine/scratch/asset-pipeline-web-build.log",
+      "scope": "SDK runtime unchanged by subsequent CLI-only anchor refinement; final project builds independently compile paired native/Wasm payloads."
+    },
+    {
+      "command": "npm run format:check; npx prettier --check scripts/fixtures/asset-reimport-conformance.mjs; git diff --check",
+      "passed": true,
+      "evidence": ".engine/scratch/asset-pipeline-format-final.log"
+    },
+    {
+      "command": "npm run test:host",
+      "passed": true,
+      "evidence": ".engine/scratch/asset-pipeline-mute-host-tests.log",
+      "scope": "After the Studio default-mute/toggle change"
+    }
+  ],
+  "regressions": [
+    "Equivalent CLI/HTTP/MCP preparation",
+    "Duplicate keys, explicit null guards and unknown-field rejection",
+    "Stale source and newly discovered consumer invalidate reviewed publication",
+    "Three-way local override preservation and explicit conflict refusal",
+    "Initial mesh/skin ownership and changed-source node/palette compatibility",
+    "Transform-only art anchors preserved; imported reparenting and physical anchors rejected",
+    "Shared transaction byte/path/count/receipt admission before ready",
+    "Mixed recipe/scene crash recovery, exact retry and grouped undo"
+  ],
+  "preview": {
+    "passed": true,
+    "url": "http://127.0.0.1:4182/",
+    "build_id": "d59cf251c0d4432898619fd577742ca3fda40c9ac288a7afdba2d8fcdd438e5a",
+    "scene": "scenes/main.scene.json",
+    "renderer_label": "WEBGPU",
+    "checks": [
+      "Compiled Signal Run scene loaded",
+      "Play entered running simulation with advancing ticks",
+      "Rendered viewport inspected",
+      "No captured warning or error logs",
+      "New asset-pipeline HTTP inspection returned 4 guarded documents and 51 built-in references"
+    ],
+    "screenshot": "test-results/asset-reimport/browser/studio.png",
+    "limits": [
+      "Original game preview; source mutations are in isolated proof projects",
+      "No manual campaign traversal or audio-output acceptance"
+    ]
+  },
+  "limits": [
+    "No productivity or Godot superiority claim; matched unfamiliar-agent evaluation remains future work",
+    "No arbitrary rig remapping, renamed/reordered skeleton import or automatic prefab propagation",
+    "Dependency discovery covers supported built-in fields, not arbitrary custom game strings",
+    "Bounded conservative scan: 64 documents, 256 bindings per recipe, 8 MiB authored document, 64 MiB transaction snapshots",
+    "Recipes may require splitting by scene; multiple applies are independent guarded transactions",
+    "Texture updates preserve dimensions; no atlas-layout or tile-cell migration",
+    "No Windows/native-shell, mobile, audible-output or performance acceptance in this milestone",
+    "Tactics acceptance includes a separate guarded campaign texture edit outside automatic recipe ownership; it contains no named level-map component."
+  ],
+  "studio_audio": {
+    "passed": true,
+    "default_muted": true,
+    "button": "Enable sound / Mute sound",
+    "build_id": "21f3f92c39f8f6e6abac17e91e875f797fc1a1d44f53bbfbb8664577dd85210e",
+    "checks": [
+      "Initial aria-pressed=false",
+      "Enabled audio while in EDIT",
+      "Mute stopped device voices and restored aria-pressed=false",
+      "Play entered RUNNING with sound preference still false",
+      "No captured warning/error logs"
+    ],
+    "screenshot": "test-results/asset-reimport/browser/studio-muted.png",
+    "scope": "Control state and running visual game verified; no audible-output quality measurement"
+  },
+  "retained_attempts": [
+    "Initial fixture builds rejected SDK source edits during compilation; no stale build was published.",
+    "Signal Run initial adoption rejected its legitimate feet-alignment anchor; conservative transform-only anchor support and regression tests were added before final proofs.",
+    "A single recipe holding three full rig baselines exceeded the 8 MiB published-document limit. The proof uses three independently reviewed per-scene recipes and retains the rejected plan.",
+    "The first Tactics harness used scene-only apply with recipe guards; it was corrected to mixed apply_content and rerun in a fresh fixture.",
+    "Tactics built-in atlas update passed simulation but its exported player requested an old custom campaign texture and failed with 404. The final fixture explicitly updates that game-owned field through a separate guarded operation.",
+    "The later user-requested Studio mute control changed the strict SDK identity. Prior receipts remain source-identified; final exports and conformance are rebuilt separately."
+  ],
+  "agent_observation_sample": {
+    "fixture": "action-20261008-3",
+    "compact_response_bytes": 34306,
+    "complete_internal_candidate_compact_bytes": 1909772,
+    "generated_baseline_bytes": 835905,
+    "scope": "One observed preparation response; not a productivity or performance benchmark"
+  },
+  "games": {
+    "Signal Run": {
+      "authoring_evidence": "test-results/asset-reimport/action-20261008-3/report.json",
+      "authoring_harness_overall_passed": true,
+      "completed_authoring_checks": [
+        "Adoption and exact retry preserve every authored scene; preparation writes no content or blob",
+        "Changed source is fully prepared without writes; the stale source digest is rejected",
+        "New consumers invalidate the old preparation; reviewed reimport and exact retry update only bound references",
+        "Entire-scene comparison preserves custom clips, root transforms/parents, animation controllers, cells, tags and collision; unbound scene keeps original asset",
+        "Public native campaign passes; Wasm reaches the exact complete native endpoint and restores through 12 idle ticks",
+        "Fresh release export packaged; player execution remains a separate acceptance step"
+      ],
+      "publication_scope": {
+        "recipe_count": 3,
+        "all_recipes_atomic": false,
+        "description": "Each recipe is reviewed and committed independently against its own fresh complete read set"
+      },
+      "source_mutation": {
+        "kind": "glb_material",
+        "material_index": 0,
+        "before": {
+          "pbrMetallicRoughness": {
+            "baseColorTexture": {
+              "index": 0,
+              "texCoord": 0
+            },
+            "metallicFactor": 0,
+            "baseColorFactor": [
+              1,
+              1,
+              1,
+              1
+            ],
+            "roughnessFactor": 1
+          },
+          "emissiveFactor": [
+            0,
+            0,
+            0
+          ],
+          "name": "Cesium_Man-effect",
+          "alphaMode": "OPAQUE",
+          "doubleSided": false
+        },
+        "after": {
+          "pbrMetallicRoughness": {
+            "baseColorTexture": {
+              "index": 0,
+              "texCoord": 0
+            },
+            "metallicFactor": 0,
+            "baseColorFactor": [
+              0.27,
+              0.71,
+              0.48,
+              1
+            ],
+            "roughnessFactor": 0.79
+          },
+          "emissiveFactor": [
+            0,
+            0,
+            0
+          ],
+          "name": "Cesium_Man-effect",
+          "alphaMode": "OPAQUE",
+          "doubleSided": false
+        },
+        "binary_chunks_unchanged": true,
+        "topology_unchanged": true
+      },
+      "old_asset_id": "b7001eaeea8254bd44773bcd247e78696d94169388fbb2a1800fc69434e777d9",
+      "new_asset_id": "c1d0832c880ebe29c0de7bfec5068e3196f8ef0f0641983fb4efb82ec344827d",
+      "updated_builtin_references": 3,
+      "final_release": {
+        "passed": true,
+        "evidence": "test-results/asset-reimport/action-20261008-3/latest-ui-proof/report.json",
+        "build_id": "f3d3a63a99b0f5ede2dca492572f95fd7ef09bdd615f4c4c920c7fa2a0a79965",
+        "source_hash": "9e81b9f6626651f12cc75d4644e0a91a91be82763618b546eedf30557bd15664",
+        "export": {
+          "output": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/asset-reimport/action-20261008-3/release-export-muted-ui",
+          "manifest_sha256": "b9139e32949f53e72f80a704c59d58ffc71b96e91801432ab4c3af8675bbceba",
+          "application_build": {
+            "build_id": "f3d3a63a99b0f5ede2dca492572f95fd7ef09bdd615f4c4c920c7fa2a0a79965",
+            "provenance": {
+              "application": "Signal Run",
+              "bindgen": "0.2.129",
+              "build_id": "f3d3a63a99b0f5ede2dca492572f95fd7ef09bdd615f4c4c920c7fa2a0a79965",
+              "cargo_target_scope": "project_private",
+              "format_version": 1,
+              "payloads": {
+                "native": "bcdeff3e09822bed5605969ac42378ec197887d14de9bb54b010bd2d73205f9c",
+                "wasm": "e51745f79b63d6034e70399d6e96bd557cdf6a0b6a898cd88ba87015a74f79c8"
+              },
+              "profile": "release",
+              "profile_overrides": {},
+              "source_hash": "9e81b9f6626651f12cc75d4644e0a91a91be82763618b546eedf30557bd15664"
+            },
+            "source_hash": "9e81b9f6626651f12cc75d4644e0a91a91be82763618b546eedf30557bd15664"
+          },
+          "verified_payload_count": 15
+        },
+        "conformance": {
+          "format": "asset-reimport-conformance-v1",
+          "passed": true,
+          "mode": "session",
+          "ticks": 1820,
+          "scope": "Complete native/Wasm campaign endpoint and exact Wasm save continuation; no fields removed or numeric tolerances",
+          "save_continuation_ticks": 12
+        },
+        "authored_files_unchanged": true
+      },
+      "browser": {
+        "passed": true,
+        "browser": "Codex in-app browser",
+        "url": "http://127.0.0.1:4195/",
+        "interaction": "Dispatch-to-District scene transition completed and updated green character rendered",
+        "sound_enabled": false,
+        "captured_warnings_or_errors": [],
+        "screenshot": "test-results/asset-reimport/browser/signal-export.png",
+        "limitations": [
+          "Renderer selection was automatic; no independent backend matrix",
+          "No complete manual campaign, audio output or performance claim"
+        ]
+      }
+    },
+    "Lumen Tactics": {
+      "authoring_evidence": "test-results/asset-reimport/tactics-20261008-3/report.json",
+      "authoring_harness_overall_passed": false,
+      "completed_authoring_checks": [
+        "Adoption and exact retry preserve every authored scene; preparation writes no content or blob",
+        "Changed source is fully prepared without writes; the stale source digest is rejected",
+        "New consumers invalidate the old preparation; reviewed reimport and exact retry update only bound references",
+        "Entire-scene comparison preserves custom clips, root transforms/parents, animation controllers, cells, tags and collision; unbound scene keeps original asset",
+        "Separate public component.set updates only the explicitly identified Tactics campaign texture, guarding its original value and observed revision",
+        "Public native campaign passes; Wasm reaches the exact complete native endpoint and restores through 12 idle ticks"
+      ],
+      "publication_scope": {
+        "recipe_count": 1,
+        "all_recipes_atomic": true,
+        "description": "Each recipe is reviewed and committed independently against its own fresh complete read set"
+      },
+      "source_mutation": {
+        "kind": "png_pixel_tint",
+        "width": 256,
+        "height": 64,
+        "changed_visible_pixels": 11223,
+        "alpha_unchanged": true
+      },
+      "old_asset_id": "731dae13b9f95bb56926503926a255c3a4a2dc2a5b092e329e8b87c3ca42ff9c",
+      "new_asset_id": "874aae757becd9df0ddd7d1e63918f895b609cd4bb9cb385583535b9c0327837",
+      "updated_builtin_references": 9,
+      "final_release": {
+        "passed": true,
+        "evidence": "test-results/asset-reimport/tactics-20261008-3/latest-ui-proof/report.json",
+        "build_id": "bd66417a98ad163dea2282e1be64c0c6a30134712017317035c425b940ab6c8c",
+        "source_hash": "9be1d3865c526790c11dc59d333894b918c2b3f4c7cbea586d5f9ca674a6a630",
+        "export": {
+          "output": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/asset-reimport/tactics-20261008-3/release-export-muted-ui",
+          "manifest_sha256": "696ef664b98f3c3d70aa30cb0d78fdef49f73e8673f42ac8d46de28eba401751",
+          "application_build": {
+            "build_id": "bd66417a98ad163dea2282e1be64c0c6a30134712017317035c425b940ab6c8c",
+            "provenance": {
+              "application": "Lumen Tactics",
+              "bindgen": "0.2.129",
+              "build_id": "bd66417a98ad163dea2282e1be64c0c6a30134712017317035c425b940ab6c8c",
+              "cargo_target_scope": "project_private",
+              "format_version": 1,
+              "payloads": {
+                "native": "f3ac2f5b9a343c7d302a869c1490f58419fe5548097ce47380804004c9d80c8f",
+                "wasm": "34c8dec04c3018c261ee3ea4ee610363850d19e2e502dd17f7422b1e0ee4a94c"
+              },
+              "profile": "release",
+              "profile_overrides": {},
+              "source_hash": "9be1d3865c526790c11dc59d333894b918c2b3f4c7cbea586d5f9ca674a6a630"
+            },
+            "source_hash": "9be1d3865c526790c11dc59d333894b918c2b3f4c7cbea586d5f9ca674a6a630"
+          },
+          "verified_payload_count": 14
+        },
+        "conformance": {
+          "format": "asset-reimport-conformance-v1",
+          "passed": true,
+          "mode": "scene",
+          "ticks": 691,
+          "scope": "Complete native/Wasm campaign endpoint and exact Wasm save continuation; no fields removed or numeric tolerances",
+          "save_continuation_ticks": 12
+        },
+        "authored_files_unchanged": true
+      },
+      "browser": {
+        "passed": true,
+        "browser": "Codex in-app browser",
+        "url": "http://127.0.0.1:4196/",
+        "interaction": "Updated atlas rendered; Next unit changed Vanguard to Scout",
+        "sound_enabled": false,
+        "captured_warnings_or_errors": [],
+        "screenshot": "test-results/asset-reimport/browser/tactics-export.png",
+        "limitations": [
+          "Renderer selection was automatic; no independent backend matrix",
+          "No complete manual campaign, audio output or performance claim"
+        ]
+      },
+      "original_run_termination": "Content authoring and conformance passed; the in-flight export correctly rejected a later Studio mute UI source change. The separate final_release proof rebuilt and verified it.",
+      "explicit_game_configuration": {
+        "automatic_recipe_change": false,
+        "scene": "scenes/main.scene.json",
+        "entity_id": "20000000-0000-4000-8000-000000000001",
+        "component": "tactics.campaign@1",
+        "pointer": "/texture",
+        "expected_value": "731dae13b9f95bb56926503926a255c3a4a2dc2a5b092e329e8b87c3ca42ff9c",
+        "value": "874aae757becd9df0ddd7d1e63918f895b609cd4bb9cb385583535b9c0327837",
+        "observed_revision": "9448cebc51501af15267e40887665da279684e00b8db18c0401f8b273c62685f",
+        "reason": "Game startup creates sprites from a custom field outside built-in asset dependency discovery"
+      },
+      "level_map_present": false
+    }
+  }
+}

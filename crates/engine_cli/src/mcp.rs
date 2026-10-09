@@ -189,6 +189,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_asset_pipeline" => self.project.asset_pipeline(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_progress" => self.project.progress(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -393,6 +397,13 @@ pub fn tool_definitions() -> Vec<Value> {
             json!({"request":crate::tiles::request_schema()}),
             vec!["request"],
             true,
+        ),
+        (
+            "engine_asset_pipeline",
+            "Inspect asset dependencies, prepare tracked-source imports and three-way reimports, or atomically publish a reviewed plan with original guards. Immutable runtime assets; explicit merge conflicts; fresh build required. Undo/status use engine_transact.",
+            json!({"request":crate::asset_pipeline::request_schema()}),
+            vec!["request"],
+            false,
         ),
         (
             "engine_progress",

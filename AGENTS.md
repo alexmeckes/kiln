@@ -18,6 +18,8 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 
 Use `docs/code-map.md` for entrypoints, state identities and the shortest relevant verification path. Read `docs/implementation-status.md` before assuming a proposed feature in `docs/design.md` exists. `README.md` gives the current launch and verification commands. `docs/debugger.md` defines isolated runtime experiments and `docs/performance.md` records measurement methods and limits.
 
+`docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.
+
 `docs/characters.md` describes character inspect/prepare/apply. Preparation is read-only; persist its fragment through guarded scene operations. Keep imported source node indices, joint UUIDs and skin palette order distinct. Export carries a project's bounded `CREDITS.md` attribution file.
 
 `docs/retargeting.md` defines explicit local-rest transfer: inspect both assets,

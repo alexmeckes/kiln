@@ -9,6 +9,8 @@ mod geometry;
 mod parse;
 pub mod retarget;
 pub use retarget::*;
+mod texture_inspect;
+pub use texture_inspect::{TextureInspection, inspect_texture};
 mod textures;
 
 use serde::{Deserialize, Serialize};

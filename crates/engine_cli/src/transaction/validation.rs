@@ -1,8 +1,11 @@
-use super::{DocumentGuard, MAX_DOCUMENTS, MAX_SOURCE_BYTES};
+use super::{
+    DocumentGuard, MAX_DOCUMENTS, MAX_SOURCE_BYTES,
+    document::{self, DocumentKind},
+};
 use crate::{
     CliError,
     project::{Project, confined_path},
-    store::{LoadedScene, SceneStore, catalog_revision, digest, load_scene, read_bounded},
+    store::{SceneStore, catalog_revision, digest, load_scene, read_bounded},
 };
 use engine_model::Scene;
 use engine_runtime::session::WorldBundle;
@@ -19,6 +22,12 @@ pub(super) struct StagedDocument {
     pub before: Option<Vec<u8>>,
     pub after: Option<Vec<u8>>,
     pub write: bool,
+}
+
+#[derive(Clone, Copy)]
+enum SceneAdmission {
+    Recover,
+    Observe,
 }
 
 pub(super) fn scene_path(project: &Project, relative: &str) -> Result<PathBuf, CliError> {
@@ -55,14 +64,14 @@ pub(super) fn current_bytes(
     project: &Project,
     relative: &str,
 ) -> Result<Option<Vec<u8>>, CliError> {
-    let path = scene_path(project, relative)?;
+    let path = document::path(project, relative)?;
     match fs::symlink_metadata(&path) {
         Ok(metadata) if metadata.is_file() => {
             read_bounded(&path, engine_model::MAX_JSON_BYTES as u64).map(Some)
         }
         Ok(_) => Err(CliError::new(
             "invalid_file_type",
-            "Scene must be a regular file",
+            "Transaction document must be a regular file",
             json!({"path":relative}),
         )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -80,6 +89,50 @@ pub(super) fn stage(
     guards: &BTreeMap<String, DocumentGuard>,
     writes: BTreeMap<String, Option<Vec<u8>>>,
 ) -> Result<Vec<StagedDocument>, CliError> {
+    // Preserve the original scene-only API's narrow path contract.
+    for relative in guards.keys().chain(writes.keys()) {
+        scene_path(project, relative)?;
+    }
+    stage_content(project, validation_catalog, guards, writes)
+}
+
+pub(super) fn stage_content(
+    project: &Project,
+    validation_catalog: &str,
+    guards: &BTreeMap<String, DocumentGuard>,
+    writes: BTreeMap<String, Option<Vec<u8>>>,
+) -> Result<Vec<StagedDocument>, CliError> {
+    stage_documents(
+        project,
+        validation_catalog,
+        guards,
+        writes,
+        SceneAdmission::Recover,
+    )
+}
+
+pub(super) fn stage_observation(
+    project: &Project,
+    validation_catalog: &str,
+    guards: &BTreeMap<String, DocumentGuard>,
+    writes: BTreeMap<String, Option<Vec<u8>>>,
+) -> Result<Vec<StagedDocument>, CliError> {
+    stage_documents(
+        project,
+        validation_catalog,
+        guards,
+        writes,
+        SceneAdmission::Observe,
+    )
+}
+
+fn stage_documents(
+    project: &Project,
+    validation_catalog: &str,
+    guards: &BTreeMap<String, DocumentGuard>,
+    writes: BTreeMap<String, Option<Vec<u8>>>,
+    admission: SceneAdmission,
+) -> Result<Vec<StagedDocument>, CliError> {
     if guards.is_empty()
         || guards.len() > MAX_DOCUMENTS
         || writes.is_empty()
@@ -87,7 +140,7 @@ pub(super) fn stage(
     {
         return Err(CliError::new(
             "transaction_limit",
-            "A transaction requires 1..64 guarded scenes and writes",
+            "A transaction requires 1..64 guarded documents and writes",
             super::limits(),
         ));
     }
@@ -105,6 +158,15 @@ pub(super) fn stage(
             json!({"path":path}),
         ));
     }
+    for relative in writes.keys() {
+        if document::kind(relative)? == DocumentKind::Prefab {
+            return Err(CliError::new(
+                "document_scope",
+                "Prefab sources may only be unchanged read dependencies",
+                json!({"path":relative}),
+            ));
+        }
+    }
     validate_paths(
         project,
         guards
@@ -121,14 +183,19 @@ pub(super) fn stage(
                 json!({"path":relative}),
             ));
         }
-        // Finish existing single-scene journals before observing group guards.
-        // The project lock is already held; scene locks are acquired one at a
-        // time in path order, never while another scene lock is held.
-        let path = scene_path(project, relative)?;
-        let before = if current_bytes(project, relative)?.is_some() {
-            Some(SceneStore::open(&path)?.read_scene()?.bytes)
-        } else {
-            None
+        // Publication finishes old scene decisions; preparation refuses them.
+        // The project lock is already held, and each scene lock is released
+        // before the next one is acquired.
+        let path = document::path(project, relative)?;
+        let before = match current_bytes(project, relative)? {
+            Some(_) if document::kind(relative)? == DocumentKind::Scene => {
+                let store = match admission {
+                    SceneAdmission::Recover => SceneStore::open(&path)?,
+                    SceneAdmission::Observe => SceneStore::open_for_observation(&path)?,
+                };
+                Some(store.read_scene()?.bytes)
+            }
+            bytes => bytes,
         };
         if revision(&before) != guard.revision {
             return Err(CliError::new(
@@ -138,7 +205,11 @@ pub(super) fn stage(
             ));
         }
         if let Some(bytes) = &before {
-            check_identity(&load_scene(bytes.clone())?, &guard.document_id, relative)?;
+            check_identity(
+                &document::validate_bytes(relative, bytes)?,
+                &guard.document_id,
+                relative,
+            )?;
         }
         let after = writes
             .get(relative)
@@ -155,17 +226,21 @@ pub(super) fn stage(
             if bytes.len() > engine_model::MAX_JSON_BYTES {
                 return Err(CliError::new(
                     "transaction_limit",
-                    "Candidate scene exceeds 8 MiB",
+                    "Candidate document exceeds 8 MiB",
                     json!({"path":relative}),
                 ));
             }
-            check_identity(&load_scene(bytes.clone())?, &guard.document_id, relative)?;
+            check_identity(
+                &document::validate_bytes(relative, bytes)?,
+                &guard.document_id,
+                relative,
+            )?;
         }
         total += before.as_ref().map_or(0, Vec::len) + after.as_ref().map_or(0, Vec::len);
         if total > MAX_SOURCE_BYTES {
             return Err(CliError::new(
                 "transaction_limit",
-                "Combined before/after scenes exceed 64 MiB",
+                "Combined before/after documents exceed 64 MiB",
                 super::limits(),
             ));
         }
@@ -180,12 +255,12 @@ pub(super) fn stage(
     Ok(result)
 }
 
-fn check_identity(scene: &LoadedScene, id: &str, path: &str) -> Result<(), CliError> {
-    if scene.document_id != id {
+fn check_identity(actual: &str, id: &str, path: &str) -> Result<(), CliError> {
+    if actual != id {
         Err(CliError::new(
             "document_identity_conflict",
-            "Scene UUID differs from its guard",
-            json!({"path":path,"expected":id,"actual":scene.document_id}),
+            "Document UUID differs from its guard",
+            json!({"path":path,"expected":id,"actual":actual}),
         ))
     } else {
         Ok(())
@@ -199,6 +274,17 @@ pub(super) fn validate_overlay(
     documents: &[StagedDocument],
     requested_roots: &[String],
 ) -> Result<Value, CliError> {
+    validate_overlay_with_assets(project, documents, requested_roots, |scene| {
+        project.validate_assets(scene)
+    })
+}
+
+pub(super) fn validate_overlay_with_assets(
+    project: &Project,
+    documents: &[StagedDocument],
+    requested_roots: &[String],
+    validate_assets: impl Fn(&Scene) -> Result<(), CliError>,
+) -> Result<Value, CliError> {
     if requested_roots.len() > MAX_DOCUMENTS {
         return Err(CliError::new(
             "transaction_limit",
@@ -211,18 +297,26 @@ pub(super) fn validate_overlay(
     let mut roots: BTreeSet<String> = requested_roots.iter().cloned().collect();
     for document in documents {
         if let Some(bytes) = &document.after {
-            let loaded = load_scene(bytes.clone())?;
-            check_identity(&loaded, &document.document_id, &document.path)?;
-            if let Some(other) =
-                identities.insert(loaded.document_id.clone(), document.path.clone())
-            {
+            let actual = document::validate_bytes(&document.path, bytes)?;
+            check_identity(&actual, &document.document_id, &document.path)?;
+            if let Some(other) = identities.insert(actual, document.path.clone()) {
                 return Err(CliError::new(
                     "document_identity_conflict",
-                    "Guarded scenes must have distinct UUIDs",
+                    "Guarded documents must have distinct UUIDs",
                     json!({"path":document.path,"other_path":other}),
                 ));
             }
-            project.validate_assets(&loaded.model)?;
+            let kind = document::kind(&document.path)?;
+            if kind == DocumentKind::AssetRecipe {
+                continue;
+            }
+            let loaded = load_scene(bytes.clone())?;
+            // Import preparation resolves its proposed immutable blob from an
+            // in-memory override. The same resolver checks prefab dependencies.
+            validate_assets(&loaded.model)?;
+            if kind == DocumentKind::Prefab {
+                continue;
+            }
             if crate::world::has_world(&loaded.model) {
                 roots.insert(document.path.clone());
             }
@@ -295,7 +389,7 @@ pub(super) fn validate_paths<'a>(
     #[cfg(unix)]
     let mut physical_files = BTreeSet::new();
     for (path, previously_present) in paths {
-        let full = scene_path(project, path)?;
+        let full = document::path(project, path)?;
         let mut canonical = project.root().to_path_buf();
         for part in path.split('/') {
             canonical.push(part);

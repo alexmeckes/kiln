@@ -108,6 +108,8 @@ const gameHost = new GameHost(canvas, $('game-ui'), {
       ? JSON.parse(state.renderer.screen_to_world_2d(x, y, 0))
       : null,
 });
+// Sound is an explicit device preference; viewport input must not unmute it.
+gameHost.audioEnabled = false;
 const progressPanel = new ProgressPanel($('progress-panel'), {
   runtime: () => (state.playing ? state.game : null),
   project: () => state.project?.project_id || location.pathname,
@@ -1333,7 +1335,7 @@ function updateTransport() {
   $('game-hud').hidden = !state.playing || !state.snapshot?.player_id;
   $('interaction-hint').textContent = state.playing
     ? gameHost.mapsPresent
-      ? 'Game input bindings active · Click viewport for sound'
+      ? 'Game input bindings active'
       : 'WASD / arrows move · Space dash · Right drag orbit'
     : 'Right drag orbit · Middle drag pan · Scroll zoom · F frame · Q select / W move';
   for (const button of document.querySelectorAll(
@@ -2754,14 +2756,21 @@ $('save-file').addEventListener('change', async () => {
     $('save-file').value = '';
   }
 });
-$('sound-button').addEventListener('click', () =>
-  gameHost
-    .unlockAudio()
-    .then(() => {
-      $('sound-button').textContent = 'Sound enabled';
-    })
-    .catch(fail),
-);
+async function toggleGameSound() {
+  gameHost.audioEnabled = !gameHost.audioEnabled;
+  try {
+    if (gameHost.audioEnabled) await gameHost.unlockAudio();
+    else gameHost.stopVoices();
+  } catch (error) {
+    gameHost.audioEnabled = false;
+    gameHost.stopVoices();
+    fail(error);
+  } finally {
+    $('sound-button').textContent = gameHost.audioEnabled ? 'Mute sound' : 'Enable sound';
+    $('sound-button').setAttribute('aria-pressed', String(gameHost.audioEnabled));
+  }
+}
+$('sound-button').addEventListener('click', toggleGameSound);
 async function refreshPrefabs() {
   if (!state.connected) return;
   const result = await api('/api/prefabs');

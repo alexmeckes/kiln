@@ -3,6 +3,7 @@
 //! Recovery checks the *whole* read set before writing any remaining document.
 use super::{
     MAX_DOCUMENTS, MAX_RECEIPT_BYTES, MAX_SOURCE_BYTES, TransactionRequest,
+    document::{self, DocumentKind},
     validation::{self, StagedDocument},
 };
 use crate::{
@@ -41,6 +42,8 @@ struct Receipt {
     protocol_version: String,
     request_id: String,
     request_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    request_context_digest: Option<String>,
     transaction_id: String,
     validation_catalog: String,
     kind: String,
@@ -50,6 +53,13 @@ struct Receipt {
     visibility: String,
     documents: Vec<DocumentRecord>,
     validated_worlds: Value,
+}
+
+#[derive(Default)]
+struct Publication {
+    undo_of: Option<String>,
+    request_context_digest: Option<String>,
+    content: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -171,7 +181,41 @@ pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<
                 validation_catalog,
                 documents,
                 world_roots,
-                None,
+                Publication::default(),
+            )
+        }
+        TransactionRequest::ApplyContent {
+            request_id,
+            validation_catalog,
+            read_set,
+            writes,
+            world_roots,
+            request_context_digest,
+        } => {
+            if let Some(context) = &request_context_digest {
+                validate_context_digest(context)?;
+            }
+            if let Some(receipt) = retry(project, &request_id, &request_digest)? {
+                return Ok(receipt);
+            }
+            let documents = validation::stage_content(
+                project,
+                &validation_catalog,
+                &read_set,
+                document::encode_writes(&writes)?,
+            )?;
+            commit(
+                project,
+                request_id,
+                request_digest,
+                validation_catalog,
+                documents,
+                world_roots,
+                Publication {
+                    content: true,
+                    request_context_digest,
+                    undo_of: None,
+                },
             )
         }
         TransactionRequest::Undo {
@@ -207,7 +251,8 @@ pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<
                 }
                 writes.insert(document.path, document.before);
             }
-            let documents = validation::stage(project, &validation_catalog, &read_set, writes)?;
+            let documents =
+                validation::stage_content(project, &validation_catalog, &read_set, writes)?;
             commit(
                 project,
                 request_id,
@@ -215,10 +260,48 @@ pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<
                 validation_catalog,
                 documents,
                 world_roots,
-                Some(transaction_id),
+                Publication {
+                    undo_of: Some(transaction_id),
+                    ..Default::default()
+                },
             )
         }
     }
+}
+
+fn validate_context_digest(digest: &str) -> Result<(), CliError> {
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err(CliError::new(
+            "invalid_request_context",
+            "Request context digest must be a lowercase SHA256",
+            json!({}),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn replay_context(
+    project: &Project,
+    request_id: &str,
+    context_digest: &str,
+) -> Result<Option<Value>, CliError> {
+    check_request_id(request_id)?;
+    validate_context_digest(context_digest)?;
+    let Some(stored) = lookup_request(project, request_id)? else {
+        return Ok(None);
+    };
+    if stored.decision.receipt.request_context_digest.as_deref() != Some(context_digest) {
+        return Err(CliError::new(
+            "request_id_conflict",
+            "Request ID already names a different enclosing operation",
+            json!({"request_id":request_id,"transaction_id":stored.decision.receipt.transaction_id}),
+        ));
+    }
+    crate::wire_value(&stored.decision.receipt).map(Some)
 }
 
 fn retry(
@@ -297,11 +380,14 @@ fn load_decision(project: &Project, id: &str) -> Result<StoredDecision, CliError
     )?;
     let mut paths = BTreeSet::new();
     for document in &receipt.documents {
-        validation::scene_path(project, &document.path)?;
+        document::path(project, &document.path)?;
         if !paths.insert(&document.path)
             || Uuid::parse_str(&document.document_id).is_err()
             || (document.before_revision.is_none() && document.after_revision.is_none())
             || (!document.write && document.before_revision != document.after_revision)
+            || (document::kind(&document.path)? == DocumentKind::Prefab && document.write)
+            || (document::kind(&document.path)? != DocumentKind::Scene
+                && document.scene_revision.is_some())
         {
             return Err(corrupt(
                 "Decision read-set invariants failed",
@@ -352,19 +438,26 @@ fn load_snapshots(
             total += bytes.len();
             if total > MAX_SOURCE_BYTES || digest(&bytes) != *expected {
                 return Err(corrupt(
-                    "Archived scene hash or aggregate size failed",
+                    "Archived document hash or aggregate size failed",
                     json!({"path":document.path,"before":before}),
                 ));
             }
-            let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
-                corrupt(
-                    "Archived scene JSON is invalid",
-                    json!({"path":document.path,"reason":error.to_string()}),
-                )
-            })?;
+            // Recovery deliberately avoids current scene/recipe/prefab validators.
+            // The durable decision admitted these bytes under its recorded catalog.
+            let value = std::str::from_utf8(&bytes)
+                .map_err(|error| error.to_string())
+                .and_then(|source| {
+                    engine_model::parse_unique_json(source, engine_model::MAX_JSON_BYTES)
+                })
+                .map_err(|error| {
+                    corrupt(
+                        "Archived document JSON is invalid",
+                        json!({"path":document.path,"reason":error}),
+                    )
+                })?;
             if value.get("id").and_then(Value::as_str) != Some(&document.document_id) {
                 return Err(corrupt(
-                    "Archived scene UUID differs from its decision",
+                    "Archived document UUID differs from its decision",
                     json!({"path":document.path}),
                 ));
             }
@@ -388,7 +481,7 @@ fn commit(
     validation_catalog: String,
     documents: Vec<StagedDocument>,
     world_roots: Vec<String>,
-    undo_of: Option<String>,
+    publication: Publication,
 ) -> Result<Value, CliError> {
     let stored = decide(
         project,
@@ -397,7 +490,7 @@ fn commit(
         validation_catalog,
         &documents,
         world_roots,
-        undo_of,
+        publication,
     )?;
     finish(project, &stored, &documents).map_err(|error| {
         pending_error(
@@ -430,48 +523,18 @@ fn decide(
     validation_catalog: String,
     documents: &[StagedDocument],
     world_roots: Vec<String>,
-    undo_of: Option<String>,
+    publication: Publication,
 ) -> Result<StoredDecision, CliError> {
     let validated_worlds = validation::validate_overlay(project, documents, &world_roots)?;
-    let transaction_id = Uuid::new_v4().to_string();
-    let mut records = Vec::new();
-    for document in documents {
-        records.push(DocumentRecord {
-            path: document.path.clone(),
-            document_id: document.document_id.clone(),
-            before_revision: validation::revision(&document.before),
-            after_revision: validation::revision(&document.after),
-            scene_revision: document
-                .after
-                .as_ref()
-                .map(|bytes| {
-                    crate::store::load_scene(bytes.clone()).map(|scene| scene.model.revision())
-                })
-                .transpose()?,
-            write: document.write,
-        });
-    }
-    let receipt = Receipt {
-        protocol_version: "1.0".into(),
+    let receipt = receipt(
         request_id,
         request_digest,
-        transaction_id: transaction_id.clone(),
         validation_catalog,
-        kind: if undo_of.is_some() { "undo" } else { "apply" }.into(),
-        undo_of,
-        status: "committed".into(),
-        runtime: "not_attached".into(),
-        visibility: "cooperative_project_lock".into(),
-        documents: records,
+        documents,
         validated_worlds,
-    };
-    if encode(&receipt)?.len() > MAX_RECEIPT_BYTES {
-        return Err(CliError::new(
-            "transaction_limit",
-            "Group receipt exceeds 128 KiB",
-            super::limits(),
-        ));
-    }
+        publication,
+    )?;
+    let transaction_id = receipt.transaction_id.clone();
     let decision = Decision {
         version: 1,
         receipt,
@@ -508,6 +571,90 @@ fn decide(
         )
     })?;
     Ok(stored)
+}
+
+/// Build the ordinary receipt in memory with maximum enclosing metadata. This
+/// catches large guarded paths/world reports before import preparation says ready.
+pub(super) fn validate_import_receipt(
+    validation_catalog: &str,
+    documents: &[StagedDocument],
+    validated_worlds: &Value,
+) -> Result<(), CliError> {
+    receipt(
+        "\"".repeat(256),
+        "0".repeat(64),
+        validation_catalog.into(),
+        documents,
+        validated_worlds.clone(),
+        Publication {
+            content: true,
+            request_context_digest: Some("0".repeat(64)),
+            undo_of: None,
+        },
+    )?;
+    Ok(())
+}
+
+fn receipt(
+    request_id: String,
+    request_digest: String,
+    validation_catalog: String,
+    documents: &[StagedDocument],
+    validated_worlds: Value,
+    publication: Publication,
+) -> Result<Receipt, CliError> {
+    let transaction_id = Uuid::new_v4().to_string();
+    let mut records = Vec::new();
+    for document in documents {
+        records.push(DocumentRecord {
+            path: document.path.clone(),
+            document_id: document.document_id.clone(),
+            before_revision: validation::revision(&document.before),
+            after_revision: validation::revision(&document.after),
+            scene_revision: if document::kind(&document.path)? == DocumentKind::Scene {
+                document
+                    .after
+                    .as_ref()
+                    .map(|bytes| {
+                        crate::store::load_scene(bytes.clone()).map(|scene| scene.model.revision())
+                    })
+                    .transpose()?
+            } else {
+                None
+            },
+            write: document.write,
+        });
+    }
+    let receipt = Receipt {
+        protocol_version: "1.0".into(),
+        request_id,
+        request_digest,
+        request_context_digest: publication.request_context_digest,
+        transaction_id,
+        validation_catalog,
+        kind: if publication.undo_of.is_some() {
+            "undo"
+        } else if publication.content {
+            "apply_content"
+        } else {
+            "apply"
+        }
+        .into(),
+        undo_of: publication.undo_of,
+        status: "committed".into(),
+        runtime: "not_attached".into(),
+        visibility: "cooperative_project_lock".into(),
+        documents: records,
+        validated_worlds,
+    };
+    if encode(&receipt)?.len() > MAX_RECEIPT_BYTES {
+        return Err(CliError::new(
+            "transaction_limit",
+            "Group receipt exceeds 128 KiB",
+            super::limits(),
+        ));
+    }
+    Ok(receipt)
 }
 
 pub(super) fn recover(project: &Project) -> Result<(), CliError> {
@@ -608,7 +755,7 @@ fn finish_with_sync(
                 json!({"path":document.path}),
             ));
         }
-        let path = validation::scene_path(project, &document.path)?;
+        let path = document::path(project, &document.path)?;
         if let Some(bytes) = &document.after {
             ensure_parent(project, &path)?;
             if current.is_none() {
@@ -636,7 +783,7 @@ fn finish_with_sync(
     // Sync deepest directories first so newly-created ancestors are durable too.
     let mut directories = BTreeSet::new();
     for document in documents.iter().filter(|document| document.write) {
-        let path = validation::scene_path(project, &document.path)?;
+        let path = document::path(project, &document.path)?;
         if document.after.is_some() {
             sync(&path)?;
         }

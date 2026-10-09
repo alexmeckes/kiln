@@ -186,7 +186,7 @@ impl Project {
     }
 }
 
-fn prepare(
+pub(crate) fn prepare(
     asset: &CharacterAsset,
     asset_id: &str,
     root_id: &str,
@@ -444,6 +444,15 @@ struct AuthoredBinding<'a> {
 }
 
 pub fn validate_bindings(project: &Project, scene: &Scene) -> Result<(), CliError> {
+    validate_bindings_with(scene, |id| project.asset_bytes(id))
+}
+
+/// Candidate import admission can resolve new immutable bytes in memory. This
+/// keeps preparation read-only while using the same character validation.
+pub(crate) fn validate_bindings_with(
+    scene: &Scene,
+    read_asset: impl Fn(&str) -> Result<Vec<u8>, CliError>,
+) -> Result<(), CliError> {
     // Retain only lightweight authored bindings. Each decoded asset (including
     // textures and sampled clips) is dropped before parsing the next one.
     let mut groups: BTreeMap<String, Vec<AuthoredBinding<'_>>> = BTreeMap::new();
@@ -471,7 +480,13 @@ pub fn validate_bindings(project: &Project, scene: &Scene) -> Result<(), CliErro
         });
     }
     for (asset_id, bindings) in groups {
-        let asset = parse(project, &asset_id)?;
+        let asset = CharacterAsset::parse(&read_asset(&asset_id)?).map_err(|diagnostics| {
+            CliError::new(
+                "character_import_failed",
+                "Asset cannot be imported as a character",
+                json!({"asset_id":asset_id,"diagnostics":diagnostics}),
+            )
+        })?;
         for AuthoredBinding {
             entity_id: id,
             node_index: index,

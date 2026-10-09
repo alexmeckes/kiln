@@ -360,10 +360,18 @@ impl Project {
 
     pub fn validate_assets(&self, scene: &Scene) -> Result<(), CliError> {
         let _guard = self.authored_guard()?;
-        crate::character::validate_bindings(self, scene)?;
+        self.validate_assets_with(scene, |id| self.asset_bytes(id))
+    }
+
+    pub(crate) fn validate_assets_with(
+        &self,
+        scene: &Scene,
+        read_asset: impl Fn(&str) -> Result<Vec<u8>, CliError>,
+    ) -> Result<(), CliError> {
+        crate::character::validate_bindings_with(scene, &read_asset)?;
         let mut kinds = BTreeMap::new();
         for id in referenced_assets(scene)? {
-            let bytes = self.asset_bytes(&id)?;
+            let bytes = read_asset(&id)?;
             kinds.insert(id, asset_kind(asset_format(&bytes)?.0));
         }
         for (entity_id, entity) in &scene.entities {
@@ -696,14 +704,14 @@ const ASSET_FIELDS: &[(&str, &str, &str)] = &[
     ("engine.particle_emitter@1", "/texture/asset", "texture"),
 ];
 
-struct AssetReference {
-    component: &'static str,
-    field: String,
-    id: String,
-    kind: &'static str,
+pub(crate) struct AssetReference {
+    pub(crate) component: &'static str,
+    pub(crate) field: String,
+    pub(crate) id: String,
+    pub(crate) kind: &'static str,
 }
 
-fn entity_asset_references(
+pub(crate) fn entity_asset_references(
     entity: &engine_model::EntityDef,
 ) -> Result<Vec<AssetReference>, CliError> {
     let mut references = Vec::new();
@@ -1027,7 +1035,7 @@ fn ensure_parents(root: &Path, path: &Path) -> Result<(), CliError> {
     Ok(())
 }
 
-fn is_scene_path(path: &Path) -> bool {
+pub(crate) fn is_scene_path(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n == "scene.json" || n.ends_with(".scene.json"))
@@ -1043,7 +1051,7 @@ fn require_scene_extension(relative: &str) -> Result<(), CliError> {
         ))
     }
 }
-fn relative_string(root: &Path, path: &Path) -> Result<String, CliError> {
+pub(crate) fn relative_string(root: &Path, path: &Path) -> Result<String, CliError> {
     path.strip_prefix(root)
         .ok()
         .and_then(|p| p.to_str())
@@ -1057,7 +1065,7 @@ fn relative_string(root: &Path, path: &Path) -> Result<String, CliError> {
         })
 }
 
-fn collect_files(
+pub(crate) fn collect_files(
     root: &Path,
     directory: &Path,
     files: &mut Vec<PathBuf>,

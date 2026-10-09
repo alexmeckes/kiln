@@ -271,6 +271,11 @@ impl ProjectService {
                 }
                 Ok(Reply::Json(self.project.scenario(body)?))
             }
+            ("POST", "/api/asset-pipeline") => {
+                let body: crate::asset_pipeline::AssetRequest =
+                    read_json_bounded(request, crate::asset_pipeline::MAX_REQUEST_BYTES as u64)?;
+                Ok(Reply::Json(self.project.asset_pipeline(body)?))
+            }
             ("POST", "/api/progress") => {
                 let body: crate::progress::ProgressRequest =
                     read_json_bounded(request, crate::progress::MAX_REQUEST_BYTES as u64)?;

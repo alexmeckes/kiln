@@ -1,5 +1,6 @@
 mod entry;
 pub use entry::main_entry;
+pub mod asset_pipeline;
 pub mod audio;
 mod authoring;
 pub mod character;
@@ -44,6 +45,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect dependencies, prepare tracked-source reimport, or publish a reviewed plan.
+    AssetPipeline {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Inspect, migrate or verify durable progress in an isolated current runtime.
     Progress {
         #[arg(long, default_value = ".")]
@@ -331,13 +339,15 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "tiles_schema": tiles::request_schema(),
             "sprites_schema": sprites::request_schema(),
             "audio_schema": audio::request_schema(),
+            "asset_pipeline_schema": asset_pipeline::request_schema(),
             "progress_schema": progress::request_schema(),
             "world_schema": world::request_schema(),
             "ui_layout_schema": ui::request_schema(),
             "transaction_schema": transaction::request_schema(),
             "runtime_catalog": engine_runtime::application_catalog().map_err(runtime_error)?,
         })),
-        Command::Capabilities => Ok(json!({
+        Command::Capabilities => {
+            let mut value = json!({
             "protocol_version": "1.0",
             "scope": "local_project",
             "transaction_scope": "guarded_project_scene_groups; legacy_apply_is_single_scene",
@@ -435,7 +445,19 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "No runtime hot application",
                 "Group isolation requires cooperating Project operations and their project lock; raw filesystem readers can observe partial publication"
             ],
-        })),
+            });
+            value["asset_pipeline_schema"] = asset_pipeline::request_schema();
+            value["asset_pipeline_limits"] = asset_pipeline::limits();
+            value["operations"]
+                .as_array_mut()
+                .expect("capability operations")
+                .extend([
+                    json!("asset_pipeline.inspect"),
+                    json!("asset_pipeline.prepare"),
+                    json!("asset_pipeline.apply"),
+                ]);
+            Ok(value)
+        }
         Command::Scenario { project, request } => {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|error| CliError::new("invalid_request", error.to_string(), json!({})))?;
@@ -449,6 +471,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project::Project::open(&project)?.profile(request)
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
+        Command::AssetPipeline { project, request } => project::Project::open(&project)?
+            .asset_pipeline(asset_pipeline::AssetRequest::from_json(&read_bounded(
+                &request,
+                asset_pipeline::MAX_REQUEST_BYTES as u64,
+            )?)?),
         Command::Progress { project, request } => {
             project::Project::open(&project)?.progress(progress::ProgressRequest::from_json(
                 &read_bounded(&request, progress::MAX_REQUEST_BYTES as u64)?,
