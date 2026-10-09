@@ -1,0 +1,1521 @@
+{
+  "entities": {
+    "8a000000-0000-4000-8000-000000000001": {
+      "components": {
+        "engine.collider2d@1": {
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.15,
+            0.2,
+            0.3,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            34,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            -1,
+            0
+          ]
+        }
+      },
+      "label": "Safety floor",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.character_controller2d@1": {
+          "gravity": 22,
+          "jump_speed": 9.8,
+          "max_speed": 5.5,
+          "step_height": 0
+        },
+        "engine.character_motor2d@1": {},
+        "engine.collider2d@1": {
+          "shape": "capsule"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "kinematic",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "9725284e2143436e252d1833b0afbd2c2a19965c0ae74a36df4704c9954cfa4f",
+          "tint": [
+            1,
+            0.45,
+            0.18,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            1.5,
+            1
+          ],
+          "translation": [
+            -11,
+            1.98,
+            1
+          ]
+        },
+        "lab.platform_rider@1": {
+          "spawn": [
+            -13.7,
+            1.55
+          ]
+        }
+      },
+      "label": "Rider",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000010": {
+      "components": {
+        "engine.character_platform2d@1": {
+          "one_way": true
+        },
+        "engine.collider2d@1": {
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "kinematic",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.12,
+            0.7,
+            0.95,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            0.4,
+            1
+          ],
+          "translation": [
+            -11,
+            1,
+            0
+          ]
+        },
+        "lab.platform_motion@1": {
+          "axis": "horizontal",
+          "maximum": -4,
+          "minimum": -11,
+          "speed": 2.4
+        }
+      },
+      "label": "Ferry / horizontal carry",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000011": {
+      "components": {
+        "engine.character_platform2d@1": {
+          "one_way": true
+        },
+        "engine.collider2d@1": {
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.2,
+            0.4,
+            0.65,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2.4,
+            0.35,
+            1
+          ],
+          "translation": [
+            -13.7,
+            0.6,
+            0
+          ]
+        }
+      },
+      "label": "Boarding ledge",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000012": {
+      "components": {
+        "engine.character_platform2d@1": {
+          "one_way": true
+        },
+        "engine.collider2d@1": {
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.28,
+            0.5,
+            0.8,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2.5,
+            0.35,
+            1
+          ],
+          "translation": [
+            -3.2,
+            2.3,
+            0
+          ]
+        }
+      },
+      "label": "Transfer ledge",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000020": {
+      "components": {
+        "engine.character_platform2d@1": {
+          "one_way": true
+        },
+        "engine.collider2d@1": {
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "kinematic",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.14,
+            0.8,
+            0.65,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            0.4,
+            1
+          ],
+          "translation": [
+            1,
+            1,
+            0
+          ]
+        },
+        "lab.platform_motion@1": {
+          "axis": "vertical",
+          "maximum": 5.5,
+          "minimum": 1,
+          "speed": 1.7
+        }
+      },
+      "label": "Lift / vertical carry",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000030": {
+      "components": {
+        "engine.character_platform2d@1": {
+          "one_way": true
+        },
+        "engine.collider2d@1": {
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.46,
+            0.42,
+            0.95,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            0.35,
+            1
+          ],
+          "translation": [
+            5,
+            5,
+            0
+          ]
+        }
+      },
+      "label": "One-way ledge / lower",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000031": {
+      "components": {
+        "engine.character_platform2d@1": {
+          "one_way": true
+        },
+        "engine.collider2d@1": {
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.62,
+            0.4,
+            0.95,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3.5,
+            0.35,
+            1
+          ],
+          "translation": [
+            8.3,
+            6.8,
+            0
+          ]
+        }
+      },
+      "label": "One-way ledge / upper",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000040": {
+      "components": {
+        "engine.character_platform2d@1": {
+          "one_way": true
+        },
+        "engine.collider2d@1": {
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            1,
+            0.7,
+            0.18,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            4,
+            0.35,
+            1
+          ],
+          "translation": [
+            12,
+            8.6,
+            0
+          ]
+        }
+      },
+      "label": "Summit",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000090": {
+      "components": {
+        "engine.camera2d@1": {
+          "height": 18,
+          "minimum_width": 35,
+          "viewport_insets": [
+            120,
+            0,
+            126,
+            0
+          ]
+        },
+        "engine.input_map@1": {
+          "bindings": [
+            {
+              "action": "lab.platform_move",
+              "code": "ArrowLeft",
+              "kind": "keyboard",
+              "value": -1
+            },
+            {
+              "action": "lab.platform_move",
+              "code": "KeyA",
+              "kind": "keyboard",
+              "value": -1
+            },
+            {
+              "action": "lab.platform_move",
+              "code": "ArrowRight",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_move",
+              "code": "KeyD",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_jump",
+              "code": "Space",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_jump",
+              "code": "KeyW",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_jump",
+              "code": "ArrowUp",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_drop",
+              "code": "ArrowDown",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_drop",
+              "code": "KeyS",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_restart",
+              "code": "KeyR",
+              "kind": "keyboard",
+              "value": 1
+            }
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            4.7,
+            0
+          ]
+        }
+      },
+      "label": "Platform camera and controls",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000100": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.12,
+            0.3,
+            0.4,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            10,
+            0.06,
+            1
+          ],
+          "translation": [
+            -7.5,
+            0.9,
+            -1
+          ]
+        }
+      },
+      "label": "Horizontal ferry rail",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000101": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.12,
+            0.36,
+            0.32,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.06,
+            6,
+            1
+          ],
+          "translation": [
+            1,
+            3.25,
+            -1
+          ]
+        }
+      },
+      "label": "Vertical lift rail",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000110": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            -16.0,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000111": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            -14.1,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000112": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            -12.2,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000113": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            -10.3,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000114": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            -8.4,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000115": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            -6.5,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000116": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            -4.600000000000001,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000117": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            -2.700000000000001,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000118": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            -0.8000000000000007,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000119": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            1.0999999999999979,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000120": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            3.0,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000121": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            4.899999999999999,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000122": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            6.799999999999997,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000123": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            8.7,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000124": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            10.599999999999998,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000125": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            12.5,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000126": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            14.399999999999999,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000127": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.22,
+            0.27,
+            0.35,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.035,
+            0.3,
+            1
+          ],
+          "translation": [
+            16.299999999999997,
+            -0.35,
+            -1
+          ]
+        }
+      },
+      "label": "Distance marker",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000140": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            1,
+            0.85,
+            0.4,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.08,
+            1.7,
+            1
+          ],
+          "translation": [
+            13.3,
+            9.6,
+            0
+          ]
+        }
+      },
+      "label": "Summit beacon stem",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000141": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            1,
+            0.7,
+            0.18,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.85,
+            0.5,
+            1
+          ],
+          "translation": [
+            13.7,
+            10.2,
+            0
+          ]
+        }
+      },
+      "label": "Summit beacon",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000200": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.88
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 23,
+          "rect": [
+            18,
+            16,
+            720,
+            34
+          ],
+          "text": "2D / PLATFORM COURSE"
+        }
+      },
+      "label": "Course title",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000201": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.88
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            18,
+            54,
+            720,
+            30
+          ],
+          "text": "A/D or arrows: move  /  Space: jump  /  S or down: drop  /  R: restart"
+        }
+      },
+      "label": "Keyboard instructions",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000202": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.88
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/instruction",
+            "resource": "lab.platform_course@1"
+          },
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            18,
+            90,
+            720,
+            28
+          ],
+          "text": ""
+        }
+      },
+      "label": "Course progress",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000203": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.88
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/support",
+            "resource": "lab.platform_course@1"
+          },
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            18,
+            96,
+            800,
+            28
+          ],
+          "text": ""
+        }
+      },
+      "label": "Support receipt",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000204": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.88
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/carry",
+            "resource": "lab.platform_course@1"
+          },
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            18,
+            64,
+            800,
+            28
+          ],
+          "text": ""
+        }
+      },
+      "label": "Carry receipt",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000210": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            18,
+            12,
+            74,
+            42
+          ],
+          "text": "LEFT"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.platform_move",
+          "kind": "hold",
+          "value": -1
+        }
+      },
+      "label": "LEFT",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000211": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            100,
+            12,
+            74,
+            42
+          ],
+          "text": "RIGHT"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.platform_move",
+          "kind": "hold",
+          "value": 1
+        }
+      },
+      "label": "RIGHT",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000212": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_right",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            18,
+            12,
+            74,
+            42
+          ],
+          "text": "JUMP"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.platform_jump",
+          "kind": "hold",
+          "value": 1
+        }
+      },
+      "label": "JUMP",
+      "parent": null
+    },
+    "8a000000-0000-4000-8000-000000000213": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_right",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            100,
+            12,
+            74,
+            42
+          ],
+          "text": "DROP"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.platform_drop",
+          "kind": "hold",
+          "value": 1
+        }
+      },
+      "label": "DROP",
+      "parent": null
+    }
+  },
+  "id": "8a000000-0000-4000-8000-000000000999",
+  "label": "12 · Moving platforms and one-way ledges",
+  "schema_version": 1
+}

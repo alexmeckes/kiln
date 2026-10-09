@@ -53,6 +53,12 @@ Select scenes in Studio, then enter Play:
   its resolved pose. The reusable [physics bridge](../../docs/character-root-motion.md)
   performs conversion and submission, while the game owns inputs and HUD text.
 
+- **Moving platforms and one-way ledges** — A/D or arrows walk, Space jumps,
+  S/Down drops and R restarts. Ride the horizontal ferry and vertical lift to
+  reach the summit. Inspect support UUIDs, drop exclusions and requested/applied
+  carry in `engine.character_motor2d@1`. See [platform contracts](../../docs/platforms2d.md)
+  for guarded scene preparation and the compiled native/Wasm proof.
+
 The checked-in scenes and assets are ready to use. To deliberately regenerate them,
 run `python3 examples/engine-lab/tools/author.py` after the native build. It imports
 original procedural textures/GLB through public operations and publishes all seven

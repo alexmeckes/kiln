@@ -4,6 +4,7 @@
 extern crate self as engine_physics2d;
 mod character;
 mod geometry;
+mod platform;
 mod queries;
 mod simulation;
 mod state;
@@ -12,6 +13,7 @@ mod types;
 mod validation;
 
 pub use character::*;
+pub use platform::*;
 pub use queries::{RayHit2d, RayQuery2d, ray_cast};
 pub use simulation::{apply_impulse, set_velocity};
 pub use tiles::*;
@@ -26,6 +28,7 @@ impl Plugin for Physics2dTypesPlugin {
         types::register(builder)?;
         character::register(builder)?;
         tiles::register(builder)?;
+        platform::register(builder)?;
         builder
             .model_registry_mut()
             .register_scene_validator("engine.physics2d.scene@1", validation::scene)?;
@@ -52,6 +55,7 @@ impl Plugin for Physics2dPlugin {
                 .reads(COLLIDER2D)
                 .reads(TILE_COLLIDER2D)
                 .reads(CHARACTER_CONTROLLER2D)
+                .reads(CHARACTER_PLATFORM2D)
                 .writes(CHARACTER_MOTOR2D)
                 .reads(PHYSICS2D_SETTINGS)
                 .writes(RIGID_BODY2D)
@@ -64,6 +68,7 @@ impl Plugin for Physics2dPlugin {
                 .reads(COLLIDER2D)
                 .reads(TILE_COLLIDER2D)
                 .reads(CHARACTER_CONTROLLER2D)
+                .reads(CHARACTER_PLATFORM2D)
                 .writes(CHARACTER_MOTOR2D)
                 .reads(PHYSICS2D_SETTINGS)
                 .writes(RIGID_BODY2D)

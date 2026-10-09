@@ -44,6 +44,24 @@ const report = {
   continuation_tick: native.result.continuation.tick,
   state_hash: native.result.continuation.state_hash,
   checkpoint_roundtrip: native.result.checkpoint_roundtrip,
+  platforms: {
+    assertions: native.result.platforms.assertions,
+    drop_ticks: native.result.platforms.drop.samples.map((sample) => sample.snapshot.tick),
+    drop_continuation_tick: native.result.platforms.drop.continuation.tick,
+    drop_restored_ticks: native.result.platforms.drop.restored_ticks,
+    carry_ticks: native.result.platforms.carry.samples.map((sample) => sample.snapshot.tick),
+    carry_continuation_tick: native.result.platforms.carry.continuation.tick,
+    carry_restored_ticks: native.result.platforms.carry.restored_ticks,
+    blocked_carriers: native.result.platforms.blocked_carry.map((trial) => ({
+      one_way: trial.one_way,
+      speed: trial.speed,
+      blocked_tick: trial.blocked_tick,
+      continuation_tick: trial.continuation.tick,
+      restored_ticks: trial.restored_ticks,
+      checkpoint_roundtrip: trial.checkpoint_roundtrip,
+    })),
+    exact_complete_state: true,
+  },
 };
 writeFileSync(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 console.log(JSON.stringify(report, null, 2));

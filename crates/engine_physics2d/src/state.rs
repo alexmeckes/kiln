@@ -5,8 +5,7 @@ use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const BACKEND: &str =
-    "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-character-tiles-v2";
+pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-character-platforms-tiles-v3";
 type Pair = (String, String);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -23,6 +22,7 @@ pub(crate) struct BodyLink {
     pub tiles: Option<crate::TileCollider2d>,
     pub character: Option<crate::CharacterController2d>,
     pub motor: Option<crate::CharacterMotor2d>,
+    pub platform: Option<crate::CharacterPlatform2d>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -117,7 +117,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
     }
     let mut bodies = BTreeSet::new();
     let mut colliders = BTreeSet::new();
-    for link in state.links.values() {
+    for (id, link) in &state.links {
         if !bodies.insert(link.body.into_raw_parts())
             || !colliders.insert(link.collider.into_raw_parts())
         {
@@ -150,6 +150,24 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         if link.character.is_some() != link.motor.is_some() {
             return Err("2D character state membership mismatch".into());
         }
+        if link.platform.is_some() {
+            if link.tiles.is_some() || link.character.is_some() || link.motor.is_some() {
+                return Err(
+                    "2D character platform state cannot contain tiles or characters".into(),
+                );
+            }
+            crate::platform::validate_geometry(
+                &link.config,
+                &link.collider_config,
+                &link.world_template,
+            )?;
+            let up = *body.rotation() * Vector::Y;
+            if (up - Vector::Y).length_squared() > 1e-8 {
+                return Err(
+                    "2D platform checkpoint backend rotation must remain world-upright".into(),
+                );
+            }
+        }
         if let Some(character) = &link.character {
             crate::character::validate_geometry(
                 character,
@@ -158,6 +176,40 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                 &link.world_template,
             )?;
             crate::character::validate_motor(link.motor.as_ref().unwrap())?;
+            let motor = link.motor.as_ref().unwrap();
+            if let Some(support) = &motor.support
+                && (support == id
+                    || !state.links.contains_key(support)
+                    || motor.ignored_platform.as_ref() == Some(support)
+                    || motor.blocked_platform.as_ref() == Some(support))
+            {
+                return Err(
+                    "2D character support must name a distinct existing physics body that is neither ignored nor blocked".into(),
+                );
+            }
+            if let Some(ignored) = &motor.ignored_platform
+                && (ignored == id
+                    || !state.links.get(ignored).is_some_and(|link| {
+                        link.platform
+                            .as_ref()
+                            .is_some_and(|platform| platform.one_way)
+                    }))
+            {
+                return Err(
+                    "2D ignored platform must name a distinct existing one-way platform".into(),
+                );
+            }
+            if let Some(blocked) = &motor.blocked_platform
+                && (blocked == id
+                    || !state
+                        .links
+                        .get(blocked)
+                        .is_some_and(|link| link.platform.is_some()))
+            {
+                return Err(
+                    "2D blocked platform must name a distinct existing marked platform".into(),
+                );
+            }
         }
         let expected = geometry::collision_shape(
             &link.collider_config,
@@ -259,6 +311,7 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             || world.get::<crate::TileCollider2d>(&id) != link.tiles.as_ref()
             || world.get::<crate::CharacterController2d>(&id) != link.character.as_ref()
             || world.get::<crate::CharacterMotor2d>(&id) != link.motor.as_ref()
+            || world.get::<crate::CharacterPlatform2d>(&id) != link.platform.as_ref()
             || geometry::parent(world, &id)? != link.parent_matrix
         {
             return Err("2D physics checkpoint components disagree; schedule pose/config edits before physics2d.step".into());
@@ -480,5 +533,164 @@ mod tests {
         resign(&mut cp);
         assert!(run.restore(cp).is_err());
         assert_eq!(run.checkpoint().unwrap(), before);
+    }
+
+    #[test]
+    fn platform_and_support_tampering_rejects_before_replacing_live_world() {
+        let platform_id = fixture::PLATFORM;
+        let mut source = movement::scene();
+        let mut platform = fixture::entity(
+            [0., 3., 0.],
+            [4., 0.5, 1.],
+            BodyKind2d::Kinematic,
+            crate::ColliderShape2d::Box,
+        );
+        platform.components.get_mut(RIGID_BODY2D).unwrap()["lock_rotation"] =
+            serde_json::json!(true);
+        platform.components.insert(
+            crate::CHARACTER_PLATFORM2D.into(),
+            serde_json::json!({"one_way":true}),
+        );
+        source.entities.insert(platform_id.into(), platform);
+        let mut run = movement::builder().unwrap().build(source, 17).unwrap();
+        let before = run.checkpoint().unwrap();
+        let mutations: [fn(&mut PhysicsState); 12] = [
+            |state| {
+                state
+                    .links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap()
+                    .blocked_platform = Some(movement::PLAYER.into())
+            },
+            |state| {
+                state
+                    .links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap()
+                    .blocked_platform = Some(movement::TILES.into())
+            },
+            |state| {
+                state
+                    .links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap()
+                    .blocked_platform = Some("a2d00000-0000-4000-8000-000000000099".into())
+            },
+            |state| {
+                let motor = state
+                    .links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap();
+                motor.support = Some(fixture::PLATFORM.into());
+                motor.blocked_platform = Some(fixture::PLATFORM.into());
+                motor.grounded = true;
+                motor.ground_normal = [0., 1.];
+            },
+            |state| {
+                let motor = state
+                    .links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap();
+                motor.support = Some(fixture::PLATFORM.into());
+                motor.ignored_platform = Some(fixture::PLATFORM.into());
+                motor.grounded = true;
+                motor.ground_normal = [0., 1.];
+            },
+            |state| state.links.get_mut(fixture::PLATFORM).unwrap().platform = None,
+            |state| {
+                state
+                    .links
+                    .get_mut(fixture::PLATFORM)
+                    .unwrap()
+                    .platform
+                    .as_mut()
+                    .unwrap()
+                    .one_way = false
+            },
+            |state| {
+                state
+                    .links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap()
+                    .support = Some(movement::PLAYER.into())
+            },
+            |state| {
+                state
+                    .links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap()
+                    .support = Some("a2d00000-0000-4000-8000-000000000099".into())
+            },
+            |state| {
+                state
+                    .links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap()
+                    .ignored_platform = Some(movement::TILES.into())
+            },
+            |state| {
+                state
+                    .links
+                    .get_mut(movement::PLAYER)
+                    .unwrap()
+                    .motor
+                    .as_mut()
+                    .unwrap()
+                    .ignored_platform = Some(movement::PLAYER.into())
+            },
+            |state| {
+                let link = &state.links[fixture::PLATFORM];
+                state.world.bodies[link.body].set_rotation(Rotation::from_angle(0.2), true);
+            },
+        ];
+        for mutate in mutations {
+            let mut checkpoint = before.clone();
+            let mut state: PhysicsState =
+                serde_json::from_value(checkpoint.resources[PHYSICS2D_STATE].clone()).unwrap();
+            mutate(&mut state);
+            // Match component and cached motor values so reference failures do
+            // not pass merely because the two checkpoint representations differ.
+            checkpoint
+                .scene
+                .entities
+                .get_mut(movement::PLAYER)
+                .unwrap()
+                .components
+                .insert(
+                    crate::CHARACTER_MOTOR2D.into(),
+                    serde_json::to_value(state.links[movement::PLAYER].motor.as_ref().unwrap())
+                        .unwrap(),
+                );
+            checkpoint
+                .resources
+                .insert(PHYSICS2D_STATE.into(), serde_json::to_value(state).unwrap());
+            resign(&mut checkpoint);
+            assert!(run.restore(checkpoint).is_err());
+            assert_eq!(run.checkpoint().unwrap(), before);
+        }
     }
 }

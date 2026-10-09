@@ -1,6 +1,6 @@
 use crate::{
-    BodyKind2d, CharacterController2d, CharacterMotor2d, Collider2d, Physics2dSettings,
-    RigidBody2d, TileCollider2d, geometry,
+    BodyKind2d, CharacterController2d, CharacterMotor2d, CharacterPlatform2d, Collider2d,
+    Physics2dSettings, RigidBody2d, TileCollider2d, geometry,
     state::{self, BodyLink, PhysicsState},
 };
 use engine_core::{EngineWorld, TickContext, Transform};
@@ -25,9 +25,10 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         .iter()
         .chain(tile_ids.iter())
         .chain(world.query::<CharacterMotor2d>().iter())
+        .chain(world.query::<CharacterPlatform2d>().iter())
     {
         if world.get::<RigidBody2d>(id).is_none() {
-            return Err("2D controller/motor/tile requires a rigid body".into());
+            return Err("2D controller/motor/tile/platform requires a rigid body".into());
         }
     }
     let mut desired = Vec::new();
@@ -60,6 +61,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         let tiles = world.get::<TileCollider2d>(&id).cloned();
         let character = world.get::<CharacterController2d>(&id).cloned();
         let motor = world.get::<CharacterMotor2d>(&id).cloned();
+        let platform = world.get::<CharacterPlatform2d>(&id).cloned();
         if character.is_some() != motor.is_some() {
             return Err("2D character controller and motor require each other".into());
         }
@@ -72,8 +74,16 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         if let Some(control) = &character {
             crate::character::validate_geometry(control, &config, &collider, &transform)?;
         }
+        if platform.is_some() {
+            if tiles.is_some() || character.is_some() || motor.is_some() {
+                return Err(
+                    "2D character platforms cannot share an entity with tiles or characters".into(),
+                );
+            }
+            crate::platform::validate_geometry(&config, &collider, &transform)?;
+        }
         desired.push((
-            id, local, parent, transform, config, collider, tiles, character, motor,
+            id, local, parent, transform, config, collider, tiles, character, motor, platform,
         ));
     }
     let ids: BTreeSet<_> = desired.iter().map(|(id, ..)| id.clone()).collect();
@@ -90,7 +100,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         let old = state.links.remove(&id).unwrap();
         state.world.remove_body(old.body);
     }
-    for (id, local, parent, transform, config, collider, tiles, character, motor) in desired {
+    for (id, local, parent, transform, config, collider, tiles, character, motor, platform) in
+        desired
+    {
         let previous = state.links.get(&id);
         let rebuild = previous.is_none_or(|l| {
             l.config.kind != config.kind
@@ -99,6 +111,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || l.config.lock_rotation != config.lock_rotation
                 || l.collider_config != collider
                 || l.tiles != tiles
+                || l.platform != platform
                 || l.character.is_some() != character.is_some()
                 || l.world_template.scale != transform.scale
         });
@@ -141,6 +154,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     tiles,
                     character,
                     motor,
+                    platform,
                 },
             );
         } else {
@@ -158,6 +172,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             link.tiles = tiles;
             link.character = character;
             link.motor = motor;
+            link.platform = platform;
             link.config = config;
             link.last_local = local;
             link.parent_matrix = parent;

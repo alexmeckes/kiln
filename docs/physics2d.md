@@ -138,7 +138,8 @@ physical capsule is rejected. At most 64 characters can coexist.
 ```
 
 All shown fields have defaults. Games write `CharacterMotor2d.desired_velocity`
-(world X meters/second, clamped to `max_speed`) and `jump` before `physics2d.step`.
+(world X meters/second, clamped to `max_speed`), `jump` and `drop_through` before
+`physics2d.step`.
 The other fields are checkpointed observed outputs. Jump is a consumed one-tick
 request, including unsuccessful requests while airborne. Games own button edges,
 buffering and cooldowns; writing a held jump every tick deliberately requests
@@ -148,7 +149,7 @@ The controller applies its own downward gravity, independent of
 `Physics2dSettings.gravity` and `RigidBody2d.gravity_scale`. Grounded means a
 walkable supporting normal within `max_slope_angle`, never a wall. Airborne ground
 normal is zero. `applied_velocity` is resolved world displacement divided by the
-fixed tick duration, including stepping/snap. The underlying body is a
+fixed tick duration, including stepping/snap and explicit platform carry. The underlying body is a
 position-based kinematic allocation, while ordinary kinematic bodies retain
 velocity-based behavior. The body component publishes Rapier's measured velocity.
 
@@ -157,8 +158,10 @@ collision filters remain mutual and sensors never block movement. Upward motion
 cancels ground snap; ceilings cancel positive vertical velocity. Fresh support
 cancels downward velocity, avoiding numerical stalls on flat floors. Characters
 are processed in stable UUID order and later sweeps see earlier resolved poses.
-No one-way platforms, coyote time, wall jumps, arbitrary up vectors or mass-aware
-character push impulses are provided. Sensor events keep their completed-overlap
+Explicit [character platforms](platforms2d.md) add top-only landing, drop-through
+requests and translating carry with inspectable support UUIDs and displacement.
+Coyote time, wall jumps, arbitrary up vectors and mass-aware character push
+impulses are not provided. Sensor events keep their completed-overlap
 contract, so a thin trigger crossed between endpoints is not guaranteed to fire.
 
 Controller bounds are speed/jump 0–100, gravity/fall speed 0.01–100, slope 0–1.5

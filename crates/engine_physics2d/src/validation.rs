@@ -53,6 +53,7 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             crate::TILE_COLLIDER2D,
             crate::CHARACTER_CONTROLLER2D,
             crate::CHARACTER_MOTOR2D,
+            crate::CHARACTER_PLATFORM2D,
         ]
         .iter()
         .any(|key| entity.components.contains_key(*key))
@@ -168,6 +169,18 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             }
             let character = entity.components.get(crate::CHARACTER_CONTROLLER2D);
             let motor = entity.components.get(crate::CHARACTER_MOTOR2D);
+            if entity.components.contains_key(crate::CHARACTER_PLATFORM2D) {
+                if entity.components.contains_key(crate::TILE_COLLIDER2D)
+                    || character.is_some()
+                    || motor.is_some()
+                {
+                    return Err(
+                        "2D character platforms cannot share an entity with tiles or characters"
+                            .into(),
+                    );
+                }
+                crate::platform::validate_geometry(&body, &collider, &pose)?;
+            }
             if character.is_some() != motor.is_some() {
                 return Err("2D character controller and motor require each other".into());
             }

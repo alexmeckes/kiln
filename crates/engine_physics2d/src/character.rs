@@ -1,16 +1,13 @@
 //! World-Y-up swept capsule movement. All mutable motor state is authored/checkpointed.
-use crate::{
-    BodyKind2d, Collider2d, ColliderShape2d, RigidBody2d, state::PhysicsState, types::bounded,
-};
-use engine_core::{Component, EngineBuilder, EngineWorld, TickContext, Transform};
+use crate::{BodyKind2d, Collider2d, ColliderShape2d, RigidBody2d, types::bounded};
+use engine_core::{Component, EngineBuilder, Transform};
 use rapier2d::{
     control::{CharacterAutostep, CharacterLength, KinematicCharacterController},
-    parry::{
-        partitioning::{Bvh, BvhBuildStrategy},
-        query::ShapeCastOptions,
-    },
-    prelude::*,
+    prelude::Vector,
 };
+#[path = "character_motion.rs"]
+mod motion;
+pub(crate) use motion::step;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -44,7 +41,7 @@ impl Default for CharacterController2d {
         }
     }
 }
-/// Write desired world-X velocity and a jump request before physics2d.step.
+/// Write desired world-X velocity, jump and drop-through requests before physics2d.step.
 /// Jump is consumed even when airborne; games own button-edge/buffering policy.
 /// Remaining fields are observed outputs, not additional controls.
 #[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -52,10 +49,22 @@ impl Default for CharacterController2d {
 pub struct CharacterMotor2d {
     pub desired_velocity: f32,
     pub jump: bool,
+    /// Consumed request to leave the current one-way support. Drop wins over jump.
+    pub drop_through: bool,
     pub vertical_velocity: f32,
     pub grounded: bool,
     pub ground_normal: [f32; 2],
     pub applied_velocity: [f32; 2],
+    /// Stable collider entity at the completed pose, including ordinary ground.
+    pub support: Option<String>,
+    /// One-way platform ignored until the capsule clears its bottom or side.
+    pub ignored_platform: Option<String>,
+    /// An obstructed upward carrier passes through this rider until they separate.
+    pub blocked_platform: Option<String>,
+    /// This tick's platform intent and swept result, in world meters.
+    pub requested_carry: [f32; 2],
+    pub applied_carry: [f32; 2],
+    pub carry_blocked: bool,
 }
 pub(crate) fn validate_config(c: &CharacterController2d) -> Result<(), String> {
     if !bounded(c.max_speed, 0., 100.)
@@ -72,7 +81,35 @@ pub(crate) fn validate_config(c: &CharacterController2d) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn validate_motor(m: &CharacterMotor2d) -> Result<(), String> {
-    if !bounded(m.desired_velocity, -1000., 1000.)
+    let valid_id = |id: &String| {
+        id.len() == 36
+            && id.bytes().enumerate().all(|(index, byte)| {
+                if [8, 13, 18, 23].contains(&index) {
+                    byte == b'-'
+                } else {
+                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                }
+            })
+    };
+    if !m
+        .support
+        .iter()
+        .chain(m.ignored_platform.iter())
+        .chain(m.blocked_platform.iter())
+        .all(valid_id)
+        || !m
+            .requested_carry
+            .iter()
+            .chain(&m.applied_carry)
+            .all(|v| bounded(*v, -100., 100.))
+        || (m.support.is_some()
+            && (!m.grounded || m.support == m.ignored_platform || m.support == m.blocked_platform))
+        || m.carry_blocked
+            != ((glam::Vec2::from_array(m.requested_carry)
+                - glam::Vec2::from_array(m.applied_carry))
+            .length_squared()
+                > 1e-8)
+        || !bounded(m.desired_velocity, -1000., 1000.)
         || !bounded(m.vertical_velocity, -1000., 1000.)
         || !m
             .applied_velocity
@@ -83,7 +120,7 @@ pub(crate) fn validate_motor(m: &CharacterMotor2d) -> Result<(), String> {
             && (glam::Vec2::from_array(m.ground_normal).length_squared() - 1.).abs() > 0.001)
         || (!m.grounded && m.ground_normal != [0.; 2])
     {
-        return Err("2D motor requires bounded finite velocities, unit grounded normal or zero airborne normal".into());
+        return Err("2D motor requires canonical support IDs, consistent carry receipts within +/-100 meters, bounded finite velocities, and unit grounded normal or zero airborne normal".into());
     }
     Ok(())
 }
@@ -130,179 +167,6 @@ fn controller(c: &CharacterController2d, diameter: f32) -> KinematicCharacterCon
         ..Default::default()
     }
 }
-fn support(
-    queries: &QueryPipeline<'_>,
-    shape: &dyn Shape,
-    pose: &Pose,
-    c: &CharacterController2d,
-) -> Option<Vector> {
-    let cos = (glam::Quat::from_rotation_z(c.max_slope_angle) * glam::Vec3::Y).y;
-    queries
-        .cast_shape(
-            pose,
-            -Vector::Y,
-            shape,
-            ShapeCastOptions {
-                max_time_of_impact: c.skin_width + 0.05,
-                target_distance: 0.,
-                stop_at_penetration: false,
-                compute_impact_geometry_on_penetration: true,
-            },
-        )
-        .and_then(|(_, hit)| (hit.normal1.y >= cos).then_some(hit.normal1))
-}
-
-pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    let inputs: Vec<_> = world
-        .query::<CharacterController2d>()
-        .into_iter()
-        .map(|id| {
-            let config = world.get::<CharacterController2d>(&id).unwrap().clone();
-            let motor = world.get::<CharacterMotor2d>(&id).unwrap().clone();
-            (id, config, motor)
-        })
-        .collect();
-    if inputs.is_empty() {
-        return Ok(());
-    }
-    let mut updates = Vec::new();
-    {
-        let physics = world.resource_mut::<PhysicsState>().unwrap();
-        physics
-            .world
-            .bodies
-            .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
-        // Scratch spatial data sees pre-step teleports/spawns without stepping persistent
-        // narrow-phase/island state twice. Characters are obstacles, not moving platforms.
-        let mut query_colliders = physics.world.colliders.clone();
-        let mut query_bodies = physics.world.bodies.clone();
-        for link in physics.links.values().filter(|l| l.character.is_some()) {
-            query_bodies[link.body].set_body_type(RigidBodyType::Fixed, false);
-        }
-        let mut bvh = Bvh::from_iter(
-            BvhBuildStrategy::Binned,
-            physics.links.values().map(|l| {
-                (
-                    l.collider.into_raw_parts().0 as usize,
-                    query_colliders[l.collider].compute_aabb(),
-                )
-            }),
-        );
-        for (id, config, mut motor) in inputs {
-            let link = &physics.links[&id];
-            let shape = physics.world.colliders[link.collider]
-                .shared_shape()
-                .clone();
-            let start = *physics.world.bodies[link.body].position();
-            let mut control = controller(&config, link.world_template.scale[0]);
-            let (translation, normal, ceiling, jumped) = {
-                let queries = QueryPipeline {
-                    dispatcher: physics.world.narrow_phase.query_dispatcher(),
-                    bvh: &bvh,
-                    bodies: &query_bodies,
-                    colliders: &query_colliders,
-                    filter: QueryFilter::default()
-                        .exclude_rigid_body(link.body)
-                        .exclude_sensors()
-                        .groups(crate::geometry::groups(&link.collider_config)),
-                };
-                let unpenetrated = control.move_shape(
-                    context.dt,
-                    &queries,
-                    shape.as_ref(),
-                    &start,
-                    Vector::ZERO,
-                    |_| {},
-                );
-                let position = Pose::from_translation(unpenetrated.translation) * start;
-                let grounded = support(&queries, shape.as_ref(), &position, &config).is_some();
-                let jumped = motor.jump && grounded && motor.vertical_velocity <= 0.;
-                if jumped {
-                    motor.vertical_velocity = config.jump_speed;
-                } else if grounded && motor.vertical_velocity <= 0. {
-                    motor.vertical_velocity = 0.;
-                } else {
-                    motor.vertical_velocity = (motor.vertical_velocity
-                        - config.gravity * context.dt)
-                        .max(-config.max_fall_speed);
-                }
-                if motor.vertical_velocity > 0. {
-                    control.snap_to_ground = None;
-                }
-                let velocity = Vector::new(
-                    motor
-                        .desired_velocity
-                        .clamp(-config.max_speed, config.max_speed),
-                    motor.vertical_velocity,
-                );
-                let mut ceiling = false;
-                let moved = control.move_shape(
-                    context.dt,
-                    &queries,
-                    shape.as_ref(),
-                    &position,
-                    velocity * context.dt,
-                    |collision| {
-                        if collision.hit.normal1.y < -0.1 {
-                            ceiling = true;
-                        }
-                    },
-                );
-                let end = Pose::from_translation(moved.translation) * position;
-                let normal = if motor.vertical_velocity <= 0. {
-                    support(&queries, shape.as_ref(), &end, &config)
-                } else {
-                    None
-                };
-                (
-                    unpenetrated.translation + moved.translation,
-                    normal,
-                    ceiling,
-                    jumped,
-                )
-            };
-            let landed = !motor.grounded && normal.is_some();
-            motor.jump = false;
-            motor.grounded = normal.is_some();
-            motor.ground_normal = normal.map_or([0.; 2], |n| n.to_array());
-            if motor.grounded || (ceiling && motor.vertical_velocity > 0.) {
-                motor.vertical_velocity = 0.;
-            }
-            motor.applied_velocity = (translation / context.dt).to_array();
-            let destination = Pose::from_translation(translation) * start;
-            physics.world.bodies[link.body].set_next_kinematic_position(destination);
-            // UUID-ordered movement prevents later characters from sweeping through
-            // the already-resolved destination of an earlier character.
-            query_colliders[link.collider].set_position(destination);
-            bvh.insert(
-                query_colliders[link.collider].compute_aabb(),
-                link.collider.into_raw_parts().0,
-            );
-            updates.push((id, motor, jumped, landed));
-        }
-    }
-    for (id, motor, jumped, landed) in updates {
-        world.insert(&id, motor)?;
-        if jumped {
-            world.emit(
-                "physics2d.character.jumped",
-                &id,
-                None,
-                "Jumped from walkable support",
-            );
-        }
-        if landed {
-            world.emit(
-                "physics2d.character.landed",
-                &id,
-                None,
-                "Found walkable support",
-            );
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<CharacterController2d>(CHARACTER_CONTROLLER2D, json!({
         "requires":[crate::RIGID_BODY2D,crate::COLLIDER2D,CHARACTER_MOTOR2D,"engine.transform3d@1"],
@@ -320,10 +184,18 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }), validate_config)?;
     builder.register_component::<CharacterMotor2d>(CHARACTER_MOTOR2D, json!({
         "requires":[CHARACTER_CONTROLLER2D],
-        "description":"Write desired_velocity world-X and jump before physics2d.step. Jump consumed once; game owns input edges. Other fields are observed checkpointed outputs. Grounded means walkable support.",
+        "entity_references":["/support","/ignored_platform","/blocked_platform"],
+        "description":"Write desired_velocity world-X, jump and drop_through before physics2d.step. Requests consumed once; drop from a one-way support wins over jump. Game owns input edges. Other fields are checkpointed outputs: support UUID, ignored one-way platform, obstructed upward carrier, requested/applied carry in world meters and carry_blocked. Applied velocity includes carry. Jump detaches without inherited platform velocity.",
         "fields":{
             "desired_velocity":{"type":"number","minimum":-1000,"maximum":1000,"default":0},
             "jump":{"type":"boolean","default":false},
+            "drop_through":{"type":"boolean","default":false},
+            "support":{"type":["string","null"],"default":null},
+            "ignored_platform":{"type":["string","null"],"default":null},
+            "blocked_platform":{"type":["string","null"],"default":null},
+            "requested_carry":{"type":"number_array","length":2,"minimum":-100,"maximum":100,"default":[0,0]},
+            "applied_carry":{"type":"number_array","length":2,"minimum":-100,"maximum":100,"default":[0,0]},
+            "carry_blocked":{"type":"boolean","default":false},
             "vertical_velocity":{"type":"number","minimum":-1000,"maximum":1000,"default":0},
             "grounded":{"type":"boolean","default":false},
             "ground_normal":{"type":"number_array","length":2,"minimum":-1,"maximum":1,"default":[0,0]},

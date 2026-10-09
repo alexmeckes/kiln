@@ -1,0 +1,101 @@
+{
+  "milestone": "2D character platforms",
+  "date": "2026-10-09",
+  "scope": [
+    "Character-only one-way landing and consumed drop-through requests",
+    "Explicit translating support carry with stable UUIDs and requested/applied motion",
+    "Persistent blocked-carrier state prevents prescribed lifts forcing riders through ceilings",
+    "Versioned full physics checkpoints; exact native/Wasm replay",
+    "Engine Lab course authored through guarded project transactions"
+  ],
+  "verification": {
+    "workspace": {
+      "passed": 850,
+      "failed": 0,
+      "ignored": 4,
+      "log": "workspace-tests.log",
+      "note": "Includes the physics crate; do not add focused counts to this total."
+    },
+    "focused_physics": {
+      "passed": 44,
+      "log": "physics-final.log",
+      "subsequent_shared_workload_check": "platform-tests-after-crush.log"
+    },
+    "clippy": {
+      "passed": true,
+      "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "log": "clippy.log"
+    },
+    "format": {
+      "passed": true,
+      "log": "format-final.log"
+    },
+    "physics_native_wasm": {
+      "passed": true,
+      "comparison": "Complete parsed catalogs, snapshots, events and opaque solver checkpoints; no rounding or tolerances in cross-target comparisons",
+      "report": "conformance/report.json",
+      "platform_restore_ticks_per_target": 198
+    },
+    "lab_manifest": {
+      "passed": true,
+      "scenarios": 12,
+      "rust_tests": "passed",
+      "report": "lab-scenarios.json",
+      "note": "Run before camera-only framing refinement. Final changed-scene assertions were rerun below; other scenes stayed unchanged."
+    },
+    "final_lab_scenarios": {
+      "passed": true,
+      "cases": 2,
+      "assertions": 16,
+      "full_checkpoint_continuation_ticks": 299,
+      "report": "lab-refined-2/report.json"
+    },
+    "final_course_route": {
+      "passed": true,
+      "ticks": 585,
+      "falls": 0,
+      "native_assertions": 3,
+      "native_wasm_equal": true,
+      "full_checkpoint_continuation_ticks": 60,
+      "report": "route-refined-2/report.json"
+    },
+    "browser": {
+      "backend": "WebGPU",
+      "muted": true,
+      "physical_drop_button": "Observed unsupported capsule with ignored platform 0010 and zero carry after click",
+      "final_view": "Paused on ferry with matching requested/applied carry",
+      "screenshot": "browser-webgpu.png",
+      "accessibility": "browser-paused.txt",
+      "note": "Real desktop browser observation; not a mobile, WebGL or performance claim."
+    },
+    "default_native_wasm": {
+      "passed": true,
+      "log": "default-conformance.log",
+      "fresh_native_and_wasm": true
+    }
+  },
+  "lab_build_id": "d67d7adda31673f3fba8c83634babc65f936491bd91c5bdce015566f37d28d2a",
+  "final_scene_revision": "6e0678b1212849426ffe33eb27be19e20ca6afa6f7c06cbb82b42fd2b2f8577a",
+  "authoring": {
+    "final_transaction": "645053fa-311b-45c8-88c9-e1ad26421ce8",
+    "final_receipt": "lab-refined-2-authoring.json",
+    "original_and_intermediate_receipts_preserved": true,
+    "final_request_evidence": "authoring-final"
+  },
+  "review_fixes": [
+    "Bound marked platform speed to leave headroom for combined character motion",
+    "Disable implicit kinematic friction in scratch queries",
+    "Resolve one-way eligibility after gravity crosses the jump apex",
+    "Avoid Parry sparse-ID one/two-leaf bulk BVH panic after despawn",
+    "Retain blocked upward carrier exclusion across ticks and saves"
+  ],
+  "limits": [
+    "One-way filtering applies to character motor queries; ordinary rigid bodies, raycasts and overlap events retain their existing geometry behavior",
+    "Upright fixed or translating nonsensor boxes only; no rotating platforms, one-way tiles, conveyors or rigid-body riders",
+    "No relative-motion CCD for independently moving platforms crossing non-riders between endpoints",
+    "Prescribed carriers keep moving when riders are obstructed; game plugins own damage/crush policy",
+    "No save migration from the previous backend/build identity"
+  ],
+  "evidence_root": "test-results/platforms2d/20261009-1",
+  "evidence_index": "test-results/platforms2d/20261009-1/evidence-index.json"
+}

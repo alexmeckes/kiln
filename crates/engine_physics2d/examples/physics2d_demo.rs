@@ -2,6 +2,8 @@
 mod fixture;
 #[path = "support/movement.rs"]
 mod movement;
+#[path = "support/platforms.rs"]
+mod platforms;
 use engine_core::InputState;
 
 /// The same Rust workload executes natively and through wasm-bindgen. It includes
@@ -40,7 +42,7 @@ pub fn run_physics2d_demo() -> String {
             return Err("2D conformance did not exercise collision and sensor events".into());
         }
         Ok(
-            serde_json::json!({"catalog":run.catalog(),"samples":samples,"continuation":final_state,"continuation_checkpoint":run.checkpoint()?,"checkpoint_roundtrip":true,"movement":run_movement()?}),
+            serde_json::json!({"catalog":run.catalog(),"samples":samples,"continuation":final_state,"continuation_checkpoint":run.checkpoint()?,"checkpoint_roundtrip":true,"movement":run_movement()?,"platforms":platforms::run_conformance()?}),
         )
     };
     match execute() {

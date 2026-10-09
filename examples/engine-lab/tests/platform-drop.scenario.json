@@ -1,0 +1,240 @@
+{
+  "path": "scenes/platforms.scene.json",
+  "seed": 17,
+  "ticks": 120,
+  "actions": [
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {}
+    },
+    {
+      "actions": {
+        "lab.platform_drop": 1
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 120
+    },
+    {
+      "path": "/scene/entities/8a000000-0000-4000-8000-000000000002/components/engine.character_motor2d@1/grounded",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "path": "/scene/entities/8a000000-0000-4000-8000-000000000002/components/engine.character_motor2d@1/support",
+      "op": "eq",
+      "value": "8a000000-0000-4000-8000-000000000001"
+    },
+    {
+      "path": "/scene/entities/8a000000-0000-4000-8000-000000000002/components/engine.character_motor2d@1/ignored_platform",
+      "op": "eq",
+      "value": null
+    },
+    {
+      "path": "/scene/entities/8a000000-0000-4000-8000-000000000002/components/engine.character_motor2d@1/drop_through",
+      "op": "eq",
+      "value": false
+    },
+    {
+      "path": "/scene/entities/8a000000-0000-4000-8000-000000000002/components/engine.character_motor2d@1/requested_carry",
+      "op": "eq",
+      "value": [
+        0,
+        0
+      ]
+    },
+    {
+      "path": "/scene/entities/8a000000-0000-4000-8000-000000000002/components/engine.character_motor2d@1/applied_carry",
+      "op": "eq",
+      "value": [
+        0,
+        0
+      ]
+    },
+    {
+      "path": "/scene/entities/8a000000-0000-4000-8000-000000000002/components/engine.transform3d@1/translation/1",
+      "op": "lt",
+      "value": 0.5
+    }
+  ]
+}
