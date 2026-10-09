@@ -29,6 +29,32 @@ bundled application. The scene experiment is distinct from Studio's live runtime
 
 ## Observe, prepare and evaluate
 
+First discover the project's declared regression suite:
+
+```json
+{"operation":"suite"}
+```
+
+This read-only operation returns a `suite_id`, manifest revision and ordered case
+summaries from `engine.toml.tests`. It does not compile or run game code. The ID
+binds the canonical project, exact manifest bytes and every declared scenario's
+exact bytes and order. Scenario files are not always build inputs, so a fresh
+build alone cannot establish that the reviewed tests are unchanged.
+
+Manifest-backed preparation requires `"suite":{"suite_id":"OBSERVED_ID"}`.
+Every declared scenario becomes a mandatory case named `project/1`, `project/2`,
+and so on. The optional `cases` array adds edit-specific checks; it cannot replace
+or weaken the declared suite. Set the suite's `timeout_ms` explicitly for longer
+campaigns, for example `300000`; the default is 5000 per worker. The selected
+deadline is pinned with the proposal and changes supervision, not assertions.
+The combined suite and additional cases share all case, tick and evidence limits.
+An oversized suite is rejected explicitly; no declared tests are silently skipped.
+
+Projects without a manifest may continue supplying explicit cases alone. Empty
+declared suites are valid observations, but every prepared change still needs at
+least one effective case. These are gameplay scenario tests, not candidate Rust
+compilation or `cargo test` execution.
+
 Start with [authored queries](project-query.md). Keep the returned project
 observation, ask `guards` for its complete read set, and inspect the scene values
 needed to construct the proposed writes. Include nonmatching documents, prefab
@@ -47,7 +73,8 @@ The `prepare` fields are:
 | `read_set` | The complete original `guards` response; include guarded absences for creations |
 | `writes` | A map of canonical scene paths to complete proposed scenes; `null` explicitly deletes a guarded scene |
 | `world_roots` | Affected world roots, including unchanged members in `read_set`; defaults to `[]` |
-| `cases` | Fixed named scenario cases, each with `name`, `scenario`, optional `invariants` and optional `timeout_ms` |
+| `suite` | Original suite discovery ID and optional per-worker `timeout_ms`; required for manifest projects |
+| `cases` | Additional fixed named scenario cases, each with `name`, `scenario`, optional `invariants` and optional `timeout_ms`; defaults to `[]` |
 
 Each case contains the same `ScenarioRequest` used by the ordinary scenario
 operation; optional invariants check intermediate ticks. `timeout_ms` defaults
@@ -79,7 +106,10 @@ Session cases use `"mode":"session"`, address the complete session snapshot
 (`/active` is its current scene) and resolve every world member from the pinned
 source map. Missing pinned sources never fall back to current files.
 
-Preparation validates the proposed scene/world result through the transaction
+Preparation retains the suite sources and resolves its complete case list alongside
+the additional cases. Every case's scene must belong to the original read set.
+Evaluation and bundle replay use these pinned inputs even after live test files
+change. Preparation validates the proposed scene/world result through the transaction
 admission path. This catches invalid components, asset references and world
 membership before gameplay runs. A successful preparation is static admission,
 not a passing gameplay result.
@@ -153,6 +183,14 @@ A stale conflict requires reconsidering the
 change and preparing another candidate; it never authorizes copying in newer
 guards to reuse old evidence.
 
+Publication also rechecks the original manifest and scenario bytes. Editing,
+removing or reordering a declared test rejects publication even when the compiled
+build remains fresh. Exact recorded publication retries still return their
+original receipt. Historical plans without a suite pin remain readable and
+replayable; a new publication into a manifest project requires a newly prepared
+suite-backed plan. These guards coordinate engine operations; an uncontrolled
+filesystem writer is outside the project's advisory-lock guarantee.
+
 Evaluation writes a durable admission receipt before invoking any game callback.
 On normal completion, that receipt atomically becomes the recorded result. If the
 coordinator dies or cannot record completion, an exact retry returns
@@ -185,6 +223,11 @@ The ordinary interactive debugger retains its separate 10,000 ms maximum. An
 evaluation may take the sum of its requested case budgets on both sides. Scenario endpoint assertions and optional invariants
 each retain the existing 128-assertion limit. Consult `change_limits` for the
 current complete contract before constructing large requests.
+
+The complete suite source/identity payload is additionally bounded to 8 MiB.
+New retained source overlays encode exact UTF-8 document strings instead of JSON
+byte arrays; legacy arrays remain readable. This reduces artifact expansion
+without changing source bytes, hashes or the 128 MiB artifact ceiling.
 
 Final authoritative snapshots and checkpoints are retained when a worker returns.
 The debugger retains the last 128 committed tick traces, with system/event
@@ -243,6 +286,7 @@ cargo test -p engine_cli --test changes_evaluation --test change_transports --lo
 node scripts/check-build-publication.mjs
 python3 scripts/check-change-plans.py --game action --output NEW_ACTION_DIRECTORY --cache-from examples/action-game
 python3 scripts/check-change-plans.py --game tactics --output NEW_TACTICS_DIRECTORY --cache-from examples/tactics-game
+python3 scripts/check-change-suites.py --game tactics --output NEW_SUITE_DIRECTORY --cache-from examples/tactics-game
 node scripts/capture-change.mjs --bundle RETAINED_BUNDLE_ARTIFACT --case preview --side candidate --output NEW_CAPTURE_DIRECTORY --backend webgpu
 ```
 

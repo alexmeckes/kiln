@@ -108,6 +108,7 @@ fn change_discovery_shares_schema_limits_and_write_annotations() {
     let capabilities = project.describe().unwrap()["capabilities"].clone();
     assert_eq!(capabilities["change_limits"], engine_cli::changes::limits());
     for operation in [
+        "change.suite",
         "change.prepare",
         "change.status",
         "change.evaluate",
@@ -135,6 +136,26 @@ fn change_discovery_shares_schema_limits_and_write_annotations() {
         schema["change_schema"]
     );
     assert_eq!(tool["annotations"]["readOnlyHint"], false);
+}
+
+#[test]
+fn suite_discovery_reads_declared_tests_without_a_build_across_transports() {
+    let (_directory, project) = fixture();
+    fs::create_dir(project.root().join("tests")).unwrap();
+    fs::write(project.root().join("engine.toml"), "format_version = 1\nname = 'Suite fixture'\nentry_scene = 'scenes/main.scene.json'\ngame_crate = 'game'\nengine_path = '.'\ntests = ['tests/start.scenario.json']\n").unwrap();
+    fs::write(project.root().join("tests/start.scenario.json"), serde_json::to_vec(&json!({
+        "path":"scenes/main.scene.json","ticks":0,"assertions":[{"path":"/tick","op":"eq","value":0}]
+    })).unwrap()).unwrap();
+    let request = json!({"operation":"suite"});
+    let bytes = serde_json::to_vec(&request).unwrap();
+    let expected = cli(project.root(), &bytes);
+    assert_eq!(expected["ok"], true);
+    assert_eq!(expected["result"]["case_count"], 1);
+    assert_eq!(bridge(project.root(), &bytes), expected);
+    assert_eq!(http(project.root(), &bytes), (200, expected.clone()));
+    assert_eq!(mcp(&mut adapter(&project), request), expected);
+    assert!(!project.root().join(".engine/builds").exists());
+    assert!(!project.root().join(".engine/changes").exists());
 }
 
 #[test]

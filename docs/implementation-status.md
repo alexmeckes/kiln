@@ -152,6 +152,16 @@ campaigns on WebGPU, including Signal Run's complete session save. The earlier
 reported separately. Initial native/capture failures remain recorded; these
 fixed cases make no performance, productivity or game-quality claim.
 
+Manifest-backed plans now require an original observation of every declared
+regression scenario in `engine.toml.tests`. Source-only suite discovery returns
+compact membership/revision summaries; preparation pins the exact manifest and
+test bytes, runs all declared cases plus explicit additions, and checks those
+sources again before publication. Scenario edits reject publication independently
+of build freshness. Compact UTF-8 source overlays preserve exact authored bytes
+and legacy plan readability within the existing artifact bounds. This covers
+declared scenario tests; it does not run candidate Rust tests or infer missing
+coverage.
+
 Tracked source assets now have stable authoring recipes and immutable runtime
 content hashes. Shared CLI/MCP/HTTP operations inspect bounded declared component
 dependencies, prepare three-way merges against generated baselines, and atomically

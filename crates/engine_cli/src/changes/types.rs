@@ -6,9 +6,20 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// Original suite discovery identity and an explicit budget for its fixed cases.
+/// The deadline changes supervision only; it never replaces scenario assertions.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuiteSelection {
+    pub suite_id: String,
+    #[serde(default = "crate::debug::types::timeout_default")]
+    pub timeout_ms: u64,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ChangeRequest {
+    Suite,
     Prepare {
         request_id: String,
         observation: ProjectObservation,
@@ -17,7 +28,10 @@ pub enum ChangeRequest {
         writes: BTreeMap<String, Option<Scene>>,
         #[serde(default)]
         world_roots: Vec<String>,
+        #[serde(default)]
         cases: Vec<EvaluationCase>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suite: Option<SuiteSelection>,
     },
     Status {
         candidate_id: String,
@@ -80,6 +94,7 @@ impl ChangeRequest {
                 read_set,
                 writes,
                 cases,
+                suite,
                 ..
             } => {
                 crate::query::validate_observation_shape(observation)?;
@@ -99,13 +114,24 @@ impl ChangeRequest {
                         "Prepare requires 1..64 guarded documents and scene writes",
                     ));
                 }
-                if cases.is_empty() || cases.len() > MAX_CASES {
+                if (cases.is_empty() && suite.is_none()) || cases.len() > MAX_CASES {
                     return Err(error(
                         "change_limit",
-                        "Prepare requires 1..8 fixed test cases",
+                        "Prepare requires a pinned suite or 1..8 fixed test cases",
                     ));
                 }
-                super::evaluation::validate_cases(cases)?;
+                if !cases.is_empty() {
+                    super::evaluation::validate_cases(cases)?;
+                }
+                if let Some(suite) = suite {
+                    valid_id(&suite.suite_id)?;
+                    if !(100..=super::evaluation::MAX_TIMEOUT_MS).contains(&suite.timeout_ms) {
+                        return Err(error(
+                            "invalid_timeout",
+                            "Suite worker deadline must be 100–300000 milliseconds",
+                        ));
+                    }
+                }
                 for case in cases {
                     if !read_set.contains_key(&case.scenario.path) {
                         return Err(error(
@@ -130,6 +156,7 @@ impl ChangeRequest {
                 valid_id(candidate_id)?;
                 valid_id(evaluation_id)?;
             }
+            Self::Suite => {}
         }
         Ok(())
     }
@@ -158,15 +185,17 @@ pub fn request_schema() -> Value {
     scenario["properties"]["ticks"]["maximum"] = json!(crate::debug::types::MAX_TICKS);
     scenario["properties"]["actions"]["maxItems"] = json!(crate::debug::types::MAX_TICKS);
     json!({"oneOf":[
-        {"type":"object","additionalProperties":false,"required":["operation","request_id","observation","validation_catalog","read_set","writes","cases"],"properties":{
+        {"type":"object","additionalProperties":false,"required":["operation","request_id","observation","validation_catalog","read_set","writes"],"properties":{
             "operation":{"const":"prepare"},"request_id":id,"observation":crate::query::observation_schema(),
             "validation_catalog":hash,"read_set":apply["read_set"],"writes":apply["writes"],"world_roots":apply["world_roots"],
-            "cases":{"type":"array","minItems":1,"maxItems":MAX_CASES,"items":{"type":"object","additionalProperties":false,"required":["name","scenario"],"properties":{
+            "suite":{"type":"object","additionalProperties":false,"required":["suite_id"],"properties":{"suite_id":hash,"timeout_ms":{"type":"integer","minimum":100,"maximum":super::evaluation::MAX_TIMEOUT_MS,"default":5000}}},
+            "cases":{"type":"array","minItems":0,"maxItems":MAX_CASES,"default":[],"items":{"type":"object","additionalProperties":false,"required":["name","scenario"],"properties":{
                 "name":{"type":"string","minLength":1,"maxLength":128},"scenario":scenario,
                 "invariants":{"type":"array","maxItems":128,"items":scenario["properties"]["assertions"]["items"]},"timeout_ms":{"type":"integer","minimum":100,"maximum":super::evaluation::MAX_TIMEOUT_MS,"default":5000}}}}}},
         {"type":"object","additionalProperties":false,"required":["operation","candidate_id"],"properties":{"operation":{"const":"status"},"candidate_id":hash}},
         {"type":"object","additionalProperties":false,"required":["operation","candidate_id","request_id"],"properties":{"operation":{"const":"evaluate"},"candidate_id":hash,"request_id":id}},
         {"type":"object","additionalProperties":false,"required":["operation","candidate_id","evaluation_id"],"properties":{"operation":{"const":"bundle"},"candidate_id":hash,"evaluation_id":hash}},
-        {"type":"object","additionalProperties":false,"required":["operation","candidate_id","evaluation_id","request_id"],"properties":{"operation":{"const":"publish"},"candidate_id":hash,"evaluation_id":hash,"request_id":id}}
+        {"type":"object","additionalProperties":false,"required":["operation","candidate_id","evaluation_id","request_id"],"properties":{"operation":{"const":"publish"},"candidate_id":hash,"evaluation_id":hash,"request_id":id}},
+        {"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"const":"suite"}}}
     ],"description":"Prepare immutable scene/world changes, compare fixed tests in isolated workers, export pinned inputs for separate Wasm evidence, and publish the exact passing candidate with original guards. No source-code or asset-blob writes."})
 }

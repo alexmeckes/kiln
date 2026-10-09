@@ -122,6 +122,10 @@ query-derived publication. See [project queries](project-query.md).
 baseline/candidate experiments. All transports share `Project::change`; publish
 uses the original observation and read guards through the transaction journal.
 See [executable change plans](changes.md) for evidence and publication scope.
+`change.suite` discovers the exact manifest-declared regression inputs without
+building or starting a runtime. `changes/suite.rs` owns source pinning and
+publication checks; declared scenario bytes are guarded independently of compiled
+build freshness.
 
 ## State and identity contracts
 

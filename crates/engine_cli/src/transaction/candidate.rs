@@ -13,9 +13,61 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PreparedChangeOverlay {
+    #[serde(with = "source_documents")]
     pub before: BTreeMap<String, Option<Vec<u8>>>,
+    #[serde(with = "source_documents")]
     pub after: BTreeMap<String, Option<Vec<u8>>>,
     pub validated_worlds: Value,
+}
+
+/// Authored documents are UTF-8 JSON. Strings preserve their exact bytes without
+/// expanding each byte into a JSON integer. Old plans used byte arrays; retain
+/// their reader so recorded candidates and request receipts stay usable.
+mod source_documents {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(
+        documents: &BTreeMap<String, Option<Vec<u8>>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        let text = documents
+            .iter()
+            .map(|(path, bytes)| {
+                bytes
+                    .as_deref()
+                    .map(std::str::from_utf8)
+                    .transpose()
+                    .map(|source| (path, source))
+                    .map_err(serde::ser::Error::custom)
+            })
+            .collect::<Result<BTreeMap<_, _>, S::Error>>()?;
+        text.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<String, Option<Vec<u8>>>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Source {
+            Text(String),
+            LegacyBytes(Vec<u8>),
+        }
+        let sources = BTreeMap::<String, Option<Source>>::deserialize(deserializer)?;
+        Ok(sources
+            .into_iter()
+            .map(|(path, source)| {
+                (
+                    path,
+                    source.map(|source| match source {
+                        Source::Text(text) => text.into_bytes(),
+                        Source::LegacyBytes(bytes) => bytes,
+                    }),
+                )
+            })
+            .collect())
+    }
 }
 
 impl Project {

@@ -486,6 +486,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .as_array_mut()
                 .expect("capability operations")
                 .extend([
+                    json!("change.suite"),
                     json!("change.prepare"),
                     json!("change.status"),
                     json!("change.evaluate"),

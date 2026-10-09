@@ -200,7 +200,6 @@ class Harness:
             ui["background"] = [0.35, 0.12, 0.26, 0.96]
             self.runtime_pointer = f"/scene/entities/{drone}/components/engine.navigation_agent@1/speed"
             self.runtime_expected = 1.25
-            short = "traversal"
         else:
             controller = next(entity_id for entity_id, entity in entities.items()
                               if "tactics.campaign@1" in entity["components"])
@@ -216,18 +215,10 @@ class Harness:
             ui["color"] = [0.94, 0.68, 0.28, 1]
             self.runtime_pointer = "/scene/entities/20000000-0000-4000-8000-000000000002/components/engine.grid_map@1/costs/0"
             self.runtime_expected = 2
-            short = "movement"
         self.report["gameplay_mutations"] = mutations
         self.report["presentation_mutation"] = {"text": ui["text"], "ui": ui}
         self.report["runtime_scalar"] = {"pointer": self.runtime_pointer, "candidate": self.runtime_expected}
         cases = []
-        for name in ["campaign", short]:
-            scenario = json.loads((self.project / "tests" / f"{name}.scenario.json").read_text())
-            # Signal Run's complete dev-profile campaign records a checkpoint
-            # and snapshot every tick. Keep its full tape and assertions, and
-            # explicitly budget the supervised run instead of weakening coverage.
-            cases.append({"name": name, "scenario": scenario,
-                          "timeout_ms": 300000 if name == "campaign" else 10000})
         cases.append({"name": "preview", "scenario": {"path": "scenes/main.scene.json", "ticks": 60,
             "seed": 17, "assertions": [{"path": "/tick", "op": "eq", "value": 60}]},
             "invariants": [{"path": "/fault", "op": "eq", "value": None}], "timeout_ms": 10000})
@@ -235,9 +226,11 @@ class Harness:
 
     def prepare(self, name, writes, cases):
         observation, guards = self.observe()
+        suite = self.change("suite")
         request = {"operation": "prepare", "request_id": f"{name}-prepare", "observation": observation,
                    "validation_catalog": guards["validation_catalog"], "read_set": guards["read_set"],
-                   "writes": writes, "world_roots": guards["world_roots"], "cases": cases}
+                   "writes": writes, "world_roots": guards["world_roots"], "cases": cases,
+                   "suite": {"suite_id": suite["suite_id"], "timeout_ms": 300000}}
         before = snapshot_files(self.project)
         result = self.request("change", request)
         require(snapshot_files(self.project) == before, "Preparation changed authored files")
@@ -334,7 +327,8 @@ class Harness:
         require(self.request("change", publication_request) == publication, "Publication retry must return exact original receipt")
         self.report["publication"] = publication
         for path in writes:
-            expected = bytes(full["candidate"]["overlay"]["after"][path])
+            source = full["candidate"]["overlay"]["after"][path]
+            expected = source.encode("utf-8") if isinstance(source, str) else bytes(source)
             require((self.project / path).read_bytes() == expected, "Publication bytes differ from tested candidate")
         status = self.request("transact", {"operation": "status", "request_id": "reviewed-publish"})
         require(status == publication["transaction"], "Shared journal status must match the publication receipt")

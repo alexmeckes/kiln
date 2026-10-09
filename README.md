@@ -198,6 +198,9 @@ reject edits based on stale results, including newly added consumers.
 baseline/candidate scenarios. Use `engine change --project ROOT --request REQUEST.json`
 (or MCP `engine_change` / HTTP `/api/change`) to prepare, evaluate, inspect and
 publish the exact tested candidate with its original read guards.
+Start with `{"operation":"suite"}` to discover the project's declared regression
+tests. Manifest projects must pin that suite; additional checks supplement it,
+and changed test files block publication even when the compiled build is fresh.
 
 ## Contributor navigation
 

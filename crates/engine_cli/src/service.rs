@@ -130,6 +130,7 @@ impl ProjectService {
                     | "stale_query_observation"
                     | "stale_query_cursor"
                     | "change_build_conflict"
+                    | "change_suite_conflict"
                     | "change_candidate_mismatch"
                     | "change_evaluation_mismatch"
                     | "change_tests_failed"
@@ -150,6 +151,7 @@ impl ProjectService {
                     | "query_limit"
                     | "change_limit"
                     | "change_case_limit"
+                    | "change_suite_limit"
                     | "change_tick_limit"
                     | "change_storage_limit" => 413,
                     _ => 400,

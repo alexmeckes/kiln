@@ -80,6 +80,10 @@ pub(crate) fn validate_cases(cases: &[EvaluationCase]) -> Result<(), CliError> {
     let mut names = BTreeSet::new();
     let mut total_ticks = 0usize;
     for case in cases {
+        // Declared scenario files enter here without passing through the outer
+        // ChangeRequest parser. Apply the same numeric transport contract to
+        // every source of cases before retaining or executing them.
+        engine_core::canonical_hash(case).map_err(|cause| error("invalid_change", &cause))?;
         if case.name.is_empty()
             || case.name.len() > 128
             || case.name.chars().any(char::is_control)

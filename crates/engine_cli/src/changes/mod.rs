@@ -3,6 +3,7 @@
 mod diff;
 mod evaluation;
 mod record;
+mod suite;
 mod types;
 
 use crate::{
@@ -17,7 +18,7 @@ use record::Records;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::PathBuf};
-pub use types::{ChangeRequest, request_schema};
+pub use types::{ChangeRequest, SuiteSelection, request_schema};
 
 pub const MAX_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 // A publication embeds the transaction's independently bounded 128 KiB receipt.
@@ -32,6 +33,8 @@ pub fn limits() -> Value {
         "store_bytes":1024*1024*1024,"store_files":512,
         "cases":MAX_CASES,"ticks_per_case":10000,"ticks_per_side":20000,
         "timeout_ms_per_worker":[100,evaluation::MAX_TIMEOUT_MS],
+        "suite_source_bytes":MAX_REQUEST_BYTES,
+        "project_suite":"Manifest projects require the observed suite ID; all declared tests plus additional cases share the case/tick limits",
         "scope":"scene creates/replacements/deletes with complete authored inventory guards; no Rust, recipe, prefab source or asset blob writes",
         "verification":"fixed native scenario tapes and endpoint assertions, optional post-tick invariants; GPU capture is separate evidence",
         "transaction":crate::transaction::limits()})
@@ -56,6 +59,8 @@ struct Candidate {
     build: BuildPin,
     request: ChangeRequest,
     overlay: PreparedChangeOverlay,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    regression_suite: Option<suite::SuitePin>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -68,6 +73,13 @@ struct Evaluation {
 impl Project {
     pub fn change(&self, request: ChangeRequest) -> Result<Value, CliError> {
         request.validate()?;
+        // Discovery reads source contracts only: no compilation, callbacks,
+        // recovery, record creation or application dispatch is necessary.
+        if matches!(&request, ChangeRequest::Suite) {
+            let summary = suite::observe(self.root())?.summary();
+            require_report_bound(&summary)?;
+            return Ok(summary);
+        }
         let request_digest = engine_core::canonical_hash(&request).map_err(crate::runtime_error)?;
         // Exact immutable receipts are available even after edits make the build
         // stale. Drop the artifact lock before application dispatch into a child.
@@ -137,8 +149,13 @@ impl Project {
                 read_set,
                 writes,
                 world_roots,
+                suite,
+                cases,
                 ..
             } => {
+                let regression_suite = prepare_suite(self, suite.as_ref())?;
+                let resolved_cases = combined_cases(&regression_suite, suite.as_ref(), cases)?;
+                require_case_guards(&resolved_cases, read_set)?;
                 let build = pin_build(self, &records)?;
                 let overlay = self.prepare_change_overlay(
                     validation_catalog,
@@ -148,14 +165,16 @@ impl Project {
                     observation,
                 )?;
                 verify_build(self, &build)?;
+                regression_suite.verify_current(self.root())?;
                 let candidate = Candidate {
-                    version: 1,
+                    version: 2,
                     project_id: project_id(self),
                     build,
                     request: ChangeRequest::from_json(
                         &serde_json::to_vec(&request).map_err(crate::serialization_error)?,
                     )?,
                     overlay,
+                    regression_suite: Some(regression_suite),
                 };
                 let id = records.save("plans", &candidate)?;
                 candidate_summary(&id, &candidate)?
@@ -168,9 +187,7 @@ impl Project {
                 request_id,
             } => {
                 let candidate = load_candidate(self, &records, candidate_id)?;
-                let ChangeRequest::Prepare { cases, .. } = &candidate.request else {
-                    return Err(corrupt());
-                };
+                let cases = candidate_cases(&candidate)?;
                 // Game plugins are trusted Rust and may have external effects.
                 // Fsync admission before running any callback; an interrupted
                 // coordinator must not replay those effects on an exact retry.
@@ -181,7 +198,7 @@ impl Project {
                     let evidence = evaluation::evaluate(
                         &candidate.build.executable,
                         &candidate.build.executable_hash,
-                        cases,
+                        &cases,
                         &candidate.overlay.before,
                         &candidate.overlay.after,
                     )?;
@@ -265,6 +282,7 @@ impl Project {
                 // Re-admit with the original guards and encoder. Comparing exact
                 // bytes protects against changes in preparation/publication rules.
                 let _guard = self.observation_guard()?;
+                verify_suite(self, candidate.regression_suite.as_ref())?;
                 let admitted = self.prepare_change_overlay(
                     &validation_catalog,
                     &read_set,
@@ -281,6 +299,7 @@ impl Project {
                     ));
                 }
                 verify_build(self, &candidate.build)?;
+                verify_suite(self, candidate.regression_suite.as_ref())?;
                 let values = writes
                     .iter()
                     .map(|(path, scene)| {
@@ -302,6 +321,9 @@ impl Project {
                     })?;
                 publication(candidate_id, evaluation_id, receipt)
             }
+            ChangeRequest::Suite => {
+                unreachable!("Source-only discovery returns before opening records")
+            }
         };
         require_report_bound(&result)?;
         if let ChangeRequest::Publish { request_id, .. } = &request {
@@ -319,6 +341,85 @@ impl Project {
             records.save_receipt(id, &request_digest, &result)?;
         }
         Ok(result)
+    }
+}
+
+fn prepare_suite(
+    project: &Project,
+    selected: Option<&SuiteSelection>,
+) -> Result<suite::SuitePin, CliError> {
+    let current = suite::observe(project.root()).map_err(|cause| match selected {
+        Some(selected) => CliError::new(
+            "change_suite_conflict",
+            "Observed regression sources are no longer readable or valid",
+            json!({"expected_suite_id":selected.suite_id,"cause":cause}),
+        ),
+        None => cause,
+    })?;
+    match selected {
+        Some(selected) if selected.suite_id != current.suite_id => {
+            return Err(CliError::new(
+                "change_suite_conflict",
+                "Project regression suite changed; discover it again and reconsider the proposal",
+                json!({"expected_suite_id":selected.suite_id,"actual_suite_id":current.suite_id}),
+            ));
+        }
+        None if current.is_manifest() => {
+            return Err(error(
+                "change_suite_required",
+                "Manifest projects require the original suite_id from change.suite discovery",
+            ));
+        }
+        _ => {}
+    }
+    Ok(current)
+}
+
+fn combined_cases(
+    pin: &suite::SuitePin,
+    selected: Option<&SuiteSelection>,
+    additional: &[EvaluationCase],
+) -> Result<Vec<EvaluationCase>, CliError> {
+    let mut cases = pin.cases(selected.map_or(5000, |suite| suite.timeout_ms))?;
+    cases.extend_from_slice(additional);
+    evaluation::validate_cases(&cases)?;
+    Ok(cases)
+}
+
+fn candidate_cases(candidate: &Candidate) -> Result<Vec<EvaluationCase>, CliError> {
+    let ChangeRequest::Prepare { cases, suite, .. } = &candidate.request else {
+        return Err(corrupt());
+    };
+    match &candidate.regression_suite {
+        Some(pin) => combined_cases(pin, suite.as_ref(), cases),
+        None => Ok(cases.clone()),
+    }
+}
+
+fn require_case_guards(
+    cases: &[EvaluationCase],
+    read_set: &BTreeMap<String, crate::transaction::DocumentGuard>,
+) -> Result<(), CliError> {
+    for case in cases {
+        if !read_set.contains_key(&case.scenario.path) {
+            return Err(CliError::new(
+                "invalid_change",
+                "Every regression and additional case path must belong to the original read set",
+                json!({"case":case.name,"path":case.scenario.path}),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn verify_suite(project: &Project, pin: Option<&suite::SuitePin>) -> Result<(), CliError> {
+    match pin {
+        Some(pin) => pin.verify_current(project.root()),
+        None if crate::toolchain::has_manifest(project.root()) => Err(error(
+            "change_suite_required",
+            "Historical candidate has no pinned project regression suite; prepare and evaluate a new candidate",
+        )),
+        None => Ok(()),
     }
 }
 
@@ -399,7 +500,8 @@ fn require_current_application(executable: &std::path::Path) -> Result<(), CliEr
 
 fn load_candidate(project: &Project, records: &Records, id: &str) -> Result<Candidate, CliError> {
     let candidate: Candidate = records.load("plans", id)?;
-    if candidate.version != 1
+    if ![1, 2].contains(&candidate.version)
+        || (candidate.version == 2 && candidate.regression_suite.is_none())
         || candidate.project_id != project_id(project)
         || !matches!(&candidate.request, ChangeRequest::Prepare { .. })
     {
@@ -426,13 +528,13 @@ fn load_evaluation(
 fn candidate_summary(id: &str, candidate: &Candidate) -> Result<Value, CliError> {
     let ChangeRequest::Prepare {
         writes,
-        cases,
         observation,
         ..
     } = &candidate.request
     else {
         return Err(corrupt());
     };
+    let cases = candidate_cases(candidate)?;
     let documents: Vec<_> = writes
         .keys()
         .map(|path| {
@@ -444,6 +546,7 @@ fn candidate_summary(id: &str, candidate: &Candidate) -> Result<Value, CliError>
     Ok(
         json!({"candidate_id":id,"status":"prepared","build_id":candidate.build.build_id,
         "observation":observation,"documents":documents,"validated_worlds":candidate.overlay.validated_worlds,
+        "regression_suite":candidate.regression_suite.as_ref().map(suite::SuitePin::summary),
         "cases":cases.iter().map(|case|json!({"name":case.name,"path":case.scenario.path,"mode":case.scenario.mode,
             "ticks":case.scenario.ticks,"seed":case.scenario.seed,"endpoint_assertions":case.scenario.assertions.len(),"invariants":case.invariants.len()})).collect::<Vec<_>>(),
         "source_published":false,"capture_status":"not_captured",
@@ -521,3 +624,7 @@ fn write_bundle(
 #[cfg(test)]
 #[path = "coordinator_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "suite_coordinator_tests.rs"]
+mod suite_coordinator_tests;

@@ -86,6 +86,10 @@ and reproduction evidence; publication applies exactly the passing candidate
 through the transaction journal. Agents can repair a rejected proposal without
 changing authored scenes. These contracts cover explicit test cases against the
 selected application, not candidate Rust compilation or untested gameplay.
+Manifest projects also pin their complete declared scenario suite, with exact
+test-file guards independent of build freshness. Edit-specific cases supplement
+that suite; agents cannot omit an existing regression merely by supplying a
+smaller `cases` array. A changed test requires a new reviewed proposal.
 Measured query scalability and additional reusable compound operations remain
 separate investments.
 

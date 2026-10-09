@@ -285,3 +285,24 @@ fn preparation_applies_publication_asset_and_identity_admission() {
     );
     assert_eq!(fixture.bytes(MAIN), before);
 }
+#[test]
+fn pinned_sources_preserve_exact_utf8_and_read_legacy_byte_arrays() {
+    let bytes = "{\n  \"label\": \"Café 🪐\"\n}\r\n".as_bytes().to_vec();
+    let overlay = super::PreparedChangeOverlay {
+        before: std::collections::BTreeMap::from([
+            ("scene.json".into(), Some(bytes.clone())),
+            ("new.json".into(), None),
+        ]),
+        after: std::collections::BTreeMap::from([("scene.json".into(), Some(bytes.clone()))]),
+        validated_worlds: serde_json::json!([]),
+    };
+    let mut wire = serde_json::to_value(&overlay).unwrap();
+    assert!(wire["before"]["scene.json"].is_string());
+    let decoded: super::PreparedChangeOverlay = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(decoded.before, overlay.before);
+    assert_eq!(decoded.after, overlay.after);
+    wire["before"]["scene.json"] = serde_json::json!(bytes);
+    let legacy: super::PreparedChangeOverlay = serde_json::from_value(wire).unwrap();
+    assert_eq!(legacy.before, overlay.before);
+    assert_eq!(legacy.after, overlay.after);
+}
