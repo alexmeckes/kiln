@@ -1,0 +1,570 @@
+{
+  "format": "engine-discovery-performance-evidence-v1",
+  "date": "2026-10-09",
+  "baseline_commit": "d20548ba2f1620a630f9d84a36e85c2903394188",
+  "machine": {
+    "platform": "macOS-26.6.2-arm64-arm-64bit",
+    "cpu": "Apple M5 Pro",
+    "rustc": "rustc 1.98.1 (48a229cea 2026-09-01)",
+    "profile": "release opt-level=s, thin LTO, codegen-units=1",
+    "cargo_profile_environment_overrides_present": []
+  },
+  "retained_scope": [
+    "move owned catalog declarations instead of cloning",
+    "serialize borrowed catalog identity without an extra JSON tree",
+    "count exact escaped row bytes once instead of repeatedly serializing page prefixes"
+  ],
+  "measurement": {
+    "entrypoint": "Project::discover",
+    "application": "bundled; fresh temporary directory without engine.toml",
+    "included": [
+      "request validation",
+      "trusted application registration",
+      "fresh catalog observation",
+      "hashing",
+      "result projection"
+    ],
+    "excluded": [
+      "compilation",
+      "selected-application freshness",
+      "process and transport overhead",
+      "outer response serialization and comparison",
+      "game startup",
+      "simulation",
+      "rendering"
+    ],
+    "cohorts": 3,
+    "order": [
+      "before,after",
+      "after,before",
+      "before,after"
+    ],
+    "warmup_per_workload": 20,
+    "measured_per_workload": 200,
+    "aggregation": "median of all three per-run nearest-rank p50 values; individual medians and p95 retained",
+    "no_overlapping_team_builds_tests_benchmarks_or_preview_services": true,
+    "uncontrolled": [
+      "unrelated desktop applications",
+      "app Git bookkeeping",
+      "OS scheduling",
+      "thermal conditions"
+    ],
+    "initial_service_loaded_diagnostics_excluded": true,
+    "reproduce": "cargo run -p engine_cli --example discovery_bench --release --locked -- --output NEW_DIRECTORY --warmup 20 --iterations 200",
+    "comparison_instructions": "Build and retain both executables with identical benchmark source/profile before timing; alternate execution order; compare all saved replies byte-for-byte."
+  },
+  "metrics": [
+    {
+      "workload": "list-page-100",
+      "unit": "ms_per_in_process_request",
+      "before_medians": [
+        13.268666,
+        11.305667,
+        11.66325
+      ],
+      "after_medians": [
+        8.925375,
+        9.795791,
+        9.223458
+      ],
+      "before_p95": [
+        14.6125,
+        11.894333,
+        12.009084
+      ],
+      "after_p95": [
+        9.55175,
+        10.246917,
+        9.548208
+      ],
+      "before_median": 11.66325,
+      "after_median": 9.223458,
+      "reduction_percent": 20.9186290270722
+    },
+    {
+      "workload": "sprite-search",
+      "unit": "ms_per_in_process_request",
+      "before_medians": [
+        11.728,
+        10.457291,
+        10.521792
+      ],
+      "after_medians": [
+        9.91,
+        9.759208,
+        9.150917
+      ],
+      "before_p95": [
+        12.102875,
+        10.853209,
+        10.915792
+      ],
+      "after_p95": [
+        10.188417,
+        10.090791,
+        9.967375
+      ],
+      "before_median": 10.521792,
+      "after_median": 9.759208,
+      "reduction_percent": 7.247662755545825
+    },
+    {
+      "workload": "sprite-size-field",
+      "unit": "ms_per_in_process_request",
+      "before_medians": [
+        10.699958,
+        10.458041,
+        9.8155
+      ],
+      "after_medians": [
+        9.305167,
+        9.582208,
+        9.140333
+      ],
+      "before_p95": [
+        11.777792,
+        11.081,
+        10.583625
+      ],
+      "after_p95": [
+        10.071458,
+        10.077416,
+        9.897375
+      ],
+      "before_median": 10.458041,
+      "after_median": 9.305167,
+      "reduction_percent": 11.023804553835648
+    }
+  ],
+  "binary_sha256": {
+    "discovery-before": "3ed7c8c3f2e38fe21459680de7b44cc272f503ec14b0cf062ef328a9e4beeda8",
+    "discovery-retained": "1efb24a0c988e6c6ceec1d1d78a136f70c802abc847c7b0e5ec2648d22301f86"
+  },
+  "retained_source_sha256": {
+    "crates/engine_cli/src/discovery/catalog.rs": "9affd8819789dac4e4142512567b609143fa9d7dcecf1b56fefb9a7e3de6e702",
+    "crates/engine_cli/src/discovery/projection.rs": "3f6120c65fb9ab18ae1ca69c4a0eba25ff3abaef9c9a4124073007c14f6cd206",
+    "crates/engine_cli/src/discovery/tests.rs": "9120655fe926df466c8407c4cd2952c492ca290725a2534baa0f3c01f57c92f2",
+    "crates/engine_cli/examples/discovery_bench.rs": "41a8263306b752ae4d66daeab8a051ded03510a5e487ff48464a48c8fa5caeda",
+    "crates/engine_core/src/lib.rs": "fbeb937a85ff48fda0f0f0f70ae4b554e5b07a3e84f1038feffb80bd5cff502d",
+    "Cargo.toml": "7172f10fae96bb0ea16d583a2eb7232b16f48e92ae86b9682c45b44492f13950",
+    "Cargo.lock": "8735aa859eff32c252b0b5e38e5fb6de10e262586ec1d9d5f963fed11841a0d8"
+  },
+  "exact_response_checks": [
+    {
+      "file": "list-page-100.result.json",
+      "sha256": "dbc01eb6bbb88682ff465aefe1b656ad6072331ad015e16234f1cc9aa84729cc",
+      "exact_across_all_six_runs_and_original_baseline": true
+    },
+    {
+      "file": "sprite-search.result.json",
+      "sha256": "4a8a92ec552c1c0ffc431d3a008cf9b46f971807645dcf6e4f61efe13455f20e",
+      "exact_across_all_six_runs_and_original_baseline": true
+    },
+    {
+      "file": "sprite-size-field.result.json",
+      "sha256": "4f552eacf366dd4a2fa57f62d65cc9cd69c201476049555ea0d10dd7b01da29e",
+      "exact_across_all_six_runs_and_original_baseline": true
+    }
+  ],
+  "raw_reports": {
+    "discovery-retained-after-1/benchmark.json": "45a5c4aba9b729884de2bff9624cc24707c3fd1b58c77b00c061499dcb73c5c2",
+    "discovery-retained-after-1/list-page-100.request.json": "43a4153ff5fa5a030463184f6f645250efcecb0f0a8ca6f2aff9e24a52d964b2",
+    "discovery-retained-after-1/list-page-100.result.json": "dbc01eb6bbb88682ff465aefe1b656ad6072331ad015e16234f1cc9aa84729cc",
+    "discovery-retained-after-1/sprite-search.request.json": "51f08264facb6faf9e08fe79d7094e6be441f4dd8693f48b8f16270787449f5f",
+    "discovery-retained-after-1/sprite-search.result.json": "4a8a92ec552c1c0ffc431d3a008cf9b46f971807645dcf6e4f61efe13455f20e",
+    "discovery-retained-after-1/sprite-size-field.request.json": "49897fd6b0a7c08f71afcd3bf4637e392ba4f18e1fc42dca57893026fff06656",
+    "discovery-retained-after-1/sprite-size-field.result.json": "4f552eacf366dd4a2fa57f62d65cc9cd69c201476049555ea0d10dd7b01da29e",
+    "discovery-retained-after-2/benchmark.json": "93a6e477218428b6f0e62bbd38ad31e88d332a6ca0a9878d3561bfc9dd8905f8",
+    "discovery-retained-after-2/list-page-100.request.json": "43a4153ff5fa5a030463184f6f645250efcecb0f0a8ca6f2aff9e24a52d964b2",
+    "discovery-retained-after-2/list-page-100.result.json": "dbc01eb6bbb88682ff465aefe1b656ad6072331ad015e16234f1cc9aa84729cc",
+    "discovery-retained-after-2/sprite-search.request.json": "51f08264facb6faf9e08fe79d7094e6be441f4dd8693f48b8f16270787449f5f",
+    "discovery-retained-after-2/sprite-search.result.json": "4a8a92ec552c1c0ffc431d3a008cf9b46f971807645dcf6e4f61efe13455f20e",
+    "discovery-retained-after-2/sprite-size-field.request.json": "49897fd6b0a7c08f71afcd3bf4637e392ba4f18e1fc42dca57893026fff06656",
+    "discovery-retained-after-2/sprite-size-field.result.json": "4f552eacf366dd4a2fa57f62d65cc9cd69c201476049555ea0d10dd7b01da29e",
+    "discovery-retained-after-3/benchmark.json": "5891ba5890d14467e91305aafa99c76965d36e6c75e1ddf310d379627eccdd36",
+    "discovery-retained-after-3/list-page-100.request.json": "43a4153ff5fa5a030463184f6f645250efcecb0f0a8ca6f2aff9e24a52d964b2",
+    "discovery-retained-after-3/list-page-100.result.json": "dbc01eb6bbb88682ff465aefe1b656ad6072331ad015e16234f1cc9aa84729cc",
+    "discovery-retained-after-3/sprite-search.request.json": "51f08264facb6faf9e08fe79d7094e6be441f4dd8693f48b8f16270787449f5f",
+    "discovery-retained-after-3/sprite-search.result.json": "4a8a92ec552c1c0ffc431d3a008cf9b46f971807645dcf6e4f61efe13455f20e",
+    "discovery-retained-after-3/sprite-size-field.request.json": "49897fd6b0a7c08f71afcd3bf4637e392ba4f18e1fc42dca57893026fff06656",
+    "discovery-retained-after-3/sprite-size-field.result.json": "4f552eacf366dd4a2fa57f62d65cc9cd69c201476049555ea0d10dd7b01da29e",
+    "discovery-retained-before-1/benchmark.json": "5972034d8d4b49cd4256baa87d56744a866e29a0432e0f28e93113569991bf23",
+    "discovery-retained-before-1/list-page-100.request.json": "43a4153ff5fa5a030463184f6f645250efcecb0f0a8ca6f2aff9e24a52d964b2",
+    "discovery-retained-before-1/list-page-100.result.json": "dbc01eb6bbb88682ff465aefe1b656ad6072331ad015e16234f1cc9aa84729cc",
+    "discovery-retained-before-1/sprite-search.request.json": "51f08264facb6faf9e08fe79d7094e6be441f4dd8693f48b8f16270787449f5f",
+    "discovery-retained-before-1/sprite-search.result.json": "4a8a92ec552c1c0ffc431d3a008cf9b46f971807645dcf6e4f61efe13455f20e",
+    "discovery-retained-before-1/sprite-size-field.request.json": "49897fd6b0a7c08f71afcd3bf4637e392ba4f18e1fc42dca57893026fff06656",
+    "discovery-retained-before-1/sprite-size-field.result.json": "4f552eacf366dd4a2fa57f62d65cc9cd69c201476049555ea0d10dd7b01da29e",
+    "discovery-retained-before-2/benchmark.json": "fb3394b602766a90442fd10434a2e24acc587eef64bb44ad1b4af3a5dac1f4dd",
+    "discovery-retained-before-2/list-page-100.request.json": "43a4153ff5fa5a030463184f6f645250efcecb0f0a8ca6f2aff9e24a52d964b2",
+    "discovery-retained-before-2/list-page-100.result.json": "dbc01eb6bbb88682ff465aefe1b656ad6072331ad015e16234f1cc9aa84729cc",
+    "discovery-retained-before-2/sprite-search.request.json": "51f08264facb6faf9e08fe79d7094e6be441f4dd8693f48b8f16270787449f5f",
+    "discovery-retained-before-2/sprite-search.result.json": "4a8a92ec552c1c0ffc431d3a008cf9b46f971807645dcf6e4f61efe13455f20e",
+    "discovery-retained-before-2/sprite-size-field.request.json": "49897fd6b0a7c08f71afcd3bf4637e392ba4f18e1fc42dca57893026fff06656",
+    "discovery-retained-before-2/sprite-size-field.result.json": "4f552eacf366dd4a2fa57f62d65cc9cd69c201476049555ea0d10dd7b01da29e",
+    "discovery-retained-before-3/benchmark.json": "3c14587abf467e141c0d070b256a2ee3dc9db010de26228f8426e35a9b461370",
+    "discovery-retained-before-3/list-page-100.request.json": "43a4153ff5fa5a030463184f6f645250efcecb0f0a8ca6f2aff9e24a52d964b2",
+    "discovery-retained-before-3/list-page-100.result.json": "dbc01eb6bbb88682ff465aefe1b656ad6072331ad015e16234f1cc9aa84729cc",
+    "discovery-retained-before-3/sprite-search.request.json": "51f08264facb6faf9e08fe79d7094e6be441f4dd8693f48b8f16270787449f5f",
+    "discovery-retained-before-3/sprite-search.result.json": "4a8a92ec552c1c0ffc431d3a008cf9b46f971807645dcf6e4f61efe13455f20e",
+    "discovery-retained-before-3/sprite-size-field.request.json": "49897fd6b0a7c08f71afcd3bf4637e392ba4f18e1fc42dca57893026fff06656",
+    "discovery-retained-before-3/sprite-size-field.result.json": "4f552eacf366dd4a2fa57f62d65cc9cd69c201476049555ea0d10dd7b01da29e"
+  },
+  "verification": {
+    "cli_tests": {
+      "passed": 360,
+      "failed": 0,
+      "existing_ignored": 4,
+      "command": "cargo test -p engine_cli --locked -j2 -- --test-threads=2"
+    },
+    "clippy": "cargo clippy -p engine_cli --all-targets --locked -j2 -- -D warnings",
+    "formatting": [
+      "cargo fmt --all -- --check",
+      "npm run format:check"
+    ],
+    "rebuilt": [
+      "native CLI",
+      "Wasm package",
+      "engine-lab native/Wasm",
+      "action-game native/Wasm"
+    ],
+    "parity_checks": [
+      "node scripts/check-conformance.mjs",
+      "node scripts/check-physics-conformance.mjs",
+      "python3 scripts/check-agent-workflow.py"
+    ],
+    "pagination_regressions": [
+      "independent full-prefix serialization oracle",
+      "escaped Unicode and controls",
+      "cursor digit boundaries",
+      "declaration indices",
+      "exactly 65536 bytes with final null cursor",
+      "65537-byte candidate produces exact 99-row page"
+    ],
+    "catalog_regressions": [
+      "exact legacy envelope and descriptor identities",
+      "metadata outside declaration lists remains in runtime identity",
+      "structured malformed-catalog errors",
+      "duplicate scheduled name rejection"
+    ],
+    "custom_application": {
+      "passed": true,
+      "project": "engine-lab",
+      "build_id": "aba0ea0dea877696fd3683d5f81900981d569fc34cc351fb454075023b5b7588",
+      "custom_component": "lab.courier@1",
+      "cli_native_mcp_http_equal": true,
+      "legacy_descriptor_exact": true,
+      "stale_environment_rejected_without_build": true,
+      "selected_worker_checks_freshness": true,
+      "protected_files_unchanged": true,
+      "simulation_identity_unchanged": true,
+      "artifact_actions": {
+        "native": "compiled",
+        "wasm": "compiled",
+        "web": "packaged"
+      }
+    },
+    "projects": {
+      "lab": {
+        "build_id": "aba0ea0dea877696fd3683d5f81900981d569fc34cc351fb454075023b5b7588",
+        "identities": {
+          "authoring": "e2ce48f1cc0183a846ee7980bd56c2c3f5a4250d107b776832680ebc324cffe0",
+          "editor": "fb6fe4809bd8293baf17f459081c546ec4eaa52453478859c3e71aebf9a1d8db",
+          "native": "98dfc01a70c4f2ff107cde842422cb3774281b0a8862503135c52912b46661e7",
+          "presentation": "c41082bafa3a08c1a30f7d31107299150268fc452b845494348de94428ab710e",
+          "simulation": "ed6eb46c3b76ada3810d779c2691d7b929d3b83ae8120a7544123aeb7df8ebd8",
+          "wasm": "62a0bc8121617d11d835d88915907ae20cbb56218ca6eeb90eac26b749952f1f"
+        },
+        "artifact_actions": {
+          "native": "compiled",
+          "wasm": "compiled",
+          "web": "packaged"
+        }
+      },
+      "action": {
+        "build_id": "d5038ca64234e6c898bc542b6c931228e327f8e5bf70d1305039a8da7b54cf95",
+        "identities": {
+          "authoring": "2bc4678efdbf5fd1cde3d6833edf4dcb06d39ba3c063aa6456943428ff5c94a1",
+          "editor": "fb6fe4809bd8293baf17f459081c546ec4eaa52453478859c3e71aebf9a1d8db",
+          "native": "1985b0858247e15a20c46eaedef3def6ca78dbdd1ce4b88780bfffdd32e209f3",
+          "presentation": "a0ad535e7fa1c266be33dd6478816843aade2903259ab0c8b662e8853b04e3bc",
+          "simulation": "6344c1d30d6b367611099c1999d8345d6c4fda8d82f41fa60e1a8c3e555ddc42",
+          "wasm": "8c1796a4989c32c29eb77767872d085b0c2b5db669a19af6077ddb295d32e539"
+        },
+        "artifact_actions": {
+          "native": "compiled",
+          "wasm": "compiled",
+          "web": "packaged"
+        }
+      }
+    },
+    "previews": {
+      "owned_ports": [
+        4182,
+        4190
+      ],
+      "auto_reloaded_final_builds": true,
+      "sound_checkboxes_unchecked": true,
+      "scope": "read-only UI observation; no GPU performance measurement"
+    },
+    "adversarial_review": "No actionable findings in retained catalog/projection/benchmark changes.",
+    "full_workspace_note": "883 tests passed with the combined experimental candidate. After removing the shared runtime hashing experiment, the final retained changes passed the 360-test CLI suite and the checks above; no fresh full-workspace run is claimed."
+  },
+  "verification_artifacts": [
+    {
+      "path": "test-results/performance/20261009-pass/retained-cli-tests.log",
+      "sha256": "d4ec3ca142c76ab5936b896e187c374b418dc414967952f9d3b2e9a9d72ed48a",
+      "bytes": 41513
+    },
+    {
+      "path": "test-results/performance/20261009-pass/retained-clippy.log",
+      "sha256": "1d1ec5b751137042a9738443fc510b1a5a499f20db47f9c1b955aa310725b2ce",
+      "bytes": 1512
+    },
+    {
+      "path": "test-results/performance/20261009-pass/retained-native.log",
+      "sha256": "f8a62e6229598d6192b38d72765173a5906753df39f5d2665b0dc3d5dd2d6b09",
+      "bytes": 754
+    },
+    {
+      "path": "test-results/performance/20261009-pass/retained-web.log",
+      "sha256": "e11d8a9e9752ae83c8c999d294e3e64d4731f081341e4a19a9b9fa8efa67aba1",
+      "bytes": 1001
+    },
+    {
+      "path": "test-results/performance/20261009-pass/retained-conformance.log",
+      "sha256": "b0c8c3036f8ea278727670e3caa92d16af1d2d51ce1b00e79350db0b9a5b29bc",
+      "bytes": 1003
+    },
+    {
+      "path": "test-results/performance/20261009-pass/retained-physics-conformance.log",
+      "sha256": "a7559ccbf308e63565c5017bf22cdd29d24925410edb03075129890c6931d615",
+      "bytes": 8135
+    },
+    {
+      "path": "test-results/performance/20261009-pass/retained-agent-workflow.log",
+      "sha256": "45027427f00d3548f99a6785a24f5aec45d72de73df0d934e436f7c8ef815c4a",
+      "bytes": 603
+    },
+    {
+      "path": "test-results/performance/20261009-pass/format-rust.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bytes": 0
+    },
+    {
+      "path": "test-results/performance/20261009-pass/format-web.log",
+      "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178",
+      "bytes": 231
+    },
+    {
+      "path": "test-results/performance/20261009-pass/lab-retained-build.json",
+      "sha256": "a8f73a31cb95ea57d917a92b5f05770e9f1c879e278776f5227e6e7364f04c34",
+      "bytes": 12713
+    },
+    {
+      "path": "test-results/performance/20261009-pass/action-retained-build.json",
+      "sha256": "fa0e75b0a64b35a7775d068fb99e41085c62e35c727dc59d0d27301f43d0c66f",
+      "bytes": 12714
+    },
+    {
+      "path": "test-results/performance/20261009-pass/live-discovery/lab-report.json",
+      "sha256": "04285b6cfb583cbe63814afa476de94b8f9e8d0f48225a0271ab2455ee339581",
+      "bytes": 516
+    },
+    {
+      "path": "test-results/performance/20261009-pass/live-discovery/verify-lab.py",
+      "sha256": "492bcf2f2815e48ade52c25c759ba4a792449431b98da86bb9e69ce9b78006f2",
+      "bytes": 4951
+    },
+    {
+      "path": "test-results/performance/20261009-pass/compare-retained.py",
+      "sha256": "a34996a8c396e9dac439331360265d1e5484048554421f34d527532315973c30",
+      "bytes": 2910
+    },
+    {
+      "path": "test-results/performance/20261009-pass/comparison-retained.json",
+      "sha256": "0463bbf6551ca33449da27337363c1e7ce243691fe07588db0ef07b578c0b7e5",
+      "bytes": 8893
+    }
+  ],
+  "rejected_experiment": {
+    "change": "shared engine_core canonical hashing prototype",
+    "retained": false,
+    "reason": "Complete-tick gains were inconsistent across six pairs; controlled-workload median increased 3.04%. Core source was restored exactly to baseline.",
+    "all_runtime_cohorts": {
+      "reason": "First cohort did not establish runtime benefit and had a slower controlled median; add balanced runtime trials without discarding any initial result",
+      "order": [
+        "before,after",
+        "after,before",
+        "before,after",
+        "after,before",
+        "before,after",
+        "after,before"
+      ],
+      "metrics": [
+        {
+          "arm": "static",
+          "before": [
+            0.5555420000000001,
+            1.037125,
+            0.9958750000000001,
+            1.0,
+            1.139458,
+            1.03425
+          ],
+          "before_median": 1.017125,
+          "after": [
+            0.8937090000000001,
+            0.986708,
+            1.0162909999999998,
+            0.717584,
+            0.865625,
+            1.02025
+          ],
+          "after_median": 0.9402085,
+          "reduction_percent": 7.562148211871699
+        },
+        {
+          "arm": "animated",
+          "before": [
+            2.583583,
+            3.7975,
+            3.7708749999999998,
+            4.253540999999999,
+            3.89075,
+            4.048541
+          ],
+          "before_median": 3.844125,
+          "after": [
+            3.3400000000000003,
+            3.7703749999999996,
+            3.801875,
+            2.8002499999999997,
+            3.2325,
+            3.938209
+          ],
+          "after_median": 3.5551874999999997,
+          "reduction_percent": 7.516339869281053
+        },
+        {
+          "arm": "controlled",
+          "before": [
+            11.280667,
+            11.65325,
+            12.137707999999998,
+            15.573959,
+            11.535083,
+            13.241959
+          ],
+          "before_median": 11.895478999999998,
+          "after": [
+            12.44175,
+            12.140625,
+            11.195084000000001,
+            10.250208,
+            12.373917,
+            13.054667
+          ],
+          "after_median": 12.257271,
+          "reduction_percent": -3.0414243932505913
+        }
+      ],
+      "full_snapshots_and_checkpoints_exact": true
+    },
+    "preliminary_discovery_results": "comparison.json contains discovery timings with the rejected runtime-hashing prototype. Those are superseded by the isolated retained-discovery comparison, not combined with it.",
+    "artifacts": [
+      {
+        "path": "test-results/performance/20261009-pass/comparison.json",
+        "sha256": "4baa12a8e83ca4e4eeb49c6f38612da909b69a9956d2ed6da83287fd3c18c815",
+        "bytes": 18964
+      },
+      {
+        "path": "test-results/performance/20261009-pass/runtime-followup.json",
+        "sha256": "68cebd8264f714e47e3636c97b217ae1ff98ea683bc32181257f670d564a3718",
+        "bytes": 1745
+      },
+      {
+        "path": "test-results/performance/20261009-pass/environment.json",
+        "sha256": "a2dc76467f0d66d9b761637affce80b50d6074656d167b718eda10db537d3684",
+        "bytes": 1768
+      },
+      {
+        "path": "test-results/performance/20261009-pass/canonical-experiment.rs",
+        "sha256": "5c88c7cd8e15774fde1e4d1ab6aababe9aa4b4f60fe72e86fa8e4e234843ee9e",
+        "bytes": 3267
+      },
+      {
+        "path": "test-results/performance/20261009-pass/canonical-experiment-tests.rs",
+        "sha256": "0d6d72b068936f3c0c59da17035dea56db31c3e61495a8e09dabbf15dcb49be1",
+        "bytes": 7059
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-after-1/report.json",
+        "sha256": "493d91a6feb6a1a99e0cdc61ba1691d54114dd1c483d69a5ae3e11c8d34accf8",
+        "bytes": 6448
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-after-2/report.json",
+        "sha256": "44b1fb86b4d187d476b0a3b02a106b81b52525d7f974857915b4464c31febecd",
+        "bytes": 6399
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-after-3/report.json",
+        "sha256": "4e416d3a5aca3f5946063278ff9df873c0903677036b909a18734ead716e5c42",
+        "bytes": 6350
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-after-4/report.json",
+        "sha256": "62023db6b88b51ddbef023c9a9c9503e05c725fe7213eb3dbaf9babf0f943b87",
+        "bytes": 6336
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-after-5/report.json",
+        "sha256": "1b8a91ce5b47a594bfefca4e75f92b2db106eb50c6990589db871e29a5619972",
+        "bytes": 6327
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-after-6/report.json",
+        "sha256": "a1bc4f7f26897a977e6bd1454ef1168f1a35b6b100dd1c6dec5c19ec0af015ef",
+        "bytes": 6401
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-before-1/report.json",
+        "sha256": "9c72213cf28ed324e2c145839e1573f25463b67aeec4f7d33b326f8f0488f3fd",
+        "bytes": 6441
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-before-2/report.json",
+        "sha256": "7614fa61bd7e4acc2952f1612bf7b649ff675ed8a0c6590485442a1eb6ee6108",
+        "bytes": 6427
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-before-3/report.json",
+        "sha256": "062f59d502ee71a3c1c60a9d5bb4b638f9de1883184394f18c427e2f2fff2d16",
+        "bytes": 6381
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-before-4/report.json",
+        "sha256": "18d0f2f447432d08eddb357884b2259899e1d3fdfab505a693ea6a6c872bc554",
+        "bytes": 6444
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-before-5/report.json",
+        "sha256": "d0f1a8afccad8a8f2d23c39e4085bfb03a890f7604c9e8a7dee66429b5fe0933",
+        "bytes": 6418
+      },
+      {
+        "path": "test-results/performance/20261009-pass/sprite-before-6/report.json",
+        "sha256": "7d2788812a76181065eb6bead64d11cf4ac99bc662375c16f751294e2ae101e5",
+        "bytes": 6376
+      }
+    ]
+  },
+  "limits": [
+    "Local native CPU results; no end-to-end CLI/MCP/HTTP latency claim.",
+    "No browser FPS, GPU, mobile, startup or memory improvement claim.",
+    "Catalog observation and selected-build freshness semantics remain unchanged; no cache survives a request.",
+    "Raw reports/executables are local ignored artifacts; their hashes and full cohort summaries are retained here."
+  ],
+  "raw_artifact_root": "test-results/performance/20261009-pass"
+}

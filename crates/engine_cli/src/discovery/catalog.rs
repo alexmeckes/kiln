@@ -22,6 +22,18 @@ pub(super) struct Catalog {
     pub revision: String,
 }
 
+/// Borrow the same identity fields that the legacy JSON envelope serialized.
+/// canonical_hash materializes its own Value, so an intermediate json! envelope
+/// would copy every descriptor an additional time before hashing it.
+#[derive(Serialize)]
+struct CatalogIdentity<'a> {
+    format: &'static str,
+    version: u32,
+    validation_catalog: &'a str,
+    runtime_catalog_revision: &'a str,
+    entries: Vec<&'a Entry>,
+}
+
 impl Catalog {
     pub fn observe() -> Result<Self, CliError> {
         // Factories are trusted registration code. Catalog observation does not
@@ -41,9 +53,11 @@ impl Catalog {
 
     pub fn from_values(
         validation_catalog: String,
-        runtime: Value,
+        mut runtime: Value,
         operations: BTreeMap<String, Value>,
     ) -> Result<Self, CliError> {
+        // The runtime identity includes all metadata, including fields that do
+        // not become discovery entries. Hash before taking owned declarations.
         let runtime_catalog_revision =
             engine_core::canonical_hash(&runtime).map_err(crate::runtime_error)?;
         let mut entries = BTreeMap::new();
@@ -52,37 +66,42 @@ impl Catalog {
             (DiscoveryKind::Resource, "resources"),
             (DiscoveryKind::Action, "actions"),
         ] {
-            let descriptors = runtime[field].as_object().ok_or_else(|| {
-                error(
+            let Some(Value::Object(descriptors)) = runtime.get_mut(field).map(Value::take) else {
+                return Err(error(
                     "discovery_catalog",
                     "Runtime catalog is missing a declaration map",
                     json!({"field":field}),
-                )
-            })?;
+                ));
+            };
             for (name, descriptor) in descriptors {
-                insert(&mut entries, kind, name, descriptor.clone(), None)?;
+                insert(&mut entries, kind, &name, descriptor, None)?;
             }
         }
         for (kind, field) in [
             (DiscoveryKind::System, "systems"),
             (DiscoveryKind::Startup, "startup"),
         ] {
-            let descriptors = runtime[field].as_array().ok_or_else(|| {
-                error(
+            let Some(Value::Array(descriptors)) = runtime.get_mut(field).map(Value::take) else {
+                return Err(error(
                     "discovery_catalog",
                     "Runtime catalog is missing a schedule",
                     json!({"field":field}),
-                )
-            })?;
-            for (index, descriptor) in descriptors.iter().enumerate() {
-                let name = descriptor["name"].as_str().ok_or_else(|| {
-                    error(
-                        "discovery_catalog",
-                        "Scheduled declaration is missing its name",
-                        json!({"field":field,"index":index}),
-                    )
-                })?;
-                insert(&mut entries, kind, name, descriptor.clone(), Some(index))?;
+                ));
+            };
+            for (index, descriptor) in descriptors.into_iter().enumerate() {
+                // Preserve name inside the exact returned descriptor; only its
+                // small lookup key needs a copy before moving the descriptor.
+                let name = descriptor["name"]
+                    .as_str()
+                    .ok_or_else(|| {
+                        error(
+                            "discovery_catalog",
+                            "Scheduled declaration is missing its name",
+                            json!({"field":field,"index":index}),
+                        )
+                    })?
+                    .to_owned();
+                insert(&mut entries, kind, &name, descriptor, Some(index))?;
             }
         }
         for (name, descriptor) in operations {
@@ -97,12 +116,13 @@ impl Catalog {
         // Schema changes can occur without changing the application's runtime
         // catalog. Include operation contracts and the discovery protocol itself
         // so pagination cannot silently cross either boundary.
-        let revision = engine_core::canonical_hash(&json!({
-            "format":"engine_discovery_catalog", "version":1,
-            "validation_catalog":validation_catalog,
-            "runtime_catalog_revision":runtime_catalog_revision,
-            "entries":entries.values().collect::<Vec<_>>()
-        }))
+        let revision = engine_core::canonical_hash(&CatalogIdentity {
+            format: "engine_discovery_catalog",
+            version: 1,
+            validation_catalog: &validation_catalog,
+            runtime_catalog_revision: &runtime_catalog_revision,
+            entries: entries.values().collect(),
+        })
         .map_err(crate::runtime_error)?;
         Ok(Self {
             entries,
@@ -145,4 +165,131 @@ fn insert(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime() -> Value {
+        json!({
+            "components":{"fixture.data@1":{
+                "description":"Unicode café and exact nested values",
+                "fields":{"a/b~c":[null,-0.0,1.0,0.125,{"":true}]}
+            }},
+            "resources":{"fixture.state@1":{"initial":{"count":7},"scope":"scene"}},
+            "actions":{"signal":{"description":"Signal","minimum":0.0,"maximum":1.0}},
+            "systems":[
+                {"name":"z.last","after":["a.first"]},
+                {"name":"a.first","before":["z.last"]}
+            ],
+            "startup":[{"name":"fixture.initialize","writes":["fixture.state@1"]}],
+            "other_runtime_metadata":{"must_remain_in_identity":true}
+        })
+    }
+
+    fn observe(runtime: Value) -> Result<Catalog, CliError> {
+        Catalog::from_values("a".repeat(64), runtime, BTreeMap::new())
+    }
+
+    #[test]
+    fn moved_descriptors_and_borrowed_identity_preserve_the_legacy_envelope() {
+        let runtime = runtime();
+        let operation = json!({"type":"object","properties":{"operation":{"const":"inspect"}}});
+        let catalog = Catalog::from_values(
+            "a".repeat(64),
+            runtime.clone(),
+            BTreeMap::from([("tiles".into(), operation.clone())]),
+        )
+        .unwrap();
+        assert_eq!(
+            catalog.runtime_catalog_revision,
+            engine_core::canonical_hash(&runtime).unwrap(),
+            "Runtime metadata must be hashed before declarations are taken"
+        );
+        for (kind, field, name) in [
+            (DiscoveryKind::Component, "components", "fixture.data@1"),
+            (DiscoveryKind::Resource, "resources", "fixture.state@1"),
+            (DiscoveryKind::Action, "actions", "signal"),
+        ] {
+            let entry = &catalog.entries[&(kind, name.into())];
+            assert_eq!(entry.descriptor, runtime[field][name]);
+            assert_eq!(
+                entry.descriptor_revision,
+                engine_core::canonical_hash(&runtime[field][name]).unwrap()
+            );
+        }
+        for (kind, field, name, index) in [
+            (DiscoveryKind::System, "systems", "z.last", 0),
+            (DiscoveryKind::System, "systems", "a.first", 1),
+            (DiscoveryKind::Startup, "startup", "fixture.initialize", 0),
+        ] {
+            let entry = &catalog.entries[&(kind, name.into())];
+            assert_eq!(entry.descriptor, runtime[field][index]);
+            assert_eq!(entry.declaration_index, Some(index));
+        }
+        assert_eq!(
+            catalog.entries[&(DiscoveryKind::Operation, "tiles".into())].descriptor,
+            operation
+        );
+
+        // This is the previous complete identity construction. Keep it separate
+        // from CatalogIdentity so missing/renamed fields or an array-to-map
+        // change cannot silently replace existing discovery pins.
+        let legacy = json!({
+            "format":"engine_discovery_catalog","version":1,
+            "validation_catalog":catalog.validation_catalog,
+            "runtime_catalog_revision":catalog.runtime_catalog_revision,
+            "entries":catalog.entries.values().collect::<Vec<_>>()
+        });
+        assert_eq!(
+            catalog.revision,
+            engine_core::canonical_hash(&legacy).unwrap()
+        );
+
+        let mut changed = runtime;
+        changed["other_runtime_metadata"]["must_remain_in_identity"] = json!(false);
+        assert_ne!(
+            observe(changed).unwrap().runtime_catalog_revision,
+            catalog.runtime_catalog_revision
+        );
+    }
+
+    fn assert_catalog_error(runtime: Value, expected_details: Value) {
+        let error = match observe(runtime) {
+            Ok(_) => panic!("Malformed runtime catalog was accepted"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, "discovery_catalog");
+        assert_eq!(error.details, expected_details);
+    }
+
+    #[test]
+    fn malformed_runtime_shapes_return_structured_errors_without_indexing_panics() {
+        for malformed in [Value::Null, json!(17), json!([])] {
+            assert_catalog_error(malformed, json!({"field":"components"}));
+        }
+        for field in ["components", "resources", "actions", "systems", "startup"] {
+            let mut missing = runtime();
+            missing.as_object_mut().unwrap().remove(field);
+            assert_catalog_error(missing, json!({"field":field}));
+            let mut malformed = runtime();
+            malformed[field] = json!(false);
+            assert_catalog_error(malformed, json!({"field":field}));
+        }
+        for field in ["systems", "startup"] {
+            for declaration in [Value::Null, json!({}), json!({"name":12})] {
+                let mut malformed = runtime();
+                malformed[field] = json!([declaration]);
+                assert_catalog_error(malformed, json!({"field":field,"index":0}));
+            }
+        }
+    }
+
+    #[test]
+    fn consuming_schedules_preserves_duplicate_name_rejection() {
+        let mut duplicate = runtime();
+        duplicate["systems"] = json!([{"name":"same"},{"name":"same"}]);
+        assert_catalog_error(duplicate, json!({"kind":"system"}));
+    }
 }

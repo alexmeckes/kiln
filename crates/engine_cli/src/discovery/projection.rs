@@ -29,20 +29,24 @@ impl Write for SizeLimit {
     }
 }
 
-fn fits(value: &impl Serialize) -> Result<bool, CliError> {
+fn serialized_size(value: &impl Serialize) -> Result<Option<usize>, CliError> {
     let mut writer = SizeLimit {
         bytes: 0,
         exceeded: false,
     };
     let result = serde_json::to_writer(&mut writer, value);
     if writer.exceeded {
-        return Ok(false);
+        return Ok(None);
     }
     result.map_err(crate::serialization_error)?;
-    Ok(true)
+    Ok(Some(writer.bytes))
 }
 
-fn envelope(catalog: &Catalog) -> Value {
+fn fits(value: &impl Serialize) -> Result<bool, CliError> {
+    Ok(serialized_size(value)?.is_some())
+}
+
+pub(super) fn envelope(catalog: &Catalog) -> Value {
     json!({
         "format":"engine_discovery","version":1,"read_only":true,
         "validation_catalog":catalog.validation_catalog,
@@ -67,7 +71,7 @@ fn preview(value: &str, maximum: usize) -> &str {
     &value[..end]
 }
 
-fn row(entry: &Entry) -> Value {
+pub(super) fn row(entry: &Entry) -> Value {
     let full_description = description(entry);
     let description = preview(full_description, MAX_DESCRIPTION_BYTES);
     let mut row = json!({
@@ -89,11 +93,15 @@ fn set_cursor(
     offset: usize,
     matched: usize,
 ) {
-    result["next_cursor"] = if offset < matched {
+    result["next_cursor"] = cursor_value(catalog, selection_hash, offset, matched);
+}
+
+fn cursor_value(catalog: &Catalog, selection_hash: &str, offset: usize, matched: usize) -> Value {
+    if offset < matched {
         json!({"catalog_revision":catalog.revision,"selection_hash":selection_hash,"offset":offset})
     } else {
         Value::Null
-    };
+    }
 }
 
 pub(super) fn list(
@@ -140,6 +148,8 @@ pub(super) fn list(
     result["rows"] = json!([]);
     result["matched_count"] = json!(matches.len());
     result["next_cursor"] = Value::Null;
+    let envelope_bytes = serialized_size(&result)?.ok_or_else(response_limit)?;
+    let mut rows_bytes = 0;
     for entry in matches.iter().skip(offset).take(limit) {
         // Names are identities, so never truncate them into unusable addresses.
         if entry.name.len() > 256
@@ -160,21 +170,25 @@ pub(super) fn list(
                     "name_truncated":entry.name.len()>256,"maximum_name_bytes":256}),
             ));
         }
-        result["rows"]
-            .as_array_mut()
-            .expect("discovery rows")
-            .push(row(entry));
+        let candidate = row(entry);
         let accepted = result["rows"].as_array().expect("discovery rows").len();
-        set_cursor(
-            &mut result,
+        let candidate_cursor = cursor_value(
             catalog,
             selection_hash,
-            offset + accepted,
+            offset + accepted + 1,
             matches.len(),
         );
-        if !fits(&result)? {
-            result["rows"].as_array_mut().expect("discovery rows").pop();
-            if accepted == 1 {
+        let candidate_rows_bytes = serialized_size(&candidate)?
+            .map(|bytes| rows_bytes + bytes + usize::from(accepted > 0));
+        // The empty envelope already counts [] and null. Each accepted row
+        // contributes its exact escaped bytes plus a comma after the first row.
+        // Replace null's four bytes with the actual candidate cursor: its offset
+        // can gain digits, and the final page replaces the object with null.
+        let cursor_bytes = serialized_size(&candidate_cursor)?.ok_or_else(response_limit)?;
+        let candidate_bytes =
+            candidate_rows_bytes.map(|bytes| envelope_bytes + bytes + cursor_bytes - 4);
+        if candidate_bytes.is_none_or(|bytes| bytes > MAX_REPORT_BYTES) {
+            if accepted == 0 {
                 return Err(error(
                     "discovery_limit",
                     "A declaration row exceeds the discovery response limit",
@@ -183,6 +197,11 @@ pub(super) fn list(
             }
             break;
         }
+        rows_bytes = candidate_rows_bytes.expect("admitted discovery row size");
+        result["rows"]
+            .as_array_mut()
+            .expect("discovery rows")
+            .push(candidate);
     }
     let accepted = result["rows"].as_array().expect("discovery rows").len();
     set_cursor(
@@ -192,7 +211,20 @@ pub(super) fn list(
         offset + accepted,
         matches.len(),
     );
+    // Retain a final independent bound check. Counting each row once and the
+    // completed response once avoids serializing every growing response prefix.
+    if !fits(&result)? {
+        return Err(response_limit());
+    }
     Ok(result)
+}
+
+fn response_limit() -> CliError {
+    error(
+        "discovery_limit",
+        "Discovery response exceeds its compact JSON byte limit",
+        json!({"maximum_bytes":MAX_REPORT_BYTES}),
+    )
 }
 
 pub(super) fn get(

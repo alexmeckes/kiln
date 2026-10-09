@@ -4,6 +4,54 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Agent discovery — 2026-10-09
+
+Discovery now moves owned catalog descriptors instead of cloning them, and hashes
+a borrowed catalog identity without an extra JSON tree. Pagination counts each
+row's escaped JSON bytes once, then checks the completed response independently.
+The 64 KiB boundary, cursor contents, exact descriptors and fresh application
+observation remain unchanged. No catalog cache survives a request.
+
+| In-process request | Before median | After median | Reduction |
+| --- | ---: | ---: | ---: |
+| 100-entry catalog page | 11.66 ms | 9.22 ms | 20.9% |
+| Sprite component search | 10.52 ms | 9.76 ms | 7.2% |
+| Sprite size field | 10.46 ms | 9.31 ms | 11.0% |
+
+The native release comparison uses the same
+[`discovery_bench`](../crates/engine_cli/examples/discovery_bench.rs) source with
+retained baseline and candidate executables. Three pairs alternate execution
+order; each workload warms 20 requests and measures 200 more. The table reports
+the median of the three per-run medians. Every complete saved reply, including
+catalog and descriptor identities, must remain byte-identical before timings are
+compared. [Portable evidence](discovery-performance.json) retains the measurements,
+binary/source hashes, verification scope and rejected experiment.
+
+The timer surrounds `Project::discover` in a fresh temporary project without a
+manifest. It includes registration, catalog construction, hashing and projection;
+it excludes selected-build freshness, process/transport overhead, outer response
+serialization, game startup and simulation. No team builds, tests, other benchmarks
+or preview services overlapped the paired runs. Unrelated desktop applications,
+OS scheduling and thermal conditions remained uncontrolled. These are local CPU
+measurements, not end-to-end MCP latency or browser frame-rate measurements.
+
+A shared runtime-hashing experiment produced inconsistent complete-tick results
+across six pairs of sprite workloads and was removed. The retained implementation
+changes discovery only; it makes no game-loop speedup claim. Regression tests
+compare pagination with the former full-response calculation, including escaped
+Unicode, cursor digit changes, an exactly 65,536-byte final page and one extra byte.
+
+Reproduce one cohort with a new output directory whose parent already exists:
+
+```sh
+cargo run -p engine_cli --example discovery_bench --release --locked -- \
+  --output NEW_DIRECTORY --warmup 20 --iterations 200
+```
+
+Build and retain both executables before timing. When comparing against an older
+revision, copy the same benchmark source into that checkout first. Compare all
+three saved `*.result.json` files exactly and keep every measured cohort.
+
 ## Dependency-aware build evidence — 2026-10-08
 
 [Build identities](build-identities.md) now separate simulation compatibility from
