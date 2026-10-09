@@ -1,0 +1,1170 @@
+//! Versioned build inputs and conservative, dependency-checked compatibility domains.
+//!
+//! Exclusion is deliberately narrow: unknown code is simulation code. Cargo
+//! edges and literal Rust includes can promote excluded inputs back into that
+//! domain; unsupported source generators disable every exclusion.
+use super::{
+    BINDGEN_VERSION, BuildProfile, MAX_SOURCE_BYTES, Manifest, cargo_config_inputs, source_files,
+};
+use crate::{
+    CliError,
+    store::{digest, read_bounded},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+const FORMAT_VERSION: u32 = 2;
+const MAX_FILES: usize = 10_000;
+const MAX_REASONS: usize = 128;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct Identities {
+    pub simulation: String,
+    pub authoring: String,
+    pub presentation: String,
+    pub editor: String,
+    pub native: String,
+    pub wasm: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub(super) struct BoundaryEvidence {
+    pub promotions: Vec<String>,
+    pub fallback_reasons: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(super) struct BuildInputs {
+    pub format_version: u32,
+    pub source_hash: String,
+    pub identities: Identities,
+    pub files: BTreeMap<String, String>,
+    pub boundary: BoundaryEvidence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Domain {
+    Simulation,
+    Authoring,
+    Renderer,
+    Presentation,
+    Editor,
+}
+
+/// These modules are only imported by Studio today. Shared player/device/save
+/// code stays in simulation, including progress-panel.js (the player uses it).
+fn domain(key: &str) -> Domain {
+    let name = key.rsplit('/').next().unwrap_or(key);
+    if name.ends_with(".toml") || name.ends_with(".lock") || key.starts_with("cargo_config/") {
+        return Domain::Simulation;
+    }
+    if key.starts_with("sdk/crates/engine_cli/") || key.starts_with("sdk/crates/engine_desktop/") {
+        return Domain::Authoring;
+    }
+    if key.starts_with("sdk/crates/engine_render/") {
+        return Domain::Renderer;
+    }
+    match key.strip_prefix("sdk/web/") {
+        Some("player.css") => Domain::Presentation,
+        Some(
+            "app.js"
+            | "index.html"
+            | "style.css"
+            | "audio-panel.js"
+            | "content2d-preview.js"
+            | "debug-panel.js"
+            | "effects-panel.js"
+            | "navigation-overlay.js"
+            | "sprites-panel.js"
+            | "tiles-panel.js",
+        ) => Domain::Editor,
+        _ => Domain::Simulation,
+    }
+}
+
+pub(super) fn observe(
+    root: &Path,
+    manifest: &Manifest,
+    profile: BuildProfile,
+) -> Result<BuildInputs, CliError> {
+    observe_with_environment(root, manifest, profile, environment(profile))
+}
+
+fn environment(profile: BuildProfile) -> BTreeMap<String, Option<String>> {
+    let mut values = [
+        "RUSTFLAGS",
+        "CARGO_ENCODED_RUSTFLAGS",
+        "RUSTC_WRAPPER",
+        "RUSTC_WORKSPACE_WRAPPER",
+        "CARGO_INCREMENTAL",
+        "WASM_BINDGEN",
+    ]
+    .into_iter()
+    .map(|name| (name.to_owned(), std::env::var(name).ok()))
+    .collect::<BTreeMap<_, _>>();
+    for (name, value) in std::env::vars().filter(|(key, _)| {
+        key.starts_with("CARGO_PROFILE_")
+            || key.starts_with("CARGO_BUILD_")
+            || key.starts_with("CARGO_TARGET_")
+    }) {
+        values.insert(name, Some(value));
+    }
+    for (name, value) in profile.environment() {
+        values.insert(name.into(), Some(value.into()));
+    }
+    values
+}
+
+fn observe_with_environment(
+    root: &Path,
+    manifest: &Manifest,
+    profile: BuildProfile,
+    environment: BTreeMap<String, Option<String>>,
+) -> Result<BuildInputs, CliError> {
+    let root = fs::canonicalize(root).map_err(|e| CliError::io(root, e))?;
+    let sdk = fs::canonicalize(&manifest.engine_path)
+        .map_err(|e| CliError::io(&manifest.engine_path, e))?;
+    let mut files = BTreeMap::new();
+    source_files(&root, &root, &mut files, "project", false)?;
+    cargo_config_inputs(&root, &mut files)?;
+    for name in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "rust-toolchain.toml",
+        "web/package.json",
+        "examples/arena.scene.json",
+    ] {
+        let path = sdk.join(name);
+        if path.is_file() {
+            check_path(&path, &root, &sdk)?;
+            files.insert(
+                format!("sdk/{name}"),
+                digest(&read_bounded(&path, MAX_SOURCE_BYTES)?),
+            );
+        }
+    }
+    for name in ["crates", "web"] {
+        let directory = sdk.join(name);
+        if directory.is_dir() {
+            source_files(&sdk, &directory, &mut files, "sdk", name == "web")?;
+        }
+    }
+    files = normalize_keys(files);
+    let mut boundary = BoundaryEvidence::default();
+    local_dependency_closure(&root, &sdk, &mut files)?;
+    let promotions = inspect_manifests(&root, &sdk, &files, &mut boundary)?;
+    let mut domains = files
+        .keys()
+        .map(|key| (key.clone(), domain(key)))
+        .collect::<BTreeMap<_, _>>();
+    for value in domains.values_mut() {
+        if (*value == Domain::Authoring && promotions.authoring)
+            || (*value == Domain::Renderer && promotions.renderer)
+        {
+            *value = Domain::Simulation;
+        }
+    }
+    include_closure(&root, &sdk, &mut files, &mut domains, &mut boundary)?;
+    promote_shared_web_imports(&root, &sdk, &files, &mut domains, &mut boundary)?;
+    if !boundary.fallback_reasons.is_empty() {
+        domains
+            .values_mut()
+            .for_each(|value| *value = Domain::Simulation);
+    }
+    let context = json!({"format_version":FORMAT_VERSION,"toolchain":"1.98.1","bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
+    let subset = |selected| {
+        files
+            .iter()
+            .filter(|(key, _)| domains[*key] == selected)
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let simulation = hash(json!({"context":context,"files":subset(Domain::Simulation)}));
+    let authoring = hash(json!({"simulation":simulation,"files":subset(Domain::Authoring)}));
+    let native = hash(json!({"simulation":simulation,"authoring":authoring}));
+    let wasm = hash(json!({"simulation":simulation,"files":subset(Domain::Renderer)}));
+    let presentation = hash(json!({"wasm":wasm,"files":subset(Domain::Presentation)}));
+    let editor = hash(json!({"format_version":FORMAT_VERSION,"files":subset(Domain::Editor)}));
+    let source_hash = hash(json!({"context":context,"files":files,"boundary":boundary}));
+    Ok(BuildInputs {
+        format_version: FORMAT_VERSION,
+        source_hash,
+        identities: Identities {
+            simulation,
+            authoring,
+            presentation,
+            editor,
+            native,
+            wasm,
+        },
+        files,
+        boundary,
+    })
+}
+
+fn hash(value: Value) -> String {
+    digest(&serde_json::to_vec(&value).unwrap())
+}
+
+pub(super) fn rebuild_plan(previous: &Value, current: &BuildInputs) -> Value {
+    let version = previous["format_version"]
+        .as_u64()
+        .or_else(|| previous["provenance"]["format_version"].as_u64())
+        .or_else(|| previous["inputs"]["format_version"].as_u64());
+    let prior = previous
+        .get("identities")
+        .or_else(|| {
+            previous
+                .get("inputs")
+                .and_then(|inputs| inputs.get("identities"))
+        })
+        .filter(|_| version == Some(u64::from(FORMAT_VERSION)))
+        .unwrap_or(&Value::Null);
+    let same = |key: &str, value: &str| prior[key].as_str() == Some(value);
+    let simulation_compatible = same("simulation", &current.identities.simulation);
+    let authoring_compatible = same("authoring", &current.identities.authoring);
+    let native = !same("native", &current.identities.native);
+    let wasm = !same("wasm", &current.identities.wasm);
+    let web = prior.is_null() || previous["source_hash"].as_str() != Some(&current.source_hash);
+    let mut reason = Vec::new();
+    if prior.is_null() {
+        reason.push("missing_versioned_build_identity");
+    }
+    if !simulation_compatible {
+        reason.push("simulation_inputs_changed");
+    }
+    if !authoring_compatible {
+        reason.push("authoring_inputs_changed");
+    }
+    if !same("presentation", &current.identities.presentation) {
+        reason.push("presentation_inputs_changed");
+    }
+    if !same("editor", &current.identities.editor) {
+        reason.push("editor_inputs_changed");
+    }
+    json!({"native":native,"wasm":wasm,"web":web,"simulation_compatible":simulation_compatible,"authoring_compatible":authoring_compatible,"reason":reason})
+}
+
+fn record(reasons: &mut Vec<String>, reason: String) {
+    if reasons.len() < MAX_REASONS && !reasons.contains(&reason) {
+        reasons.push(reason);
+    }
+}
+
+fn key_path(key: &str, root: &Path, sdk: &Path) -> Option<PathBuf> {
+    key.strip_prefix("project/")
+        .map(|path| root.join(path))
+        .or_else(|| key.strip_prefix("sdk/").map(|path| sdk.join(path)))
+}
+
+/// Normalize without following links, then inspect each segment before reading.
+fn check_path(path: &Path, root: &Path, sdk: &Path) -> Result<PathBuf, CliError> {
+    let mut normalized = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            Component::CurDir => {}
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    let base = if normalized.starts_with(root) {
+        root
+    } else if normalized.starts_with(sdk) {
+        sdk
+    } else {
+        return Err(CliError::new(
+            "source_outside_root",
+            "Build dependencies must stay inside the project or SDK",
+            json!({"path":path}),
+        ));
+    };
+    // Check original segments as well as the normalized destination. A symlink
+    // followed by `..` must not disappear during lexical normalization: the
+    // compiler would resolve it before traversing the parent directory.
+    let original_base = if path.starts_with(root) {
+        root
+    } else if path.starts_with(sdk) {
+        sdk
+    } else {
+        base
+    };
+    let mut current = original_base.to_path_buf();
+    for part in path
+        .strip_prefix(original_base)
+        .map_err(|_| {
+            CliError::new(
+                "source_outside_root",
+                "Build dependency path has no confined base",
+                json!({"path":path}),
+            )
+        })?
+        .components()
+    {
+        if part == Component::ParentDir {
+            current.pop();
+            continue;
+        }
+        if part == Component::CurDir {
+            continue;
+        }
+        current.push(part.as_os_str());
+        let metadata = fs::symlink_metadata(&current).map_err(|e| CliError::io(&current, e))?;
+        if metadata.file_type().is_symlink() {
+            return Err(CliError::new(
+                "source_symlink",
+                "Build inputs may not be symlinks",
+                json!({"path":current}),
+            ));
+        }
+    }
+    Ok(normalized)
+}
+
+fn path_key(path: &Path, root: &Path, sdk: &Path) -> String {
+    if let Ok(relative) = path.strip_prefix(root) {
+        format!(
+            "project/{}",
+            relative
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        )
+    } else {
+        format!(
+            "sdk/{}",
+            path.strip_prefix(sdk)
+                .unwrap()
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/")
+        )
+    }
+}
+
+fn normalize_keys(files: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    files
+        .into_iter()
+        .map(|(key, hash)| (key.replace(std::path::MAIN_SEPARATOR, "/"), hash))
+        .collect()
+}
+
+/// A declared local package may live elsewhere inside the SDK. Observe its
+/// complete code tree before assigning domains, including transitive paths.
+fn local_dependency_closure(
+    root: &Path,
+    sdk: &Path,
+    files: &mut BTreeMap<String, String>,
+) -> Result<(), CliError> {
+    let mut visited = BTreeSet::new();
+    loop {
+        let pending = files
+            .keys()
+            .filter(|key| key.ends_with("/Cargo.toml") && !visited.contains(*key))
+            .cloned()
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            break;
+        }
+        for key in pending {
+            visited.insert(key.clone());
+            let Some(path) = key_path(&key, root, sdk) else {
+                continue;
+            };
+            let bytes = read_bounded(&path, MAX_SOURCE_BYTES)?;
+            let Ok(text) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
+            let Ok(value) = toml::from_str::<toml::Value>(text) else {
+                continue;
+            };
+            let mut dependencies = Vec::new();
+            dependency_tables(&value, &mut dependencies);
+            if let Some(workspace) = value.get("workspace") {
+                dependency_tables(workspace, &mut dependencies);
+            }
+            if let Some(patches) = value.get("patch").and_then(toml::Value::as_table) {
+                for registry in patches.values().filter_map(toml::Value::as_table) {
+                    dependencies
+                        .extend(registry.iter().map(|(name, value)| (name.as_str(), value)));
+                }
+            }
+            for (_, declaration) in dependencies {
+                let Some(relative) = declaration.get("path").and_then(toml::Value::as_str) else {
+                    continue;
+                };
+                let directory = check_path(&path.parent().unwrap().join(relative), root, sdk)?;
+                let manifest_key = path_key(&directory.join("Cargo.toml"), root, sdk);
+                if files.contains_key(&manifest_key) {
+                    continue;
+                }
+                let (base, prefix) = if directory.starts_with(root) {
+                    (root, "project")
+                } else {
+                    (sdk, "sdk")
+                };
+                let mut additions = BTreeMap::new();
+                source_files(base, &directory, &mut additions, prefix, false)?;
+                files.extend(normalize_keys(additions));
+                if files.len() > MAX_FILES {
+                    return Err(CliError::new(
+                        "file_limit",
+                        "Local dependency closure exceeded 10000 files",
+                        json!({}),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct Promotions {
+    authoring: bool,
+    renderer: bool,
+}
+
+struct CargoDocument {
+    directory: PathBuf,
+    value: toml::Value,
+    role: PackageRole,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PackageRole {
+    Common,
+    Authoring,
+    Renderer,
+    Web,
+    NativeWrapper,
+    WebWrapper,
+}
+
+fn package_role(directory: &Path, root: &Path, sdk: &Path) -> PackageRole {
+    if directory == sdk.join("crates/engine_cli") || directory == sdk.join("crates/engine_desktop")
+    {
+        PackageRole::Authoring
+    } else if directory == sdk.join("crates/engine_render") {
+        PackageRole::Renderer
+    } else if directory == sdk.join("crates/engine_web") {
+        PackageRole::Web
+    } else if directory == root.join("app_native") {
+        PackageRole::NativeWrapper
+    } else if directory == root.join("app_web") {
+        PackageRole::WebWrapper
+    } else {
+        PackageRole::Common
+    }
+}
+
+fn inspect_manifests(
+    root: &Path,
+    sdk: &Path,
+    files: &BTreeMap<String, String>,
+    boundary: &mut BoundaryEvidence,
+) -> Result<Promotions, CliError> {
+    let mut documents = BTreeMap::new();
+    for key in files.keys().filter(|key| key.ends_with("/Cargo.toml")) {
+        let Some(path) = key_path(key, root, sdk) else {
+            continue;
+        };
+        let bytes = read_bounded(&path, MAX_SOURCE_BYTES)?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| {
+            CliError::new("invalid_manifest", error.to_string(), json!({"path":path}))
+        })?;
+        let value: toml::Value = match toml::from_str(text) {
+            Ok(value) => value,
+            Err(_) => {
+                record(
+                    &mut boundary.fallback_reasons,
+                    format!("unparsed_cargo_manifest:{key}"),
+                );
+                continue;
+            }
+        };
+        let directory = path.parent().unwrap().to_path_buf();
+        documents.insert(
+            directory.clone(),
+            CargoDocument {
+                role: package_role(&directory, root, sdk),
+                directory,
+                value,
+            },
+        );
+    }
+    let mut result = Promotions::default();
+    let mut edges = Vec::new();
+    let mut build_scripts = Vec::new();
+    for document in documents
+        .values()
+        .filter(|document| document.value.get("package").is_some())
+    {
+        let build = document
+            .value
+            .get("package")
+            .and_then(|value| value.get("build"));
+        let has_build_script = match build {
+            Some(toml::Value::Boolean(false)) => false,
+            Some(_) => true,
+            None => document.directory.join("build.rs").is_file(),
+        };
+        if document
+            .value
+            .get("lib")
+            .and_then(|value| value.get("proc-macro"))
+            .and_then(toml::Value::as_bool)
+            == Some(true)
+        {
+            record(
+                &mut boundary.fallback_reasons,
+                format!(
+                    "local_proc_macro:{}",
+                    path_key(&document.directory, root, sdk)
+                ),
+            );
+        }
+        if has_build_script {
+            build_scripts.push((document.role, path_key(&document.directory, root, sdk)));
+        }
+        let mut dependencies = Vec::new();
+        dependency_tables(&document.value, &mut dependencies);
+        for (alias, declaration) in dependencies {
+            let mut declaration = declaration.clone();
+            let mut relative_to: &Path = &document.directory;
+            if declaration.get("workspace").and_then(toml::Value::as_bool) == Some(true) {
+                let inherited = document.directory.ancestors().find_map(|directory| {
+                    documents
+                        .get(directory)
+                        .and_then(|candidate| candidate.value.get("workspace"))
+                        .and_then(|workspace| workspace.get("dependencies"))
+                        .and_then(|dependencies| dependencies.get(alias))
+                        .map(|value| (directory, value))
+                });
+                let Some((directory, value)) = inherited else {
+                    record(
+                        &mut boundary.fallback_reasons,
+                        format!("unresolved_workspace_dependency:{alias}"),
+                    );
+                    continue;
+                };
+                relative_to = directory;
+                declaration = value.clone();
+            }
+            let target = if let Some(path) = declaration.get("path").and_then(toml::Value::as_str) {
+                let directory = check_path(&relative_to.join(path), root, sdk)?;
+                if !documents.contains_key(&directory) {
+                    record(
+                        &mut boundary.fallback_reasons,
+                        format!(
+                            "unobserved_path_dependency:{}",
+                            path_key(&directory, root, sdk)
+                        ),
+                    );
+                }
+                package_role(&directory, root, sdk)
+            } else {
+                match declaration
+                    .get("package")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or(alias)
+                {
+                    "engine_cli" | "engine_desktop" => PackageRole::Authoring,
+                    "engine_render" => PackageRole::Renderer,
+                    "engine_web" => PackageRole::Web,
+                    _ => PackageRole::Common,
+                }
+            };
+            edges.push((
+                document.role,
+                target,
+                format!("{}:{alias}", path_key(&document.directory, root, sdk)),
+            ));
+        }
+    }
+    // Follow promotions transitively: once gameplay consumes authoring, an
+    // authoring dependency on rendering is now a gameplay dependency too.
+    loop {
+        let prior = (result.authoring, result.renderer);
+        for (consumer, target, edge) in &edges {
+            let consumer = if *consumer == PackageRole::Authoring && result.authoring {
+                PackageRole::Common
+            } else {
+                *consumer
+            };
+            if *target == PackageRole::NativeWrapper {
+                result.authoring = true;
+                record(
+                    &mut boundary.promotions,
+                    format!("native_wrapper_dependency:{edge}"),
+                );
+            }
+            if *target == PackageRole::WebWrapper {
+                result.renderer = true;
+                record(
+                    &mut boundary.promotions,
+                    format!("web_wrapper_dependency:{edge}"),
+                );
+            }
+            if *target == PackageRole::Authoring
+                && !matches!(
+                    consumer,
+                    PackageRole::Authoring | PackageRole::NativeWrapper
+                )
+            {
+                result.authoring = true;
+                record(
+                    &mut boundary.promotions,
+                    format!("authoring_dependency:{edge}"),
+                );
+            }
+            if (*target == PackageRole::Renderer
+                && !matches!(
+                    consumer,
+                    PackageRole::Authoring | PackageRole::Renderer | PackageRole::Web
+                ))
+                || (*target == PackageRole::Web
+                    && !matches!(
+                        consumer,
+                        PackageRole::Authoring | PackageRole::Web | PackageRole::WebWrapper
+                    ))
+            {
+                result.renderer = true;
+                record(
+                    &mut boundary.promotions,
+                    format!("renderer_dependency:{edge}"),
+                );
+            }
+        }
+        if prior == (result.authoring, result.renderer) {
+            break;
+        }
+    }
+    for (_, key) in build_scripts {
+        record(
+            &mut boundary.fallback_reasons,
+            format!("unbounded_build_script:{key}"),
+        );
+    }
+    Ok(result)
+}
+
+/// Cargo may place normal, dev and build edges under target selectors. Inspect
+/// all of them: an unused target is a conservative promotion, never an omission.
+fn dependency_tables<'a>(value: &'a toml::Value, output: &mut Vec<(&'a str, &'a toml::Value)>) {
+    let Some(table) = value.as_table() else {
+        return;
+    };
+    for (name, child) in table {
+        if matches!(
+            name.as_str(),
+            "dependencies" | "dev-dependencies" | "build-dependencies"
+        ) {
+            if let Some(dependencies) = child.as_table() {
+                output.extend(
+                    dependencies
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value)),
+                );
+            }
+        } else if name == "target"
+            && let Some(targets) = child.as_table()
+        {
+            for target in targets.values() {
+                dependency_tables(target, output);
+            }
+        }
+    }
+}
+
+fn include_closure(
+    root: &Path,
+    sdk: &Path,
+    files: &mut BTreeMap<String, String>,
+    domains: &mut BTreeMap<String, Domain>,
+    boundary: &mut BoundaryEvidence,
+) -> Result<(), CliError> {
+    let mut visited = BTreeMap::new();
+    let mut included_text = BTreeSet::new();
+    loop {
+        let pending = files
+            .keys()
+            .filter(|key| {
+                (key.ends_with(".rs") || included_text.contains(*key))
+                    && visited.get(*key) != domains.get(*key)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            break;
+        }
+        for key in pending {
+            let selected = domains[&key];
+            visited.insert(key.clone(), selected);
+            let Some(path) = key_path(&key, root, sdk) else {
+                continue;
+            };
+            let bytes = read_bounded(&path, MAX_SOURCE_BYTES)?;
+            let source = String::from_utf8_lossy(&bytes);
+            for include in rust_includes(&source) {
+                let Some(relative) = include else {
+                    record(
+                        &mut boundary.fallback_reasons,
+                        format!("dynamic_rust_include:{key}"),
+                    );
+                    continue;
+                };
+                let target = check_path(&path.parent().unwrap().join(relative), root, sdk)?;
+                let target_key = path_key(&target, root, sdk);
+                let target_domain = *domains
+                    .entry(target_key.clone())
+                    .or_insert_with(|| domain(&target_key));
+                let target_bytes = read_bounded(&target, MAX_SOURCE_BYTES)?;
+                files.insert(target_key.clone(), digest(&target_bytes));
+                if std::str::from_utf8(&target_bytes).is_ok() {
+                    included_text.insert(target_key.clone());
+                }
+                if files.len() > MAX_FILES {
+                    return Err(CliError::new(
+                        "file_limit",
+                        "Build input closure exceeded 10000 files",
+                        json!({}),
+                    ));
+                }
+                // A cross-boundary textual inclusion is not a crate dependency:
+                // the consumer compiles these bytes directly. Common is safe
+                // even for unknown data extensions and mixed consumers.
+                if selected != target_domain && target_domain != Domain::Simulation {
+                    domains.insert(target_key.clone(), Domain::Simulation);
+                    record(
+                        &mut boundary.promotions,
+                        format!("literal_include:{key}:{target_key}"),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Rust tokenization only needs identifiers, string literals and punctuation.
+/// Comments/string contents cannot manufacture a fake include. Complex macro
+/// arguments produce None and explicitly disable exclusion for runtime code.
+#[derive(Debug)]
+enum Token {
+    AmbiguousJavascript,
+    Identifier(String),
+    Literal(Option<String>),
+    Punctuation(u8),
+}
+fn rust_includes(source: &str) -> Vec<Option<String>> {
+    if !source.contains("include") && !source.contains("path") {
+        return Vec::new();
+    }
+    let tokens = tokens(source);
+    let mut output = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if matches!(token, Token::Punctuation(b'#'))
+            && matches!(tokens.get(index + 1), Some(Token::Punctuation(b'[')))
+            && matches!(tokens.get(index+2), Some(Token::Identifier(name)) if name == "path")
+        {
+            let value = match (
+                tokens.get(index + 3),
+                tokens.get(index + 4),
+                tokens.get(index + 5),
+            ) {
+                (
+                    Some(Token::Punctuation(b'=')),
+                    Some(Token::Literal(value)),
+                    Some(Token::Punctuation(b']')),
+                ) => value.clone(),
+                _ => None,
+            };
+            output.push(value);
+        }
+
+        if !matches!(token, Token::Identifier(name) if matches!(name.as_str(), "include" | "include_str" | "include_bytes"))
+            || !matches!(tokens.get(index + 1), Some(Token::Punctuation(b'!')))
+        {
+            continue;
+        }
+        let literal = match (
+            tokens.get(index + 2),
+            tokens.get(index + 3),
+            tokens.get(index + 4),
+            tokens.get(index + 5),
+        ) {
+            (
+                Some(Token::Punctuation(b'(')),
+                Some(Token::Literal(value)),
+                Some(Token::Punctuation(b')')),
+                _,
+            )
+            | (
+                Some(Token::Punctuation(b'(')),
+                Some(Token::Literal(value)),
+                Some(Token::Punctuation(b',')),
+                Some(Token::Punctuation(b')')),
+            ) => value.clone(),
+            _ => None,
+        };
+        output.push(literal);
+    }
+    output
+}
+
+fn tokens(source: &str) -> Vec<Token> {
+    tokenize(source, false)
+}
+
+fn tokenize(source: &str, javascript: bool) -> Vec<Token> {
+    let bytes = source.as_bytes();
+    let mut index = 0;
+    let mut output = Vec::new();
+    while index < bytes.len() {
+        match bytes[index] {
+            byte if byte.is_ascii_whitespace() => index += 1,
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index += 2;
+                let mut depth = 1;
+                while index < bytes.len() && depth > 0 {
+                    if bytes[index..].starts_with(b"/*") {
+                        depth += 1;
+                        index += 2;
+                    } else if bytes[index..].starts_with(b"*/") {
+                        depth -= 1;
+                        index += 2;
+                    } else {
+                        index += 1;
+                    }
+                }
+            }
+            b'/' if javascript => {
+                let regex = regex_can_start(&output);
+                if let Some(end) = javascript_regex_end(bytes, index)
+                    .filter(|_| regex || matches!(output.last(), Some(Token::Punctuation(b'}'))))
+                {
+                    if !regex {
+                        output.push(Token::AmbiguousJavascript);
+                    }
+                    output.push(Token::Literal(None));
+                    index = end;
+                } else {
+                    output.push(Token::Punctuation(b'/'));
+                    index += 1;
+                }
+            }
+            b'r' if raw_literal(bytes, index).is_some() => {
+                let (end, value) = raw_literal(bytes, index).unwrap();
+                output.push(Token::Literal(Some(value)));
+                index = end;
+            }
+            quote @ (b'\'' | b'`') if javascript => {
+                let start = index + 1;
+                index += 1;
+                let mut escaped = false;
+                while index < bytes.len() && bytes[index] != quote {
+                    if bytes[index] == b'\\' {
+                        escaped = true;
+                        index = (index + 2).min(bytes.len());
+                    } else {
+                        index += 1;
+                    }
+                }
+                let value = &source[start..index];
+                if quote == b'`' && value.contains("${") && value.contains("import") {
+                    output.push(Token::AmbiguousJavascript);
+                }
+                output.push(Token::Literal(
+                    (!escaped && !(quote == b'`' && value.contains("${")))
+                        .then(|| value.to_owned()),
+                ));
+                index = (index + 1).min(bytes.len());
+            }
+            b'\'' if char_literal_end(bytes, index).is_some() => {
+                index = char_literal_end(bytes, index).unwrap();
+            }
+            b'"' => {
+                let start = index;
+                index += 1;
+                while index < bytes.len() {
+                    if bytes[index] == b'\\' {
+                        index = (index + 2).min(bytes.len());
+                    } else if bytes[index] == b'"' {
+                        index += 1;
+                        break;
+                    } else {
+                        index += 1;
+                    }
+                }
+                output.push(Token::Literal(
+                    serde_json::from_str(&source[start..index]).ok(),
+                ));
+            }
+            byte if byte.is_ascii_alphabetic() || byte == b'_' => {
+                let start = index;
+                index += 1;
+                while bytes
+                    .get(index)
+                    .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+                {
+                    index += 1;
+                }
+                output.push(Token::Identifier(source[start..index].into()));
+            }
+            byte => {
+                output.push(Token::Punctuation(byte));
+                index += 1;
+            }
+        }
+    }
+    output
+}
+
+fn regex_can_start(tokens: &[Token]) -> bool {
+    match tokens.last() {
+        None => true,
+        Some(Token::Identifier(name)) => matches!(
+            name.as_str(),
+            "return"
+                | "throw"
+                | "case"
+                | "yield"
+                | "await"
+                | "delete"
+                | "void"
+                | "typeof"
+                | "instanceof"
+                | "in"
+                | "of"
+                | "else"
+                | "do"
+        ),
+        Some(Token::Punctuation(b')')) => {
+            // A control statement's body may begin with a regex expression.
+            // A call/grouping result followed by slash is ordinary division.
+            let mut depth = 0;
+            for (index, token) in tokens.iter().enumerate().rev() {
+                if matches!(token, Token::Punctuation(b')')) {
+                    depth += 1;
+                }
+                if matches!(token, Token::Punctuation(b'(')) {
+                    depth -= 1;
+                    if depth == 0 {
+                        return index.checked_sub(1).and_then(|prior| tokens.get(prior)).is_some_and(|token| matches!(token, Token::Identifier(name) if matches!(name.as_str(), "if" | "while" | "for" | "with" | "switch" | "catch")));
+                    }
+                }
+            }
+            false
+        }
+        Some(Token::Punctuation(byte @ (b'+' | b'-'))) => {
+            !matches!(tokens.iter().rev().nth(1), Some(Token::Punctuation(previous)) if previous == byte)
+        }
+        Some(Token::Punctuation(byte)) => b"=([{,:;!&|?*%^~<>".contains(byte),
+        _ => false,
+    }
+}
+
+fn javascript_regex_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut index = start + 1;
+    let mut character_class = false;
+    while index < bytes.len() && !matches!(bytes[index], b'\n' | b'\r') {
+        match bytes[index] {
+            b'\\' => index = (index + 2).min(bytes.len()),
+            b'[' => {
+                character_class = true;
+                index += 1;
+            }
+            b']' => {
+                character_class = false;
+                index += 1;
+            }
+            b'/' if !character_class => {
+                index += 1;
+                while bytes.get(index).is_some_and(u8::is_ascii_alphabetic) {
+                    index += 1;
+                }
+                return Some(index);
+            }
+            _ => index += 1,
+        }
+    }
+    None
+}
+
+fn char_literal_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut end = start + 1;
+    if *bytes.get(end)? == b'\\' {
+        end += 1;
+        if *bytes.get(end)? == b'u' && bytes.get(end + 1) == Some(&b'{') {
+            end += 2;
+            while bytes.get(end).is_some_and(|byte| *byte != b'}') {
+                end += 1;
+            }
+            end += 1;
+        } else if *bytes.get(end)? == b'x' {
+            end += 3;
+        } else {
+            end += 1;
+        }
+    } else {
+        end += 1;
+        while bytes.get(end).is_some_and(|byte| byte & 0xc0 == 0x80) {
+            end += 1;
+        }
+    }
+    (bytes.get(end) == Some(&b'\'')).then_some(end + 1)
+}
+
+fn raw_literal(bytes: &[u8], start: usize) -> Option<(usize, String)> {
+    let mut cursor = start + 1;
+    while bytes.get(cursor) == Some(&b'#') {
+        cursor += 1;
+    }
+    if bytes.get(cursor) != Some(&b'"') {
+        return None;
+    }
+    let hashes = cursor - start - 1;
+    let content = cursor + 1;
+    cursor = content;
+    while cursor < bytes.len() {
+        if bytes[cursor] == b'"'
+            && bytes
+                .get(cursor + 1..cursor + 1 + hashes)
+                .is_some_and(|suffix| suffix.iter().all(|byte| *byte == b'#'))
+        {
+            return Some((
+                cursor + 1 + hashes,
+                String::from_utf8_lossy(&bytes[content..cursor]).into_owned(),
+            ));
+        }
+        cursor += 1;
+    }
+    None
+}
+
+/// Static module imports reveal when a shared host starts consuming Studio code.
+/// Dynamic specifiers cannot establish a closed boundary and disable exclusions.
+fn javascript_imports(source: &str) -> Vec<Option<String>> {
+    let tokens = tokenize(source, true);
+    if tokens
+        .iter()
+        .any(|token| matches!(token, Token::AmbiguousJavascript))
+    {
+        return vec![None];
+    }
+    let mut imports = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let Token::Identifier(name) = token else {
+            continue;
+        };
+        if name != "import" && name != "export" {
+            continue;
+        }
+        if matches!(tokens.get(index + 1), Some(Token::Punctuation(b'.'))) {
+            continue;
+        }
+        if name == "import" && matches!(tokens.get(index + 1), Some(Token::Punctuation(b'('))) {
+            let value = match (tokens.get(index + 2), tokens.get(index + 3)) {
+                (Some(Token::Literal(value)), Some(Token::Punctuation(b')' | b','))) => {
+                    value.clone()
+                }
+                _ => None,
+            };
+            imports.push(value);
+        } else if name == "import"
+            && let Some(Token::Literal(value)) = tokens.get(index + 1)
+        {
+            imports.push(value.clone());
+        } else {
+            for pair in tokens[index + 1..].windows(2) {
+                if matches!(&pair[0], Token::Punctuation(b';')) {
+                    break;
+                }
+                if matches!(&pair[0], Token::Identifier(name) if name == "from") {
+                    imports.push(if let Token::Literal(value) = &pair[1] {
+                        value.clone()
+                    } else {
+                        None
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    imports
+}
+
+fn promote_shared_web_imports(
+    root: &Path,
+    sdk: &Path,
+    files: &BTreeMap<String, String>,
+    domains: &mut BTreeMap<String, Domain>,
+    boundary: &mut BoundaryEvidence,
+) -> Result<(), CliError> {
+    loop {
+        let mut changes = Vec::new();
+        for (key, _) in domains.iter().filter(|(key, selected)| {
+            key.starts_with("sdk/web/") && key.ends_with(".js") && **selected == Domain::Simulation
+        }) {
+            let path = key_path(key, root, sdk).unwrap();
+            let bytes = read_bounded(&path, MAX_SOURCE_BYTES)?;
+            let source = String::from_utf8_lossy(&bytes);
+            for import in javascript_imports(&source) {
+                let Some(relative) = import else {
+                    record(
+                        &mut boundary.fallback_reasons,
+                        format!("dynamic_shared_web_import:{key}"),
+                    );
+                    continue;
+                };
+                // Bindgen modules are generated from the already guarded Wasm
+                // dependency closure; packaged output is verified separately.
+                if relative.starts_with("./pkg/") || relative.starts_with("/pkg/") {
+                    continue;
+                }
+                if !relative.starts_with('.') {
+                    record(
+                        &mut boundary.fallback_reasons,
+                        format!("external_shared_web_import:{key}:{relative}"),
+                    );
+                    continue;
+                }
+                let relative_path = relative.split(['?', '#']).next().unwrap();
+                let target = check_path(&path.parent().unwrap().join(relative_path), root, sdk)?;
+                let target_key = path_key(&target, root, sdk);
+                if !files.contains_key(&target_key) {
+                    record(
+                        &mut boundary.fallback_reasons,
+                        format!("unobserved_shared_web_import:{key}:{target_key}"),
+                    );
+                } else if domains[&target_key] != Domain::Simulation {
+                    changes.push((key.clone(), target_key));
+                }
+            }
+        }
+        if changes.is_empty() {
+            break;
+        }
+        for (source, target) in changes {
+            domains.insert(target.clone(), Domain::Simulation);
+            record(
+                &mut boundary.promotions,
+                format!("shared_web_import:{source}:{target}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "identity/tests.rs"]
+mod tests;

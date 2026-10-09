@@ -1,0 +1,152 @@
+# Dependency-aware builds and save compatibility
+
+Project builds distinguish simulation compatibility, authoring provenance and
+packaged presentation. A changed Studio control does not require a new simulation;
+a changed game system does. The build tool still observes the complete declared
+input set and publishes one coherent native/browser bundle.
+
+```sh
+target/debug/engine build-status --project /absolute/game
+target/debug/engine build --project /absolute/game --profile dev
+```
+
+`build-status` is read-only. It reports the selected publication and independently
+checks retained dev/release profiles. `build` may run trusted Cargo code and select
+a publication. Export builds release without replacing the selected preview.
+
+## Read the identities separately
+
+The `identities` object describes the published inputs. `current_identities`
+describes the current source observation. All six values are SHA256 identities.
+
+| Identity | Contract |
+| --- | --- |
+| `simulation` | Project/game code, shared runtime contracts, compiler/profile/configuration inputs, and conservative shared host dependencies. Native and Wasm game factories use this as `application_identity`. |
+| `authoring` | Simulation identity plus native authoring source. It participates in validation catalog guards, separately from the runtime/checkpoint catalog. |
+| `presentation` | Wasm artifact input identity plus presentation-only package inputs, such as player CSS. |
+| `editor` | Proven Studio-only source inputs. Shared player/device modules are excluded from this category. |
+| `native` | Simulation plus authoring inputs needed by the native application/CLI worker. |
+| `wasm` | Simulation plus the separate Rust renderer inputs needed by the browser application. |
+
+`source_hash` remains the complete observed source identity; it does **not** mean
+checkpoint compatibility. `build_id` identifies the immutable publication from its
+source observation and emitted payloads. A renderer or Studio publication can have
+a new `source_hash` and `build_id` while retaining the same `simulation` identity.
+
+Document revisions still guard exact authored bytes. Scene/world revisions still
+identify authored runtime content. Runtime catalog, initial content and profile
+checks remain required when loading an exact checkpoint; matching simulation
+identities alone do not guarantee that an arbitrary save can load.
+
+## Understand the requested work
+
+`stale_domains` names changed identities. `rebuild_plan` reports `native`, `wasm`
+and `web` booleans, reason codes, `simulation_compatible` and
+`authoring_compatible`. `invalidation` reports bounded changed input paths,
+`total_changed` and whether the list was truncated. These are observations against
+the prior publication, not permission to reuse an unverified artifact.
+
+After a successful publication, the current plan is empty because source is
+fresh. `last_build_plan` and `build_changes` retain why that attempt ran.
+`artifact_actions` states the actual attempt's work:
+
+- `native`: `compiled` or `reused`.
+- `wasm`: `compiled` or `reused`.
+- `web`: `packaged` or `reused`.
+
+`compiled` means the corresponding Cargo build phase ran; Cargo can reuse
+individual crate artifacts within that phase.
+
+An unchanged repeat returns `build_reused: true` with three `reused` actions and
+zero compilation/staging timings. Cargo dependency metadata may still be read;
+zero compiler invocations does not mean zero subprocesses or zero elapsed time.
+
+For the ordinary engine dependency graph:
+
+| Edit | Native | Wasm | Package | Exact checkpoint | Authoring observation |
+| --- | --- | --- | --- | --- | --- |
+| Studio-only module/CSS | Reuse | Reuse | Refresh | Compatible if its other guards match | Retained |
+| Rust renderer/shader | Reuse | Compile | Refresh | Compatible if its other guards match | Retained |
+| Native CLI authoring implementation | Compile | Reuse | Refresh | Compatible if its other guards match | Invalidated |
+| Gameplay, shared runtime schema/validator or physics | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
+| Compiler/profile, lockfile or Cargo configuration | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
+
+The table describes default dependencies, not filename-based promises. A game
+that consumes an otherwise excluded module promotes it into the conservative
+simulation input set. Shared host JavaScript remains simulation input because
+input handling and lifecycle code can affect gameplay.
+
+## Boundaries follow dependencies
+
+`engine_render` owns the static Rust renderer, GPU resource preparation, shaders,
+texture/mesh decoding and geometric picking. `engine_web` retains Wasm simulation
+bindings and the browser-facing `ArenaRenderer` facade. Rendering does not own
+simulation state, step ticks or restore checkpoints. The native application does
+not depend on the renderer crate in the ordinary graph.
+
+The scanner inspects local Cargo manifests, including inherited workspace,
+target, dev and build dependency declarations. Literal Rust includes and explicit
+module paths are observed and can promote cross-boundary files. Browser references
+can similarly promote a Studio module when shared host code consumes it. Unknown
+code remains simulation input. Unsupported source generators or dependency forms
+fall back conservatively rather than silently retaining a narrower identity.
+
+This is a bounded declared-input contract, not a hermetic compiler or a filesystem
+sandbox. Trusted Rust build scripts can access arbitrary external state; such
+state must remain controlled by the caller. Local dependencies must remain inside
+the project or selected SDK, and source symlinks are rejected. Locks, profile,
+toolchain and the declared compiler environment continue to participate.
+
+## Publication and recovery
+
+Each project keeps its own `.engine/target`. Reuse reads verified immutable
+artifacts rather than borrowing an unhashed SDK Cargo library. Both native and
+Wasm payload hashes, the complete browser package, and retained input provenance
+are checked before reuse. Generated bindgen JavaScript and all copied package
+files are part of package verification.
+
+The build lock serializes publishers. Source observations are checked again
+after compilation and before publication. A concurrent source change rejects the
+attempt with `build_inputs_changed`; it cannot publish a mixed bundle. Compilation
+or packaging failure preserves the previously selected successful bundle. New
+exports require a current coherent release rather than silently shipping it.
+
+Studio receives a build ID stamped into the packaged `app.js` that actually
+executes. Polling a newer selected publication does not change that stamp. The
+editor reloads on a new publication even when the simulation is compatible, but
+waits while source edits or transactions are pending. An unpackaged SDK preview
+has no bundle stamp and can only establish staleness from simulation identity.
+
+`engineStudio.progress()` separates `loaded_build_id` from the selected `build`.
+`engineStudio.profile().identity` exposes the stamped build ID and compiled
+`simulation_identity`; `source_hash` is null because loaded simulation code does
+not establish complete packaged source provenance. `selected_publication` reports
+the service's selection separately. These observations do not hash loaded Wasm
+bytes or establish GPU completion.
+
+## Existing saves and verification
+
+The identity format change conservatively invalidates exact checkpoints from
+older undivided build identities once. It does not migrate those checkpoints or
+change their gameplay format. New compatible Studio/renderer publications retain
+checkpoint compatibility subject to the existing catalog/content guards. Durable
+game progress continues through its separate explicit
+[progress-save contract](progress-saves.md).
+
+Run the focused acceptance after freezing and rebuilding the SDK:
+
+```sh
+python3 scripts/check-build-domains.py --output test-results/build-domains/FRESH_RUN
+```
+
+The harness copies a private SDK and scaffolds a private game. It records actual
+Cargo invocations and elapsed time, tests each domain edit, compares complete
+native/Wasm state, continues an original checkpoint through compatible builds,
+rejects stale authoring observations and incompatible saves, and exercises failed
+and concurrent publication. A separate optional `--cache-from` names a passed
+owned test fixture whose private Cargo target can be copied; selection/provenance
+are never copied. It does not mutate the active SDK and does not establish browser
+rendering, GPU performance or a general edit-to-play speedup.
+
+Measured results are recorded separately in [performance evidence](performance.md)
+and [portable acceptance](build-identities-acceptance.json).

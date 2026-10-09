@@ -418,14 +418,14 @@ impl Project {
             engine_runtime::application_catalog().map_err(crate::runtime_error)?;
         let build = if crate::toolchain::has_manifest(self.root()) {
             let current = crate::toolchain::observe_current_build(self.root())?;
-            if current["source_hash"] != runtime_catalog["application_identity"] {
-                return Err(CliError::new(
-                    "build_inputs_changed",
-                    "Progress worker differs from the selected current application",
-                    json!({"expected":current["source_hash"],"actual":runtime_catalog["application_identity"]}),
-                ));
+            let authoring_catalog =
+                engine_runtime::application_authoring_catalog().map_err(crate::runtime_error)?;
+            validate_worker_build(&current, &runtime_catalog, &authoring_catalog)?;
+            let mut build = json!({"build_id":current["build_id"],"source_hash":current["source_hash"],"profile":current["profile"]});
+            if let Some(identities) = current.get("identities") {
+                build["identities"] = identities.clone();
             }
-            json!({"build_id":current["build_id"],"source_hash":current["source_hash"],"profile":current["profile"]})
+            build
         } else {
             json!({"kind":"direct_application","application_identity":runtime_catalog["application_identity"]})
         };
@@ -472,6 +472,35 @@ fn inspect_save(save: &ProgressSave, catalog: Option<&Value>) -> Result<Value, C
         "data_hash":engine_core::canonical_hash(&save_value["data"]).map_err(crate::runtime_error)?,
         "compatibility":{"status":status,"same_game":same_game,"current_schema_version":current,"migration_validated":false,"startup_run":false}
     }))
+}
+
+/// A same-simulation native worker can still be stale for authoring. Check both
+/// before attaching the current publication's provenance to progress evidence.
+fn validate_worker_build(
+    current: &Value,
+    runtime_catalog: &Value,
+    authoring_catalog: &Value,
+) -> Result<(), CliError> {
+    let simulation_identity = current
+        .pointer("/identities/simulation")
+        .unwrap_or(&current["source_hash"]);
+    if *simulation_identity != runtime_catalog["application_identity"] {
+        return Err(CliError::new(
+            "build_inputs_changed",
+            "Progress worker differs from the selected current application",
+            json!({"expected":simulation_identity,"actual":runtime_catalog["application_identity"]}),
+        ));
+    }
+    if let Some(expected) = current.pointer("/identities/authoring")
+        && *expected != authoring_catalog["authoring_identity"]
+    {
+        return Err(CliError::new(
+            "build_inputs_changed",
+            "Progress worker authoring identity differs from the selected current application",
+            json!({"expected":expected,"actual":authoring_catalog["authoring_identity"]}),
+        ));
+    }
+    Ok(())
 }
 
 fn capture_result(
@@ -541,4 +570,41 @@ pub fn request_schema() -> Value {
         {"type":"object","additionalProperties":false,"required":["action","path","guards","save_json","preparation_hash"],"properties":{"action":{"const":"verify"},"path":path,"guards":guards,"save_json":save,"preparation_hash":{"type":"string"},"ticks":ticks,"actions":actions}},
         {"type":"object","additionalProperties":false,"required":["action","path","guards"],"properties":{"action":{"const":"capture"},"path":path,"guards":guards,"ticks":ticks,"actions":actions,"seed":{"type":"integer","minimum":0,"maximum":u32::MAX,"default":1},"label":{"type":"string","maxLength":128,"default":"Progress"}}}
     ]})
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn progress_worker_checks_simulation_and_authoring_independently() {
+        let build = json!({"source_hash":"3".repeat(64),
+            "identities":{"simulation":"1".repeat(64),"authoring":"2".repeat(64)}});
+        let runtime = json!({"application_identity":"1".repeat(64)});
+        let authoring = json!({"authoring_identity":"2".repeat(64)});
+        validate_worker_build(&build, &runtime, &authoring).unwrap();
+        let error = validate_worker_build(
+            &build,
+            &runtime,
+            &json!({"authoring_identity":"4".repeat(64)}),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "build_inputs_changed");
+        assert_eq!(error.details["expected"], "2".repeat(64));
+        let error = validate_worker_build(
+            &build,
+            &json!({"application_identity":"4".repeat(64)}),
+            &authoring,
+        )
+        .unwrap_err();
+        assert_eq!(error.details["expected"], "1".repeat(64));
+        assert!(validate_worker_build(&build, &runtime, &json!({})).is_err());
+    }
+
+    #[test]
+    fn legacy_progress_workers_still_use_the_complete_source_hash() {
+        let build = json!({"source_hash":"1".repeat(64)});
+        let runtime = json!({"application_identity":"1".repeat(64)});
+        validate_worker_build(&build, &runtime, &json!({})).unwrap();
+    }
 }

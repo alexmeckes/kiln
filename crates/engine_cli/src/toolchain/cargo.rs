@@ -122,6 +122,7 @@ pub(super) fn run_cargo(
     root: &Path,
     args: &[&str],
     identity: &str,
+    authoring_identity: &str,
     diagnostics: &mut Vec<Value>,
     profile: BuildProfile,
     phase: CargoPhase,
@@ -135,6 +136,7 @@ pub(super) fn run_cargo(
         .current_dir(root)
         .env("CARGO_TARGET_DIR", target_directory(root))
         .env("ENGINE_PROJECT_BUILD_ID", identity)
+        .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity)
         .envs(profile.environment());
     run_command(command, diagnostics, phase)
 }
@@ -385,6 +387,7 @@ mod tests {
             project.path(),
             &["test", "--offline"],
             &"a".repeat(64),
+            &"b".repeat(64),
             &mut Vec::new(),
             BuildProfile::Dev,
             CargoPhase::RustTests,
@@ -415,6 +418,7 @@ mod tests {
             project.path(),
             &["build", "--offline"],
             &"a".repeat(64),
+            &"b".repeat(64),
             &mut diagnostics,
             BuildProfile::Dev,
             CargoPhase::NativeBuild,

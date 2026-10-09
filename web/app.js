@@ -31,6 +31,9 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const query = new URLSearchParams(location.search);
+// Immutable packaging stamps this script; a polling response or URL parameter
+// cannot identify the Studio publication that is already executing.
+const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID
 const playMode = query.get('play') === '1';
 if (playMode) document.body.classList.add('play-mode');
 const runtimeGeneration = new RuntimeGeneration();
@@ -2283,6 +2286,7 @@ function studioProgress() {
     ready: state.ready,
     connected: state.connected,
     application_identity: state.applicationIdentity,
+    loaded_build_id: loadedBuildId,
     scene_path: state.path,
     scene_revision: state.revision,
     playing: state.playing,
@@ -2308,6 +2312,7 @@ function studioProgress() {
       ? {
           build_id: state.build.build_id,
           source_hash: state.build.source_hash,
+          identities: state.build.identities ? { ...state.build.identities } : null,
           status: state.build.status,
         }
       : null,
@@ -2316,16 +2321,18 @@ function studioProgress() {
 function studioProfile(options) {
   const runtime = live()?.runtime_profile_json ? JSON.parse(live().runtime_profile_json()) : null;
   const applicationIdentity = runtime?.identity?.application_identity ?? state.applicationIdentity;
-  // The compiled application identity identifies source, not emitted bytes.
-  // Polling cannot prove which publication supplied this loaded Wasm module,
-  // even when its source hash matches the currently selected publication.
+  // The compiled application identifies simulation compatibility. The stamp
+  // identifies this Studio script; polling describes the selected publication.
+  // Neither supplies a measured hash of the loaded Wasm bytes.
   return {
     ...profiler.report(options),
     clock: clockAccounting.report(accumulator / 1000),
     identity: {
-      build_id: null,
-      source_hash: applicationIdentity,
-      attribution: 'Compiled source identity; loaded publication bytes are not verified',
+      build_id: loadedBuildId,
+      source_hash: null,
+      simulation_identity: applicationIdentity,
+      attribution:
+        'Packaged Studio identity and compiled simulation identity; loaded Wasm bytes are not verified',
       runtime_generation: runtimeGeneration.generation,
       scene_path: state.path,
       session: live() ? sessionStatus(live()) : null,
@@ -2334,6 +2341,7 @@ function studioProfile(options) {
       ? {
           build_id: state.build.build_id,
           source_hash: state.build.source_hash,
+          identities: state.build.identities ? { ...state.build.identities } : null,
           status: state.build.status,
         }
       : null,
@@ -2921,6 +2929,15 @@ $('reload-build').addEventListener('click', () => {
 $('scene-source').addEventListener('input', () => {
   state.sourceDirty = true;
 });
+function buildNeedsReload(status) {
+  if (status.status !== 'ready') return false;
+  if (loadedBuildId) return status.build_id !== loadedBuildId;
+  // Unpackaged SDK previews have no publication stamp. Only a changed compiled
+  // simulation can establish their staleness; never adopt a polled bundle ID.
+  const current = state.applicationIdentity;
+  const selected = status.identities?.simulation ?? status.source_hash;
+  return Boolean(current && selected && selected !== current);
+}
 async function pollBuild() {
   if (!state.connected || !state.project?.manifest) return;
   try {
@@ -2941,8 +2958,7 @@ async function pollBuild() {
         .filter((d) => d.level === 'error' || d.level === 'warning')
         .map((d) => d.rendered || `${d.level}: ${d.message}`)
         .join('\n') || (status.error ? pretty(status.error) : '');
-    const current = JSON.parse(state.editor.catalog_json()).application_identity;
-    if (status.status === 'ready' && current && status.source_hash !== current) {
+    if (buildNeedsReload(status)) {
       $('reload-build').hidden = false;
       if (
         !state.pending &&

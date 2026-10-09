@@ -13,11 +13,11 @@ still include the vendored code.
 ## Follow one game through the engine
 
 1. `engine.toml` selects a game crate, SDK and entry scene. [Toolchain orchestration](../crates/engine_cli/src/toolchain.rs) reads it, publishes matching native/Wasm builds and dispatches project operations to the compiled application.
-2. The game crate's `build()` registers typed components, resources, actions and systems with `EngineBuilder`. `game::application()` adds compile identity. Native and Wasm entrypoints install the same factory in `engine_runtime`.
+2. The game crate's `build()` registers typed components, resources, actions and systems with `EngineBuilder`. `game::application()` adds simulation identity. Native and Wasm entrypoints install the same factory in `engine_runtime`; native authoring provenance remains separate from the runtime catalog.
 3. `engine_model::Scene` is the authored document. `engine_runtime::parse_scene` validates it against the selected application's registry. `EngineBuilder::for_preview` retains that registry while disabling gameplay systems for editing.
 4. `engine_core::Engine` owns the running world. It admits logical actions at fixed ticks, runs ordered systems, validates state and refreshes presentation. `EngineWorld` is the stable-ID interface available to plugins.
    A multi-scene `WorldSession` owns one active engine and a prepared replacement. Its scoped resources enter before startup; its save restores an admitted checkpoint without rerunning startup. See [world lifecycle](worlds.md).
-5. `engine_web::WasmSimulation` exposes that runtime. `ArenaRenderer` renders its presentation; its historical name does not imply arena-specific simulation behavior.
+5. `engine_web::WasmSimulation` exposes that runtime. Its `ArenaRenderer` adapter passes sampled entities, camera and particles into `engine_render::SceneRenderer`; the renderer has no dependency on the runtime or browser bindings. The historical `ArenaRenderer` name does not imply arena-specific simulation behavior.
 6. `web/game-host.js` adapts keyboard/mouse/gamepad samples, DOM UI and IndexedDB to serialized engine contracts; its `AudioDevice` base in `web/game-host-audio.js` renders audio intent. `web/app.js` coordinates Studio and the project service.
 
 7. Optional `engine_desktop` hosts the exact exported player in an OS WebView. `web/desktop-storage.js` adapts its bounded native save store; gameplay and save validation remain in Wasm. See [desktop exports](desktop-exports.md).
@@ -43,7 +43,7 @@ still include the vendored code.
 | Change campaign pacing measurement | `scripts/performance-campaign-{probe,raf,metrics}.mjs` | `scripts/check-performance-campaign.mjs`; pair completed ticks with post-player callback timestamps, preserve active/inclusive observations and negative controls |
 | Add particle effects or triggers | `crates/engine_features/src/particles{,_runtime,_validation,_presentation,_preview}.rs`, game-owned `effects.rs` | Particle tests, `examples/verify_particles.mjs`, `scripts/check-game-effects.mjs`; see [particles](particles.md) |
 | Preview or edit an effect | `crates/engine_cli/src/effects.rs`, `web/effects-panel.js` | CLI transport/stale-guard tests, `scripts/check-effects-panel.mjs`, real Studio check |
-| Render particle quads | `crates/engine_web/src/renderer_particles.rs`, sprite pipeline and shared transparent ordering | Shader/geometry tests, Wasm Clippy, `scripts/check-particles-browser.mjs` on both backends |
+| Render particle quads | `crates/engine_render/src/renderer_particles.rs`, sprite pipeline and shared transparent ordering | Shader/geometry tests, Wasm Clippy, `scripts/check-particles-browser.mjs` on both backends |
 | Animate atlas sprites | `crates/engine_features/src/sprite_animation{,_runtime,_validation,_preview}.rs`, core presentation modifiers | Sprite tests, `verify_sprite_animation.mjs`, `scripts/check-sprites-browser.mjs`; see [sprite contract](sprites.md) |
 | Author tilesets and levels | `crates/engine_features/src/tiles.rs`, `tiles/prepare.rs`, `crates/engine_cli/src/tiles.rs` | Pure tile tests, CLI transport/apply/undo tests, `scripts/check-content2d-studio.mjs`; see [tilesets](tilesets.md) |
 | Change sprite/map Studio tools | `web/sprites-panel.js`, `web/tiles-panel.js`, `web/content2d-preview.js`, `crates/engine_cli/src/sprites.rs` | `scripts/check-content2d-panels.mjs`, real Studio checks on both backends |
@@ -64,7 +64,7 @@ still include the vendored code.
 | Resolve animation travel against collisions | `crates/engine_physics/src/{character_motion,root_motion}.rs` | Physical request/bridge tests, both `engine_physics/examples/verify_*.mjs` helpers, Engine Lab collision scenarios and browser course; see [character root motion](character-root-motion.md) |
 | Retarget imported clips | `crates/engine_assets/src/retarget.rs`, `crates/engine_cli/src/character_retarget.rs` | Pure mapping/math tests, character operation transport tests and exact native/Wasm comparison; see [retargeting](retargeting.md) |
 | Modify a two-bone pose | `crates/engine_features/src/ik.rs`, rig/blend samplers | IK boundary/control/checkpoint tests, native/Wasm comparison and Engine Lab character browser scene; see [IK](ik.md) |
-| Change PBR maps, alpha or local lights | `crates/engine_model/src/material.rs`, `crates/engine_assets/src/geometry.rs`, `crates/engine_web/src/renderer_{material,material_gpu,lighting}.rs` | Material/asset tests, shader tests, Wasm Clippy, both GPU backends; see [material contracts](materials-lighting.md) |
+| Change PBR maps, alpha or local lights | `crates/engine_model/src/material.rs`, `crates/engine_assets/src/geometry.rs`, `crates/engine_render/src/renderer_{material,material_gpu,lighting}.rs` | Material/asset tests, shader tests, Wasm Clippy, both GPU backends; see [material contracts](materials-lighting.md) |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
 | Add or control jointed mechanisms | `crates/engine_physics/src/{joints,joints_backend}.rs` | `crates/engine_physics/tests/joints.rs`, `examples/physics-joints.scenario.json`, full native/Wasm physics conformance; see [joint contracts](physics-joints.md) |
 | Change capsule locomotion or static mesh collision | `crates/engine_physics/src/{character,geometry}.rs` | `crates/engine_physics/tests/character.rs`, Signal Run traversal/checkpoint comparison |
@@ -72,16 +72,16 @@ still include the vendored code.
 | Import or author weighted characters | `crates/engine_assets/src`, `crates/engine_cli/src/character.rs`, `crates/engine_core/src/skin.rs` | `crates/engine_assets/tests`, `crates/engine_cli/tests/characters.rs`, `crates/engine_assets/examples/verify_characters.mjs` and both GPU backends; see [characters](characters.md) |
 | Change animation decisions or camera obstruction | `crates/engine_features/src/animation_machine.rs`, `crates/engine_physics/src/{camera,queries}.rs` | `crates/engine_features/tests/animation_machine.rs`, `crates/engine_physics/tests/camera.rs`, Signal Run exact replay |
 | Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `crates/engine_cli/tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, `scripts/check-debug-world-workflow.py`, matching-build browser capture |
-| Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_web/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends |
+| Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_render/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends |
 | Change static 3D navigation | `crates/engine_features/src/navigation.rs`, `navigation_prepare.rs`; `crates/engine_physics/src/navigation.rs`, `navigation_runtime.rs`; `crates/engine_cli/src/navigation.rs` | Navigation feature/physics tests, `verify_navigation.mjs`, `verify_navigation_character.mjs`, `scripts/check-signal-navigation.mjs`, `scripts/check-navigation-browser.mjs` |
 | Change grid navigation or sight | `crates/engine_features/src/grid.rs` | `crates/engine_features/tests/grid.rs`, tactics movement/combat and full campaign |
 | Change standalone packaging or lifecycle | `web/player*.js`, `crates/engine_cli/src/project.rs` export allowlist | `scripts/check-player.mjs`, player measurements, capture negative controls |
 | Change scene transactions | `crates/engine_cli/src/store.rs` | `crates/engine_cli/tests/workflows.rs`, editor recovery harness, real MCP workflow |
 | Change coordinated scene edits or project isolation | `crates/engine_cli/src/transaction/{mod,lock,validation,journal}.rs` | Transaction unit tests, `crates/engine_cli/tests/transaction_transports.rs`; see [project transactions](project-transactions.md) |
-| Change compilation or code reload | `crates/engine_cli/src/toolchain.rs` and its `toolchain/` modules below | `scripts/check-project-workflow.py` from a fresh project |
+| Change compilation, compatibility boundaries or code reload | `crates/engine_cli/src/toolchain.rs`, `toolchain/identity.rs`, `toolchain/publication.rs`, `web/app.js` | Toolchain unit tests and `scripts/check-studio-progress.mjs`; then `scripts/check-build-domains.py` with a fresh private SDK/game and `scripts/check-project-workflow.py` for watch recovery. See [build identities](build-identities.md). |
 | Change HTTP/MCP/CLI surfaces | `crates/engine_cli/src/{service,mcp,lib,entry}.rs`; delegate behavior to `Project` | `crates/engine_cli/tests/project_service.rs` |
 | Share feature-authoring observations or component changes | `crates/engine_cli/src/authoring.rs`, called by `audio.rs`, `effects.rs`, `sprites.rs` and `tiles.rs` | CLI audio/effects/content2d tests; preserve each operation's guard policy and validation order |
-| Change GPU assets or rendering | `crates/engine_web/src/renderer*.rs`, `crates/engine_web/src/arena.wgsl` | Renderer unit/shader tests, Wasm Clippy, both browser backends |
+| Change GPU assets or rendering | `crates/engine_render/src/renderer*.rs`, `crates/engine_render/src/arena.wgsl` | `cargo test -p engine_render --locked`, Wasm Clippy, both browser backends |
 | Change browser devices/persistence | `web/game-host.js`, `web/game-host-audio.js` | `scripts/check-game-host.mjs`, audio host/output checks, plus real browser behavior |
 | Change Studio authoring/recovery | `web/app.js` | `scripts/check-editor-recovery.mjs` and browser edit/retry/undo |
 
@@ -94,11 +94,20 @@ The CLI command shapes live in [lib.rs](../crates/engine_cli/src/lib.rs); [MCP d
 Toolchain responsibilities:
 
 - [toolchain.rs](../crates/engine_cli/src/toolchain.rs): manifest discovery, source identities, profile selection, publication, project dispatch and watcher orchestration.
+- [toolchain/identity.rs](../crates/engine_cli/src/toolchain/identity.rs): versioned input inventory, dependency boundaries, compatibility identities and structured invalidation plans.
+- [toolchain/publication.rs](../crates/engine_cli/src/toolchain/publication.rs): complete browser-package integrity, verified bindgen reuse and the executing Studio script's publication stamp.
 - [toolchain/cargo.rs](../crates/engine_cli/src/toolchain/cargo.rs): Cargo invocation, compiler diagnostics and actual emitted artifact paths.
 - [toolchain/output.rs](../crates/engine_cli/src/toolchain/output.rs): bounded output tails, truncation/UTF-8 accounting and read-error evidence.
 - [toolchain/service_process.rs](../crates/engine_cli/src/toolchain/service_process.rs): owned service child lifecycle, live stderr and bounded protocol/error capture.
 
 `toolchain::status` (`engine build-status`, `engine_build_status`) recomputes freshness without compiling, publishing, selecting or writing status. `ensure_current_build` may compile and select; `current_build` is its compatibility alias. Manifest-backed project/schema/inspect operations can reach this effectful path. Export ensures a current **release** bundle through `production_build`, while preserving the selected preview. Read `stale` and `current_source_hash` for each retained profile rather than treating a saved build ID as current.
+
+`identities` describes the published simulation, authoring, presentation, editor,
+native and Wasm inputs; `current_identities`, `stale_domains`, `rebuild_plan` and
+bounded `invalidation` explain the present source. `artifact_actions` records
+actual compile/reuse/package decisions. A new bundle can retain simulation and
+checkpoint compatibility. Read [build identities](build-identities.md) before
+using `source_hash` or `build_id` as a save-compatibility comparison.
 
 `engine query --project ROOT --request REQUEST.json` / `engine_query` /
 `POST /api/query` observes authored entities and declared asset consumers without a build
@@ -110,10 +119,10 @@ query-derived publication. See [project queries](project-query.md).
 ## State and identity contracts
 
 - **Document revision** hashes exact persisted bytes and guards scene writes. **Scene revision** hashes semantic scene content; runtime `scene_revision` identifies its initial source scene. Neither is a compiled build identity.
-- **Validation catalog** fingerprints registered authoring descriptors and guards validation assumptions. **Runtime catalog** describes components, resources, actions and schedule, including `application_identity`; checkpoint `catalog_hash` fingerprints that complete catalog. Preview disables systems, so compare catalogs from equivalent lifecycle modes.
+- **Validation catalog** fingerprints registered authoring descriptors and selected native authoring provenance, guarding validation assumptions independently of saves. **Runtime catalog** describes components, resources, actions and schedule, including simulation `application_identity`; checkpoint `catalog_hash` fingerprints that complete catalog. Authoring provenance is excluded from that runtime fingerprint. Preview disables systems, so compare catalogs from equivalent lifecycle modes.
 - **Asset declarations** identify typed authored component fields, including bounded array/map expansions. Their normalized selectors, kinds and resolver limits enter catalog identity. The shared resolver produces concrete escaped pointers; declaration does not grant reimport ownership or discover resource defaults/runtime asset choices.
 - **Project observation** pins the canonical root, complete authored inventory and validation/runtime catalogs. The inventory includes nonmatching scenes, prefab sources and tracked recipes; a newly discovered document also invalidates it. Query cursors bind this observation and selection. `query_observation` on a later prepare/transaction preserves the original decision basis; `guards` validates it and returns all consumed read guards.
-- **Source hash** fingerprints declared project/SDK code, lockfiles, configuration, profile and build environment. Generated applications set `application_identity` to this value. **Build ID** identifies the publication from source identity plus emitted native/Wasm payload hashes; it is not interchangeable with `source_hash`.
+- **Source hash** fingerprints the complete declared project/SDK input inventory and build environment. **Simulation identity** fingerprints the conservative runtime dependency subset plus compiler/profile/configuration inputs; generated applications use it as `application_identity`. **Authoring identity** additionally includes native authoring inputs. **Build ID** identifies the immutable publication from source identity and emitted native/Wasm/browser payloads; it is neither a simulation identity nor a checkpoint-compatibility guarantee. See [build identities](build-identities.md).
 - **Progress game ID/schema version** identify durable game data independently of executable identity. Migration receipts bind source checksum, destination catalog/application, migrated data and validated resource seeds. Candidate construction rechecks the original preparation hash. Slot revisions hash exact saved JSON; observe before compare-and-swap, and never silently refresh a conflicting guard. See [progress saves](progress-saves.md).
 - **State hash** identifies complete observed simulation state for replay comparison. It does not replace a document guard, checkpoint or save envelope.
 - **Debug session** pins one scene or complete world plus its build. In campaign mode, `identity.tick` is the session tick; active scene, local tick and transition sequence describe its position. Its controller token grants mutations; generation/tick guards reject stale controls. Durable admission receipts make uncertain worker attempts recover as faulted, without executing them again. Ordinary queries are projections; full evidence is an explicit artifact.

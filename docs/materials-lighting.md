@@ -112,7 +112,7 @@ panels, warm/cool local lights and a weighted GLB using embedded maps and tangen
 draft only; the lab authoring tool imports and publishes through public operations.
 
 ```sh
-cargo test -p engine_web --locked
+cargo test -p engine_render --locked
 cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
 node scripts/check-material-browser.mjs --output test-results/materials-browser --backend all
 ```

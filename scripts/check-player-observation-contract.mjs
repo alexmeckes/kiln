@@ -107,4 +107,30 @@ assert.throws(
   () => assertLoadedApplicationIdentity(undefined, development),
   /Loaded Studio factory differs/,
 );
-console.log('Browser identity: correct live factory admitted; release/missing identity rejected');
+const splitPublication = {
+  ...development,
+  identities: { simulation: 'c'.repeat(64) },
+};
+assert.equal(
+  assertLoadedApplicationIdentity('c'.repeat(64), splitPublication).application_identity,
+  splitPublication.identities.simulation,
+);
+assert.throws(
+  () => assertLoadedApplicationIdentity(splitPublication.source_hash, splitPublication),
+  /Loaded Studio factory differs/,
+);
+assert.throws(
+  () =>
+    assertLoadedApplicationIdentity('c'.repeat(64), {
+      ...splitPublication,
+      identities: { simulation: 'invalid' },
+    }),
+  /Invalid simulation identity/,
+);
+const sameSimulationPublication = { ...splitPublication, build_id: 'd'.repeat(64) };
+const attributed = assertLoadedApplicationIdentity('c'.repeat(64), sameSimulationPublication);
+assert.equal(attributed.attributed_build_id, sameSimulationPublication.build_id);
+assert.match(attributed.scope, /not measured loaded bytes/);
+console.log(
+  'Browser identity: legacy and split simulation identities admitted; mismatched identities rejected; artifact attribution remains explicit',
+);

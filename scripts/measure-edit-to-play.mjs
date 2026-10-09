@@ -260,6 +260,7 @@ function completeSummary() {
 }
 try {
   const initial = await command('build-status', '--project', project);
+  const initialSimulationIdentity = initial.identities?.simulation ?? initial.source_hash;
   assert.equal(initial.status, 'ready', 'Supply an already-built, coherent disposable project');
   assert.equal(initial.profile, 'dev', 'Warm a dev build before measuring');
   assert.equal(initial.stale, false, 'Warm a matching source/SDK build before measuring');
@@ -339,7 +340,8 @@ try {
     progress,
     (value) =>
       value?.ready &&
-      value.application_identity === initial.source_hash &&
+      value.application_identity === initialSimulationIdentity &&
+      value.loaded_build_id === initial.build_id &&
       value.submitted_frames > 0,
     report.startup,
   );
@@ -372,6 +374,8 @@ try {
       currentSample.previous_build = {
         build_id: previousBuild.build_id,
         source_hash: previousBuild.source_hash,
+        simulation_identity: previousBuild.identities?.simulation ?? previousBuild.source_hash,
+        loaded_build_id: prior.loaded_build_id,
         browser_time_origin_ms: prior.browser_time_origin_ms,
       };
       const variant =
@@ -392,6 +396,7 @@ try {
         currentSample,
       );
       const nextBuild = published.value;
+      const simulationIdentity = nextBuild.identities?.simulation ?? nextBuild.source_hash;
       await poll(
         'matching_service',
         fetchStatus,
@@ -407,7 +412,8 @@ try {
         progress,
         (value) =>
           value?.ready &&
-          value.application_identity === nextBuild.source_hash &&
+          value.application_identity === simulationIdentity &&
+          value.loaded_build_id === nextBuild.build_id &&
           value.browser_time_origin_ms !== prior.browser_time_origin_ms,
         currentSample,
       );
@@ -416,7 +422,8 @@ try {
         progress,
         (value) =>
           value?.ready &&
-          value.application_identity === nextBuild.source_hash &&
+          value.application_identity === simulationIdentity &&
+          value.loaded_build_id === nextBuild.build_id &&
           value.submitted_frames > 0,
         currentSample,
       );
@@ -446,7 +453,8 @@ try {
         'movement_observed',
         movement,
         (value) =>
-          value?.progress.application_identity === nextBuild.source_hash &&
+          value?.progress.application_identity === simulationIdentity &&
+          value.progress.loaded_build_id === nextBuild.build_id &&
           value.tick > baseline.tick &&
           Array.isArray(value.position) &&
           Array.isArray(value.desired_velocity) &&
@@ -467,7 +475,8 @@ try {
         'subsequent_submitted_frame',
         progress,
         (value) =>
-          value?.application_identity === nextBuild.source_hash &&
+          value?.application_identity === simulationIdentity &&
+          value.loaded_build_id === nextBuild.build_id &&
           value.submitted_frames > moved.value.progress.submitted_frames &&
           value.last_submitted_at_ms > moved.value.progress.last_submitted_at_ms,
         currentSample,
@@ -484,7 +493,7 @@ try {
       );
       const native = JSON.parse(stdout);
       assert.equal(native.ok, true);
-      assert.equal(native.result.runtime_catalog.application_identity, nextBuild.source_hash);
+      assert.equal(native.result.runtime_catalog.application_identity, simulationIdentity);
       const browserCatalog = await page.evaluate(() => window.engineStudio.catalog());
       assert.deepEqual(
         browserCatalog,
@@ -493,7 +502,8 @@ try {
       );
       currentSample.native_wasm_identity_verified = {
         ...observed(),
-        application_identity: nextBuild.source_hash,
+        application_identity: simulationIdentity,
+        loaded_build_id: moved.value.progress.loaded_build_id,
         catalog_sha256: hash(JSON.stringify(browserCatalog)),
       };
       assert.equal(

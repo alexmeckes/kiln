@@ -204,7 +204,7 @@ try {
     );
     assert.equal(
       manifest.game_module_bindings.catalog.application_identity,
-      manifest.application_build.source_hash,
+      manifest.application_build.identities?.simulation ?? manifest.application_build.source_hash,
     );
     assert.ok(Array.isArray(manifest.payloads) && manifest.payloads.length > 0);
     for (const item of manifest.payloads) {
@@ -307,7 +307,7 @@ try {
       try {
         assert.equal(
           JSON.parse(simulation.catalog_json()).application_identity,
-          current.source_hash,
+          current.identities?.simulation ?? current.source_hash,
         );
         for (let tick = 0; tick < request.ticks; tick++) {
           const frame = request.actions?.[tick] ?? { actions: {} };
@@ -418,7 +418,8 @@ try {
     }
     assert(!existsSync(join(replayRoot, 'engine.toml')));
     const releaseSchema = invoke(releaseNative, ['schema'], 'release-schema', replayRoot);
-    assert.equal(releaseSchema.runtime_catalog.application_identity, release.source_hash);
+    const simulationIdentity = release.identities?.simulation ?? release.source_hash;
+    assert.equal(releaseSchema.runtime_catalog.application_identity, simulationIdentity);
     const exportedBindings = await import(pathToFileURL(child(exported, 'pkg/engine_web.js')));
     exportedBindings.initSync({ module: readFileSync(child(exported, 'pkg/engine_web_bg.wasm')) });
     check('retained release native/exported-Wasm replay and save continuation', () => {
@@ -447,11 +448,11 @@ try {
       const continuations = [];
       const saves = [];
       try {
-        assert.equal(result.catalog.application_identity, release.source_hash);
+        assert.equal(result.catalog.application_identity, simulationIdentity);
         assert.deepEqual(JSON.parse(simulation.catalog_json()), result.catalog);
         assert.equal(
           JSON.parse(simulation.catalog_json()).application_identity,
-          release.source_hash,
+          simulationIdentity,
         );
         for (let tick = 0; tick < request.ticks; tick++) {
           const frame = request.actions?.[tick] ?? { actions: {} };

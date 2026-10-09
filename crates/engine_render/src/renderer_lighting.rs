@@ -1,5 +1,5 @@
 //! Bounded light extraction from the same composed presentation matrices as meshes.
-use engine_runtime::{LightKind, RenderEntity};
+use engine_core::{LightKind, RenderEntity};
 use glam::Vec3;
 
 pub(super) const MAX_LIGHTS: usize = 16;

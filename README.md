@@ -26,7 +26,14 @@ target/debug/engine dev --project /tmp/my-game --port 4180
 target/debug/engine test --project /tmp/my-game
 ```
 
-`engine.toml` names the entry scene, trusted engine SDK and game crate. Edit `game/src/lib.rs` to register your game's typed components, resources, actions and systems. The build creates native and Wasm applications with the same factory and compile identity. Studio, scenarios, CLI/MCP discovery and exports use that project's registry automatically. `dev` rebuilds changed Rust code, publishes only successful builds, and restarts the local service; Studio reloads a successful new version. Compiler failures retain the last working build and expose JSON diagnostics with source spans. Code reload starts a fresh runtime; it does not migrate live state.
+`engine.toml` names the entry scene, trusted engine SDK and game crate. Edit `game/src/lib.rs` to register your game's typed components, resources, actions and systems. The build creates native and Wasm applications with the same factory and simulation identity. Studio, scenarios, CLI/MCP discovery and exports use that project's registry automatically. `dev` rebuilds changed Rust code, publishes only successful builds, and restarts the local service; Studio reloads a successful new version. Compiler failures retain the last working build and expose JSON diagnostics with source spans. Code reload starts a fresh runtime; it does not migrate live state.
+
+[Dependency-aware builds](docs/build-identities.md) separate simulation, authoring,
+renderer and Studio inputs. A Studio-only edit republishes the browser package
+without compiling Rust; a renderer edit rebuilds Wasm while retaining native
+code and compatible saves. `engine build-status` explains stale domains, affected
+artifacts and compatibility. Shared runtime or gameplay changes remain strict
+save boundaries; this is not checkpoint migration.
 
 [`examples/workshop-game`](examples/workshop-game) is a separate kinetic workshop game that combines the new systems without adding game rules to the engine. Run `target/debug/engine build --project examples/workshop-game`, then `target/debug/engine dev --project examples/workshop-game --port 4180`.
 
@@ -46,12 +53,12 @@ versioned migrations and typed resources to seed before startup. `engine progres
 MCP `engine_progress`, HTTP and the shared Studio/player panel expose inspection,
 migration receipts and guarded loading. Signal Run resumes at dispatch; Lumen
 Tactics resumes a fresh mission by stable ID. Existing full checkpoints still
-require their original build and content. Progress slots survive compatible
+require compatible simulation/catalog identity and their original content. Progress slots survive compatible
 updates and use compare-and-swap guards; loading never overwrites the original.
 
 The [world guide](docs/worlds.md) covers scene graphs, persistent session resources, prepared transitions, campaign saves and multi-scene export. Agents use `engine_world` discovery and [guarded project transactions](docs/project-transactions.md) to change a world root and its member scenes together, with one recovery decision and grouped undo.
 
-The [debugger guide](docs/debugger.md) covers isolated scene and campaign experiments, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. Campaign experiments pin the complete world and retain progression across transitions; restoring a checkpoint does not rerun startup. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; exact checkpoint saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
+The [debugger guide](docs/debugger.md) covers isolated scene and campaign experiments, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. Campaign experiments pin the complete world and retain progression across transitions; restoring a checkpoint does not rerun startup. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; exact checkpoint saves remain specific to compatible simulation/catalog identity, content and profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
 
 [Production audio](docs/audio.md) adds named overlapping cues, priority receipts,
 bus fades/ducking and synchronized adaptive music. `engine audio`, MCP
@@ -132,7 +139,7 @@ cargo run -p engine_core --example motion_plugin
 node crates/engine_core/examples/verify_motion.mjs
 ```
 
-Game projects compile their plugins into matching native and Wasm applications. A generated `game::application()` wraps the public `build()` factory and binds checkpoints to the source/build environment identity. The bundled arena remains available for legacy scenes. Rust plugins are trusted code; dynamic binary plugin loading is not used.
+Game projects compile their plugins into matching native and Wasm applications. A generated `game::application()` wraps the public `build()` factory and binds checkpoints to simulation source and build environment identity. The bundled arena remains available for legacy scenes. Rust plugins are trusted code; dynamic binary plugin loading is not used.
 
 ## Verify and export
 
@@ -204,7 +211,8 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `game_arena` | The example game's movement, combat, pickups and progression |
 | `engine_runtime` | Application factories, scene sessions, candidate admission, campaign saves and bundled compatibility façade |
 | `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
-| `engine_web` | Wasm bindings and Rust renderer; `web/` contains Studio |
+| `engine_render` | Read-only GPU rendering, geometry, picking and shaders; receives sampled presentation |
+| `engine_web` | Wasm runtime bindings and renderer adapter; `web/` contains Studio |
 | `engine_desktop` | Optional native player window, verified local payload transport and application-scoped saves |
 
 This is an engine under active development. Its 3D profile includes capsule controllers, motorized jointed mechanisms, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Bounded 1D/2D animation blend graphs, masked override/additive layers and translation/yaw root motion, dedicated 2D rigid bodies and swept capsule controllers, fixed tile collision, normal/metallic-roughness/emissive maps, material alpha and point/spot lights are implemented. Unified graph-state controllers add explicit phase synchronization, event ownership and inspectable transition decisions; Signal Run uses them for locomotion and actions. Explicit retargeting and two-bone IK are implemented. Constrained/full-body IK, foot planting, one-way platforms, arbitrary full-checkpoint migration and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.

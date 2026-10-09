@@ -1,0 +1,548 @@
+use super::*;
+
+struct Fixture {
+    temporary: tempfile::TempDir,
+    root: PathBuf,
+    sdk: PathBuf,
+}
+impl Fixture {
+    fn new() -> Self {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("project");
+        let sdk = temporary.path().join("sdk");
+        let fixture = Self {
+            temporary,
+            root,
+            sdk,
+        };
+        for (name, value) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers=['game','app_native','app_web']\n",
+            ),
+            ("Cargo.lock", "version = 4\n"),
+            (
+                "game/Cargo.toml",
+                "[package]\nname='game'\nversion='0.1.0'\n",
+            ),
+            ("game/src/lib.rs", "pub fn game() {}"),
+            (
+                "app_native/Cargo.toml",
+                "[package]\nname='native'\nversion='0.1.0'\n",
+            ),
+            ("app_native/src/main.rs", "fn main() {}"),
+            (
+                "app_web/Cargo.toml",
+                "[package]\nname='web'\nversion='0.1.0'\n",
+            ),
+            ("app_web/src/lib.rs", "pub fn main() {}"),
+        ] {
+            fixture.project(name, value);
+        }
+        for (name, value) in [
+            (
+                "Cargo.toml",
+                "[workspace]\nmembers=['crates/engine_render','crates/engine_web','crates/engine_core','crates/engine_cli','crates/engine_desktop']\n[workspace.dependencies]\nview={package='engine_render',path='crates/engine_render'}\n",
+            ),
+            ("Cargo.lock", "version = 4\n"),
+            (
+                "crates/engine_render/Cargo.toml",
+                "[package]\nname='engine_render'\nversion='0.1.0'\n",
+            ),
+            (
+                "crates/engine_render/src/lib.rs",
+                "const SHADER: &str = include_str!(\"arena.wgsl\");",
+            ),
+            ("crates/engine_render/src/arena.wgsl", "shader-one"),
+            (
+                "crates/engine_web/Cargo.toml",
+                "[package]\nname='engine_web'\nversion='0.1.0'\n[dependencies]\nview.workspace=true\n",
+            ),
+            ("crates/engine_web/src/lib.rs", "pub fn bridge() {}"),
+            (
+                "crates/engine_core/Cargo.toml",
+                "[package]\nname='engine_core'\nversion='0.1.0'\n",
+            ),
+            ("crates/engine_core/src/lib.rs", "pub fn step() {}"),
+            (
+                "crates/engine_cli/Cargo.toml",
+                "[package]\nname='engine_cli'\nversion='0.1.0'\n",
+            ),
+            ("crates/engine_cli/src/lib.rs", "pub fn inspect() {}"),
+            (
+                "crates/engine_desktop/Cargo.toml",
+                "[package]\nname='engine_desktop'\nversion='0.1.0'\n",
+            ),
+            ("crates/engine_desktop/src/lib.rs", "pub fn shell() {}"),
+            ("web/app.js", "// studio"),
+            ("web/game-host.js", "// shared host"),
+            ("web/player.css", "body {color:red}"),
+            ("web/progress-panel.js", "// shared save panel"),
+        ] {
+            fixture.engine(name, value);
+        }
+        fixture
+    }
+    fn project(&self, path: &str, source: &str) {
+        write(&self.root.join(path), source);
+    }
+    fn engine(&self, path: &str, source: &str) {
+        write(&self.sdk.join(path), source);
+    }
+    fn observe(&self) -> BuildInputs {
+        self.with(BuildProfile::Dev, BTreeMap::new()).unwrap()
+    }
+    fn with(
+        &self,
+        profile: BuildProfile,
+        environment: BTreeMap<String, Option<String>>,
+    ) -> Result<BuildInputs, CliError> {
+        observe_with_environment(
+            &self.root,
+            &Manifest {
+                format_version: 1,
+                name: "fixture".into(),
+                entry_scene: "scene.json".into(),
+                game_crate: "game".into(),
+                engine_path: self.sdk.clone(),
+                tests: vec![],
+            },
+            profile,
+            environment,
+        )
+    }
+}
+fn write(path: &Path, source: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, source).unwrap();
+}
+fn previous(inputs: &BuildInputs) -> Value {
+    serde_json::to_value(inputs).unwrap()
+}
+
+#[test]
+fn editor_renderer_authoring_and_common_edits_have_distinct_effects() {
+    let fixture = Fixture::new();
+    let before = fixture.observe();
+    assert!(before.boundary.fallback_reasons.is_empty());
+    assert!(before.boundary.promotions.is_empty());
+    fixture.engine("web/app.js", "// changed studio");
+    let editor = fixture.observe();
+    assert_eq!(editor.identities.simulation, before.identities.simulation);
+    assert_eq!(editor.identities.native, before.identities.native);
+    assert_eq!(editor.identities.wasm, before.identities.wasm);
+    assert_ne!(editor.identities.editor, before.identities.editor);
+    assert_ne!(editor.source_hash, before.source_hash);
+    assert_eq!(rebuild_plan(&previous(&before), &editor)["native"], false);
+    fixture.engine("crates/engine_render/src/arena.wgsl", "shader-two");
+    let render = fixture.observe();
+    assert_eq!(render.identities.simulation, editor.identities.simulation);
+    assert_eq!(render.identities.native, editor.identities.native);
+    assert_ne!(render.identities.wasm, editor.identities.wasm);
+    assert_ne!(
+        render.identities.presentation,
+        editor.identities.presentation
+    );
+    fixture.engine("web/player.css", "body {color:blue}");
+    let style = fixture.observe();
+    assert_eq!(style.identities.wasm, render.identities.wasm);
+    assert_ne!(
+        style.identities.presentation,
+        render.identities.presentation
+    );
+    fixture.engine(
+        "crates/engine_cli/src/lib.rs",
+        "pub fn inspect() { /* better diagnostic */ }",
+    );
+    let authoring = fixture.observe();
+    assert_eq!(authoring.identities.simulation, style.identities.simulation);
+    assert_eq!(authoring.identities.wasm, style.identities.wasm);
+    assert_ne!(authoring.identities.authoring, style.identities.authoring);
+    assert_ne!(authoring.identities.native, style.identities.native);
+    fixture.project("game/src/lib.rs", "pub fn game() { /* changed rule */ }");
+    let game = fixture.observe();
+    assert_ne!(game.identities.simulation, authoring.identities.simulation);
+    assert_ne!(game.identities.authoring, authoring.identities.authoring);
+    assert_ne!(game.identities.native, authoring.identities.native);
+    assert_ne!(game.identities.wasm, authoring.identities.wasm);
+    assert_eq!(
+        rebuild_plan(&previous(&authoring), &game)["simulation_compatible"],
+        false
+    );
+}
+
+#[test]
+fn common_alias_target_and_workspace_edges_promote_the_render_boundary() {
+    let fixture = Fixture::new();
+    fixture.engine("crates/engine_core/Cargo.toml", "[package]\nname='engine_core'\nversion='0.1.0'\n[target.'cfg(windows)'.dev-dependencies]\nview.workspace=true\n");
+    let before = fixture.observe();
+    assert!(
+        before
+            .boundary
+            .promotions
+            .iter()
+            .any(|reason| reason.starts_with("renderer_dependency:"))
+    );
+    fixture.engine("crates/engine_render/src/arena.wgsl", "changed");
+    assert_ne!(
+        before.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+}
+
+#[test]
+fn direct_path_alias_and_game_web_edges_cannot_hide_render_dependencies() {
+    for dependency in [
+        "alias={path='../../sdk/crates/engine_render'}",
+        "view={package='engine_web',version='0.1'}",
+    ] {
+        let fixture = Fixture::new();
+        fixture.project(
+            "game/Cargo.toml",
+            &format!(
+                "[package]\nname='game'\nversion='0.1.0'\n[build-dependencies]\n{dependency}\n"
+            ),
+        );
+        let before = fixture.observe();
+        fixture.engine("crates/engine_render/src/arena.wgsl", "changed");
+        assert_ne!(
+            before.identities.simulation,
+            fixture.observe().identities.simulation
+        );
+    }
+}
+
+#[test]
+fn cli_dependencies_are_allowed_only_through_authoring_or_native_wrapper() {
+    let fixture = Fixture::new();
+    fixture.project(
+        "app_native/Cargo.toml",
+        "[package]\nname='native'\nversion='0.1.0'\n[dependencies]\nengine_cli={version='0.1'}\n",
+    );
+    let before = fixture.observe();
+    fixture.engine("crates/engine_cli/src/lib.rs", "changed cli");
+    assert_eq!(
+        before.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+    fixture.project("game/Cargo.toml", "[package]\nname='game'\nversion='0.1.0'\n[dependencies]\nother={package='engine_cli',version='0.1'}\n");
+    let direct = fixture.observe();
+    fixture.engine("crates/engine_cli/src/lib.rs", "changed cli again");
+    assert_ne!(
+        direct.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+}
+
+#[test]
+fn literal_includes_add_non_code_inputs_and_promote_excluded_consumers() {
+    let fixture = Fixture::new();
+    fixture.project("game/src/lib.rs", "const DATA:&[u8]=include_bytes!(\"../rules.data\"); const EDITOR:&str=include_str!(\"../../../sdk/web/app.js\");");
+    fixture.project("game/rules.data", "one");
+    let before = fixture.observe();
+    assert_eq!(before.files["project/game/rules.data"], digest(b"one"));
+    fixture.engine("web/app.js", "changed editor");
+    let editor = fixture.observe();
+    assert_ne!(before.identities.simulation, editor.identities.simulation);
+    fixture.project("game/rules.data", "two");
+    assert_ne!(
+        editor.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+}
+
+#[test]
+fn runtime_build_scripts_and_complex_includes_disable_every_exclusion() {
+    for source in [
+        "const DATA:&str=include_str!(concat!(env!(\"OUT_DIR\"),\"/generated.rs\"));",
+        "pub fn game() {}",
+    ] {
+        let fixture = Fixture::new();
+        fixture.project("game/src/lib.rs", source);
+        if !source.contains("include_str!") {
+            fixture.project("game/build.rs", "fn main() {}");
+        }
+        let before = fixture.observe();
+        assert!(!before.boundary.fallback_reasons.is_empty());
+        fixture.engine("web/app.js", "changed editor");
+        assert_ne!(
+            before.identities.simulation,
+            fixture.observe().identities.simulation
+        );
+    }
+}
+
+#[test]
+fn source_inventory_lock_environment_profile_and_shared_js_are_guarded() {
+    let fixture = Fixture::new();
+    let before = fixture.observe();
+    let mut inventory = BTreeMap::new();
+    source_files(
+        &fixture.root,
+        &fixture.root,
+        &mut inventory,
+        "project",
+        false,
+    )
+    .unwrap();
+    source_files(
+        &fixture.sdk,
+        &fixture.sdk.join("crates"),
+        &mut inventory,
+        "sdk",
+        false,
+    )
+    .unwrap();
+    source_files(
+        &fixture.sdk,
+        &fixture.sdk.join("web"),
+        &mut inventory,
+        "sdk",
+        false,
+    )
+    .unwrap();
+    for (key, value) in inventory {
+        assert_eq!(before.files[&key], value);
+    }
+    fixture.project("Cargo.lock", "version=4\n#changed");
+    let lock = fixture.observe();
+    assert_ne!(before.identities.simulation, lock.identities.simulation);
+    let env = fixture
+        .with(
+            BuildProfile::Dev,
+            BTreeMap::from([("RUSTFLAGS".into(), Some("-Copt-level=1".into()))]),
+        )
+        .unwrap();
+    assert_ne!(lock.identities.simulation, env.identities.simulation);
+    let release = fixture
+        .with(BuildProfile::Release, BTreeMap::new())
+        .unwrap();
+    assert_ne!(lock.identities.simulation, release.identities.simulation);
+    fixture.engine("web/game-host.js", "import './app.js';");
+    let shared = fixture.observe();
+    fixture.engine("web/app.js", "changed imported editor");
+    assert_ne!(
+        shared.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+}
+
+#[test]
+fn includes_refuse_external_paths_and_symlinks() {
+    let fixture = Fixture::new();
+    write(&fixture.temporary.path().join("outside.data"), "untracked");
+    fixture.project(
+        "game/src/lib.rs",
+        "const DATA:&str=include_str!(\"../../../outside.data\");",
+    );
+    assert_eq!(
+        fixture
+            .with(BuildProfile::Dev, BTreeMap::new())
+            .unwrap_err()
+            .code,
+        "source_outside_root"
+    );
+    #[cfg(unix)]
+    {
+        fixture.project(
+            "game/src/lib.rs",
+            "const DATA:&str=include_str!(\"../linked.data\");",
+        );
+        std::os::unix::fs::symlink(
+            fixture.sdk.join("web/app.js"),
+            fixture.root.join("game/linked.data"),
+        )
+        .unwrap();
+        assert_eq!(
+            fixture
+                .with(BuildProfile::Dev, BTreeMap::new())
+                .unwrap_err()
+                .code,
+            "source_symlink"
+        );
+    }
+}
+
+#[test]
+fn literal_parser_ignores_comments_and_strings_and_understands_raw_literals() {
+    let source = r###"// include_str!("fake")
+/* nested /* include!(dynamic!()) */ comment */
+const S:&str="include_bytes!(malformed)";
+include_str!("one.data"); include_bytes!(r#"two.data"#,); include!(concat!("three", ".rs"));
+"###;
+    assert_eq!(
+        rust_includes(source),
+        vec![Some("one.data".into()), Some("two.data".into()), None]
+    );
+}
+
+#[test]
+fn unversioned_previous_build_requires_rebuild_and_rejects_compatibility() {
+    let current = Fixture::new().observe();
+    let plan = rebuild_plan(&json!({"source_hash":current.source_hash}), &current);
+    assert_eq!(plan["native"], true);
+    assert_eq!(plan["wasm"], true);
+    assert_eq!(plan["simulation_compatible"], false);
+    assert_eq!(plan["authoring_compatible"], false);
+}
+
+#[test]
+fn repository_boundaries_remain_available_without_opaque_source_generators() {
+    let fixture = Fixture::new();
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let inputs = observe_with_environment(
+        &fixture.root,
+        &Manifest {
+            format_version: 1,
+            name: "repository-boundary".into(),
+            entry_scene: "scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: sdk,
+            tests: vec![],
+        },
+        BuildProfile::Dev,
+        BTreeMap::new(),
+    )
+    .unwrap();
+    println!(
+        "observed_files={} boundary={}",
+        inputs.files.len(),
+        serde_json::to_string(&inputs.boundary).unwrap()
+    );
+    assert!(
+        inputs.boundary.fallback_reasons.is_empty(),
+        "{:?}",
+        inputs.boundary.fallback_reasons
+    );
+    assert!(
+        !inputs
+            .boundary
+            .promotions
+            .iter()
+            .any(|reason| reason.starts_with("authoring_dependency:")
+                || reason.starts_with("renderer_dependency:")),
+        "{:?}",
+        inputs.boundary.promotions
+    );
+}
+
+#[test]
+fn explicit_module_paths_and_quoted_chars_do_not_hide_dependencies() {
+    let fixture = Fixture::new();
+    fixture.project(
+        "game/src/lib.rs",
+        "const QUOTE:char='\"'; #[path=\"../logic.generated\"] mod logic;",
+    );
+    fixture.project(
+        "game/logic.generated",
+        "const DATA:&str=include_str!(\"rules.data\");",
+    );
+    fixture.project("game/rules.data", "one");
+    let before = fixture.observe();
+    assert!(before.files.contains_key("project/game/logic.generated"));
+    fixture.project("game/rules.data", "two");
+    assert_ne!(
+        before.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+}
+
+#[test]
+fn authoring_build_scripts_local_macros_and_dynamic_shared_imports_use_fallback() {
+    for source in ["authoring_build", "macro", "dynamic_js"] {
+        let fixture = Fixture::new();
+        match source {
+            "authoring_build" => fixture.engine("crates/engine_cli/build.rs", "fn main() {}"),
+            "macro" => fixture.project(
+                "game/Cargo.toml",
+                "[package]\nname='game'\nversion='0.1'\n[lib]\nproc-macro=true\n",
+            ),
+            _ => fixture.engine(
+                "web/game-host.js",
+                "async function load(name) { return import(name); }",
+            ),
+        }
+        let before = fixture.observe();
+        assert!(!before.boundary.fallback_reasons.is_empty());
+        fixture.engine("crates/engine_render/src/arena.wgsl", "changed renderer");
+        assert_ne!(
+            before.identities.simulation,
+            fixture.observe().identities.simulation
+        );
+    }
+}
+
+#[test]
+fn packaged_binary_assets_are_observed_and_transitive_authoring_edges_promote_renderer() {
+    let fixture = Fixture::new();
+    fixture.engine("web/font.woff2", "binary-one");
+    let before = fixture.observe();
+    assert!(before.files.contains_key("sdk/web/font.woff2"));
+    fixture.engine("web/font.woff2", "binary-two");
+    assert_ne!(before.source_hash, fixture.observe().source_hash);
+    fixture.project(
+        "game/Cargo.toml",
+        "[package]\nname='game'\nversion='0.1'\n[dependencies]\nengine_cli='0.1'\n",
+    );
+    fixture.engine(
+        "crates/engine_cli/Cargo.toml",
+        "[package]\nname='engine_cli'\nversion='0.1'\n[dependencies]\nengine_render='0.1'\n",
+    );
+    let consumer = fixture.observe();
+    fixture.engine("crates/engine_render/src/arena.wgsl", "changed shader");
+    assert_ne!(
+        consumer.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+}
+
+#[test]
+fn transitive_sdk_path_dependencies_are_added_to_the_observed_source_closure() {
+    let fixture = Fixture::new();
+    fixture.project("game/Cargo.toml", "[package]\nname='game'\nversion='0.1'\n[dependencies]\nalias={path='../../sdk/support/extra'}\n");
+    fixture.engine(
+        "support/extra/Cargo.toml",
+        "[package]\nname='extra'\nversion='0.1'\n[dependencies]\nnext={path='../next'}\n",
+    );
+    fixture.engine("support/extra/src/lib.rs", "pub fn extra() {}");
+    fixture.engine(
+        "support/next/Cargo.toml",
+        "[package]\nname='next'\nversion='0.1'\n",
+    );
+    fixture.engine("support/next/src/lib.rs", "pub fn next() {}");
+    let before = fixture.observe();
+    assert!(before.files.contains_key("sdk/support/next/src/lib.rs"));
+    assert!(before.boundary.fallback_reasons.is_empty());
+    fixture.engine("support/next/src/lib.rs", "pub fn next() { /* changed */ }");
+    assert_ne!(
+        before.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+}
+
+#[test]
+fn regex_quotes_do_not_hide_shared_imports_and_url_suffixes_resolve_source() {
+    let fixture = Fixture::new();
+    fixture.engine(
+        "web/game-host.js",
+        "const quote = /\"/; import './app.js?version=one#module';",
+    );
+    let before = fixture.observe();
+    assert!(before.boundary.fallback_reasons.is_empty());
+    fixture.engine("web/app.js", "changed editor import");
+    assert_ne!(
+        before.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+    fixture.engine(
+        "web/game-host.js",
+        "if (enabled) {} /\"/.test(value); import './app.js';",
+    );
+    assert!(
+        !fixture.observe().boundary.fallback_reasons.is_empty(),
+        "ambiguous statement/expression slash must not silently hide imports"
+    );
+}

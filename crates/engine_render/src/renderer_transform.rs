@@ -1,4 +1,4 @@
-use engine_runtime::RenderEntity;
+use engine_core::RenderEntity;
 use glam::{Mat4, Quat, Vec3};
 
 /// Parent scale followed by child rotation can introduce shear. Presentation's exact matrix

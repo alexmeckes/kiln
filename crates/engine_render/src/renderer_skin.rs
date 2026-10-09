@@ -2,7 +2,7 @@
 //! CPU work supports exact deformed picking/bounds; vertex deformation remains on the GPU.
 use super::{Vertex, transform::entity_matrix};
 use engine_assets::{AssetNode, AssetSkin};
-use engine_runtime::RenderEntity;
+use engine_core::RenderEntity;
 use glam::{Mat3, Mat4, Vec3};
 
 pub(super) const MAX_SKIN_BINDINGS: usize = 512;

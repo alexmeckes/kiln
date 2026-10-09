@@ -4,6 +4,57 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Dependency-aware build evidence — 2026-10-08
+
+[Build identities](build-identities.md) now separate simulation compatibility from
+native authoring, renderer and Studio packaging. The focused protocol is
+`python3 scripts/check-build-domains.py --output FRESH_DIRECTORY`. It copies the
+SDK and scaffolds a private game before controlled edits; active SDK/game sources
+are never edited for this experiment.
+
+A forwarding Cargo shim records actual commands. Reports distinguish metadata
+resolution from compiler invocations and retain per-attempt wall time, artifact
+actions, source identities and raw output. Compatible changes must continue the
+original tick-30 checkpoint to tick 60 and match the full native snapshot. Gameplay
+changes must reject that checkpoint without mutating live state. Separate controls
+cover stale authoring observations, compiler failure, source mutation during
+compilation and two concurrent callers sharing one coherent publication.
+
+The private scaffold proof passed on Apple M5 Pro/macOS using an APFS copy of a
+previous project's private Cargo cache. One warmed observation per controlled edit
+produced these complete CLI build wall times:
+
+| Edit | Wall time | Native Cargo build calls | Wasm Cargo build calls |
+| --- | ---: | ---: | ---: |
+| Studio-only | 1.426 s | 0 | 0 |
+| Rust renderer shader | 4.102 s | 0 | 1 |
+| Native authoring provenance | 3.194 s | 1 | 0 |
+| Gameplay movement | 5.232 s | 1 | 1 |
+
+These are individual functional samples, not medians or a before/after speedup
+estimate. Cargo can reuse individual crate artifacts within a build phase.
+Metadata resolution is separate from Cargo build calls. The Studio/renderer and
+authoring samples continued the original exact checkpoint; the gameplay sample
+rejected it. Compiler-failure recovery, concurrent source rejection and serialized
+publication also passed, with one compile pair for two simultaneous callers.
+
+A separate real Studio check passed on WebGPU and WebGL2: each editor-only
+publication reused byte-identical native/Wasm payloads, navigated to the newly
+stamped executing script, retained simulation identity, restored full saved state
+at tick 24 and matched continuation at tick 31. Sound remained muted. Separate
+material and sprite pixel suites passed 44 checks across the two backends after
+the renderer extraction, including immutable drawing and sprite save continuation.
+
+[Portable acceptance](build-identities-acceptance.json) retains exact report hashes,
+source snapshot identity, commands, build IDs, and the first failed fixture setup.
+That initial private SDK copy omitted top-level fixture assets; observation rejected
+it before compilation. The failed report remains intact; a new complete fixture
+passed. Future harness runs perform a read-only source preflight before compiling.
+
+No updated full edit-to-play gate is claimed: these build timings exclude browser
+startup and do not measure GPU completion or physical presentation. Earlier
+edit-to-play cohorts below remain historical evidence for their recorded builds.
+
 ## Responsive UI and device observation — 2026-10-07
 
 Live layout and virtual-control queries now borrow typed components for one

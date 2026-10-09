@@ -453,7 +453,13 @@ impl Project {
                 .map_err(crate::runtime_error)?
                 .catalog()
         };
-        validate_export_runtime(application_build.as_ref(), &runtime_catalog)?;
+        let authoring_catalog =
+            engine_runtime::application_authoring_catalog().map_err(crate::runtime_error)?;
+        validate_export_runtime(
+            application_build.as_ref(),
+            &runtime_catalog,
+            &authoring_catalog,
+        )?;
         let web = fs::canonicalize(web).map_err(|e| CliError::io(web, e))?;
         // Export a positive allowlist. Studio source and service adapters never
         // enter the production package, even if the supplied web root grows.
@@ -588,11 +594,7 @@ impl Project {
                 "payloads": payloads,
                 "assets": ids,
                 "development_service_required": false,
-                "application_build": application_build.as_ref().map(|build| json!({
-                    "build_id": build["build_id"],
-                    "source_hash": build["source_hash"],
-                    "provenance": build["provenance"],
-                }))
+                "application_build": application_build.as_ref().map(export_build_metadata)
             });
             if let Some(world) = &world {
                 manifest["entry_world"] = json!("world.json");
@@ -625,9 +627,16 @@ impl Project {
 
 /// A source edit may publish a new release between worker dispatch and export.
 /// An older worker must never pair its registry/catalog with that newer Wasm.
-fn validate_export_runtime(build: Option<&Value>, catalog: &Value) -> Result<(), CliError> {
+fn validate_export_runtime(
+    build: Option<&Value>,
+    catalog: &Value,
+    authoring_catalog: &Value,
+) -> Result<(), CliError> {
     if let Some(build) = build {
-        let expected = build["source_hash"].as_str();
+        let expected = build
+            .pointer("/identities/simulation")
+            .unwrap_or(&build["source_hash"])
+            .as_str();
         let actual = catalog["application_identity"].as_str();
         if expected.is_none() || actual != expected {
             return Err(CliError::new(
@@ -636,8 +645,33 @@ fn validate_export_runtime(build: Option<&Value>, catalog: &Value) -> Result<(),
                 json!({"expected_application_identity": expected, "actual_application_identity": actual, "build_id": build["build_id"]}),
             ));
         }
+        // Authoring-only edits can replace the native exporter while leaving
+        // simulation and Wasm unchanged. Its validation provenance must still
+        // match the selected publication before any payload is published.
+        if let Some(expected) = build.pointer("/identities/authoring") {
+            let actual = authoring_catalog["authoring_identity"].as_str();
+            if expected.as_str().is_none() || actual != expected.as_str() {
+                return Err(CliError::new(
+                    "build_inputs_changed",
+                    "Export worker authoring identity differs from the selected release build; retry export",
+                    json!({"expected_authoring_identity":expected,"actual_authoring_identity":actual,"build_id":build["build_id"]}),
+                ));
+            }
+        }
     }
     Ok(())
+}
+
+fn export_build_metadata(build: &Value) -> Value {
+    let mut metadata = json!({
+        "build_id": build["build_id"],
+        "source_hash": build["source_hash"],
+        "provenance": build["provenance"],
+    });
+    if let Some(identities) = build.get("identities") {
+        metadata["identities"] = identities.clone();
+    }
+    metadata
 }
 
 fn account_export_bytes(total: &mut usize, bytes: usize) -> Result<(), CliError> {
@@ -1076,13 +1110,43 @@ mod build_profile_tests {
         let old_catalog = json!({"application_identity": "a".repeat(64)});
         let old_build = json!({"source_hash": "a".repeat(64), "build_id":"old"});
         let new_build = json!({"source_hash": "b".repeat(64), "build_id":"new"});
-        validate_export_runtime(Some(&old_build), &old_catalog).unwrap();
-        let error = validate_export_runtime(Some(&new_build), &old_catalog).unwrap_err();
+        validate_export_runtime(Some(&old_build), &old_catalog, &json!({})).unwrap();
+        let error =
+            validate_export_runtime(Some(&new_build), &old_catalog, &json!({})).unwrap_err();
         assert_eq!(error.code, "build_inputs_changed");
         assert_eq!(error.details["build_id"], "new");
         assert_eq!(error.details["actual_application_identity"], "a".repeat(64));
-        assert!(validate_export_runtime(Some(&old_build), &json!({})).is_err());
+        assert!(validate_export_runtime(Some(&old_build), &json!({}), &json!({})).is_err());
         // Legacy non-manifest exports have no application identity contract.
-        validate_export_runtime(None, &json!({})).unwrap();
+        validate_export_runtime(None, &json!({}), &json!({})).unwrap();
+    }
+
+    #[test]
+    fn export_rejects_same_simulation_workers_with_stale_authoring_identity() {
+        let catalog = json!({"application_identity":"a".repeat(64)});
+        let authoring = json!({"authoring_identity":"b".repeat(64)});
+        let mut build = json!({"source_hash":"c".repeat(64),"build_id":"original",
+            "identities":{"simulation":"a".repeat(64),"authoring":"b".repeat(64)}});
+        validate_export_runtime(Some(&build), &catalog, &authoring).unwrap();
+        assert!(validate_export_runtime(Some(&build), &catalog, &json!({})).is_err());
+
+        build["build_id"] = json!("changed-authoring");
+        build["identities"]["authoring"] = json!("d".repeat(64));
+        let error = validate_export_runtime(Some(&build), &catalog, &authoring).unwrap_err();
+        assert_eq!(error.code, "build_inputs_changed");
+        assert_eq!(error.details["actual_authoring_identity"], "b".repeat(64));
+        assert_eq!(error.details["expected_authoring_identity"], "d".repeat(64));
+        assert_eq!(error.details["build_id"], "changed-authoring");
+    }
+
+    #[test]
+    fn export_retains_source_and_artifact_provenance_alongside_dependency_identities() {
+        let legacy = json!({"build_id":"publication","source_hash":"a".repeat(64),
+            "provenance":{"payloads":{"native":"b".repeat(64)}}});
+        assert_eq!(export_build_metadata(&legacy), legacy);
+        let mut split = legacy.clone();
+        split["identities"] = json!({"simulation":"c".repeat(64),"authoring":"d".repeat(64),
+            "presentation":"e".repeat(64),"editor":"f".repeat(64)});
+        assert_eq!(export_build_metadata(&split), split);
     }
 }

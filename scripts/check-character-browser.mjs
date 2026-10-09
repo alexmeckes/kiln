@@ -438,7 +438,10 @@ async function browserRun(surface, backend) {
             capabilities: window.engineStudio.capabilities(),
           }));
           assert.deepEqual(observed.scene, scene);
-          assert.equal(observed.catalog.application_identity, projectInfo.build.source_hash);
+          assert.equal(
+            observed.catalog.application_identity,
+            projectInfo.build.identities?.simulation ?? projectInfo.build.source_hash,
+          );
           identity = {
             ...observed.progress,
             catalog_identity: observed.catalog.application_identity,
@@ -459,7 +462,9 @@ async function browserRun(surface, backend) {
           identity = {
             build_id: observed.report.build_id,
             scene_revision: observed.report.scene_revision,
-            application_identity: manifest.application_build.source_hash,
+            application_identity:
+              manifest.application_build.identities?.simulation ??
+              manifest.application_build.source_hash,
           };
         }
         assert.equal(caps.backend, backend === 'webgpu' ? 'BrowserWebGpu' : 'Gl');
@@ -537,7 +542,7 @@ try {
     assert.equal(release.source_hash, manifest.application_build.source_hash);
     assert.equal(
       manifest.game_module_bindings.catalog.application_identity,
-      manifest.application_build.source_hash,
+      manifest.application_build.identities?.simulation ?? manifest.application_build.source_hash,
     );
     assert.deepEqual(await json(join(exported, 'scene.json')), scene);
     for (const payload of manifest.payloads) {

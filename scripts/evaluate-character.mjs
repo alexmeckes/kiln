@@ -243,7 +243,7 @@ await check('frozen identities and coherent release build', async () => {
   const sim = simulation();
   try {
     const catalog = JSON.parse(sim.catalog_json());
-    assert.equal(catalog.application_identity, status.source_hash);
+    assert.equal(catalog.application_identity, status.identities?.simulation ?? status.source_hash);
   } finally {
     sim.free();
   }

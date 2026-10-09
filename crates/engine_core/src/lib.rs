@@ -272,6 +272,9 @@ struct RegisteredSystem {
 #[derive(Clone)]
 pub struct EngineBuilder {
     registry: Registry,
+    // Authoring admission can change without changing executable simulation.
+    // Keep this outside Registry: it must never enter checkpoint identity.
+    authoring_identity: Option<String>,
     systems: Vec<RegisteredSystem>,
     startup: Vec<RegisteredSystem>,
     restore_validators: Vec<WorldValidator>,
@@ -293,6 +296,7 @@ impl EngineBuilder {
                 presentation_modifiers: BTreeMap::new(),
                 progress: None,
             },
+            authoring_identity: None,
             systems: vec![],
             startup: vec![],
             restore_validators: vec![],
@@ -559,6 +563,32 @@ impl EngineBuilder {
         }
         self.registry.application_identity = Some(identity.to_owned());
         Ok(self)
+    }
+    /// Bind authoring guards to the compiled validation and authoring behavior.
+    ///
+    /// This is deliberately separate from `set_application_identity`: changing
+    /// authoring tools must invalidate reviewed edits without invalidating an
+    /// otherwise identical simulation checkpoint. Build tools must still include
+    /// every simulation-affecting dependency in the application identity.
+    pub fn set_authoring_identity(&mut self, identity: &str) -> Result<&mut Self, String> {
+        if identity.len() != 64
+            || !identity
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("Authoring identity must be a lowercase SHA256 digest".into());
+        }
+        self.authoring_identity = Some(identity.to_owned());
+        Ok(self)
+    }
+    /// Registered authored schemas and the optional compiled authoring identity.
+    /// Direct legacy builders retain their original catalog when no identity is set.
+    pub fn authoring_catalog(&self) -> Value {
+        let mut catalog = self.registry.model.catalog();
+        if let Some(identity) = &self.authoring_identity {
+            catalog["authoring_identity"] = json!(identity);
+        }
+        catalog
     }
     /// Keep the registered data contract but execute no gameplay in an authoring world.
     pub fn for_preview(mut self) -> Self {

@@ -161,8 +161,7 @@ pub fn digest(bytes: &[u8]) -> String {
 pub fn catalog_revision() -> String {
     digest(
         &serde_json::to_vec(
-            &engine_runtime::application_registry()
-                .map(|registry| registry.catalog())
+            &engine_runtime::application_authoring_catalog()
                 .unwrap_or_else(|error| json!({"registry_error":error})),
         )
         .expect("catalog is JSON"),
@@ -623,7 +622,7 @@ pub fn authoring_schema() -> Value {
     json!({
         "protocol_version": "1.0", "method": "project.apply", "transaction_scope": "one_scene",
         "required": ["protocol_version", "request_id", "method", "params"],
-        "params": { "required": ["documents", "operations"], "documents": "Exactly one scene UUID mapped to its exact document_revision", "validation_catalog": "Optional schema fingerprint guard" },
+        "params": { "required": ["documents", "operations"], "documents": "Exactly one scene UUID mapped to its exact document_revision", "validation_catalog": "Optional authored schema and compiled authoring identity guard" },
         "operation_limit": MAX_OPERATIONS,
         "operations": [
             {"op":"entity.create","required":["document_id","entity_id","entity"],"precondition":"Entity ID must be absent","entity":{"label":"string","parent":"entity UUID or null","components":"component type to JSON value map"}},

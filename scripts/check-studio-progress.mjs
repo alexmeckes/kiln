@@ -49,7 +49,13 @@ function fixture() {
     frames: 0,
     lastUi: 100,
     eventKeys: new Set(),
-    build: { build_id: 'build-a', source_hash: 'factory-a', status: 'ready', mutable: {} },
+    build: {
+      build_id: 'build-a',
+      source_hash: 'source-a',
+      identities: { simulation: 'factory-a', authoring: 'authoring-a' },
+      status: 'ready',
+      mutable: {},
+    },
   };
   const context = vm.createContext({
     sessionStatus,
@@ -63,6 +69,7 @@ function fixture() {
     navigationOverlay: { update() {}, clear() {} },
     runtimeGeneration: { generation: 0 },
     state,
+    loadedBuildId: 'build-a',
     performance: { now: () => clock, timeOrigin: 12345 },
     live: () => ({}),
     actionFrame: () => ({ actions: {} }),
@@ -137,6 +144,7 @@ let checks = 0;
   const before = JSON.stringify(f.state);
   const result = f.call('studioProgress()');
   assert.equal(result.application_identity, 'factory-a');
+  assert.equal(result.loaded_build_id, 'build-a');
   assert.equal(result.browser_time_origin_ms, 12345);
   assert.equal(result.observed_at_ms, 10);
   assert.equal(result.submitted_frames, 0);
@@ -144,10 +152,12 @@ let checks = 0;
   result.build.source_hash = 'mutated-result';
   assert.equal(
     f.state.build.source_hash,
-    'factory-a',
+    'source-a',
     'Telemetry must not expose mutable build state',
   );
   assert(!('mutable' in result.build));
+  result.build.identities.simulation = 'mutated-result';
+  assert.equal(f.state.build.identities.simulation, 'factory-a');
   checks++;
 }
 {
@@ -168,19 +178,20 @@ let checks = 0;
   const f = fixture();
   f.state.build = { build_id: 'build-b', source_hash: 'factory-b', status: 'ready' };
   const observed = f.call('studioProfile()');
-  assert.equal(observed.identity.build_id, null);
-  assert.equal(observed.identity.source_hash, 'factory-a');
+  assert.equal(observed.identity.build_id, 'build-a');
+  assert.equal(observed.identity.source_hash, null);
+  assert.equal(observed.identity.simulation_identity, 'factory-a');
   assert.equal(observed.selected_publication.build_id, 'build-b');
   observed.selected_publication.source_hash = 'changed-copy';
   assert.equal(f.state.build.source_hash, 'factory-b');
   f.state.build = { build_id: 'build-c', source_hash: 'factory-a', status: 'ready' };
   const republished = f.call('studioProfile()');
-  assert.equal(republished.identity.source_hash, 'factory-a');
+  assert.equal(republished.identity.simulation_identity, 'factory-a');
   assert.equal(republished.selected_publication.build_id, 'build-c');
   assert.equal(
     republished.identity.build_id,
-    null,
-    'A same-source publication does not prove the loaded Wasm payload identity',
+    'build-a',
+    'Polling a new publication must not replace the packaged Studio identity',
   );
   checks++;
 }
@@ -207,7 +218,93 @@ let checks = 0;
   assert.equal(f.call("profiler.report().lifecycle['load.first_draw_submission'].failures"), 1);
   checks++;
 }
+// A compatible renderer/editor publication still needs a Studio reload. The
+// executing script's stamp remains authoritative across polling and dirty edits.
+{
+  const elements = new Map();
+  const replacements = [];
+  const state = {
+    connected: true,
+    project: { manifest: {} },
+    path: 'scenes/main.scene.json',
+    applicationIdentity: 'simulation-a',
+    pending: null,
+    busy: false,
+    sourceDirty: false,
+    reload: 'content-a',
+  };
+  let response = {
+    status: 'ready',
+    build_id: 'build-b',
+    source_hash: 'source-b',
+    identities: { simulation: 'simulation-a' },
+    content_revision: 'content-a',
+  };
+  const context = vm.createContext({
+    state,
+    loadedBuildId: 'build-a',
+    URL,
+    location: {
+      href: 'http://127.0.0.1:4182/?build=untrusted-query',
+      replace: (url) => replacements.push(url.toString()),
+    },
+    document: { activeElement: null },
+    editing: () => false,
+    api: async () => response,
+    record() {},
+    setTimeout() {},
+    pretty: JSON.stringify,
+    $: (id) => {
+      if (!elements.has(id)) elements.set(id, { dataset: {}, hidden: true });
+      return elements.get(id);
+    },
+  });
+  const reloadStart = source.indexOf('function reloadReadyBuild()');
+  const reloadEnd = source.indexOf("$('reload-build').addEventListener", reloadStart);
+  vm.runInContext(source.slice(reloadStart, reloadEnd), context);
+  const pollStart = source.indexOf('function buildNeedsReload(');
+  const pollEnd = source.indexOf('// Application startup', pollStart);
+  vm.runInContext(source.slice(pollStart, pollEnd), context);
+  await vm.runInContext('pollBuild()', context);
+  assert.equal(replacements.length, 1);
+  assert.equal(new URL(replacements[0]).searchParams.get('build'), 'build-b');
+  assert.equal(elements.get('reload-build').hidden, false);
+
+  state.pending = { request_id: 'retain-original-request' };
+  await vm.runInContext('pollBuild()', context);
+  assert.equal(replacements.length, 1, 'Pending transactions must block automatic reload');
+  state.pending = null;
+  state.sourceDirty = true;
+  await vm.runInContext('pollBuild()', context);
+  assert.equal(replacements.length, 1, 'Unsaved source must block automatic reload');
+  state.sourceDirty = false;
+  response = { ...response, status: 'failed' };
+  await vm.runInContext('pollBuild()', context);
+  assert.equal(replacements.length, 1, 'Failed build must preserve the loaded publication');
+
+  response = { ...response, status: 'ready' };
+  context.loadedBuildId = 'build-b';
+  await vm.runInContext('pollBuild()', context);
+  await vm.runInContext('pollBuild()', context);
+  assert.equal(replacements.length, 1, 'Same simulation identity must not cause a reload loop');
+  context.loadedBuildId = null;
+  await vm.runInContext('pollBuild()', context);
+  assert.equal(replacements.length, 1, 'Unpackaged preview must not infer a bundle from polling');
+  response = { ...response, identities: { simulation: 'simulation-b' } };
+  await vm.runInContext('pollBuild()', context);
+  assert.equal(
+    replacements.length,
+    2,
+    'Changed compiled simulation must refresh unpackaged previews',
+  );
+  checks++;
+}
 assert(source.includes('progress: studioProgress'));
+assert.equal(
+  source.split('const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID').length - 1,
+  1,
+  'Packaging must have one unambiguous Studio identity marker',
+);
 assert.equal(
   (source.match(/state\.renderer\.draw\(/g) || []).length,
   1,

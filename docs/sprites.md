@@ -121,7 +121,7 @@ content. The original source passed to the helper is unchanged.
 cargo test -p engine_core --test presentation_modifiers --locked
 cargo test -p engine_features --test sprite_animation --locked
 node crates/engine_features/examples/verify_sprite_animation.mjs
-cargo test -p engine_web --lib --locked
+cargo test -p engine_render -p engine_web --lib --locked
 node scripts/check-sprites-browser.mjs --output .engine/scratch/sprites-browser-NEW
 cargo clippy -p engine_web --target wasm32-unknown-unknown --locked -- -D warnings
 ```

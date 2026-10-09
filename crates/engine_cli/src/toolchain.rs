@@ -1,11 +1,12 @@
 //! Trusted local Rust application builds and transport-independent project dispatch.
 mod cargo;
 mod desktop;
+mod identity;
+mod publication;
 pub(crate) use desktop::build_shell;
 mod output;
 mod service_process;
 
-#[cfg(test)]
 use cargo::CargoArtifacts;
 use cargo::{CargoPhase, run_cargo};
 use service_process::{ServiceChild, ServiceMode, ServiceRequest};
@@ -337,59 +338,7 @@ fn fingerprint(
     manifest: &Manifest,
     profile: BuildProfile,
 ) -> Result<String, CliError> {
-    let mut files = BTreeMap::new();
-    source_files(root, root, &mut files, "project", false)?;
-    cargo_config_inputs(root, &mut files)?;
-    for name in [
-        "Cargo.toml",
-        "Cargo.lock",
-        "rust-toolchain.toml",
-        "web/package.json",
-        "examples/arena.scene.json",
-    ] {
-        let file = manifest.engine_path.join(name);
-        if file.is_file() {
-            files.insert(
-                format!("sdk/{name}"),
-                digest(&read_bounded(&file, MAX_SOURCE_BYTES)?),
-            );
-        }
-    }
-    for directory in ["crates", "web"] {
-        let path = manifest.engine_path.join(directory);
-        source_files(&manifest.engine_path, &path, &mut files, "sdk", false)?;
-    }
-    let mut environment = [
-        "RUSTFLAGS",
-        "CARGO_ENCODED_RUSTFLAGS",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "CARGO_INCREMENTAL",
-    ]
-    .into_iter()
-    .map(|name| (name.to_owned(), std::env::var(name).ok()))
-    .collect::<BTreeMap<_, _>>();
-    // Cargo profile overrides affect generated code just as RUSTFLAGS do.
-    for (name, value) in std::env::vars().filter(|(key, _)| {
-        key.starts_with("CARGO_PROFILE_")
-            || key.starts_with("CARGO_BUILD_")
-            || key.starts_with("CARGO_TARGET_")
-    }) {
-        environment.insert(name, Some(value));
-    }
-    for (name, value) in profile.environment() {
-        environment.insert(name.into(), Some(value.into()));
-    }
-    Ok(digest(
-        &serde_json::to_vec(&json!({
-            "inputs": files,
-            "toolchain": "1.98.1",
-            "bindgen": BINDGEN_VERSION,
-            "profile": profile,
-            "build_environment": environment
-        }))
-        .unwrap(),
-    ))
+    Ok(identity::observe(root, manifest, profile)?.source_hash)
 }
 
 fn metadata_path(root: &Path) -> PathBuf {
@@ -464,15 +413,79 @@ fn save_failed_status(
 
 fn refresh_status(root: &Path, manifest: &Manifest, mut value: Value) -> Result<Value, CliError> {
     let profile = selected_profile(&value);
-    let current = fingerprint(root, manifest, profile)?;
+    let current = identity::observe(root, manifest, profile)?;
     value["profile"] = json!(profile);
-    value["current_source_hash"] = json!(current);
-    value["stale"] = json!(value["source_hash"].as_str() != Some(&current));
+    value["current_source_hash"] = json!(current.source_hash);
+    value["current_identities"] = json!(current.identities);
+    value["stale"] = json!(value["source_hash"].as_str() != Some(&current.source_hash));
+    value["rebuild_plan"] = identity::rebuild_plan(&value, &current);
+    value["stale_domains"] = json!(
+        [
+            "simulation",
+            "authoring",
+            "presentation",
+            "editor",
+            "native",
+            "wasm"
+        ]
+        .into_iter()
+        .filter(|domain| value["identities"][*domain] != value["current_identities"][*domain])
+        .collect::<Vec<_>>()
+    );
+    value["invalidation"] = input_changes(root, &value, &current)?;
+
     if value["stale"] == true && value["status"] == "ready" {
         value["status"] = json!("stale");
     }
     value["project_id"] = json!(digest(root.as_os_str().as_encoded_bytes()));
     Ok(value)
+}
+
+fn input_changes(
+    root: &Path,
+    previous: &Value,
+    current: &identity::BuildInputs,
+) -> Result<Value, CliError> {
+    let old = previous["build_id"]
+        .as_str()
+        .filter(|id| id.len() == 64 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .and_then(|id| {
+            let bytes = read_bounded(
+                &root.join(".engine/builds").join(id).join("inputs.json"),
+                MAX_SOURCE_BYTES,
+            )
+            .ok()?;
+            if previous["provenance"]["input_hash"].as_str() != Some(&digest(&bytes)) {
+                return None;
+            }
+            serde_json::from_slice::<identity::BuildInputs>(&bytes).ok()
+        });
+    let empty = BTreeMap::new();
+    let before = old.as_ref().map(|inputs| &inputs.files).unwrap_or(&empty);
+    let paths = before
+        .keys()
+        .chain(current.files.keys())
+        .collect::<std::collections::BTreeSet<_>>();
+    let changed = paths
+        .into_iter()
+        .filter(|path| before.get(*path) != current.files.get(*path))
+        .collect::<Vec<_>>();
+    let rows = changed
+        .iter()
+        .take(32)
+        .map(|path| {
+            json!({
+                "path": path.chars().take(1024).collect::<String>(),
+                "path_truncated":path.chars().count() > 1024,
+                "before":before.get(*path),"after":current.files.get(*path)
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(
+        json!({"changed_inputs":rows,"total_changed":changed.len(),"truncated":changed.len()>32,
+        "previous_input_index_available":old.is_some(),
+        "environment_or_policy_changed":previous["source_hash"] != current.source_hash && changed.is_empty()}),
+    )
 }
 
 /// Recompute freshness without compiling, selecting a build, or writing status.
@@ -615,180 +628,181 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             }
         }
     }
-    let source_hash = fingerprint(&root, &manifest, profile)?;
+    let inputs = identity::observe(&root, &manifest, profile)?;
     let previous = saved_profile_status(&root, profile);
+    let reusable = verified_build(&root, &previous)
+        .ok()
+        .filter(|_| previous["provenance"]["format_version"] == 2);
     if previous["status"] == "ready"
-        && previous["source_hash"] == source_hash
-        && verified_build(&root, &previous).is_ok()
+        && previous["source_hash"] == inputs.source_hash
+        && reusable.is_some()
     {
-        let current = refresh_status(&root, &manifest, previous)?;
+        let mut current = refresh_status(&root, &manifest, previous)?;
+        if current["current_source_hash"] != inputs.source_hash {
+            return Err(CliError::new(
+                "build_inputs_changed",
+                "Source changed while verifying the retained build; retry with the current inputs",
+                json!({"before":inputs.source_hash,"after":current["current_source_hash"]}),
+            ));
+        }
+        current["artifact_actions"] = json!({"native":"reused","wasm":"reused","web":"reused"});
+        current["build_reused"] = json!(true);
+        current["successful_build_timings_ms"] =
+            json!({"native_cargo":0,"wasm_cargo":0,"bindgen_and_staging":0});
         if select {
             save_status(&root, &current)?;
         }
         return Ok(current);
     }
+    let mut plan = identity::rebuild_plan(&previous, &inputs);
+    if reusable.is_none() {
+        plan["native"] = json!(true);
+        plan["wasm"] = json!(true);
+        plan["web"] = json!(true);
+        plan["reason"]
+            .as_array_mut()
+            .expect("plan reasons")
+            .push(json!("retained_payload_unverified"));
+    }
+    let compile_native = reusable.is_none() || plan["native"] == true;
+    let compile_wasm = reusable.is_none() || plan["wasm"] == true;
     let mut diagnostics = Vec::new();
     let attempt = (|| {
         let native_started = Instant::now();
-        let native_artifacts = run_cargo(
-            &root,
-            &["build", "--locked", "-p", "engine_project_native"],
-            &source_hash,
-            &mut diagnostics,
-            profile,
-            CargoPhase::NativeBuild,
-        )?;
-        let native_ms = native_started.elapsed().as_secs_f64() * 1000.0;
+        let native_artifacts = if compile_native {
+            run_cargo(
+                &root,
+                &["build", "--locked", "-p", "engine_project_native"],
+                &inputs.identities.simulation,
+                &inputs.identities.authoring,
+                &mut diagnostics,
+                profile,
+                CargoPhase::NativeBuild,
+            )?
+        } else {
+            CargoArtifacts::default()
+        };
+        let native_ms = if compile_native {
+            native_started.elapsed().as_secs_f64() * 1000.0
+        } else {
+            0.0
+        };
+        let native_artifact = if compile_native {
+            artifact_path(&root, native_artifacts.native.clone(), "native")?
+        } else {
+            reusable
+                .as_ref()
+                .expect("verified native reuse")
+                .join(executable_name("engine_project"))
+        };
         let wasm_started = Instant::now();
-        let wasm_artifacts = run_cargo(
-            &root,
-            &[
-                "build",
-                "--locked",
-                "-p",
-                "engine_project_web",
-                "--target",
-                "wasm32-unknown-unknown",
-            ],
-            &source_hash,
-            &mut diagnostics,
-            profile,
-            CargoPhase::WasmBuild,
-        )?;
-        let wasm_ms = wasm_started.elapsed().as_secs_f64() * 1000.0;
-        let native_artifact = artifact_path(&root, native_artifacts.native, "native")?;
-        let wasm_artifact = artifact_path(&root, wasm_artifacts.wasm, "wasm")?;
-        let bindgen_started = Instant::now();
-        let bindgen = std::env::var_os("WASM_BINDGEN")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                manifest
-                    .engine_path
-                    .join(".tools/bin")
-                    .join(executable_name("wasm-bindgen"))
-            });
-        let version = Process::new(&bindgen)
-            .arg("--version")
-            .output()
-            .map_err(|error| {
-                CliError::new(
-                    "bindgen_missing",
-                    format!("Install wasm-bindgen-cli {BINDGEN_VERSION} in SDK .tools or set WASM_BINDGEN: {error}"),
-                    json!({}),
-                )
-            })?;
-        if String::from_utf8_lossy(&version.stdout).trim()
-            != format!("wasm-bindgen {BINDGEN_VERSION}")
-        {
-            return Err(CliError::new(
-                "bindgen_version",
-                "Wasm bindgen version differs from the pinned runtime",
-                json!({"expected":BINDGEN_VERSION}),
-            ));
-        }
-        // Cargo.lock may be created or updated by dependency resolution.
-        let final_hash = fingerprint(&root, &manifest, profile)?;
-        if final_hash != source_hash {
-            return Err(CliError::new(
-                "build_inputs_changed",
-                "Source changed during compilation; retry to build a coherent version",
-                json!({"before":source_hash,"after":final_hash}),
-            ));
-        }
+        let wasm_artifacts = if compile_wasm {
+            // Browser validators come from the simulation closure. Native CLI
+            // authoring provenance must not force unrelated Wasm compilation.
+            run_cargo(
+                &root,
+                &[
+                    "build",
+                    "--locked",
+                    "-p",
+                    "engine_project_web",
+                    "--target",
+                    "wasm32-unknown-unknown",
+                ],
+                &inputs.identities.simulation,
+                &inputs.identities.simulation,
+                &mut diagnostics,
+                profile,
+                CargoPhase::WasmBuild,
+            )?
+        } else {
+            CargoArtifacts::default()
+        };
+        let wasm_ms = if compile_wasm {
+            wasm_started.elapsed().as_secs_f64() * 1000.0
+        } else {
+            0.0
+        };
+        require_unchanged_inputs(&root, &manifest, profile, &inputs.source_hash)?;
+        let staging_started = Instant::now();
         let staging = root.join(format!(".engine/builds/.staging-{}", Uuid::new_v4()));
-        fs::create_dir(&staging).map_err(|e| CliError::io(&staging, e))?;
-        let result = (|| {
+        fs::create_dir(&staging).map_err(|error| CliError::io(&staging, error))?;
+        let result: Result<Value, CliError> = (|| {
             let web = staging.join("web");
             copy_tree(&manifest.engine_path.join("web"), &web)?;
-            let output = Process::new(&bindgen)
-                .arg(&wasm_artifact)
-                .args(["--target", "web", "--out-name", "engine_web", "--out-dir"])
-                .arg(web.join("pkg"))
-                .output()
-                .map_err(|e| CliError::new("bindgen_failed", e.to_string(), json!({})))?;
-            if !output.status.success() {
-                return Err(CliError::new(
-                    "bindgen_failed",
-                    String::from_utf8_lossy(&output.stderr),
-                    json!({}),
-                ));
+            if compile_wasm {
+                let wasm = artifact_path(&root, wasm_artifacts.wasm.clone(), "wasm")?;
+                bindgen_package(&manifest, &wasm, &web)?;
+            } else {
+                publication::copy_package(
+                    &reusable
+                        .as_ref()
+                        .expect("verified Wasm reuse")
+                        .join("web/pkg"),
+                    &web.join("pkg"),
+                )?;
             }
-            let js = fs::read_to_string(web.join("pkg/engine_web.js"))
-                .map_err(|e| CliError::io(&web, e))?;
-            for symbol in [
-                "class WasmSimulation",
-                "class ArenaRenderer",
-                "function initialize",
-            ] {
-                if !js.contains(symbol) {
-                    return Err(CliError::new(
-                        "bridge_link_failed",
-                        format!("Generated application omitted public binding {symbol}"),
-                        json!({}),
-                    ));
-                }
-            }
+            verify_bridge(&web)?;
             fs::copy(
                 confined_path(&root, &manifest.entry_scene, false)?,
                 web.join("scene.json"),
             )
-            .map_err(|e| CliError::io(&web, e))?;
+            .map_err(|error| CliError::io(&web, error))?;
             let executable = staging.join(executable_name("engine_project"));
-            fs::copy(&native_artifact, &executable).map_err(|e| CliError::io(&executable, e))?;
-            let payloads = json!({"native":digest(&fs::read(&executable).map_err(|e|CliError::io(&executable,e))?),"wasm":digest(&fs::read(web.join("pkg/engine_web_bg.wasm")).map_err(|e|CliError::io(&web,e))?)});
-            let build_id = digest(
-                &serde_json::to_vec(&json!({"source":final_hash,"payloads":payloads})).unwrap(),
+            fs::copy(&native_artifact, &executable)
+                .map_err(|error| CliError::io(&executable, error))?;
+            let input_bytes = serde_json::to_vec(&inputs).map_err(crate::serialization_error)?;
+            let input_hash = digest(&input_bytes);
+            atomic_write_new(&staging.join("inputs.json"), &input_bytes)?;
+            let native_hash =
+                digest(&fs::read(&executable).map_err(|error| CliError::io(&executable, error))?);
+            let wasm_hash = digest(
+                &fs::read(web.join("pkg/engine_web_bg.wasm"))
+                    .map_err(|error| CliError::io(&web, error))?,
             );
+            let web_source_hash = publication::web_hash(&web, None)?;
+            let build_id = publication_identity(
+                &inputs.source_hash,
+                &input_hash,
+                &native_hash,
+                &wasm_hash,
+                &web_source_hash,
+            );
+            publication::stamp_studio(&web, &build_id)?;
+            let payloads = json!({"native":native_hash,"wasm":wasm_hash,"web":publication::web_hash(&web, None)?});
             let provenance = json!({
-                "format_version": 1,
-                "build_id": build_id,
-                "source_hash": final_hash,
-                "application": manifest.name,
-                "payloads": payloads,
-                "bindgen": BINDGEN_VERSION,
-                "cargo_target_scope": "project_private",
-                "profile": profile,
-                "profile_overrides": profile.environment()
+                "format_version":2,"build_id":build_id,"source_hash":inputs.source_hash,
+                "identities":inputs.identities,"input_hash":input_hash,"web_source_hash":web_source_hash,
+                "application":manifest.name,"payloads":payloads,"bindgen":BINDGEN_VERSION,
+                "cargo_target_scope":"project_private","profile":profile,"profile_overrides":profile.environment()
             });
             atomic_write_new(
                 &staging.join("provenance.json"),
-                &serde_json::to_vec_pretty(&provenance).unwrap(),
+                &serde_json::to_vec_pretty(&provenance).map_err(crate::serialization_error)?,
             )?;
-            let publication_hash = fingerprint(&root, &manifest, profile)?;
-            if publication_hash != final_hash {
-                return Err(CliError::new(
-                    "build_inputs_changed",
-                    "Source changed before publication; retry to build a coherent version",
-                    json!({"before":final_hash,"after":publication_hash}),
-                ));
-            }
+            require_unchanged_inputs(&root, &manifest, profile, &inputs.source_hash)?;
             let published = root.join(".engine/builds").join(&build_id);
             if published.exists() {
-                fs::remove_dir_all(&staging).map_err(|e| CliError::io(&staging, e))?;
+                fs::remove_dir_all(&staging).map_err(|error| CliError::io(&staging, error))?;
             } else {
-                fs::rename(&staging, &published).map_err(|e| CliError::io(&published, e))?;
+                fs::rename(&staging, &published)
+                    .map_err(|error| CliError::io(&published, error))?;
             }
-            let ready = json!({
-                "cargo_output": {
-                    "native": native_artifacts.report.summary(),
-                    "wasm": wasm_artifacts.report.summary(),
-                },
-                "status": "ready",
-                "profile": profile,
-                "build_id": build_id,
-                "source_hash": final_hash,
-                "current_source_hash": final_hash,
-                "stale": false,
-                "diagnostics": diagnostics,
-                "successful_build_timings_ms": {
-                    "native_cargo": native_ms,
-                    "wasm_cargo": wasm_ms,
-                    "bindgen_and_staging": bindgen_started.elapsed().as_secs_f64() * 1000.0
-                },
-                "native": published.join(executable_name("engine_project")),
-                "web": published.join("web"),
-                "provenance": provenance
+            let mut ready = json!({
+                "cargo_output":{"native":native_artifacts.report.summary(),"wasm":wasm_artifacts.report.summary()},
+                "artifact_actions":{"native":if compile_native {"compiled"} else {"reused"},"wasm":if compile_wasm {"compiled"} else {"reused"},"web":"packaged"},
+                "last_build_plan":plan,"build_changes":input_changes(&root, &previous, &inputs)?,"build_reused":false,
+                "status":"ready","profile":profile,"build_id":build_id,"source_hash":inputs.source_hash,
+                "identities":inputs.identities,"current_identities":inputs.identities,"current_source_hash":inputs.source_hash,
+                "stale":false,"diagnostics":diagnostics,
+                "successful_build_timings_ms":{"native_cargo":native_ms,"wasm_cargo":wasm_ms,"bindgen_and_staging":staging_started.elapsed().as_secs_f64()*1000.0},
+                "native":published.join(executable_name("engine_project")),"web":published.join("web"),"provenance":provenance
             });
+            // Existing immutable publications must be just as intact as newly
+            // staged ones; never bless corrupted retained bytes on a cache hit.
+            verified_build(&root, &ready)?;
+            ready["rebuild_plan"] = identity::rebuild_plan(&ready, &inputs);
+            ready["stale_domains"] = json!([]);
             save_profile_status(&root, profile, &ready, select)?;
             Ok(ready)
         })();
@@ -802,7 +816,8 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         Err(error) => {
             let mut failed = previous;
             failed["status"] = json!("failed");
-            failed["current_source_hash"] = json!(source_hash);
+            failed["current_source_hash"] = json!(inputs.source_hash);
+            failed["current_identities"] = json!(inputs.identities);
             failed["stale"] = json!(true);
             failed["diagnostics"] = json!(diagnostics);
             failed["error"] = serde_json::to_value(&error).unwrap();
@@ -814,6 +829,88 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             ))
         }
     }
+}
+
+fn require_unchanged_inputs(
+    root: &Path,
+    manifest: &Manifest,
+    profile: BuildProfile,
+    expected: &str,
+) -> Result<(), CliError> {
+    let actual = fingerprint(root, manifest, profile)?;
+    if actual != expected {
+        return Err(CliError::new(
+            "build_inputs_changed",
+            "Source changed during the build; retry to publish a coherent application",
+            json!({"before":expected,"after":actual}),
+        ));
+    }
+    Ok(())
+}
+
+fn publication_identity(source: &str, inputs: &str, native: &str, wasm: &str, web: &str) -> String {
+    digest(
+        &serde_json::to_vec(
+            &json!({"source":source,"inputs":inputs,"native":native,"wasm":wasm,"web":web}),
+        )
+        .expect("publication identity JSON"),
+    )
+}
+
+fn bindgen_package(manifest: &Manifest, wasm: &Path, web: &Path) -> Result<(), CliError> {
+    let bindgen = std::env::var_os("WASM_BINDGEN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            manifest
+                .engine_path
+                .join(".tools/bin")
+                .join(executable_name("wasm-bindgen"))
+        });
+    let version = Process::new(&bindgen)
+        .arg("--version")
+        .output()
+        .map_err(|error| CliError::new("bindgen_missing", error.to_string(), json!({})))?;
+    if String::from_utf8_lossy(&version.stdout).trim() != format!("wasm-bindgen {BINDGEN_VERSION}")
+    {
+        return Err(CliError::new(
+            "bindgen_version",
+            "Wasm bindgen version differs from the pinned runtime",
+            json!({"expected":BINDGEN_VERSION}),
+        ));
+    }
+    let output = Process::new(&bindgen)
+        .arg(wasm)
+        .args(["--target", "web", "--out-name", "engine_web", "--out-dir"])
+        .arg(web.join("pkg"))
+        .output()
+        .map_err(|error| CliError::new("bindgen_failed", error.to_string(), json!({})))?;
+    if !output.status.success() {
+        return Err(CliError::new(
+            "bindgen_failed",
+            String::from_utf8_lossy(&output.stderr),
+            json!({}),
+        ));
+    }
+    Ok(())
+}
+
+fn verify_bridge(web: &Path) -> Result<(), CliError> {
+    let js = fs::read_to_string(web.join("pkg/engine_web.js"))
+        .map_err(|error| CliError::io(web, error))?;
+    for symbol in [
+        "class WasmSimulation",
+        "class ArenaRenderer",
+        "function initialize",
+    ] {
+        if !js.contains(symbol) {
+            return Err(CliError::new(
+                "bridge_link_failed",
+                format!("Generated application omitted public binding {symbol}"),
+                json!({}),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
@@ -828,6 +925,16 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
                 json!({}),
             )
         })?;
+    if !matches!(status["provenance"]["format_version"], Value::Null)
+        && status["provenance"]["format_version"] != 1
+        && status["provenance"]["format_version"] != 2
+    {
+        return Err(CliError::new(
+            "build_corrupt",
+            "Unsupported build provenance format",
+            json!({"build_id":id}),
+        ));
+    }
     if selected_profile(status) != selected_profile(&status["provenance"])
         || status["source_hash"] != status["provenance"]["source_hash"]
     {
@@ -861,7 +968,69 @@ fn verified_build(root: &Path, status: &Value) -> Result<PathBuf, CliError> {
             ));
         }
     }
+    if status["provenance"]["format_version"] == 2 {
+        verify_publication(&base, status, id)?;
+    }
     Ok(base)
+}
+
+/// Compatibility and reuse rely on the complete immutable publication, not
+/// merely its two executables. Verify the input index and executing Studio stamp
+/// against the same content address before any bytes can be reused.
+fn verify_publication(base: &Path, status: &Value, id: &str) -> Result<(), CliError> {
+    let corrupt = || {
+        CliError::new(
+            "build_corrupt",
+            "Published bundle differs from its provenance",
+            json!({"build_id":id}),
+        )
+    };
+    let provenance = &status["provenance"];
+    let stored: Value = serde_json::from_slice(&read_bounded(
+        &base.join("provenance.json"),
+        MAX_SOURCE_BYTES,
+    )?)
+    .map_err(|_| corrupt())?;
+    let input_bytes = read_bounded(&base.join("inputs.json"), MAX_SOURCE_BYTES)?;
+    let inputs: identity::BuildInputs =
+        serde_json::from_slice(&input_bytes).map_err(|_| corrupt())?;
+    let identities =
+        serde_json::to_value(&inputs.identities).map_err(crate::serialization_error)?;
+    if &stored != provenance
+        || provenance["build_id"] != id
+        || inputs.format_version != 2
+        || inputs.source_hash != status["source_hash"]
+        || identities != status["identities"]
+        || identities != provenance["identities"]
+        || provenance["input_hash"] != digest(&input_bytes)
+        || identities.as_object().is_none_or(|fields| {
+            fields.values().any(|value| {
+                value.as_str().is_none_or(|value| {
+                    value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            })
+        })
+    {
+        return Err(corrupt());
+    }
+    let web = base.join("web");
+    if provenance["payloads"]["web"] != publication::web_hash(&web, None)?
+        || provenance["web_source_hash"] != publication::web_hash(&web, Some(id))?
+        || publication_identity(
+            &inputs.source_hash,
+            &digest(&input_bytes),
+            provenance["payloads"]["native"]
+                .as_str()
+                .ok_or_else(corrupt)?,
+            provenance["payloads"]["wasm"]
+                .as_str()
+                .ok_or_else(corrupt)?,
+            provenance["web_source_hash"].as_str().ok_or_else(corrupt)?,
+        ) != id
+    {
+        return Err(corrupt());
+    }
+    Ok(())
 }
 
 /// Read the atomically selected immutable bundle, including the last good bundle
@@ -877,7 +1046,7 @@ pub fn selected_web(root: &Path) -> Option<PathBuf> {
 
 /// Return a verified current bundle, compiling and selecting one when necessary.
 /// This is an effectful operation: it can run Cargo and invalidate old saves by
-/// publishing a new source identity. Read-only callers should use `status`.
+/// publishing a changed simulation identity. Read-only callers should use `status`.
 pub fn ensure_current_build(root: &Path) -> Result<Value, CliError> {
     let value = status(root)?;
     if value["status"] != "ready" || value["stale"] == true {
@@ -1112,7 +1281,8 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
     let rust_tests = run_cargo(
         &root,
         &["test", "--locked", "-p", "game"],
-        build["source_hash"].as_str().unwrap(),
+        build["identities"]["simulation"].as_str().unwrap(),
+        build["identities"]["authoring"].as_str().unwrap(),
         &mut diagnostics,
         selected_profile(&build),
         CargoPhase::RustTests,
@@ -1445,10 +1615,10 @@ mod tests {
         let root = temporary.path().join("project");
         let sdk = temporary.path().join("sdk");
         fs::create_dir_all(&root).unwrap();
-        fs::create_dir_all(sdk.join("crates/engine_web/src")).unwrap();
+        fs::create_dir_all(sdk.join("crates/engine_render/src")).unwrap();
         fs::create_dir_all(sdk.join("web")).unwrap();
         fs::create_dir_all(sdk.join("examples")).unwrap();
-        let shader = sdk.join("crates/engine_web/src/arena.wgsl");
+        let shader = sdk.join("crates/engine_render/src/arena.wgsl");
         let sample = sdk.join("examples/arena.scene.json");
         fs::write(&shader, "fn shade() -> f32 { return 1.0; }").unwrap();
         fs::write(&sample, r#"{"name":"Starter"}"#).unwrap();
@@ -1668,6 +1838,78 @@ mod tests {
         );
         assert!(serde_json::from_value::<BuildRequest>(json!({"profile":"fast"})).is_err());
         assert!(serde_json::from_value::<BuildRequest>(json!({"unknown":true})).is_err());
+    }
+
+    #[test]
+    fn versioned_publications_verify_every_payload_input_and_identity() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = fs::canonicalize(temporary.path()).unwrap();
+        let stage = root.join("stage");
+        fs::create_dir_all(stage.join("web/pkg")).unwrap();
+        fs::write(
+            stage.join("web/app.js"),
+            "const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID\n",
+        )
+        .unwrap();
+        fs::write(stage.join("web/style.css"), "body {}").unwrap();
+        fs::write(stage.join("web/pkg/engine_web.js"), "bridge").unwrap();
+        fs::write(stage.join("web/pkg/engine_web_bg.wasm"), "wasm").unwrap();
+        fs::write(stage.join(executable_name("engine_project")), "native").unwrap();
+        let hash = digest(b"identity");
+        let identities = json!({"simulation":hash,"authoring":hash,"presentation":hash,"editor":hash,"native":hash,"wasm":hash});
+        let input_bytes = serde_json::to_vec(&json!({"format_version":2,"source_hash":hash,"identities":identities,"files":{},"boundary":{"promotions":[],"fallback_reasons":[]}})).unwrap();
+        fs::write(stage.join("inputs.json"), &input_bytes).unwrap();
+        let web_source_hash = publication::web_hash(&stage.join("web"), None).unwrap();
+        let id = publication_identity(
+            &hash,
+            &digest(&input_bytes),
+            &digest(b"native"),
+            &digest(b"wasm"),
+            &web_source_hash,
+        );
+        publication::stamp_studio(&stage.join("web"), &id).unwrap();
+        let provenance = json!({"format_version":2,"build_id":id,"source_hash":hash,"identities":identities,"input_hash":digest(&input_bytes),"web_source_hash":web_source_hash,"payloads":{"native":digest(b"native"),"wasm":digest(b"wasm"),"web":publication::web_hash(&stage.join("web"), None).unwrap()}});
+        fs::write(
+            stage.join("provenance.json"),
+            serde_json::to_vec(&provenance).unwrap(),
+        )
+        .unwrap();
+        let bundle = root.join(".engine/builds").join(&id);
+        fs::create_dir_all(bundle.parent().unwrap()).unwrap();
+        fs::rename(&stage, &bundle).unwrap();
+        let status = json!({"build_id":id,"source_hash":hash,"identities":identities,"provenance":provenance,"native":bundle.join(executable_name("engine_project")),"web":bundle.join("web")});
+        assert_eq!(verified_build(&root, &status).unwrap(), bundle);
+        for relative in [
+            "inputs.json",
+            "provenance.json",
+            "web/app.js",
+            "web/style.css",
+            "web/pkg/engine_web.js",
+            "web/pkg/engine_web_bg.wasm",
+        ] {
+            let path = bundle.join(relative);
+            let original = fs::read(&path).unwrap();
+            let mut corrupt = original.clone();
+            corrupt.extend_from_slice(b" ");
+            fs::write(&path, corrupt).unwrap();
+            // Whitespace preserves parsed JSON, so provenance byte formatting is
+            // not identity; input bytes and every executable/browser byte are.
+            if relative != "provenance.json" {
+                assert!(verified_build(&root, &status).is_err(), "{relative}");
+            }
+            fs::write(&path, original).unwrap();
+        }
+        let mut wrong = status.clone();
+        wrong["identities"]["simulation"] = json!(digest(b"other"));
+        assert_eq!(
+            verified_build(&root, &wrong).unwrap_err().code,
+            "build_corrupt"
+        );
+        fs::write(bundle.join("provenance.json"), "{}").unwrap();
+        assert_eq!(
+            verified_build(&root, &status).unwrap_err().code,
+            "build_corrupt"
+        );
     }
 
     #[test]

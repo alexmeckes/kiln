@@ -1,5 +1,5 @@
 //! Presentation-only material factors shared by imported and authored surfaces.
-use engine_runtime::{AlphaMode, RenderMaterialFeatures};
+use engine_core::{AlphaMode, RenderMaterialFeatures};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Values {

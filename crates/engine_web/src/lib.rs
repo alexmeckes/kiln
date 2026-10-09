@@ -16,8 +16,6 @@ mod progress;
 
 #[cfg(target_arch = "wasm32")]
 mod renderer;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod renderer_tests;
 #[cfg(target_arch = "wasm32")]
 pub use renderer::ArenaRenderer;
 

@@ -46,6 +46,20 @@ pub fn application_registry() -> Result<ComponentRegistry, String> {
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
     Ok(builder.model_registry().clone())
 }
+/// The authored data contract plus the selected application's authoring identity.
+/// Unlike the runtime catalog, this also changes for authoring-only code changes.
+pub fn application_authoring_catalog() -> Result<serde_json::Value, String> {
+    if let Some(mut builder) = application_builder()? {
+        // Existing game factories only stamp simulation identity. The selected
+        // native worker receives its authoring provenance from the build tool,
+        // independently of that game-owned factory and the runtime catalog.
+        if let Some(identity) = option_env!("ENGINE_PROJECT_AUTHORING_ID") {
+            builder.set_authoring_identity(identity)?;
+        }
+        return Ok(builder.authoring_catalog());
+    }
+    Ok(application_registry()?.catalog())
+}
 pub fn application_catalog() -> Result<serde_json::Value, String> {
     if let Some(builder) = application_builder()? {
         return Ok(builder.catalog());

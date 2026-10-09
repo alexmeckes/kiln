@@ -409,7 +409,7 @@ fn parent_nonuniform_scale_and_child_rotation_keep_exact_shear_for_render_and_pi
     let child = glam::Mat4::from_rotation_z(std::f32::consts::FRAC_PI_4);
     let composed = parent * child;
     let (scale, rotation, translation) = composed.to_scale_rotation_translation();
-    let entity: engine_runtime::RenderEntity = serde_json::from_value(serde_json::json!({
+    let entity: engine_core::RenderEntity = serde_json::from_value(serde_json::json!({
         "id":"test","label":"Child","kind":"box","translation":translation.to_array(),
         "rotation":rotation.to_array(),"scale":scale.to_array(),"color":[1,1,1],
         "role":"object","active":true,"world_matrix":composed.to_cols_array_2d()
@@ -632,7 +632,7 @@ fn character_entity(
     asset: &glb::ImportedAsset,
     node: usize,
     root: glam::Mat4,
-) -> engine_runtime::RenderEntity {
+) -> engine_core::RenderEntity {
     let source = &asset.nodes[node];
     let skin = source.skin.map(|i| serde_json::json!({
         "skin_index":i,"joint_world_matrices":asset.skins[i].joints.iter()
@@ -945,8 +945,8 @@ fn linear_material_data_mips_do_not_receive_srgb_transfer() {
 #[test]
 fn punctual_lights_use_composed_position_direction_and_enforce_capacity() {
     let mut light = sprite_entity("light", 0, 0.);
-    light.light = Some(engine_runtime::RenderLight {
-        kind: engine_runtime::LightKind::Spot,
+    light.light = Some(engine_core::RenderLight {
+        kind: engine_core::LightKind::Spot,
         color: [0.2, 0.4, 0.8],
         intensity: 12.,
         range: 7.,
@@ -985,8 +985,8 @@ fn expanded_mesh_instances_are_admitted_before_draw_record_allocation() {
 fn point_light_admission_does_not_require_an_unused_direction() {
     let mut entity = sprite_entity("point", 0, 0.);
     entity.world_matrix = Some(glam::Mat4::from_scale(Vec3::new(1., 1., 0.)).to_cols_array_2d());
-    entity.light = Some(engine_runtime::RenderLight {
-        kind: engine_runtime::LightKind::Point,
+    entity.light = Some(engine_core::RenderLight {
+        kind: engine_core::LightKind::Point,
         color: [1.; 3],
         intensity: 1.,
         range: 2.,
@@ -995,7 +995,7 @@ fn point_light_admission_does_not_require_an_unused_direction() {
         enabled: true,
     });
     assert_eq!(lighting::extract(&[entity.clone()]).unwrap().1, 1);
-    entity.light.as_mut().unwrap().kind = engine_runtime::LightKind::Spot;
+    entity.light.as_mut().unwrap().kind = engine_core::LightKind::Spot;
     assert!(lighting::extract(&[entity]).is_err());
 }
 
