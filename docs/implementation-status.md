@@ -161,6 +161,11 @@ of build freshness. Compact UTF-8 source overlays preserve exact authored bytes
 and legacy plan readability within the existing artifact bounds. This covers
 declared scenario tests; it does not run candidate Rust tests or infer missing
 coverage.
+The [suite acceptance record](change-suites-acceptance.json) records all eleven
+declared tests across both games plus two previews, 26 passing baseline/candidate
+runs, stale-test conflicts with fresh builds, a failing mandatory regression,
+publication/retry/undo and five matching Wasm/browser captures. It distinguishes
+the frozen gameplay proof from later diagnostic-bound verification.
 
 Tracked source assets now have stable authoring recipes and immutable runtime
 content hashes. Shared CLI/MCP/HTTP operations inspect bounded declared component

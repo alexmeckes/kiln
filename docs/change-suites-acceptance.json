@@ -1,0 +1,2238 @@
+{
+  "format": "engine-change-suites-acceptance",
+  "version": 1,
+  "recorded_at": "2026-10-09T07:14:49.506057+00:00",
+  "status": "passed_recorded_scope",
+  "passed": true,
+  "scope": "Required manifest-declared regression scenarios in executable change plans, with exact test-source pins, mandatory baseline/candidate evaluation, stale-source rejection and guarded tested publication.",
+  "evidence_storage": "Raw requests, responses, builds, immutable bundles and browser captures are retained locally under ignored test-results/change-suites/20261008-1. Validation logs are copied into its validation directory; this checked-in record preserves their hashes.",
+  "previous_milestone": {
+    "record": {
+      "path": "docs/change-plans-acceptance.json",
+      "sha256": "af5a9f487ed71eb3fd5ffef7aa5c22d36069d66c9392a466f186f78d0bf88e70",
+      "bytes": 79674
+    },
+    "scope": "Earlier executable change-plan proof. Its 765/275 test counts, optional fixed-case selections and ten browser captures are historical evidence; they are not relabeled as validation of required project suites."
+  },
+  "native": {
+    "passed": true,
+    "stage": "before_final_diagnostic_size_hardening",
+    "profile": "dev",
+    "games": {
+      "action": {
+        "name": "Signal Run",
+        "passed": true,
+        "report": {
+          "path": "test-results/change-suites/20261008-1/action/report.json",
+          "sha256": "2824df22a738f1cf608141fc4a6e49c12eb0c3efe8266ebf4331e07b8879530f",
+          "bytes": 176259
+        },
+        "build": {
+          "build_id": "5a6959a5a692664b1c1237395c27460f98ac9c0438ad3f5d931e95164fd132ed",
+          "source_hash": "bef0214d1a8338a75731d7e10fd340f29a3d77cfb27b247961cd5853c8d24e37",
+          "identities": {
+            "authoring": "d5b5bc04f5293fa80185746d916a2149d195c90b625a4cf1b007d951894029be",
+            "editor": "fb6fe4809bd8293baf17f459081c546ec4eaa52453478859c3e71aebf9a1d8db",
+            "native": "1140b0808ebcb34de5736d5d4ea25d1b4ea8971f56cf359a428036f0372f3ca4",
+            "presentation": "cac23fdaf1f212a939352948f09c275063a0a411dc1ca6106814df21e29caf26",
+            "simulation": "d8df5b87a5c643d32aaef63c0d6fa42f6f7a64daa0192115d0ccaed76b0019a3",
+            "wasm": "1c8a16829d44f76377c427318dd2d3698d49057ed2619dc9bf46f5bebde2a3d7"
+          },
+          "native": "test-results/change-suites/20261008-1/action/game/.engine/builds/5a6959a5a692664b1c1237395c27460f98ac9c0438ad3f5d931e95164fd132ed/engine_project",
+          "web": "test-results/change-suites/20261008-1/action/game/.engine/builds/5a6959a5a692664b1c1237395c27460f98ac9c0438ad3f5d931e95164fd132ed/web"
+        },
+        "suite": {
+          "case_count": 6,
+          "cases": [
+            {
+              "action_frames": 71,
+              "assertion_count": 2,
+              "mode": "scene",
+              "name": "project/1",
+              "path": "tests/traversal.scenario.json",
+              "revision": "06c03bde6771a843dac59dc3c02a11eff3b01cab03bbc30ec5bce90d96407688",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 71
+            },
+            {
+              "action_frames": 290,
+              "assertion_count": 1,
+              "mode": "scene",
+              "name": "project/2",
+              "path": "tests/combat.scenario.json",
+              "revision": "0768aad64c2623aa474ea0ebe230355ee9a6737e3c807f95e4e28d086b190a3e",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 290
+            },
+            {
+              "action_frames": 1067,
+              "assertion_count": 3,
+              "mode": "scene",
+              "name": "project/3",
+              "path": "tests/mission.scenario.json",
+              "revision": "4c706b7d9fb1e6c04f7c58876b8e4bf880379147a6086e19b787f4a5aa97f1d0",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 1067
+            },
+            {
+              "action_frames": 715,
+              "assertion_count": 2,
+              "mode": "scene",
+              "name": "project/4",
+              "path": "tests/defeat.scenario.json",
+              "revision": "941825f19c036cfdbb28f8bb3e94ec25ca1ccc26ff24c0068c1347c2cee57615",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 715
+            },
+            {
+              "action_frames": 717,
+              "assertion_count": 3,
+              "mode": "scene",
+              "name": "project/5",
+              "path": "tests/restart.scenario.json",
+              "revision": "7e5007688326b7fa933eca4ddc4a39a699456dac39c2c2e5db70492aaad44bcc",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 717
+            },
+            {
+              "action_frames": 1820,
+              "assertion_count": 6,
+              "mode": "session",
+              "name": "project/6",
+              "path": "tests/campaign.scenario.json",
+              "revision": "2d2e751a72355a7fd89c12d6676ea29654a6fc3f6bf7c4bbd3f83d74a68a3de8",
+              "scene_path": "scenes/hub.scene.json",
+              "seed": 17,
+              "ticks": 1820
+            }
+          ],
+          "default_timeout_ms": 5000,
+          "manifest_revision": "7fc7279a86d206cfa39c790ba872485a7cd58097c5acd5600498bbd14e534d1d",
+          "mode": "project",
+          "source_bytes": 574524,
+          "suite_id": "2b32398efc51c6f867c1fd18aa971dd16a042a690dd5d1984f0372dd67c565c4",
+          "total_ticks": 4680
+        },
+        "candidate_id": "f32c31727534e6cf33c457823c202b3dcb641fef2812e1b9606665c4ce5c0767",
+        "evaluation_id": "28731c7308abc1b199537a6db2f8a45d324a6b77a58b4f51a4089f43e6550b05",
+        "query_observation": {
+          "inventory_hash": "755d7a863d74873480fb50b4803bf3c3f79f120ab25c79873dbf0871fe8bcb80",
+          "project_id": "eea8520bbfa64d90d3175f76ea98c9b4fe276855089663e5b7d9e666a72f94fc",
+          "runtime_catalog": "4d7b55815428a61b3eccc7465fe868d5c2e6f840dbffc3c10601cb192a47387d",
+          "validation_catalog": "6546018cd41be7da85010ba08d59652c4ff873578af5655b19c5eed95c3e71bd"
+        },
+        "bundle": {
+          "path": "test-results/change-suites/20261008-1/action/game/.engine/changes/bundles/cf1eea0d2a6fb95b0ebc4be227e48f28149cd0387d0e6eb9ffe569b27fc9ba80.json",
+          "sha256": "cf1eea0d2a6fb95b0ebc4be227e48f28149cd0387d0e6eb9ffe569b27fc9ba80",
+          "bytes": 114503572,
+          "maximum_bytes": 134217728,
+          "within_bound": true
+        },
+        "evaluation_artifact": {
+          "path": "test-results/change-suites/20261008-1/action/game/.engine/changes/evaluations/28731c7308abc1b199537a6db2f8a45d324a6b77a58b4f51a4089f43e6550b05.json",
+          "sha256": "28731c7308abc1b199537a6db2f8a45d324a6b77a58b4f51a4089f43e6550b05",
+          "bytes": 83293046
+        },
+        "ordered_evaluated_case_names": [
+          "project/1",
+          "project/2",
+          "project/3",
+          "project/4",
+          "project/5",
+          "project/6",
+          "preview"
+        ],
+        "mandatory_case_count": 6,
+        "additional_case_count": 1,
+        "positive_baseline_candidate_runs": 14,
+        "cases": [
+          {
+            "endpoint_assertions": 2,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/1",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 71,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 71,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "270fd000d0742338c765280a31b48f4e48b4c33668b94f9a9df9fda926aea108",
+              "wall_time_ms": 5725
+            },
+            "candidate": {
+              "advanced": 71,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "f933572e6e2094ae581d64756d1a8ef1d5e0bc8b919ec24742ce6b3653f35784",
+              "wall_time_ms": 5891
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 71,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 71,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 71,
+                "retained_trace_ticks": 71
+              },
+              "candidate": {
+                "advanced_ticks": 71,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 71,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 71,
+                "retained_trace_ticks": 71
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 1,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/2",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 290,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 290,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "a2478d04903227956b581c32c1cbd1d99f7c8ba4caabf3885fbd1ef297f0fdb1",
+              "wall_time_ms": 25235
+            },
+            "candidate": {
+              "advanced": 290,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "afd392be511f008c46627f47727b946fc137b376c3421653e281a94a3c3a9108",
+              "wall_time_ms": 24385
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 290,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 163,
+                "last_retained_tick": 290,
+                "omitted_trace_ticks": 162,
+                "retained_tick_hashes": 290,
+                "retained_trace_ticks": 128
+              },
+              "candidate": {
+                "advanced_ticks": 290,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 163,
+                "last_retained_tick": 290,
+                "omitted_trace_ticks": 162,
+                "retained_tick_hashes": 290,
+                "retained_trace_ticks": 128
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 3,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/3",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 1067,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 1067,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 3
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "d69b058f04f2b107e0f7b7a785914005abad5c8ff02e3bf610b009fd61bec939",
+              "wall_time_ms": 96619
+            },
+            "candidate": {
+              "advanced": 1067,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 3
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "0c3cb6438a4bd403667abdcb76d1752942cf866e4f8d97140282a1282b945c51",
+              "wall_time_ms": 89007
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 1067,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 940,
+                "last_retained_tick": 1067,
+                "omitted_trace_ticks": 939,
+                "retained_tick_hashes": 1067,
+                "retained_trace_ticks": 128
+              },
+              "candidate": {
+                "advanced_ticks": 1067,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 940,
+                "last_retained_tick": 1067,
+                "omitted_trace_ticks": 939,
+                "retained_tick_hashes": 1067,
+                "retained_trace_ticks": 128
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 2,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/4",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 715,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 715,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "13e9a6b3caa2c5244481f994f137064319032c18a09fd13a057142f5887cb827",
+              "wall_time_ms": 60567
+            },
+            "candidate": {
+              "advanced": 715,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "d3d77af1835a5cd941a300ab1b2421bec4044f39ce4fba10dd135faabfa14e40",
+              "wall_time_ms": 74832
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 715,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 588,
+                "last_retained_tick": 715,
+                "omitted_trace_ticks": 587,
+                "retained_tick_hashes": 715,
+                "retained_trace_ticks": 128
+              },
+              "candidate": {
+                "advanced_ticks": 715,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 588,
+                "last_retained_tick": 715,
+                "omitted_trace_ticks": 587,
+                "retained_tick_hashes": 715,
+                "retained_trace_ticks": 128
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 3,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/5",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 717,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 717,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 3
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "8028371c0627b7471e7a9ff8ddcb38a9c1daeb09fc79e81a758bcd281096672c",
+              "wall_time_ms": 89581
+            },
+            "candidate": {
+              "advanced": 717,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 3
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "14ada3c9844752e998e2dd2ab6e356476fb93eca4bf749ce0715b47fa0bc7d0b",
+              "wall_time_ms": 81054
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 717,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 590,
+                "last_retained_tick": 717,
+                "omitted_trace_ticks": 589,
+                "retained_tick_hashes": 717,
+                "retained_trace_ticks": 128
+              },
+              "candidate": {
+                "advanced_ticks": 717,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 590,
+                "last_retained_tick": 717,
+                "omitted_trace_ticks": 589,
+                "retained_tick_hashes": 717,
+                "retained_trace_ticks": 128
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 6,
+            "invariants": 0,
+            "mode": "session",
+            "name": "project/6",
+            "path": "scenes/hub.scene.json",
+            "seed": 17,
+            "ticks": 1820,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 1820,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 6
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "43bc035198a41ac6c9d19a798b1fd86e20682df13aec1b296641638c9549fcc7",
+              "wall_time_ms": 190175
+            },
+            "candidate": {
+              "advanced": 1820,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 6
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "4df01474b2cf8997d2d9366e9b31586713d1dd36a3cdd9cdb9133aac88b08250",
+              "wall_time_ms": 180409
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 1820,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1693,
+                "last_retained_tick": 1820,
+                "omitted_trace_ticks": 1692,
+                "retained_tick_hashes": 1820,
+                "retained_trace_ticks": 128
+              },
+              "candidate": {
+                "advanced_ticks": 1820,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1693,
+                "last_retained_tick": 1820,
+                "omitted_trace_ticks": 1692,
+                "retained_tick_hashes": 1820,
+                "retained_trace_ticks": 128
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 1,
+            "invariants": 1,
+            "mode": "scene",
+            "name": "preview",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 60,
+            "mandatory": false,
+            "timeout_ms": 10000,
+            "baseline": {
+              "advanced": 60,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "da6e318d1cd5a297458909631a30fa6e5f43d6d9b9c6118546902e6ca2ed9ba8",
+              "wall_time_ms": 5281
+            },
+            "candidate": {
+              "advanced": 60,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "df915e6e1c0ff7c70cda125788c196b4a4bdba8d44ff70586c90d33c365588bd",
+              "wall_time_ms": 5192
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 60,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 60,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 60,
+                "retained_trace_ticks": 60
+              },
+              "candidate": {
+                "advanced_ticks": 60,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 60,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 60,
+                "retained_trace_ticks": 60
+              }
+            }
+          }
+        ],
+        "fresh_build_witnesses": {
+          "changed_test_before_prepare": {
+            "status": "ready",
+            "stale": false,
+            "build_id": "5a6959a5a692664b1c1237395c27460f98ac9c0438ad3f5d931e95164fd132ed"
+          },
+          "changed_test_before_publication": {
+            "status": "ready",
+            "stale": false,
+            "build_id": "5a6959a5a692664b1c1237395c27460f98ac9c0438ad3f5d931e95164fd132ed"
+          }
+        },
+        "rejections": [
+          {
+            "operation": "prepare",
+            "code": "change_suite_required",
+            "request": {
+              "path": "test-results/change-suites/20261008-1/action/006-change.request.json",
+              "sha256": "5f03294625c19deb815e5bb4c1e27b2b95e2d6daa66cac330ee9708954291bb2",
+              "bytes": 5261134
+            },
+            "response": {
+              "path": "test-results/change-suites/20261008-1/action/006-change.stdout.json",
+              "sha256": "e8a6e5c2d6d3b30f257dd01dbeef12293661b5fd3a14d1dfaf0b101865fe690d",
+              "bytes": 185
+            },
+            "exit_code": 1
+          },
+          {
+            "operation": "prepare",
+            "code": "change_suite_conflict",
+            "request": {
+              "path": "test-results/change-suites/20261008-1/action/008-change.request.json",
+              "sha256": "00d3e05ddf05e02fbc3616a84bed75f1cfa682873c886e129d608a1f6f9a27cf",
+              "bytes": 5261259
+            },
+            "response": {
+              "path": "test-results/change-suites/20261008-1/action/008-change.stdout.json",
+              "sha256": "6921875b34fb04686342ad437fd7bea3cf8c3fd238a3edbf3a7a152eec2ac5cf",
+              "bytes": 381
+            },
+            "exit_code": 1
+          },
+          {
+            "operation": "publish",
+            "code": "change_suite_conflict",
+            "request": {
+              "path": "test-results/change-suites/20261008-1/action/015-change.request.json",
+              "sha256": "e060e0d933fdff51a819f82fc729dfd846b2cfd9f184513a1bf19328bb525f9c",
+              "bytes": 243
+            },
+            "response": {
+              "path": "test-results/change-suites/20261008-1/action/015-change.stdout.json",
+              "sha256": "e6cb72b565257963d0729d914f27cf872a56485c1a2575bb6345927e9241891e",
+              "bytes": 374
+            },
+            "exit_code": 1
+          }
+        ],
+        "stale_source_control": "Append only a newline to the first declared test, preserving a fresh unchanged build; reject old suite preparation/publication. Restore the exact original test bytes before publication.",
+        "gameplay_mutations": [
+          {
+            "entity": "30000000-0000-4000-8000-000000000200",
+            "component": "signal.drone_navigation@1",
+            "field": "patrol_speed",
+            "before": 1.5,
+            "after": 1.25
+          }
+        ],
+        "observed_runtime_scalar": {
+          "pointer": "/scene/entities/30000000-0000-4000-8000-000000000200/components/engine.navigation_agent@1/speed",
+          "candidate": 1.25,
+          "baseline": 1.5
+        },
+        "presentation_evidence": {
+          "passed": true,
+          "case": "preview",
+          "tick": 60,
+          "entity": "30000000-0000-4000-8000-000000000605",
+          "expected_typed": {
+            "text": "Retry / R",
+            "background": [
+              0.3499999940395355,
+              0.11999999731779099,
+              0.25999999046325684,
+              0.9599999785423279
+            ]
+          },
+          "baseline": {
+            "text": "Restart / R",
+            "background": [
+              0.15000000596046448,
+              0.20000000298023224,
+              0.27000001072883606,
+              0.8999999761581421
+            ]
+          },
+          "candidate": {
+            "text": "Retry / R",
+            "background": [
+              0.3499999940395355,
+              0.11999999731779099,
+              0.25999999046325684,
+              0.9599999785423279
+            ]
+          },
+          "scope": "Exact native snapshot UI fields; GPU pixels and layout are separate evidence"
+        },
+        "publication": {
+          "transaction_id": "92d19ce8-b685-4449-9dc8-e0b0c56e7e6a",
+          "exact_retry_and_journal_status_checked": true,
+          "writes": [
+            {
+              "path": "scenes/main.scene.json",
+              "before_revision": "63fba3cf04c29f8854178ade1bc7c3767444722672f7cd175b21415bb33be93a",
+              "after_revision": "caeacc29121bb381641d50f2f2fb5804652fee1bdb00a1df0f96b9686dbce70d"
+            }
+          ]
+        },
+        "undo": {
+          "transaction_id": "9df38897-8c5d-4616-b5fc-376a4e28b4c8",
+          "undo_of": "92d19ce8-b685-4449-9dc8-e0b0c56e7e6a",
+          "exact_authored_bytes_restored": true,
+          "source_inventory": {
+            "path": "test-results/change-suites/20261008-1/action/source-files.json",
+            "sha256": "accd21335b9ea12fb17d8dc29302f4651afe4459260e6d71557989a40d402112",
+            "bytes": 10139
+          },
+          "clone_before_inventory": {
+            "path": "test-results/change-suites/20261008-1/action/project-files-before.json",
+            "sha256": "1150be66c599bd2dc9764510db911af1c64a6769a3d3fa3902ae004656d2fd56",
+            "bytes": 10139
+          },
+          "clone_after_inventory": {
+            "path": "test-results/change-suites/20261008-1/action/project-files-after-undo.json",
+            "sha256": "1150be66c599bd2dc9764510db911af1c64a6769a3d3fa3902ae004656d2fd56",
+            "bytes": 10139
+          }
+        },
+        "original_game_unchanged": true,
+        "cache_warmup": {
+          "source": "test-results/change-plans/20261008-2/action/game/.engine/target",
+          "target": "test-results/change-suites/20261008-1/action/game/.engine/target",
+          "separate_inodes": true,
+          "witness": "wasm32-unknown-unknown/release/deps/libuuid-3620749391c24634.rlib",
+          "scope": "Cargo compilation cache only; no old build selection or provenance copied"
+        },
+        "checks": [
+          "Missing and stale suite observations reject preparation while test-only edits leave the build fresh",
+          "Every manifest regression plus the authored preview passes on both baseline and candidate",
+          "The bounded immutable bundle retains exact gameplay and native presentation evidence",
+          "Changed test bytes reject publication even with the same fresh compiled build",
+          "Restoring exact test bytes permits tested publication and its exact retry",
+          "Grouped undo restores the private clone; original game remains unchanged"
+        ],
+        "public_cli_commands": 23
+      },
+      "tactics": {
+        "name": "Lumen Tactics",
+        "passed": true,
+        "report": {
+          "path": "test-results/change-suites/20261008-1/tactics/report.json",
+          "sha256": "c0bf859045e1385c30b7f7c194fa1083363e7d4917748ccb74044cf358cf0794",
+          "bytes": 266917
+        },
+        "build": {
+          "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3",
+          "source_hash": "d5a5fe2b22220e24abf28eb65a49bdba64cff6397fd744ddfc0ad66efb0ffe4d",
+          "identities": {
+            "authoring": "13ba29bf0ca883178956d51c3d116f448f39c7ccdd95691397466dbff33afd7c",
+            "editor": "fb6fe4809bd8293baf17f459081c546ec4eaa52453478859c3e71aebf9a1d8db",
+            "native": "dcce2666e17171bb8adb3238ae1e685a058160ba4249fea95282a1cd471a4883",
+            "presentation": "1a95faaae7755283fba12ec66999adbcf6ea640d9d60feea49d61d6897c1c03d",
+            "simulation": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+            "wasm": "674b315297881b95e91de91906b3bf5839bbdff9b0d7349ec480ef114e1301ce"
+          },
+          "native": "test-results/change-suites/20261008-1/tactics/game/.engine/builds/ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3/engine_project",
+          "web": "test-results/change-suites/20261008-1/tactics/game/.engine/builds/ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3/web"
+        },
+        "suite": {
+          "case_count": 5,
+          "cases": [
+            {
+              "action_frames": 6,
+              "assertion_count": 2,
+              "mode": "scene",
+              "name": "project/1",
+              "path": "tests/movement.scenario.json",
+              "revision": "b8ed9b36ae7aa384bb6fe67ed1fd2646d2476bd247a5a799bf0fb8f4b74717f9",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 6
+            },
+            {
+              "action_frames": 10,
+              "assertion_count": 3,
+              "mode": "scene",
+              "name": "project/2",
+              "path": "tests/combat.scenario.json",
+              "revision": "b58f849837ee76ec284e12c3a85502a86c4e251167cbfcc5a77f3656b578c630",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 10
+            },
+            {
+              "action_frames": 46,
+              "assertion_count": 3,
+              "mode": "scene",
+              "name": "project/3",
+              "path": "tests/restart.scenario.json",
+              "revision": "742de48250404f33043f98203837d7c00a2bcb13c423ca66ac7ea5523e94d83a",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 46
+            },
+            {
+              "action_frames": 691,
+              "assertion_count": 4,
+              "mode": "scene",
+              "name": "project/4",
+              "path": "tests/campaign.scenario.json",
+              "revision": "0b6ac979f5dbaefc3e15ddf37d3dcebbd1d32bbf192fab9cc904caf80dcad7e6",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 691
+            },
+            {
+              "action_frames": 391,
+              "assertion_count": 2,
+              "mode": "scene",
+              "name": "project/5",
+              "path": "tests/defeat.scenario.json",
+              "revision": "30506887f38fc6f401ae5f7e71a20f65680c4041f30f4813418f4e1f1c249668",
+              "scene_path": "scenes/main.scene.json",
+              "seed": 17,
+              "ticks": 391
+            }
+          ],
+          "default_timeout_ms": 5000,
+          "manifest_revision": "335f16136c2233a3441ae8e789e353931c70f3707b4abdf88c13c1b6fe1c3602",
+          "mode": "project",
+          "source_bytes": 48352,
+          "suite_id": "14f878cb1f1a641c577df48b834990ea5d99b88900b1b9e6a45da4f6924db90f",
+          "total_ticks": 1144
+        },
+        "candidate_id": "f7e5b7bf70a7badce99cdf8878a51a8428b34e633fa458cef6f44baf5ec55b1c",
+        "evaluation_id": "5e9c5d40610430bcef745cbdec4f375ff0b1397bb7895dbe3fb97d96750787bd",
+        "query_observation": {
+          "inventory_hash": "421b21d03bcdd13173b2c7a743419ac37fb1f77bf8554ac8c3bbbd1bc68f6233",
+          "project_id": "6e7c92cac53a4b0e11517d5f1e2cd1b1e7c08826a1552a3033c5835308c44274",
+          "runtime_catalog": "c065261a7826e6962d8e60d09b6a8277c70ef7ba8ae80e3598c7e0ccc446ad56",
+          "validation_catalog": "994b2fc4229b783a0db37d20a31159456d0696d5f2495b6e9b1da42485dd6085"
+        },
+        "bundle": {
+          "path": "test-results/change-suites/20261008-1/tactics/game/.engine/changes/bundles/6e9a1e249ee2a493b83c9aec5807c987ee1ea7abe91a1f534a565c1db4371b50.json",
+          "sha256": "6e9a1e249ee2a493b83c9aec5807c987ee1ea7abe91a1f534a565c1db4371b50",
+          "bytes": 5496445,
+          "maximum_bytes": 134217728,
+          "within_bound": true
+        },
+        "evaluation_artifact": {
+          "path": "test-results/change-suites/20261008-1/tactics/game/.engine/changes/evaluations/5e9c5d40610430bcef745cbdec4f375ff0b1397bb7895dbe3fb97d96750787bd.json",
+          "sha256": "5e9c5d40610430bcef745cbdec4f375ff0b1397bb7895dbe3fb97d96750787bd",
+          "bytes": 5255413
+        },
+        "ordered_evaluated_case_names": [
+          "project/1",
+          "project/2",
+          "project/3",
+          "project/4",
+          "project/5",
+          "preview"
+        ],
+        "mandatory_case_count": 5,
+        "additional_case_count": 1,
+        "positive_baseline_candidate_runs": 12,
+        "cases": [
+          {
+            "endpoint_assertions": 2,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/1",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 6,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 6,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "8a5033b0a3694fd0b40a7900cd4c7caa0d7b9b5fae125d63c8e0649e2a84bb8a",
+              "wall_time_ms": 151
+            },
+            "candidate": {
+              "advanced": 6,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "36da6d8967c0fa1c9c3a30cd8b33d9abf4b80bd7692700c2fbe0d46d151a115c",
+              "wall_time_ms": 150
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 6,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 6,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 6,
+                "retained_trace_ticks": 6
+              },
+              "candidate": {
+                "advanced_ticks": 6,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 6,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 6,
+                "retained_trace_ticks": 6
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 3,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/2",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 10,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 10,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 3
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "bb5b722cc1bc7074f0daaf4d237caa4e552f73b4f2966da6f2c9c0eea3938b7d",
+              "wall_time_ms": 167
+            },
+            "candidate": {
+              "advanced": 10,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 3
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "a6e761e177ba3ee9110213137f9a9e62878a3dbd01fe00b5c82a8d8e890fdef6",
+              "wall_time_ms": 170
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 10,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 10,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 10,
+                "retained_trace_ticks": 10
+              },
+              "candidate": {
+                "advanced_ticks": 10,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 10,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 10,
+                "retained_trace_ticks": 10
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 3,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/3",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 46,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 46,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 3
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "dd28311d516c992f1394b6244ca445c62f8b4a2348d9508912fb17b6fb2bae03",
+              "wall_time_ms": 352
+            },
+            "candidate": {
+              "advanced": 46,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 3
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "97c4b9550a7d848dc0107ba8e785af39545d07ec75674057f6076a77ccd65941",
+              "wall_time_ms": 334
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 46,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 46,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 46,
+                "retained_trace_ticks": 46
+              },
+              "candidate": {
+                "advanced_ticks": 46,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 46,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 46,
+                "retained_trace_ticks": 46
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 4,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/4",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 691,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 691,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 4
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "e90201393a47c3859874d5a5578564d5220497a7e18d709771807ecb739516bd",
+              "wall_time_ms": 4926
+            },
+            "candidate": {
+              "advanced": 691,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 4
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "6d64778145a6547f7781b6df4ff79efc719afdf97d1c46cc00bec7a931844932",
+              "wall_time_ms": 5169
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 691,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 564,
+                "last_retained_tick": 691,
+                "omitted_trace_ticks": 563,
+                "retained_tick_hashes": 691,
+                "retained_trace_ticks": 128
+              },
+              "candidate": {
+                "advanced_ticks": 691,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 564,
+                "last_retained_tick": 691,
+                "omitted_trace_ticks": 563,
+                "retained_tick_hashes": 691,
+                "retained_trace_ticks": 128
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 2,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "project/5",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 391,
+            "mandatory": true,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 391,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "462775a4bbd7f016cc6fed105c15ea17b1be18d5338556ecbf581a2b79ef9845",
+              "wall_time_ms": 2684
+            },
+            "candidate": {
+              "advanced": 391,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "09f6ecb6bb6d97c5592773f6e55ff0b8c6bb88d709458202c2b80279e589c4fb",
+              "wall_time_ms": 2591
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 391,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 264,
+                "last_retained_tick": 391,
+                "omitted_trace_ticks": 263,
+                "retained_tick_hashes": 391,
+                "retained_trace_ticks": 128
+              },
+              "candidate": {
+                "advanced_ticks": 391,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 264,
+                "last_retained_tick": 391,
+                "omitted_trace_ticks": 263,
+                "retained_tick_hashes": 391,
+                "retained_trace_ticks": 128
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 1,
+            "invariants": 1,
+            "mode": "scene",
+            "name": "preview",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 60,
+            "mandatory": false,
+            "timeout_ms": 10000,
+            "baseline": {
+              "advanced": 60,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "36b1423edf3b87169a81c8bb75b62f6a80709872fe4078d658ddcb195d76187f",
+              "wall_time_ms": 417
+            },
+            "candidate": {
+              "advanced": 60,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "1310f473d1a8095b0eba9de725b50c3d41a606f4488bcffade3e17236735491d",
+              "wall_time_ms": 423
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 60,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 60,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 60,
+                "retained_trace_ticks": 60
+              },
+              "candidate": {
+                "advanced_ticks": 60,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 60,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 60,
+                "retained_trace_ticks": 60
+              }
+            }
+          }
+        ],
+        "fresh_build_witnesses": {
+          "changed_test_before_prepare": {
+            "status": "ready",
+            "stale": false,
+            "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3"
+          },
+          "false_declared_regression": {
+            "status": "ready",
+            "stale": false,
+            "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3"
+          },
+          "changed_test_before_publication": {
+            "status": "ready",
+            "stale": false,
+            "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3"
+          }
+        },
+        "rejections": [
+          {
+            "operation": "prepare",
+            "code": "change_suite_required",
+            "request": {
+              "path": "test-results/change-suites/20261008-1/tactics/006-change.request.json",
+              "sha256": "90495bffce23ae06dda0eca0ff562f484f88056ad420b4f3a8abc4036a4d4e24",
+              "bytes": 73805
+            },
+            "response": {
+              "path": "test-results/change-suites/20261008-1/tactics/006-change.stdout.json",
+              "sha256": "e8a6e5c2d6d3b30f257dd01dbeef12293661b5fd3a14d1dfaf0b101865fe690d",
+              "bytes": 185
+            },
+            "exit_code": 1
+          },
+          {
+            "operation": "prepare",
+            "code": "change_suite_conflict",
+            "request": {
+              "path": "test-results/change-suites/20261008-1/tactics/008-change.request.json",
+              "sha256": "00c27fe4fb760420e43efc380a75338fc74c6b4c6c9e88cdaad489b2faad15ca",
+              "bytes": 73930
+            },
+            "response": {
+              "path": "test-results/change-suites/20261008-1/tactics/008-change.stdout.json",
+              "sha256": "03a8e573919de414e1e35aa3a7929fff7ca7e70db41abe64a764f1a3eab48f4e",
+              "bytes": 381
+            },
+            "exit_code": 1
+          },
+          {
+            "operation": "publish",
+            "code": "change_tests_failed",
+            "request": {
+              "path": "test-results/change-suites/20261008-1/tactics/015-change.request.json",
+              "sha256": "2890ebf9cf05ed281189c87ee197b416c6f062896a66bbbd67d699167997ede8",
+              "bytes": 245
+            },
+            "response": {
+              "path": "test-results/change-suites/20261008-1/tactics/015-change.stdout.json",
+              "sha256": "c9d8460b2f904f5630d61f8f871076d905860429ebda66dcb13bcba3c7bbe884",
+              "bytes": 163
+            },
+            "exit_code": 1
+          },
+          {
+            "operation": "publish",
+            "code": "change_suite_conflict",
+            "request": {
+              "path": "test-results/change-suites/20261008-1/tactics/022-change.request.json",
+              "sha256": "74de24b54eef91a9dd47d47371736156b6b4132c620158e853d0499a0f9a631e",
+              "bytes": 243
+            },
+            "response": {
+              "path": "test-results/change-suites/20261008-1/tactics/022-change.stdout.json",
+              "sha256": "a0e27f2a493f400ac6f4eb1ca0bce403dc693b575f488b14c85c3992f904441e",
+              "bytes": 374
+            },
+            "exit_code": 1
+          }
+        ],
+        "stale_source_control": "Append only a newline to the first declared test, preserving a fresh unchanged build; reject old suite preparation/publication. Restore the exact original test bytes before publication.",
+        "gameplay_mutations": [
+          {
+            "entity": "20000000-0000-4000-8000-000000000001",
+            "component": "tactics.campaign@1",
+            "field": "levels[0].rows[0][0]",
+            "before": ".",
+            "after": "~",
+            "meaning": "Corner traversal cost changes from 1 to 2"
+          }
+        ],
+        "observed_runtime_scalar": {
+          "pointer": "/scene/entities/20000000-0000-4000-8000-000000000002/components/engine.grid_map@1/costs/0",
+          "candidate": 2,
+          "baseline": 1
+        },
+        "presentation_evidence": {
+          "passed": true,
+          "case": "preview",
+          "tick": 60,
+          "entity": "20000000-0000-4000-8000-000000000301",
+          "expected_typed": {
+            "text": "LUMEN / FIELD TEST",
+            "color": [
+              0.9399999976158142,
+              0.6800000071525574,
+              0.2800000011920929,
+              1.0
+            ]
+          },
+          "baseline": {
+            "text": "LUMEN / TACTICS",
+            "color": [
+              0.44999998807907104,
+              0.9100000262260437,
+              0.9599999785423279,
+              1.0
+            ]
+          },
+          "candidate": {
+            "text": "LUMEN / FIELD TEST",
+            "color": [
+              0.9399999976158142,
+              0.6800000071525574,
+              0.2800000011920929,
+              1.0
+            ]
+          },
+          "scope": "Exact native snapshot UI fields; GPU pixels and layout are separate evidence"
+        },
+        "publication": {
+          "transaction_id": "7d9d7fc0-db66-4393-a449-b1bf31a0f44f",
+          "exact_retry_and_journal_status_checked": true,
+          "writes": [
+            {
+              "path": "scenes/main.scene.json",
+              "before_revision": "34354ad3509afc5443affb881d4c4b27dfc775407ccd6012291f55b5fe61128e",
+              "after_revision": "a9dfceed56e57c308af0919fabbef520c1e5344aa62b32853cc67391cc28ab1f"
+            }
+          ]
+        },
+        "undo": {
+          "transaction_id": "b9723a35-3201-463d-b623-482a60648789",
+          "undo_of": "7d9d7fc0-db66-4393-a449-b1bf31a0f44f",
+          "exact_authored_bytes_restored": true,
+          "source_inventory": {
+            "path": "test-results/change-suites/20261008-1/tactics/source-files.json",
+            "sha256": "620ee0824b6474103c8b4d72ff5ee7fa8e29688d086167b95a42cbd0846cb075",
+            "bytes": 7004
+          },
+          "clone_before_inventory": {
+            "path": "test-results/change-suites/20261008-1/tactics/project-files-before.json",
+            "sha256": "716b5427a61d9460c98d6506b53a391a4a83098ea261ef30bc268ea520314066",
+            "bytes": 7004
+          },
+          "clone_after_inventory": {
+            "path": "test-results/change-suites/20261008-1/tactics/project-files-after-undo.json",
+            "sha256": "716b5427a61d9460c98d6506b53a391a4a83098ea261ef30bc268ea520314066",
+            "bytes": 7004
+          }
+        },
+        "original_game_unchanged": true,
+        "cache_warmup": {
+          "source": "test-results/change-plans/20261008-2/tactics/game/.engine/target",
+          "target": "test-results/change-suites/20261008-1/tactics/game/.engine/target",
+          "separate_inodes": true,
+          "witness": "wasm32-unknown-unknown/release/deps/libuuid-3620749391c24634.rlib",
+          "scope": "Cargo compilation cache only; no old build selection or provenance copied"
+        },
+        "checks": [
+          "Missing and stale suite observations reject preparation while test-only edits leave the build fresh",
+          "A false declared regression blocks publication despite a passing additional preview",
+          "Every manifest regression plus the authored preview passes on both baseline and candidate",
+          "The bounded immutable bundle retains exact gameplay and native presentation evidence",
+          "Changed test bytes reject publication even with the same fresh compiled build",
+          "Restoring exact test bytes permits tested publication and its exact retry",
+          "Grouped undo restores the private clone; original game remains unchanged"
+        ],
+        "public_cli_commands": 30,
+        "mandatory_failure_control": {
+          "description": "Append an intentionally false endpoint tick assertion to declared project/1 before discovering/preparing its distinct suite. The entire candidate must fail despite a passing extra preview. This is a deliberate assertion failure, not a claim that the gameplay edit causes a real regression.",
+          "suite_id": "15a9a0212f81fa90efe6895ed78915af15b78f3fab680801b3bc57f38b830e87",
+          "candidate_id": "ee1ec66d435f8266f43d35f23223554f89b102e462ea87d994242479c1ce3301",
+          "evaluation_id": "779c4da65e182bda6d0b84c7d17e401ecb4b64244a3d5fe78a443119b0e4c1c8",
+          "failed_case": {
+            "action_frames": 6,
+            "assertion_count": 3,
+            "mode": "scene",
+            "name": "project/1",
+            "path": "tests/movement.scenario.json",
+            "revision": "826302d5917348ae4a8bef25e85a2f10d5aaef2ea74d563cedd5a61077a8cfb1",
+            "scene_path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 6
+          },
+          "evaluation_artifact": {
+            "path": "test-results/change-suites/20261008-1/tactics/game/.engine/changes/evaluations/779c4da65e182bda6d0b84c7d17e401ecb4b64244a3d5fe78a443119b0e4c1c8.json",
+            "sha256": "779c4da65e182bda6d0b84c7d17e401ecb4b64244a3d5fe78a443119b0e4c1c8",
+            "bytes": 5256375
+          },
+          "cases": [
+            {
+              "name": "project/1",
+              "baseline": {
+                "advanced": 6,
+                "endpoint_assertions": {
+                  "failed": 1,
+                  "retained_failed": [
+                    {
+                      "actual_exists": true,
+                      "op": "eq",
+                      "passed": false,
+                      "path": "/tick",
+                      "path_truncated": false,
+                      "values_in_artifact": true
+                    }
+                  ],
+                  "total": 3
+                },
+                "failure": {
+                  "attempted_tick": null,
+                  "details_in_artifact": true,
+                  "first_failing_tick": null,
+                  "kind": "endpoint_assertion_failed",
+                  "message": null
+                },
+                "passed": false,
+                "state_hash": "8a5033b0a3694fd0b40a7900cd4c7caa0d7b9b5fae125d63c8e0649e2a84bb8a",
+                "wall_time_ms": 141
+              },
+              "candidate": {
+                "advanced": 6,
+                "endpoint_assertions": {
+                  "failed": 1,
+                  "retained_failed": [
+                    {
+                      "actual_exists": true,
+                      "op": "eq",
+                      "passed": false,
+                      "path": "/tick",
+                      "path_truncated": false,
+                      "values_in_artifact": true
+                    }
+                  ],
+                  "total": 3
+                },
+                "failure": {
+                  "attempted_tick": null,
+                  "details_in_artifact": true,
+                  "first_failing_tick": null,
+                  "kind": "endpoint_assertion_failed",
+                  "message": null
+                },
+                "passed": false,
+                "state_hash": "36da6d8967c0fa1c9c3a30cd8b33d9abf4b80bd7692700c2fbe0d46d151a115c",
+                "wall_time_ms": 144
+              }
+            },
+            {
+              "name": "project/2",
+              "baseline": {
+                "advanced": 10,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 3
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "bb5b722cc1bc7074f0daaf4d237caa4e552f73b4f2966da6f2c9c0eea3938b7d",
+                "wall_time_ms": 161
+              },
+              "candidate": {
+                "advanced": 10,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 3
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "a6e761e177ba3ee9110213137f9a9e62878a3dbd01fe00b5c82a8d8e890fdef6",
+                "wall_time_ms": 159
+              }
+            },
+            {
+              "name": "project/3",
+              "baseline": {
+                "advanced": 46,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 3
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "dd28311d516c992f1394b6244ca445c62f8b4a2348d9508912fb17b6fb2bae03",
+                "wall_time_ms": 344
+              },
+              "candidate": {
+                "advanced": 46,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 3
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "97c4b9550a7d848dc0107ba8e785af39545d07ec75674057f6076a77ccd65941",
+                "wall_time_ms": 332
+              }
+            },
+            {
+              "name": "project/4",
+              "baseline": {
+                "advanced": 691,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 4
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "e90201393a47c3859874d5a5578564d5220497a7e18d709771807ecb739516bd",
+                "wall_time_ms": 4340
+              },
+              "candidate": {
+                "advanced": 691,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 4
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "6d64778145a6547f7781b6df4ff79efc719afdf97d1c46cc00bec7a931844932",
+                "wall_time_ms": 4438
+              }
+            },
+            {
+              "name": "project/5",
+              "baseline": {
+                "advanced": 391,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 2
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "462775a4bbd7f016cc6fed105c15ea17b1be18d5338556ecbf581a2b79ef9845",
+                "wall_time_ms": 2208
+              },
+              "candidate": {
+                "advanced": 391,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 2
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "09f6ecb6bb6d97c5592773f6e55ff0b8c6bb88d709458202c2b80279e589c4fb",
+                "wall_time_ms": 2190
+              }
+            },
+            {
+              "name": "preview",
+              "baseline": {
+                "advanced": 60,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 1
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "36b1423edf3b87169a81c8bb75b62f6a80709872fe4078d658ddcb195d76187f",
+                "wall_time_ms": 364
+              },
+              "candidate": {
+                "advanced": 60,
+                "endpoint_assertions": {
+                  "failed": 0,
+                  "retained_failed": [],
+                  "total": 1
+                },
+                "failure": null,
+                "passed": true,
+                "state_hash": "1310f473d1a8095b0eba9de725b50c3d41a606f4488bcffade3e17236735491d",
+                "wall_time_ms": 378
+              }
+            }
+          ],
+          "publication_rejection": {
+            "code": "change_tests_failed",
+            "details": {},
+            "message": "Every fixed candidate case must pass before publication"
+          }
+        }
+      }
+    },
+    "coverage": {
+      "games": 2,
+      "mandatory_cases": 11,
+      "additional_preview_cases": 2,
+      "positive_baseline_candidate_runs": 26,
+      "positive_simulated_ticks_across_both_sides": 11888,
+      "endpoint_assertions_across_positive_runs": 66,
+      "public_cli_commands": 53,
+      "check_groups": 13,
+      "source_games_unchanged": true,
+      "private_clones_restored_to_exact_authored_bytes": true
+    },
+    "scope": "Every declared regression plus one extra preview runs independently against baseline and candidate. The positive-run totals exclude the deliberate Tactics failure experiment. Public command counts include expected rejections and explicit builds.",
+    "timing_scope": "Wall times are single local dev-profile observations including startup, per-tick snapshot/checkpoint capture and evidence transport. No performance or productivity comparison is inferred."
+  },
+  "validation": [
+    {
+      "stage": "before_final_numeric_error_cause_and_http_refinements",
+      "command": "cargo test -p engine_cli --locked",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-change-suites-cli.log",
+        "sha256": "a1635dc721d7af2356e26d21f187674c032ee6fcf47f33f0c594b5ed611127da",
+        "bytes": 33374
+      },
+      "test_result_blocks": 28,
+      "tests": {
+        "passed": 293,
+        "failed": 0,
+        "ignored": 1
+      }
+    },
+    {
+      "stage": "after_numeric_error_cause_and_http_refinements_before_diagnostic_size_hardening",
+      "command": "cargo test -p engine_cli --lib changes:: --locked",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-suite-focused.log",
+        "sha256": "20a7d3f47933b3cfc0fbf6674ef953b5ad0cf88b45eb208a8ab559135ceccc8b",
+        "bytes": 4196
+      },
+      "test_result_blocks": 1,
+      "tests": {
+        "passed": 30,
+        "failed": 0,
+        "ignored": 0
+      },
+      "test_names": [
+        "changes::diff::tests::budget_exhaustion_is_explicit_and_large_values_are_hashed",
+        "changes::diff::tests::compares_numeric_semantics_and_escapes_pointers_without_hiding_missing_null",
+        "changes::evaluation::tests::explicit_batch_deadlines_do_not_expand_interactive_debugger_deadlines",
+        "changes::evaluation::tests::missing_baseline_does_not_stop_candidate_evaluation_and_missing_binary_fails_closed",
+        "changes::suite_coordinator_tests::old_normalized_prepare_payloads_keep_their_exact_request_digest",
+        "changes::suite::tests::deadlines_do_not_change_the_observed_suite_or_its_assertions",
+        "changes::suite::tests::declared_assertions_reject_json_numbers_outside_the_wire_contract",
+        "changes::suite_coordinator_tests::manual_legacy_cases_remain_available_without_weakening_manifest_policy",
+        "changes::suite_coordinator_tests::mandatory_case_scenes_cannot_escape_the_original_read_set",
+        "changes::suite::tests::invalid_current_sources_are_conflicts_and_never_refreshed_pins",
+        "changes::suite::tests::symlink_sources_and_manifest_are_rejected",
+        "changes::suite_coordinator_tests::all_declared_cases_precede_additions_and_share_the_same_hard_bounds",
+        "changes::evaluation::tests::retains_first_invariant_failure_and_never_passes_an_incomplete_candidate",
+        "changes::evaluation::tests::zero_tick_case_checks_startup_and_endpoint_failures_are_distinct",
+        "changes::tests::selected_application_pin_requires_the_executing_authoring_worker",
+        "changes::suite::tests::aliases_duplicate_paths_and_non_files_are_rejected",
+        "changes::suite_coordinator_tests::manifest_preparation_requires_the_observed_suite_including_empty_declarations",
+        "changes::evaluation::tests::trace_comparison_uses_ticks_and_reports_omitted_coverage",
+        "changes::suite::tests::strict_scenario_parsing_rejects_duplicates_unknown_fields_and_invalid_inputs",
+        "changes::suite_coordinator_tests::retained_candidate_cases_use_pinned_inputs_after_the_live_suite_changes",
+        "changes::suite::tests::exact_bytes_order_and_manifest_absence_participate_in_identity",
+        "changes::suite::tests::discovery_is_read_only_compact_and_binds_the_canonical_project",
+        "changes::suite::tests::declared_cases_and_ticks_are_never_silently_truncated",
+        "changes::suite_coordinator_tests::publication_rejects_test_edits_and_deletions_without_relying_on_build_status",
+        "changes::suite::tests::complete_identity_payload_is_bounded_including_json_escaping",
+        "changes::tests::interrupted_evaluation_retry_returns_admission_without_loading_or_running_candidate",
+        "changes::tests::executable_pin_retry_finishes_permissions_after_an_interrupted_copy",
+        "changes::tests::corrupt_auxiliary_receipt_cannot_hide_a_committed_transaction_or_change_its_context",
+        "changes::tests::full_store_preserves_evaluation_admission_and_corrupt_receipt_shapes_are_rejected",
+        "changes::tests::full_auxiliary_store_retains_committed_publication_and_exact_transaction_replay"
+      ]
+    },
+    {
+      "stage": "after_numeric_error_cause_and_http_refinements_before_diagnostic_size_hardening",
+      "command": "cargo test -p engine_cli --test change_transports --test changes_evaluation --locked",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-suite-transports.log",
+        "sha256": "6f6b4a4cab3dba49912057348b3f9c1d01e1c7863b74cb4cb50dda097592bf49",
+        "bytes": 1953
+      },
+      "test_result_blocks": 2,
+      "tests": {
+        "passed": 7,
+        "failed": 0,
+        "ignored": 1
+      },
+      "test_names": [
+        "change_discovery_shares_schema_limits_and_write_annotations",
+        "invalid_change_requests_share_transport_errors_without_publishing",
+        "suite_discovery_reads_declared_tests_without_a_build_across_transports",
+        "exact_candidate_evidence_and_publication_retry_share_every_transport",
+        "a_new_document_stales_publication_in_every_transport",
+        "a_failed_baseline_does_not_veto_a_candidate_that_repairs_the_assertion",
+        "first_invariant_failure_and_endpoint_failure_cannot_publish"
+      ]
+    },
+    {
+      "stage": "before_diagnostic_size_hardening",
+      "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-suite-clippy.log",
+        "sha256": "87026ec269c7b1290cb54f5c7f3bb3f444dae6a93b58844fb1845f713a383e05",
+        "bytes": 878
+      }
+    },
+    {
+      "stage": "before_diagnostic_size_hardening",
+      "command": "cargo build -p engine_cli --locked",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-suite-build.log",
+        "sha256": "84273eb05385d794baee777b61e57c8b34e7d2c3c4b4bd0af95d4e7935135374",
+        "bytes": 754
+      }
+    },
+    {
+      "stage": "before_diagnostic_size_hardening",
+      "command": "npm run format:check",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-suite-format.log",
+        "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178",
+        "bytes": 231
+      }
+    },
+    {
+      "stage": "after_diagnostic_size_hardening",
+      "command": "cargo test -p engine_cli --locked changes::suite::tests --lib",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/suite-diagnostic-tests.log",
+        "sha256": "7a79fabefe63b271b7ae92f201ad0d641795c770beed8a97c7e05e8ac751624d",
+        "bytes": 2382
+      },
+      "test_result_blocks": 1,
+      "tests": {
+        "passed": 13,
+        "failed": 0,
+        "ignored": 0
+      },
+      "test_names": [
+        "changes::suite::tests::symlink_sources_and_manifest_are_rejected",
+        "changes::suite::tests::declared_assertions_reject_json_numbers_outside_the_wire_contract",
+        "changes::suite::tests::aliases_duplicate_paths_and_non_files_are_rejected",
+        "changes::suite::tests::deadlines_do_not_change_the_observed_suite_or_its_assertions",
+        "changes::suite::tests::invalid_current_sources_are_conflicts_and_never_refreshed_pins",
+        "changes::suite::tests::diagnostic_bounds_preserve_successful_pins_and_ordinary_errors_exactly",
+        "changes::suite::tests::strict_scenario_parsing_rejects_duplicates_unknown_fields_and_invalid_inputs",
+        "changes::suite::tests::declared_cases_and_ticks_are_never_silently_truncated",
+        "changes::suite::tests::exact_bytes_order_and_manifest_absence_participate_in_identity",
+        "changes::suite::tests::discovery_is_read_only_compact_and_binds_the_canonical_project",
+        "changes::suite::tests::complete_identity_payload_is_bounded_including_json_escaping",
+        "changes::suite::tests::oversized_source_diagnostics_are_bounded_through_public_and_mcp_discovery",
+        "changes::suite::tests::oversized_diagnostic_fields_stay_bounded_after_unicode_and_json_escaping"
+      ]
+    },
+    {
+      "stage": "after_diagnostic_size_hardening",
+      "command": "cargo test -p engine_cli --test change_transports --locked",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-post-hardening-transports.log",
+        "sha256": "9ac84dd7747dcbe8b227ea5798b876466441730a93d00b83c86c501f08f6dc78",
+        "bytes": 1441
+      },
+      "test_result_blocks": 1,
+      "tests": {
+        "passed": 5,
+        "failed": 0,
+        "ignored": 0
+      },
+      "test_names": [
+        "change_discovery_shares_schema_limits_and_write_annotations",
+        "suite_discovery_reads_declared_tests_without_a_build_across_transports",
+        "invalid_change_requests_share_transport_errors_without_publishing",
+        "exact_candidate_evidence_and_publication_retry_share_every_transport",
+        "a_new_document_stales_publication_in_every_transport"
+      ]
+    },
+    {
+      "stage": "after_diagnostic_size_hardening",
+      "command": "cargo build -p engine_cli --locked",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-post-hardening-build.log",
+        "sha256": "04de40c9325c32b3cce62c21d9945eeb114143c9cdc5982c5681316efbbb9ab7",
+        "bytes": 853
+      }
+    },
+    {
+      "stage": "after_diagnostic_size_hardening",
+      "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-post-hardening-clippy.log",
+        "sha256": "98a5a7d5cdf99a1c5113231e4573acadc5d42b912358332a6639cb0ce27cb170",
+        "bytes": 878
+      }
+    },
+    {
+      "stage": "after_diagnostic_size_hardening",
+      "command": "npm run format:check",
+      "passed": true,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/engine-post-hardening-format.log",
+        "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178",
+        "bytes": 231
+      }
+    }
+  ],
+  "browser": {
+    "status": "passed_recorded_scope",
+    "stage": "before_final_diagnostic_size_hardening",
+    "captures": [
+      {
+        "game": "action",
+        "configuration": "preview-webgl",
+        "report": {
+          "path": "test-results/change-suites/20261008-1/action/captures/preview-webgl/report.json",
+          "sha256": "698342476ee8ae9c875b982b068605a5738719bb49ffc76a5aa12a565af370d6",
+          "bytes": 9765
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "candidate",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "cf1eea0d2a6fb95b0ebc4be227e48f28149cd0387d0e6eb9ffe569b27fc9ba80",
+        "identity": {
+          "candidate_id": "f32c31727534e6cf33c457823c202b3dcb641fef2812e1b9606665c4ce5c0767",
+          "evaluation_id": "28731c7308abc1b199537a6db2f8a45d324a6b77a58b4f51a4089f43e6550b05",
+          "case": "preview",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "5a6959a5a692664b1c1237395c27460f98ac9c0438ad3f5d931e95164fd132ed",
+          "application_identity": "d8df5b87a5c643d32aaef63c0d6fa42f6f7a64daa0192115d0ccaed76b0019a3",
+          "state_hash": "df915e6e1c0ff7c70cda125788c196b4a4bdba8d44ff70586c90d33c365588bd",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "b9dd549b4219c0d27b6f2fe257be3d19bbdc39957f9ddbf902538676dc5d58da"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "5a6959a5a692664b1c1237395c27460f98ac9c0438ad3f5d931e95164fd132ed",
+          "web_sha256": "b2f71fe6992980ae399e9fd2d27b766fe0737bf7e9cc3fb1308b98275acb6838",
+          "normalized_web_sha256": "9febe1ae5966f1c2a91237974f2263299e316fd91cf8523fc1a604f4d19ea21d",
+          "native_sha256": "2d6fcf723345f6b83c09a78edfe450b77fa49d4cf6d2f472a5ec82214991047d",
+          "wasm_sha256": "1d411e712361662909c39864bcee76e9aad13d55c5f84d29838e9965dd8a6d35",
+          "provenance_sha256": "92822f0491e5e3f843ec961003000206ba63a58fadae2b400ed0035008df1ffa",
+          "files": 27,
+          "bytes": 33187623,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T07:10:08.375Z",
+        "requested_backend": "webgl",
+        "actual_backend": "Gl",
+        "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-suites/20261008-1/action/captures/preview-webgl/browser/capture.png",
+          "sha256": "574d5d6c3cd69d97de3f3e50bb5fc9ae0dd7ad46f4c7b35aceac9877281f7107",
+          "bytes": 72199
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "action",
+        "configuration": "preview-webgpu",
+        "report": {
+          "path": "test-results/change-suites/20261008-1/action/captures/preview-webgpu/report.json",
+          "sha256": "4ca837097a3fb5e7bae29a662e9c4091feff8a540a5eecf1f6968927df4ea65e",
+          "bytes": 9707
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "candidate",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "cf1eea0d2a6fb95b0ebc4be227e48f28149cd0387d0e6eb9ffe569b27fc9ba80",
+        "identity": {
+          "candidate_id": "f32c31727534e6cf33c457823c202b3dcb641fef2812e1b9606665c4ce5c0767",
+          "evaluation_id": "28731c7308abc1b199537a6db2f8a45d324a6b77a58b4f51a4089f43e6550b05",
+          "case": "preview",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "5a6959a5a692664b1c1237395c27460f98ac9c0438ad3f5d931e95164fd132ed",
+          "application_identity": "d8df5b87a5c643d32aaef63c0d6fa42f6f7a64daa0192115d0ccaed76b0019a3",
+          "state_hash": "df915e6e1c0ff7c70cda125788c196b4a4bdba8d44ff70586c90d33c365588bd",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "b9dd549b4219c0d27b6f2fe257be3d19bbdc39957f9ddbf902538676dc5d58da"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "5a6959a5a692664b1c1237395c27460f98ac9c0438ad3f5d931e95164fd132ed",
+          "web_sha256": "b2f71fe6992980ae399e9fd2d27b766fe0737bf7e9cc3fb1308b98275acb6838",
+          "normalized_web_sha256": "9febe1ae5966f1c2a91237974f2263299e316fd91cf8523fc1a604f4d19ea21d",
+          "native_sha256": "2d6fcf723345f6b83c09a78edfe450b77fa49d4cf6d2f472a5ec82214991047d",
+          "wasm_sha256": "1d411e712361662909c39864bcee76e9aad13d55c5f84d29838e9965dd8a6d35",
+          "provenance_sha256": "92822f0491e5e3f843ec961003000206ba63a58fadae2b400ed0035008df1ffa",
+          "files": 27,
+          "bytes": 33187623,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T07:10:08.295Z",
+        "requested_backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "adapter": "",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-suites/20261008-1/action/captures/preview-webgpu/browser/capture.png",
+          "sha256": "574d5d6c3cd69d97de3f3e50bb5fc9ae0dd7ad46f4c7b35aceac9877281f7107",
+          "bytes": 72199
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "tactics",
+        "configuration": "campaign-webgpu",
+        "report": {
+          "path": "test-results/change-suites/20261008-1/tactics/captures/campaign-webgpu/report.json",
+          "sha256": "3fc7c8f023ef3f34e83863368a696da9759f17e64a5a611c7e1a6cb428dd6443",
+          "bytes": 9698
+        },
+        "passed": true,
+        "case": "project/4",
+        "side": "candidate",
+        "matching_tick_hashes": 691,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "6e9a1e249ee2a493b83c9aec5807c987ee1ea7abe91a1f534a565c1db4371b50",
+        "identity": {
+          "candidate_id": "f7e5b7bf70a7badce99cdf8878a51a8428b34e633fa458cef6f44baf5ec55b1c",
+          "evaluation_id": "5e9c5d40610430bcef745cbdec4f375ff0b1397bb7895dbe3fb97d96750787bd",
+          "case": "project/4",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3",
+          "application_identity": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+          "state_hash": "6d64778145a6547f7781b6df4ff79efc719afdf97d1c46cc00bec7a931844932",
+          "tick": 691,
+          "local_tick": 691,
+          "active_scene": "20000000-0000-4000-8000-000000000000",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "485ea961306288957449e02fbf4441d525bd6459f0b05b85c9126e19180d8ca8"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3",
+          "web_sha256": "40baa074139e08c481160d07c3c43944a62a5aeed3d675241cb9baca397f99bf",
+          "normalized_web_sha256": "381c3ef6b68909731c7c117e0ca9a155d48946a1b9a91318f498390dc2d3f25f",
+          "native_sha256": "b059818dfd6b3b4dcf896dc80fad33ed4850384c6791091c9a67ed43c841d357",
+          "wasm_sha256": "82351cb467d0e81ade2145ae07564d7933d8fa3415e3fcf9e9d6f704abccacae",
+          "provenance_sha256": "c569bf1fa493bd692e105617662975f0d987cc683dec73593693fff7c4b50baf",
+          "files": 27,
+          "bytes": 28329596,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:54:37.355Z",
+        "requested_backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "adapter": "",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-suites/20261008-1/tactics/captures/campaign-webgpu/browser/capture.png",
+          "sha256": "8a82ac3e651047433255db7336ca6baa79af780c995129897a4cdbad896a5498",
+          "bytes": 28994
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "tactics",
+        "configuration": "preview-webgl",
+        "report": {
+          "path": "test-results/change-suites/20261008-1/tactics/captures/preview-webgl/report.json",
+          "sha256": "0824bb18d008613249ce634b939e7436b226c91afeb3318d56a4d2a64f023dde",
+          "bytes": 9746
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "candidate",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "6e9a1e249ee2a493b83c9aec5807c987ee1ea7abe91a1f534a565c1db4371b50",
+        "identity": {
+          "candidate_id": "f7e5b7bf70a7badce99cdf8878a51a8428b34e633fa458cef6f44baf5ec55b1c",
+          "evaluation_id": "5e9c5d40610430bcef745cbdec4f375ff0b1397bb7895dbe3fb97d96750787bd",
+          "case": "preview",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3",
+          "application_identity": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+          "state_hash": "1310f473d1a8095b0eba9de725b50c3d41a606f4488bcffade3e17236735491d",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "20000000-0000-4000-8000-000000000000",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "485ea961306288957449e02fbf4441d525bd6459f0b05b85c9126e19180d8ca8"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3",
+          "web_sha256": "40baa074139e08c481160d07c3c43944a62a5aeed3d675241cb9baca397f99bf",
+          "normalized_web_sha256": "381c3ef6b68909731c7c117e0ca9a155d48946a1b9a91318f498390dc2d3f25f",
+          "native_sha256": "b059818dfd6b3b4dcf896dc80fad33ed4850384c6791091c9a67ed43c841d357",
+          "wasm_sha256": "82351cb467d0e81ade2145ae07564d7933d8fa3415e3fcf9e9d6f704abccacae",
+          "provenance_sha256": "c569bf1fa493bd692e105617662975f0d987cc683dec73593693fff7c4b50baf",
+          "files": 27,
+          "bytes": 28329596,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:54:38.722Z",
+        "requested_backend": "webgl",
+        "actual_backend": "Gl",
+        "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-suites/20261008-1/tactics/captures/preview-webgl/browser/capture.png",
+          "sha256": "777e8ffb02a2ebc4054ad5aea490f85f1af43c74bccd6a2a49fdf6bbc1ff8f4f",
+          "bytes": 27120
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "tactics",
+        "configuration": "preview-webgpu",
+        "report": {
+          "path": "test-results/change-suites/20261008-1/tactics/captures/preview-webgpu/report.json",
+          "sha256": "cc7577777a34ce57e542ab76c37ea3e05d26b2649aa4c8c631ba4d97d5ba098d",
+          "bytes": 9688
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "candidate",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "6e9a1e249ee2a493b83c9aec5807c987ee1ea7abe91a1f534a565c1db4371b50",
+        "identity": {
+          "candidate_id": "f7e5b7bf70a7badce99cdf8878a51a8428b34e633fa458cef6f44baf5ec55b1c",
+          "evaluation_id": "5e9c5d40610430bcef745cbdec4f375ff0b1397bb7895dbe3fb97d96750787bd",
+          "case": "preview",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3",
+          "application_identity": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+          "state_hash": "1310f473d1a8095b0eba9de725b50c3d41a606f4488bcffade3e17236735491d",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "20000000-0000-4000-8000-000000000000",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "485ea961306288957449e02fbf4441d525bd6459f0b05b85c9126e19180d8ca8"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "ac52038ce9fdba4b8c1cc87588bc33ca8024d7652453454e7f14e71fd251b4c3",
+          "web_sha256": "40baa074139e08c481160d07c3c43944a62a5aeed3d675241cb9baca397f99bf",
+          "normalized_web_sha256": "381c3ef6b68909731c7c117e0ca9a155d48946a1b9a91318f498390dc2d3f25f",
+          "native_sha256": "b059818dfd6b3b4dcf896dc80fad33ed4850384c6791091c9a67ed43c841d357",
+          "wasm_sha256": "82351cb467d0e81ade2145ae07564d7933d8fa3415e3fcf9e9d6f704abccacae",
+          "provenance_sha256": "c569bf1fa493bd692e105617662975f0d987cc683dec73593693fff7c4b50baf",
+          "files": 27,
+          "bytes": 28329596,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:54:37.365Z",
+        "requested_backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "adapter": "",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-suites/20261008-1/tactics/captures/preview-webgpu/browser/capture.png",
+          "sha256": "777e8ffb02a2ebc4054ad5aea490f85f1af43c74bccd6a2a49fdf6bbc1ff8f4f",
+          "bytes": 27120
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      }
+    ],
+    "scope": "Candidate preview capture on WebGPU/WebGL for each game and Tactics mandatory campaign project/4 on WebGPU. Each selected replay checks every native tick hash plus complete final snapshot and checkpoint; rendering restores that checkpoint without advancing simulation and with audio disabled.",
+    "not_covered": [
+      "Wasm replay or browser capture of the complete required suite",
+      "New-build Action campaign replay/capture",
+      "New-build baseline browser captures",
+      "Physical controls/audio, mobile/browser-matrix behavior or human visual-quality review"
+    ],
+    "bundle_capture_status": "Immutable native bundles retain capture_status=not_captured. Separate capture reports establish later replay/render evidence without rewriting a bundle.",
+    "previous_capture_boundary": "Matching simulation/Wasm identities or artifact reuse do not turn earlier full campaign captures into new full-suite evidence.",
+    "completed_capture_configurations": 5,
+    "matching_tick_hash_comparisons": 931,
+    "tick_count_scope": "Sum across replayed capture configurations; preview is repeated on both backends and is not a unique-tick count.",
+    "distinct_case_side_sequences": 3
+  },
+  "live_transport_discovery": {
+    "passed": true,
+    "stage": "before_diagnostic_size_hardening",
+    "report": {
+      "path": "test-results/change-suites/20261008-1/live-discovery.json",
+      "sha256": "abfdc265a44d7dd183c906702a3ee5068712e9369d61b472a290dac4ef489889",
+      "bytes": 5554
+    },
+    "scope": "Read-only suite discovery on current original Signal Run via running HTTP service and actual MCP process",
+    "matching_http_mcp_result": true,
+    "case_count": 6,
+    "suite_id": "024c9bc9c8f5113356df48763314baf9c6f8fca9dc71e8387ef46cb64d8047f9",
+    "ordered_case_names": [
+      "project/1",
+      "project/2",
+      "project/3",
+      "project/4",
+      "project/5",
+      "project/6"
+    ]
+  },
+  "diagnostic_hardening": {
+    "status": "passed_recorded_scope",
+    "scope": "Source-only suite diagnostic boundary, after the real-game proofs. Successful suite pins and ordinary errors remain byte-identical; oversized diagnostics retain code/message, bounded preview, source path where bounded and original byte-count/hash.",
+    "pre_hardening_observation": {
+      "source": "Coordinator manual CLI reproduction; raw stdout was not retained",
+      "serialized_stdout_bytes": 300284,
+      "compact_report_limit_bytes": 262144,
+      "input_unknown_key_chars": 300011
+    },
+    "diagnostic_limit_bytes": 16384,
+    "compact_report_limit_bytes": 262144,
+    "new_regression_tests": [
+      {
+        "name": "diagnostic_bounds_preserve_successful_pins_and_ordinary_errors_exactly",
+        "coverage": "Successful suite pins and ordinary parse errors stay byte-identical; discovery creates no project artifacts."
+      },
+      {
+        "name": "oversized_source_diagnostics_are_bounded_through_public_and_mcp_discovery",
+        "coverage": "300,000-character tokens in scenario/manifest unknown keys and declared/scene paths. Public Project errors, CLI-shaped pretty JSON envelope, in-process McpAdapter protocol reply and nested suite conflicts remain bounded; exact original diagnostic length/hash retained."
+      },
+      {
+        "name": "oversized_diagnostic_fields_stay_bounded_after_unicode_and_json_escaping",
+        "coverage": "Large Unicode, NUL, quote and backslash strings in code/message/path fields remain bounded after JSON serialization."
+      }
+    ],
+    "focused_suite_tests": {
+      "passed": 13,
+      "failed": 0,
+      "log": {
+        "path": "test-results/change-suites/20261008-1/validation/suite-diagnostic-tests.log",
+        "sha256": "7a79fabefe63b271b7ae92f201ad0d641795c770beed8a97c7e05e8ac751624d",
+        "bytes": 2382
+      }
+    },
+    "actual_cli_probe": {
+      "report": {
+        "path": "test-results/change-suites/20261008-1/bounded-diagnostic-cli.json",
+        "sha256": "65da691bd743214976bed82adcf50d5f7422abaee6f004319ed9821786395fd1",
+        "bytes": 1229
+      },
+      "passed": true,
+      "input_unknown_key_chars": 300011,
+      "stdout_bytes": 890,
+      "exit_code": 1,
+      "error_code": "invalid_change_suite",
+      "exact_source_path": "test.json",
+      "truncated": true,
+      "original_error_bytes": 300211,
+      "original_error_sha256": "f5cd9a7c745e4abb0172475fdecd2eccb90994b1b1a004c70110059619d88cdc",
+      "no_project_artifacts_created": true
+    },
+    "native_replay_boundary": "The 26 real-game baseline/candidate runs and five captures were not repeated after this diagnostic-only change."
+  },
+  "limitations": [
+    "The complete 293-test CLI run predates final canonical numeric case validation, structured preparation-error cause and suite HTTP status mapping refinements. Final focused/transport checks cover those later changes. These overlapping test runs are not summed. Post-hardening verification separately passes 13 suite unit tests and five transport tests; those overlap earlier runs and are likewise not added to a unique-test total.",
+    "Real-game native and browser proofs precede the final diagnostic-size hardening. They are not a claim that the complete game suites were rerun after that change.",
+    "Declared tests are explicit project inputs, not inferred coverage. Passing them does not prove untested play, enjoyable games or correctness against requirements absent from assertions.",
+    "Trusted plugin callbacks run in supervised processes, not a security sandbox. Source guards coordinate engine operations and do not prevent arbitrary external filesystem writes.",
+    "No runtime performance, agent productivity or feature parity with another engine is inferred."
+  ],
+  "reproduction": [
+    "Freeze and rebuild the SDK before new private fixtures. Preserve original suite discovery, project observation and complete read guards.",
+    "python3 scripts/check-change-suites.py --game action --output NEW_ACTION_DIRECTORY --cache-from examples/action-game",
+    "python3 scripts/check-change-suites.py --game tactics --output NEW_TACTICS_DIRECTORY --cache-from examples/tactics-game",
+    "node scripts/capture-change.mjs --bundle RETAINED_BUNDLE_ARTIFACT --case preview --side candidate --output NEW_CAPTURE_DIRECTORY --backend webgpu",
+    "Repeat preview with webgl. For the retained Tactics fixture, select project/4 on webgpu for its mandatory campaign case. Use fresh output directories."
+  ]
+}

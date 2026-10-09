@@ -225,9 +225,18 @@ each retain the existing 128-assertion limit. Consult `change_limits` for the
 current complete contract before constructing large requests.
 
 The complete suite source/identity payload is additionally bounded to 8 MiB.
+Oversized suite diagnostics retain the error code, a bounded message/path preview,
+and the omitted original diagnostic's byte count and SHA-256. Truncation is
+explicit; malformed source cannot produce an unbounded ordinary reply.
 New retained source overlays encode exact UTF-8 document strings instead of JSON
 byte arrays; legacy arrays remain readable. This reduces artifact expansion
 without changing source bytes, hashes or the 128 MiB artifact ceiling.
+
+The [suite acceptance record](change-suites-acceptance.json) preserves the full
+declared suites from both reference games, deliberately failing/stale test
+controls, exact publication and undo, matching captures, and the separate final
+diagnostic-bound checks. The earlier [change-plan acceptance](change-plans-acceptance.json)
+remains a distinct fixed-case proof.
 
 Final authoritative snapshots and checkpoints are retained when a worker returns.
 The debugger retains the last 128 committed tick traces, with system/event

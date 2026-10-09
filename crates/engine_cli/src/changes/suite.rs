@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs, path::Path};
 
 pub(super) const MAX_SUITE_BYTES: usize = 8 * 1024 * 1024;
+// Leave room for a publication conflict's nested cause and MCP's text plus
+// structured envelopes within the public change-report limit.
+const MAX_DIAGNOSTIC_BYTES: usize = 16 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -140,6 +143,10 @@ impl SuitePin {
 /// transactions or creating evidence directories. Call under the project's
 /// observation guard when joining this data to other authored observations.
 pub(super) fn observe(root: &Path) -> Result<SuitePin, CliError> {
+    observe_sources(root).map_err(bound_diagnostic)
+}
+
+fn observe_sources(root: &Path) -> Result<SuitePin, CliError> {
     let root = fs::canonicalize(root).map_err(|error| CliError::io(root, error))?;
     let canonical_root = root
         .to_str()
@@ -275,6 +282,33 @@ fn invalid(message: &str, details: Value) -> CliError {
     CliError::new("invalid_change_suite", message, details)
 }
 
+/// Source parsers and filesystem helpers can echo an entire source token or
+/// path. Bound every discovery failure at the boundary, keeping ordinary
+/// diagnostics exact and identifying the complete omitted diagnostic by hash.
+fn bound_diagnostic(error: CliError) -> CliError {
+    let original = serde_json::to_string(&error).expect("Suite errors contain serializable JSON");
+    if original.len() <= MAX_DIAGNOSTIC_BYTES {
+        return error;
+    }
+    let mut details = json!({
+        "truncated":true,
+        "original_bytes":original.len(),
+        "original_sha256":digest(original.as_bytes()),
+        "maximum_bytes":MAX_DIAGNOSTIC_BYTES,
+        "preview":original.chars().take(512).collect::<String>(),
+    });
+    if let Some(path) = error.details.get("path").and_then(Value::as_str)
+        && path.len() <= 1024
+    {
+        details["path"] = json!(path);
+    }
+    CliError::new(
+        &error.code.chars().take(128).collect::<String>(),
+        error.message.chars().take(1024).collect::<String>(),
+        details,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +411,125 @@ mod tests {
             "change_suite_conflict"
         );
         assert_eq!(pin.suite_id, original_id);
+    }
+
+    #[test]
+    fn diagnostic_bounds_preserve_successful_pins_and_ordinary_errors_exactly() {
+        let root = fixture(&["tests/case.json"]);
+        assert_eq!(
+            serde_json::to_vec(&observe_sources(root.path()).unwrap()).unwrap(),
+            serde_json::to_vec(&observe(root.path()).unwrap()).unwrap(),
+        );
+        fs::write(root.path().join("tests/case.json"), "{").unwrap();
+        let original = observe_sources(root.path()).unwrap_err();
+        let project = crate::project::Project::open(root.path()).unwrap();
+        let error = project
+            .change(super::super::ChangeRequest::Suite)
+            .unwrap_err();
+        assert_eq!(
+            serde_json::to_vec(&error).unwrap(),
+            serde_json::to_vec(&original).unwrap(),
+        );
+        assert!(!root.path().join(".engine").exists());
+    }
+
+    #[test]
+    fn oversized_source_diagnostics_are_bounded_through_public_and_mcp_discovery() {
+        for source_kind in [
+            "scenario_key",
+            "manifest_key",
+            "declared_path",
+            "scene_path",
+        ] {
+            let root = fixture(&["tests/case.json"]);
+            let pin = observe(root.path()).unwrap();
+            let large_token = "x".repeat(300_000);
+            match source_kind {
+                "scenario_key" => {
+                    let mut value = scenario(2);
+                    value[format!("unexpected_{large_token}")] = Value::Null;
+                    fs::write(root.path().join("tests/case.json"), value.to_string()).unwrap();
+                }
+                "manifest_key" => {
+                    let path = root.path().join("engine.toml");
+                    let original = fs::read_to_string(&path).unwrap();
+                    fs::write(
+                        path,
+                        format!("{original}\nunexpected_{large_token} = true\n"),
+                    )
+                    .unwrap();
+                }
+                "declared_path" => write_manifest(root.path(), &[&format!("../{large_token}")]),
+                "scene_path" => {
+                    let mut value = scenario(2);
+                    value["path"] = json!(format!("../{large_token}"));
+                    fs::write(root.path().join("tests/case.json"), value.to_string()).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let original = observe_sources(root.path()).unwrap_err();
+            let original_bytes = serde_json::to_vec(&original).unwrap();
+            assert!(
+                original_bytes.len() > super::super::MAX_REPORT_BYTES,
+                "{source_kind}"
+            );
+
+            let project = crate::project::Project::open(root.path()).unwrap();
+            let error = project
+                .change(super::super::ChangeRequest::Suite)
+                .unwrap_err();
+            assert_eq!(error.code, original.code);
+            assert_eq!(error.message, original.message);
+            assert_eq!(error.details["truncated"], true);
+            assert_eq!(error.details["original_bytes"], original_bytes.len());
+            assert_eq!(error.details["original_sha256"], digest(&original_bytes));
+            if matches!(source_kind, "scenario_key" | "manifest_key") {
+                assert_eq!(error.details["path"], original.details["path"]);
+            }
+            assert!(serde_json::to_vec(&error).unwrap().len() <= MAX_DIAGNOSTIC_BYTES);
+            let envelope = json!({"ok":false,"error":error});
+            assert!(
+                serde_json::to_vec_pretty(&envelope).unwrap().len()
+                    < super::super::MAX_REPORT_BYTES
+            );
+
+            let mut mcp = crate::mcp::McpAdapter::new(root.path(), root.path()).unwrap();
+            mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{"protocolVersion":"2025-11-25"}}))
+                .unwrap();
+            mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+            let reply = mcp
+                .handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                "params":{"name":"engine_change","arguments":{"request":{"operation":"suite"}}}}))
+                .unwrap();
+            assert_eq!(reply["result"]["isError"], true);
+            assert_eq!(reply["result"]["structuredContent"], envelope);
+            assert!(serde_json::to_vec(&reply).unwrap().len() <= super::super::MAX_REPORT_BYTES);
+
+            let conflict = pin.verify_current(root.path()).unwrap_err();
+            assert_eq!(conflict.code, "change_suite_conflict");
+            assert_eq!(conflict.details["cause"], envelope["error"]);
+            assert!(serde_json::to_vec(&conflict).unwrap().len() <= super::super::MAX_REPORT_BYTES);
+            assert!(!root.path().join(".engine").exists());
+        }
+    }
+
+    #[test]
+    fn oversized_diagnostic_fields_stay_bounded_after_unicode_and_json_escaping() {
+        for character in ['界', '🦀', '\0', '"', '\\'] {
+            let text = character.to_string().repeat(300_000);
+            let path = "\0".repeat(1024);
+            let original = CliError::new(&text, &text, json!({"path":path}));
+            let original_bytes = serde_json::to_vec(&original).unwrap();
+            let error = bound_diagnostic(original);
+            assert_eq!(error.code, text.chars().take(128).collect::<String>());
+            assert_eq!(error.message, text.chars().take(1024).collect::<String>());
+            assert_eq!(error.details["path"], path);
+            assert_eq!(error.details["truncated"], true);
+            assert_eq!(error.details["original_bytes"], original_bytes.len());
+            assert_eq!(error.details["original_sha256"], digest(&original_bytes));
+            assert!(serde_json::to_vec(&error).unwrap().len() <= MAX_DIAGNOSTIC_BYTES);
+        }
     }
 
     #[test]
