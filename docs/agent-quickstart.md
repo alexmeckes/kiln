@@ -5,7 +5,7 @@ The CLI, MCP server, and browser Studio share project operations and the durable
 For the first edit:
 
 1. [Select and inspect the application](#find-the-right-application); build explicitly if it is stale.
-2. Read the operation's discovered schema. Use [a query](#query-authored-sources-before-a-compound-edit) for a cross-document selection, or inspect a single destination directly.
+2. Use [focused discovery](discovery.md) to find the relevant registered types and exact operation contract. Use [a query](#query-authored-sources-before-a-compound-edit) for a cross-document selection, or inspect a single destination directly.
 3. Prepare with the original guards. Use [a change plan](#test-a-candidate-before-publishing) when the edit needs baseline/candidate evidence, then publish that exact candidate.
 4. Check `result.passed`, retain the request and receipt, and retry an uncertain mutation with the same ID and payload. A confirmed conflict requires reconsidering the edit.
 
@@ -28,6 +28,17 @@ These are exact CLI shapes; `schema` and `inspect` do **not** accept `--project`
 
 Discovery does not change authored scenes, but manifest project operations can compile missing or stale applications. `build-status` recomputes freshness without compiling or selecting a build; authored `query` also never builds and requires an already current selected application. See [build effects below](#independent-projects-and-builds) before using discovery as a cheap polling loop.
 
+Prefer `engine discover --project ROOT --request REQUEST.json` for compact,
+explicit-project catalog reads. Unlike the legacy `schema` and `project` calls
+above, it never compiles: a missing or stale selected build fails explicitly.
+Start with `{"operation":"list","kind":"component","search":"sprite"}`,
+then fetch an exact descriptor with
+`{"operation":"get","kind":"component","name":"engine.sprite@1"}`.
+Use `kind:"operation"` and a command name such as `tiles` for its request schema.
+Retain `catalog_revision` on detail requests and the original `next_cursor` on
+later pages. [Focused discovery](discovery.md) defines identities, bounds and
+exact JSON-pointer lookups.
+
 Keep temporary request JSON in `.engine/scratch/` inside the game project, and generated logs or evidence in `.engine/evidence/`. These output directories are excluded from build and content scans; large reports in ordinary directories add work to Studio reload polling. Keep game source, reusable helpers, authored scenes and regression tests in their normal project directories so they remain discoverable.
 
 ## Connect through MCP
@@ -36,6 +47,7 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 
 | Tool | Purpose |
 | --- | --- |
+| `engine_discover` | Search a bounded registered catalog and fetch exact component/action/resource/system/operation details; never builds or runs game startup |
 | `engine_project`, `engine_schema` | Discover scenes, limits, authoring schema and transaction schema |
 | `engine_change` | Discover the declared suite, prepare immutable scene changes, evaluate synchronously or as a background job, and publish guarded results; see [change plans](changes.md) |
 | `engine_query` | Page authored entities or declared asset consumers, then verify the original observation for a complete guarded edit; see [project queries](project-query.md) |

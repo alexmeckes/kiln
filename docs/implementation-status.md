@@ -114,6 +114,15 @@ saved JSON across distinct loopback origins. Windows shell/CLI cross-target chec
 pass; actual Windows runtime, native physical input and audible output remain
 open. GitHub native jobs remain blocked by account billing limits.
 
+[Focused application discovery](discovery.md) exposes bounded catalog search and
+exact descriptor/JSON-pointer lookup through CLI, MCP and HTTP. It uses the
+selected game's registered components, resources, actions and scheduled systems,
+plus shared operation request schemas. Catalog-bound cursors and optional detail
+guards reject mixed observations. It requires a current selected build without
+compiling, scanning scenes or running game startup. Legacy full-schema APIs and
+the MCP tool list remain available; component descriptors are not automatically
+JSON Schema, and discovery does not infer missing gameplay behavior or coverage.
+
 [Authored project queries](project-query.md) now expose deterministic pages of
 entities and declared asset consumers through one CLI/MCP/HTTP operation. Exact
 paths, all-of registered component filters, canonical JSON equality/existence

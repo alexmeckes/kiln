@@ -1,0 +1,126 @@
+# Focused application discovery
+
+Use `engine discover --project ROOT --request REQUEST.json`, MCP
+`engine_discover`, or HTTP `POST /api/discover` to find the selected application's
+contracts without loading the complete schema. All three call `Project::discover`.
+
+Discovery reads registered metadata. It does not compile, change build selection,
+scan scenes, recover transactions, run game startup, step simulation or publish
+content. A manifest project must already have a current selected build; otherwise
+the response is `build_not_fresh`. Run `engine build-status --project ROOT`, then
+build explicitly when needed. As with other catalog operations, the trusted Rust
+application factory executes to register its types and systems.
+
+## Find a contract, then read only what you need
+
+List matching names and short descriptions:
+
+```json
+{"operation":"list","kind":"component","search":"sprite","limit":10}
+```
+
+Omit `kind` to search all categories. Kinds are `component`, `resource`, `action`,
+`system`, `startup` and `operation`. Search matches names and descriptions without
+case sensitivity; it is a text filter, not semantic search. The response includes
+`rows`, `matched_count` and `next_cursor`. Each row identifies its kind, exact name
+and descriptor revision. Shortened descriptions explicitly set
+`description_truncated`; schema data is never shortened into a success response.
+
+Fetch an exact registered descriptor:
+
+```json
+{"operation":"get","kind":"component","name":"engine.transform3d@1"}
+```
+
+For a smaller field description, supply a JSON pointer:
+
+```json
+{
+  "operation":"get",
+  "kind":"component",
+  "name":"engine.transform3d@1",
+  "pointer":"/fields/translation",
+  "catalog_revision":"COPY_THE_OBSERVED_CATALOG_REVISION"
+}
+```
+
+Replace the placeholder with the original response's `catalog_revision`. Pointer
+escaping follows RFC 6901 (`~0` for `~`, `~1` for `/`); an empty pointer returns
+the whole descriptor. Missing names and pointers fail explicitly, including a
+bounded set of available child pointers when applicable. Large descriptors can
+be inspected in smaller exact subtrees; the engine never substitutes a partial
+schema without saying so.
+
+Error hints include at most eight child pointers and report truncation. If a
+large descriptor has additional unknown branches, use the legacy full schema
+interface for exhaustive enumeration; child-pointer pagination is not provided.
+
+Discover request contracts using their public CLI spelling:
+
+```json
+{"operation":"get","kind":"operation","name":"tiles"}
+```
+
+The operation category covers JSON-request contracts, including `apply`,
+`transact`, `query`, `change`, `asset-pipeline`, `ui-layout` and `discover`.
+It is not a list of every CLI command. Describing an operation does not execute
+it or imply that the described operation is read-only. For example, transactions
+publish source edits and change preparation can retain candidate records.
+
+## Identities and pagination
+
+Every successful response includes:
+
+| Field | Meaning |
+| --- | --- |
+| `validation_catalog` | The selected application's authoring validation identity |
+| `runtime_catalog_revision` | Canonical hash of the registered runtime catalog |
+| `catalog_revision` | Discovery identity covering the catalogs and operation contracts |
+| `descriptor_revision` | On rows and detail results, the exact selected descriptor's identity |
+
+Pass `next_cursor` back with the same `kind` and `search`. The cursor binds both
+the complete discovery catalog and the selection. Changing the page size is
+allowed. Changing the selection or catalogs rejects the cursor; start a new
+observation and reconsider dependent work. Supplying `catalog_revision` on a
+detail request similarly rejects a changed catalog instead of quietly combining
+old search results with a new contract.
+
+Discovery identities are not document revisions. Before publishing a scene edit,
+inspect the destination or query the authored sources and retain those original
+document/catalog guards. A discovery result never grants permission to refresh
+stale authoring guards.
+
+## What the metadata means
+
+- Component descriptors are the registered engine contract. They are not all
+  JSON Schema, and omitted fields do not imply a required field or a default.
+- Resource `initial` values are registered runtime defaults, not observed live
+  state or automatically valid authoring templates.
+- `system` and `startup` rows retain their zero-based `declaration_index` even
+  though discovery sorts rows for stable pagination. This is registration order;
+  the `before`/`after` constraints determine execution order when a runtime is
+  built. Access declarations remain advisory; they do not prove that a trusted
+  Rust callback obeys them.
+- A pointer result is an exact fragment. References within it may still require
+  the containing contract; it is not necessarily a standalone schema.
+- Custom game registrations come from the selected application's factory. The
+  engine does not silently substitute the bundled arena's types.
+
+## Bounds and compatibility
+
+Requests are limited to 16 KiB and compact operation results to 64 KiB. Transport
+envelopes and pretty-printed CLI output can be larger. Lists default to 25
+rows and allow at most 100, with whole-row pagination when the byte budget is
+reached. Search, name and pointer sizes are bounded. Inspect the response's
+`limits` and the discovered `discover` request schema for exact constraints.
+An oversized exact detail returns `discovery_limit`; it does not truncate data.
+
+Existing `schema`, `engine_schema`, `/api/schema` and project discovery remain
+available with their existing full responses and build behavior. MCP's initial
+tool list still carries its ordinary inline input schemas. Focused discovery
+reduces subsequent contract lookups, not that initial tool-list cost.
+
+For verification, run `cargo test -p engine_cli --test discovery --locked` and
+the discovery module's unit tests. Preserve transport parity, exact descriptor
+equality, custom application isolation, stale cursor/build rejection, no startup
+or source mutation, and explicit overflow behavior when extending this API.

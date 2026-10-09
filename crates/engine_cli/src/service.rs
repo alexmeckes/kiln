@@ -125,10 +125,15 @@ impl ProjectService {
                     | "forbidden_host"
                     | "path_outside_project"
                     | "reserved_path" => 403,
-                    "route_not_found" | "change_not_found" | "change_job_not_found" => 404,
+                    "route_not_found"
+                    | "change_not_found"
+                    | "change_job_not_found"
+                    | "discovery_not_found" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
+                    | "stale_discovery_cursor"
+                    | "stale_discovery_catalog"
                     | "change_build_conflict"
                     | "change_suite_conflict"
                     | "change_job_conflict"
@@ -151,6 +156,7 @@ impl ProjectService {
                     | "tick_limit"
                     | "transaction_limit"
                     | "query_limit"
+                    | "discovery_limit"
                     | "change_limit"
                     | "change_case_limit"
                     | "change_suite_limit"
@@ -208,6 +214,12 @@ impl ProjectService {
                 crate::changes::ChangeRequest::from_json(&read_json_body(
                     request,
                     crate::changes::MAX_REQUEST_BYTES as u64,
+                )?)?,
+            )?)),
+            ("POST", "/api/discover") => Ok(Reply::Json(self.project.discover(
+                crate::discovery::DiscoveryRequest::from_json(&read_json_body(
+                    request,
+                    crate::discovery::MAX_REQUEST_BYTES as u64,
                 )?)?,
             )?)),
             ("POST", "/api/query") => Ok(Reply::Json(self.project.query(

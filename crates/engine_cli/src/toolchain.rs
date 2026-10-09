@@ -1199,12 +1199,17 @@ fn dispatch_operation(
 }
 
 pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
+    let maximum = if operation == "discover" {
+        crate::discovery::MAX_REQUEST_BYTES as u64
+    } else {
+        32 * 1024 * 1024
+    };
     let mut bytes = Vec::new();
     std::io::stdin()
-        .take(32 * 1024 * 1024 + 1)
+        .take(maximum + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| CliError::new("bridge_input", e.to_string(), json!({})))?;
-    if bytes.len() > 32 * 1024 * 1024 {
+    if bytes.len() as u64 > maximum {
         return Err(CliError::new(
             "size_limit",
             "Bridge request too large",
@@ -1221,6 +1226,7 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
     };
     match operation {
         "change" => project.change(crate::changes::ChangeRequest::from_json(&bytes)?),
+        "discover" => project.discover(crate::discovery::DiscoveryRequest::from_json(&bytes)?),
         "project_query" => project.query(crate::query::QueryRequest::from_json(&bytes)?),
         "project_transaction" => {
             project.transaction(serde_json::from_value(args).map_err(crate::serialization_error)?)

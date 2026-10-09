@@ -5,6 +5,11 @@ Typed plugins, fixed-tick simulation, 2D/3D physics, animation and WebGPU/WebGL2
 rendering power independent game projects. The CLI, MCP server and browser Studio
 share guarded authoring operations, executable change plans and runtime debugging.
 
+[Focused discovery](docs/discovery.md) lets agents search the selected game's
+components, actions, resources and systems, then fetch an exact contract or field
+without loading the full schema. CLI, MCP and HTTP share the same bounded,
+read-only catalog operation.
+
 - **Build a game:** [create a project](#create-an-independent-game), then use the [agent quickstart](docs/agent-quickstart.md).
 - **Explore a running example:** use the [reference games](#play-and-debug-the-reference-games) or [bundled Studio](#run-the-bundled-studio).
 - **Change the engine:** read [AGENTS.md](AGENTS.md), then the relevant [code-map task](docs/code-map.md#where-to-make-a-change).

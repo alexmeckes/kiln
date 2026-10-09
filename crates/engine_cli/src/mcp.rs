@@ -77,7 +77,7 @@ impl McpAdapter {
                         "name": "rust-game-engine",
                         "version": env!("CARGO_PKG_VERSION")
                     },
-                    "instructions": "Discover engine_project and engine_schema, inspect a scene, then apply explicit guarded authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
+                    "instructions": "Start with compact engine_discover summaries, then request the exact selected contracts you need. Inspect source scenes and preserve the original document/catalog guards and complete query read set for authoring transactions. Reuse request IDs only for identical retries. Tools are confined to the selected local project."
                 }))
             }
             "ping" => Ok(json!({})),
@@ -178,6 +178,13 @@ impl McpAdapter {
                 .change(crate::changes::ChangeRequest::from_json(
                     &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
                 )?),
+            "engine_discover" => {
+                self.project
+                    .discover(crate::discovery::DiscoveryRequest::from_json(
+                        &serde_json::to_vec(&args["request"])
+                            .map_err(crate::serialization_error)?,
+                    )?)
+            }
             "engine_query" => self.project.query(crate::query::QueryRequest::from_json(
                 &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
             )?),
@@ -362,6 +369,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "Discover scene identities, current revisions, assets, and capabilities",
             json!({}),
             vec![],
+            true,
+        ),
+        (
+            "engine_discover",
+            "Discover bounded capability summaries or exact selected component, resource, action, system and authoring contracts from the current application. Read-only: never builds, writes or runs game startup. Use returned identities for discovery consistency; obtain original authoring guards with inspect/query before editing.",
+            json!({"request":crate::discovery::request_schema()}),
+            vec!["request"],
             true,
         ),
         (

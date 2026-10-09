@@ -8,6 +8,7 @@ pub mod changes;
 pub mod character;
 pub mod content;
 pub mod debug;
+pub mod discovery;
 pub mod effects;
 pub mod export;
 pub mod mcp;
@@ -17,6 +18,7 @@ pub mod progress;
 pub mod project;
 pub mod query;
 pub mod scenario;
+mod schema;
 pub mod service;
 pub mod sprites;
 pub mod store;
@@ -50,6 +52,13 @@ pub struct Cli {
 pub enum Command {
     /// Prepare, evaluate and publish a guarded scene change against fixed scenarios.
     Change {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Discover compact capability summaries or exact selected contracts without building.
+    Discover {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -341,6 +350,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 &read_bounded(&request, changes::MAX_REQUEST_BYTES as u64)?,
             )?)
         }
+        Command::Discover { project, request } => {
+            project::Project::open(&project)?.discover(discovery::DiscoveryRequest::from_json(
+                &read_bounded(&request, discovery::MAX_REQUEST_BYTES as u64)?,
+            )?)
+        }
         Command::Query { project, request } => {
             project::Project::open(&project)?.query(query::QueryRequest::from_json(&read_bounded(
                 &request,
@@ -376,29 +390,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .map_err(|e| CliError::new("invalid_ui_request", e.to_string(), json!({})))?;
             project::Project::open(&project)?.ui_layout(request)
         }
-        Command::Schema => Ok(json!({
-            "validation_catalog": catalog_revision(),
-            "schema": engine_runtime::application_registry().map_err(runtime_error)?.catalog(),
-            "authoring": store::authoring_schema(),
-            "request_schema": store::apply_request_schema(),
-            "scenario_schema": scenario::request_schema(),
-            "profile_schema": profile::request_schema(),
-            "debug_schema": debug::schema::request_schema(),
-            "character_schema": character::request_schema(),
-            "navigation_schema": navigation::request_schema(),
-            "effects_schema": effects::request_schema(),
-            "tiles_schema": tiles::request_schema(),
-            "sprites_schema": sprites::request_schema(),
-            "audio_schema": audio::request_schema(),
-            "asset_pipeline_schema": asset_pipeline::request_schema(),
-            "progress_schema": progress::request_schema(),
-            "query_schema": query::request_schema(),
-            "change_schema": changes::request_schema(),
-            "world_schema": world::request_schema(),
-            "ui_layout_schema": ui::request_schema(),
-            "transaction_schema": transaction::request_schema(),
-            "runtime_catalog": engine_runtime::application_catalog().map_err(runtime_error)?,
-        })),
+        Command::Schema => schema::full_schema(),
         Command::Capabilities => {
             let mut value = json!({
             "protocol_version": "1.0",
@@ -431,6 +423,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             },
             "operations": [
                 "schema",
+                "discover",
                 "debug",
                 "new",
                 "project",
@@ -499,6 +492,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "Group isolation requires cooperating Project operations and their project lock; raw filesystem readers can observe partial publication"
             ],
             });
+            value["discovery_schema"] = discovery::request_schema();
+            value["discovery_limits"] = discovery::limits();
             value["change_schema"] = changes::request_schema();
             value["change_limits"] = changes::limits();
             value["query_schema"] = query::request_schema();

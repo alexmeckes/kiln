@@ -115,6 +115,13 @@ acceptance on the affected OS; layout tests alone are not native execution evide
 
 Discover with `engine project --project ROOT`, `engine schema`, and `engine inspect SCENE`. Use `engine world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR` and discover its tools.
 
+Prefer `engine discover --project ROOT --request REQUEST.json` for a compact
+catalog search or exact registered contract. [Focused discovery](docs/discovery.md)
+requires a current build without compiling or running game startup. Preserve its
+catalog identity across pages/detail requests; it does not replace scene guards.
+Component descriptors are not universally JSON Schema, and system access remains
+advisory. Keep full-schema providers shared rather than copying contracts.
+
 `docs/project-query.md` defines bounded authored entity and declared asset-consumer
 queries. Use `engine query` / `engine_query` to obtain an original project
 observation; queries require a current selected application and never build or
