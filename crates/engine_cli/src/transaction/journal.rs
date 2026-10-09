@@ -155,10 +155,12 @@ pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<
             read_set,
             writes,
             world_roots,
+            query_observation,
         } => {
             if let Some(receipt) = retry(project, &request_id, &request_digest)? {
                 return Ok(receipt);
             }
+            validate_query_read_set(project, query_observation.as_ref(), &read_set)?;
             let writes = writes
                 .into_iter()
                 .map(|(path, scene)| {
@@ -191,6 +193,7 @@ pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<
             writes,
             world_roots,
             request_context_digest,
+            query_observation,
         } => {
             if let Some(context) = &request_context_digest {
                 validate_context_digest(context)?;
@@ -198,6 +201,7 @@ pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<
             if let Some(receipt) = retry(project, &request_id, &request_digest)? {
                 return Ok(receipt);
             }
+            validate_query_read_set(project, query_observation.as_ref(), &read_set)?;
             let documents = validation::stage_content(
                 project,
                 &validation_catalog,
@@ -267,6 +271,35 @@ pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<
             )
         }
     }
+}
+
+/// Query-derived decisions consumed the entire authored inventory, including
+/// absence of other matching entities. Check after historical retry lookup but
+/// before staging, while holding the project guard. Archive every consumed
+/// document as a read dependency so recovery retains the same contract.
+fn validate_query_read_set(
+    project: &Project,
+    observation: Option<&crate::query::ProjectObservation>,
+    read_set: &BTreeMap<String, super::DocumentGuard>,
+) -> Result<(), CliError> {
+    let Some(observation) = observation else {
+        return Ok(());
+    };
+    crate::query::validate_observation_shape(observation)?;
+    let graph = crate::asset_pipeline::graph::observe(project)?;
+    crate::query::require_observation(project, &graph, observation)?;
+    for (path, expected) in &graph.read_set {
+        if read_set.get(path).is_none_or(|actual| {
+            actual.document_id != expected.document_id || actual.revision != expected.revision
+        }) {
+            return Err(CliError::new(
+                "query_read_set_incomplete",
+                "Query-derived edits require the complete original read set from query guards",
+                json!({"path":path,"expected":expected,"actual":read_set.get(path)}),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_context_digest(digest: &str) -> Result<(), CliError> {

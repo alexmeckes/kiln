@@ -15,7 +15,7 @@ These are exact CLI shapes; `schema` and `inspect` do **not** accept `--project`
 
 `schema` selects the custom application only when the current directory itself contains `engine.toml`; it does not search parent directories. `inspect SCENE` resolves the existing scene and searches its ancestors for the nearest manifest. Outside a manifest project, these commands use the bundled runtime. MCP/HTTP operations use the project root supplied when their service starts.
 
-Discovery does not change authored scenes, but manifest project operations can compile missing or stale applications. `build-status` alone recomputes freshness without compiling or selecting a build. See [build effects below](#independent-projects-and-builds) before using discovery as a cheap polling loop.
+Discovery does not change authored scenes, but manifest project operations can compile missing or stale applications. `build-status` recomputes freshness without compiling or selecting a build; authored `query` also never builds and requires an already current selected application. See [build effects below](#independent-projects-and-builds) before using discovery as a cheap polling loop.
 
 Keep temporary request JSON in `.engine/scratch/` inside the game project, and generated logs or evidence in `.engine/evidence/`. These output directories are excluded from build and content scans; large reports in ordinary directories add work to Studio reload polling. Keep game source, reusable helpers, authored scenes and regression tests in their normal project directories so they remain discoverable.
 
@@ -34,6 +34,7 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | Tool | Purpose |
 | --- | --- |
 | `engine_project`, `engine_schema` | Discover scenes, limits, authoring schema and transaction schema |
+| `engine_query` | Page authored entities or declared asset consumers, then verify the original observation for a complete guarded edit; see [project queries](project-query.md) |
 | `engine_inspect` | Read source, exact revision, semantic revision and composed runtime catalog |
 | `engine_scene_create` | Create an empty scene or arena template at a fresh project-relative path |
 | `engine_apply`, `engine_undo` | Commit structural transactions and guarded undo |
@@ -48,6 +49,42 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | `engine_build`, `engine_build_status`, `engine_test` | Compile, observe build freshness without compiling, or run game tests and scenarios |
 
 The HTTP service uses the same `Project` methods. Start it with `cargo engine serve --project . --web web --port 4180`. Studio saves immediately through those operations. Studio polls external authored changes, and `engine dev` watches Rust builds while preserving the last successful application. Debugger experiments remain pinned to their original scene/build.
+
+## Query authored sources before a compound edit
+
+`engine query --project ROOT --request REQUEST.json`, MCP `engine_query` and HTTP
+`POST /api/query` share the `query_schema` contract. For example:
+
+```json
+{
+  "operation": "entities",
+  "filter": {"components": ["engine.sprite@1"]},
+  "fields": ["/label", "/components/engine.sprite@1/texture"],
+  "limit": 25
+}
+```
+
+All listed components must be registered and present. Add exact `paths`, a
+`document_kind` or entity-relative `eq`/`exists` predicates to narrow the result.
+Use `{"operation":"asset_consumers","asset_id":"<actual SHA-256>"}` for declared
+component references, including custom plugin fields. Reuse `next_cursor` with
+the same selection until it is null; all pages pin the full authored inventory.
+No query builds, runs startup, writes sources or recovers a pending decision.
+
+For a query-derived edit, retain the first `observation` and submit
+`{"operation":"guards","observation": ORIGINAL_OBSERVATION}`. Carry that original
+value as `query_observation` into asset pipeline `prepare` or project transaction
+`apply`/`apply_content`. Transactions must include the complete returned `read_set`,
+including unchanged/nonmatching documents; use `apply_content` when it includes
+prefabs or recipes. Prefab sources remain read guards only. A new document or a
+changed catalog invalidates the observation even when existing matching rows are
+unchanged. On conflict, re-observe and reconsider the edit instead of blindly
+refreshing guards. Identical committed retries return their historical receipt.
+
+The scanner remains capped at 64 authored documents and 64 MiB, with no persistent
+index. Requests and replies are capped at 64 KiB; oversized selected fields fail
+explicitly. See [project queries](project-query.md) for exact row shapes,
+null/missing semantics, ownership metadata, bounds and proof commands.
 
 ## Create, inspect, edit, verify, undo
 

@@ -28,6 +28,7 @@ still include the vendored code.
 | --- | --- | --- |
 | Package or host desktop games | `crates/engine_cli/src/export.rs`, `toolchain/desktop.rs`, `crates/engine_desktop/src`, `web/desktop-storage.js` | Desktop/CLI unit tests, host tests, `scripts/check-desktop-export.py` on each native OS |
 | Track asset sources or review reimport | `crates/engine_cli/src/asset_pipeline/{types,graph,prepare,merge,record}.rs`, mixed project transactions, `crates/engine_assets/src/texture_inspect.rs` | Asset pipeline/character/transaction tests, `scripts/check-asset-reimport.py`; see [asset pipeline](asset-pipeline.md) |
+| Query authored entities or asset consumers | `crates/engine_cli/src/query/{mod,types,validation,projection,ownership,schema}.rs`, shared `asset_pipeline/graph.rs`, query guards in `transaction/journal.rs` | CLI `project_query`, `project_query_transports`, `query_publication` tests; `scripts/check-project-query.py --output NEW_DIRECTORY --export`; see [project queries](project-query.md) |
 | Declare plugin asset dependencies | `crates/engine_model/src/asset_references.rs`, `EngineBuilder::register_component_asset_references`, `crates/engine_cli/src/asset_references.rs`; feature/game registrations | Model/core/features `asset_references` tests, CLI `declared_asset_dependencies`, `scripts/check-declared-assets.py`, fresh Tactics reimport/export; see [asset dependencies](asset-dependencies.md) |
 | Add game rules | `examples/workshop-game/game/src/lib.rs`, or a scaffolded project's game crate | Game Rust tests, project scenarios, project native/Wasm comparison |
 | Change ECS registration, scheduling or checkpoints | `crates/engine_core/src/lib.rs` | `crates/engine_core/tests/plugins.rs`, MotionPlugin comparison |
@@ -99,11 +100,19 @@ Toolchain responsibilities:
 
 `toolchain::status` (`engine build-status`, `engine_build_status`) recomputes freshness without compiling, publishing, selecting or writing status. `ensure_current_build` may compile and select; `current_build` is its compatibility alias. Manifest-backed project/schema/inspect operations can reach this effectful path. Export ensures a current **release** bundle through `production_build`, while preserving the selected preview. Read `stale` and `current_source_hash` for each retained profile rather than treating a saved build ID as current.
 
+`engine query --project ROOT --request REQUEST.json` / `engine_query` /
+`POST /api/query` observes authored entities and declared asset consumers without a build
+or startup. Manifest projects must already have a current selected application.
+All transports share `Project::query`; each page rescans the complete bounded
+inventory. Use its original observation and the complete `guards` read set for
+query-derived publication. See [project queries](project-query.md).
+
 ## State and identity contracts
 
 - **Document revision** hashes exact persisted bytes and guards scene writes. **Scene revision** hashes semantic scene content; runtime `scene_revision` identifies its initial source scene. Neither is a compiled build identity.
 - **Validation catalog** fingerprints registered authoring descriptors and guards validation assumptions. **Runtime catalog** describes components, resources, actions and schedule, including `application_identity`; checkpoint `catalog_hash` fingerprints that complete catalog. Preview disables systems, so compare catalogs from equivalent lifecycle modes.
 - **Asset declarations** identify typed authored component fields, including bounded array/map expansions. Their normalized selectors, kinds and resolver limits enter catalog identity. The shared resolver produces concrete escaped pointers; declaration does not grant reimport ownership or discover resource defaults/runtime asset choices.
+- **Project observation** pins the canonical root, complete authored inventory and validation/runtime catalogs. The inventory includes nonmatching scenes, prefab sources and tracked recipes; a newly discovered document also invalidates it. Query cursors bind this observation and selection. `query_observation` on a later prepare/transaction preserves the original decision basis; `guards` validates it and returns all consumed read guards.
 - **Source hash** fingerprints declared project/SDK code, lockfiles, configuration, profile and build environment. Generated applications set `application_identity` to this value. **Build ID** identifies the publication from source identity plus emitted native/Wasm payload hashes; it is not interchangeable with `source_hash`.
 - **Progress game ID/schema version** identify durable game data independently of executable identity. Migration receipts bind source checksum, destination catalog/application, migrated data and validated resource seeds. Candidate construction rechecks the original preparation hash. Slot revisions hash exact saved JSON; observe before compare-and-swap, and never silently refresh a conflicting guard. See [progress saves](progress-saves.md).
 - **State hash** identifies complete observed simulation state for replay comparison. It does not replace a document guard, checkpoint or save envelope.

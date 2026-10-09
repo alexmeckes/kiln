@@ -14,6 +14,7 @@ pub mod navigation;
 pub mod profile;
 pub mod progress;
 pub mod project;
+pub mod query;
 pub mod scenario;
 pub mod service;
 pub mod sprites;
@@ -46,6 +47,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Query bounded authored entities and asset consumers without building or running startup.
+    Query {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Inspect dependencies, prepare tracked-source reimport, or publish a reviewed plan.
     AssetPipeline {
         #[arg(long, default_value = ".")]
@@ -308,6 +316,12 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         return result;
     }
     match cli.command {
+        Command::Query { project, request } => {
+            project::Project::open(&project)?.query(query::QueryRequest::from_json(&read_bounded(
+                &request,
+                query::MAX_REQUEST_BYTES as u64,
+            )?)?)
+        }
         Command::Transact { project, request } => {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|error| {
@@ -342,6 +356,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "audio_schema": audio::request_schema(),
             "asset_pipeline_schema": asset_pipeline::request_schema(),
             "progress_schema": progress::request_schema(),
+            "query_schema": query::request_schema(),
             "world_schema": world::request_schema(),
             "ui_layout_schema": ui::request_schema(),
             "transaction_schema": transaction::request_schema(),
@@ -447,12 +462,17 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "Group isolation requires cooperating Project operations and their project lock; raw filesystem readers can observe partial publication"
             ],
             });
+            value["query_schema"] = query::request_schema();
+            value["query_limits"] = query::limits();
             value["asset_pipeline_schema"] = asset_pipeline::request_schema();
             value["asset_pipeline_limits"] = asset_pipeline::limits();
             value["operations"]
                 .as_array_mut()
                 .expect("capability operations")
                 .extend([
+                    json!("query.entities"),
+                    json!("query.asset_consumers"),
+                    json!("query.guards"),
                     json!("asset_pipeline.inspect"),
                     json!("asset_pipeline.prepare"),
                     json!("asset_pipeline.apply"),

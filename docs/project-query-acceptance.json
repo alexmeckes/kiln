@@ -1,0 +1,300 @@
+{
+  "format": "authored-project-query-acceptance-v1",
+  "date": "2026-10-08",
+  "passed": true,
+  "base_commit": "79c3291b6b706c2e1fc1eff61071a10b04e4a112",
+  "scope": "Bounded authored entity and declared asset-consumer queries, original-observation publication guards, and a Tactics atlas reimport through shared project operations",
+  "verification": {
+    "workspace_tests_passed": 716,
+    "commands": [
+      {
+        "command": "cargo test --workspace --locked",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/project-query/checks/workspace.log",
+          "sha256": "5fee30cdaf74306ca4b3e8f485bad86b61e8b8b503f20fd693c74ab3bd634478"
+        }
+      },
+      {
+        "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/project-query/checks/clippy.log",
+          "sha256": "f3f6d03d3d946eba26d837389386bd8ead9441dc23fdca39fb947ac605064e0d"
+        }
+      },
+      {
+        "command": "cargo fmt --all -- --check",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/project-query/checks/format.log",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      },
+      {
+        "command": "cargo build -p engine_cli --locked",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/project-query/checks/build.log",
+          "sha256": "efe276ac6142807d0a7e6a7f617983a9d2e3e48896c80c4ab4f18ea57019b919"
+        }
+      },
+      {
+        "command": "./scripts/build-web.sh",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/project-query/checks/wasm-build.log",
+          "sha256": "6ae961c795bd23b868270ebb7e095a53ac3d5c8878a5530505638234650c08e1"
+        }
+      },
+      {
+        "command": "node scripts/check-conformance.mjs",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/project-query/checks/conformance.log",
+          "sha256": "b0c8c3036f8ea278727670e3caa92d16af1d2d51ce1b00e79350db0b9a5b29bc"
+        }
+      },
+      {
+        "command": "python3 scripts/check-project-workflow.py",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/project-query/checks/project-workflow.log",
+          "sha256": "c655a5384d2a3c89cf1cac1e2aa3706de538acef90e991568dbc7d205e2ddcd3"
+        }
+      }
+    ],
+    "project_workflow_checks": [
+      "Fresh independent game manifest, custom component/system/action, native+Wasm build, scene preview and identical runtime snapshots",
+      "Root MCP adapter discovers and tests the selected compiled application's registry",
+      "Standalone SDK WebAssembly compilation completes independently of the project's private Cargo target",
+      "Game-code change produces matching new native/Wasm behavior and rejects the old application checkpoint",
+      "Compiler failure returns source spans, preserves last good build, marks stale, and blocks incoherent export",
+      "Fixed source recovers and exports the matching compiled application with provenance",
+      "Live dev supervisor reloads changed Rust and keeps the last good service available through compile failure and recovery"
+    ]
+  },
+  "adversarial_contracts": [
+    "Bundled and custom application registries; no startup or source mutations",
+    "All-of component filters, escaped pointers, canonical numeric equality, missing versus null",
+    "Deterministic tiny pages match complete scans; cursors pin selection, project, full inventory and catalogs",
+    "Projected values are counted before extra copies; oversized rows remain reachable and fail explicitly",
+    "Malformed shapes, duplicate wire keys, oversized parser diagnostics and bounds reject explicitly",
+    "New nonmatching documents and new asset consumers invalidate original observations",
+    "Complete query read sets include unchanged scenes, prefab sources and recipes",
+    "Exact committed retries precede new-edit observation checks; durable recovery completes admitted decisions",
+    "Stale reimport preparation/publication writes no recipe, scene or replacement blob",
+    "CLI, HTTP, MCP and selected-application bridge share the operation contract"
+  ],
+  "tactics": {
+    "evidence": {
+      "path": "test-results/project-query/tactics-query-20261008-1/report.json",
+      "sha256": "684daa1353099aba48efdc9c172deba1d6241ca9cc4368f4046530a0b2c9c6f3"
+    },
+    "harness": {
+      "path": "scripts/check-project-query.py",
+      "sha256": "48192bbdf41a378fea335c9d79f98eb45b836897004384c6b8d084cd79ee228f"
+    },
+    "checks": [
+      "Compact discovery matches all ten full-inspection atlas references, including the declared campaign texture",
+      "A new unbound consumer invalidates the original tiny-page cursor, guard lookup and prepared adoption",
+      "Original-payload adoption/reimport retries are exact; one recipe updates all ten references and preserves every unrelated scene value",
+      "Native campaign passes; Wasm reaches its exact complete endpoint and restores through 12 idle ticks",
+      "Fresh release export contains the changed atlas and runtime campaign textures"
+    ],
+    "dev_build_id": "20d86ada940b5ddb8a6e86703bcae121944e57be9acaf732932fa2cb84cf31bb",
+    "dev_source_hash": "29ec5451f6f29e5a7e7bd54e13c32ae6e8d9d3010b6643abc46a001ca6d142d3",
+    "reimported_references": 10,
+    "old_asset_id": "731dae13b9f95bb56926503926a255c3a4a2dc2a5b092e329e8b87c3ca42ff9c",
+    "new_asset_id": "874aae757becd9df0ddd7d1e63918f895b609cd4bb9cb385583535b9c0327837",
+    "tracked_game_configuration": {
+      "recipe_path": "asset-sources/query-board-atlas.asset.json",
+      "transaction_id": "ffd34990-02e5-401f-9a79-6db5624f0339",
+      "reference": {
+        "asset_id": "731dae13b9f95bb56926503926a255c3a4a2dc2a5b092e329e8b87c3ca42ff9c",
+        "component": "tactics.campaign@1",
+        "component_types": [
+          "tactics.campaign@1"
+        ],
+        "document_id": "20000000-0000-4000-8000-000000000000",
+        "document_kind": "scene",
+        "document_revision": "34354ad3509afc5443affb881d4c4b27dfc775407ccd6012291f55b5fe61128e",
+        "entity_id": "20000000-0000-4000-8000-000000000001",
+        "field": "/texture",
+        "fields": [],
+        "kind": "texture",
+        "label": "Mission controller",
+        "ownership": {
+          "kind": "local"
+        },
+        "parent": null,
+        "path": "scenes/main.scene.json"
+      },
+      "separate_repair_operation": false
+    },
+    "stale_build_control": {
+      "rejected": "build_not_fresh",
+      "build_selection_unchanged": true,
+      "build_directory_unchanged": true,
+      "original_code_restored": true
+    },
+    "conformance": {
+      "format": "asset-reimport-conformance-v1",
+      "passed": true,
+      "mode": "scene",
+      "ticks": 691,
+      "scope": "Complete native/Wasm campaign endpoint and exact Wasm save continuation; no fields removed or numeric tolerances",
+      "save_continuation_ticks": 12
+    },
+    "cache_warmup": {
+      "kind": "private_cargo_cache_warmup",
+      "strategy": "APFS cp -cR; separate inode target cache only",
+      "from": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/asset-reimport/tactics-declared-20261008-1/project/.engine/target",
+      "to": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/project-query/tactics-query-20261008-1/project/.engine/target",
+      "source_fixture_owner": {
+        "harness": "asset-reimport-game-proof-v1",
+        "source": "/Users/alexmeckes/Documents/ChatGPT/game-engine/examples/tactics-game",
+        "output": "/Users/alexmeckes/Documents/ChatGPT/game-engine/test-results/asset-reimport/tactics-declared-20261008-1",
+        "reuse": false
+      },
+      "source_proof_report_sha256": "ed5118d57937c417b0315e5501addb54e424ea4a677a1fc14ad26f0a08cdd315",
+      "copies_build_selection_or_authored_content": false,
+      "shared_sdk_target": false,
+      "status": "Current coherent native/Wasm build still required"
+    },
+    "release_evidence": {
+      "path": "test-results/project-query/tactics-query-20261008-1/release-conformance/report.json",
+      "sha256": "30fafdbe4ed26ed75c4b9222bb84ac85cb5818cd0a35d75f5de552465a5e62f9"
+    },
+    "release_build_id": "aad7a08aafba884d8ab09eb214e0fc8fa09820a6e225ac24fa452afe2889a88c",
+    "release_source_hash": "a87c773fe576c839599626364a5cd21e70670cf64d568f460052a1958b595f43",
+    "release_conformance": {
+      "format": "asset-reimport-conformance-v1",
+      "passed": true,
+      "mode": "scene",
+      "ticks": 691,
+      "scope": "Complete native/Wasm campaign endpoint and exact Wasm save continuation; no fields removed or numeric tolerances",
+      "save_continuation_ticks": 12
+    },
+    "export_matches_selected_release": true,
+    "export_manifest": {
+      "path": "test-results/project-query/tactics-query-20261008-1/release-export/export-manifest.json",
+      "sha256": "05685c526519467b9323c59205570eb2d11191dcda2cab72a92258290194fc78"
+    }
+  },
+  "measurements": {
+    "known_asset_lookup": {
+      "baseline": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 14063
+      },
+      "compact_query_and_guards": {
+        "tool_calls": 2,
+        "serialized_reply_bytes": 12388
+      },
+      "default_query_page_only": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 9878
+      },
+      "bytes_saved": 1675,
+      "scope": "Known-asset lookup on the same initial inventory; full asset inspection (include_generated=false) versus all ten consumer rows plus complete guards; failures and tiny-page checks excluded",
+      "selection_input": "Atlas asset_id supplied from the baseline tilemap dependency; this is not independent end-to-end asset discovery"
+    },
+    "selected_field": {
+      "baseline": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 163478
+      },
+      "compact_projection": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 2920
+      },
+      "bytes_saved": 160558,
+      "scope": "Same authored campaign texture field selected from full main-scene inspection versus one component-filtered entity projection; no publication guards included"
+    },
+    "all_phase_totals": {
+      "baseline_full_asset_inspection": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 14063
+      },
+      "baseline_full_scene_inspection": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 163478
+      },
+      "build": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 9268
+      },
+      "export": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 107377
+      },
+      "negative_controls": {
+        "tool_calls": 6,
+        "serialized_reply_bytes": 8079
+      },
+      "runtime_verification": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 405394
+      },
+      "successful_discovery": {
+        "tool_calls": 2,
+        "serialized_reply_bytes": 12388
+      },
+      "successful_entity_projection": {
+        "tool_calls": 1,
+        "serialized_reply_bytes": 2920
+      },
+      "successful_workflow": {
+        "tool_calls": 11,
+        "serialized_reply_bytes": 99302
+      },
+      "verification": {
+        "tool_calls": 27,
+        "serialized_reply_bytes": 139060
+      }
+    },
+    "unit": "Actual serialized CLI reply bytes; both metadata and formatting included"
+  },
+  "browser": {
+    "evidence": {
+      "path": "test-results/project-query/browser/report.json",
+      "sha256": "1c7ba475a01543c4a0a8ab8c51ac76cda603b7afb57a75e5b97419dc98ca0fc0"
+    },
+    "screenshot": {
+      "path": "test-results/project-query/browser/tactics-restored.png",
+      "sha256": "7ddf44fa3fa4964cc7360642fc43fcd09965de7aef1bdbe49ee8804b50dc4372"
+    },
+    "checks": [
+      "Export starts with visible board, units and campaign controls",
+      "Next unit changes Vanguard to Scout through the UI",
+      "Save/Load restores Vanguard at tick704 and pauses",
+      "Reload and Load retain the named browser save at tick704",
+      "Audio remains disabled"
+    ],
+    "warnings_or_errors": [],
+    "sound_enabled": false,
+    "scope": "Desktop auto-backend rendering and UI/save smoke only; no performance, mobile or full browser campaign claim"
+  },
+  "preview": {
+    "evidence": {
+      "path": "test-results/project-query/action-preview/refresh-receipt.json",
+      "sha256": "5b6cd42aff4f61a413299fdfea839599d9034cee9e321c51a1f1d6c83116849a"
+    },
+    "url": "http://127.0.0.1:4182/",
+    "current_build_verified": true,
+    "sound_enabled": false,
+    "sound_evidence": "Existing Studio sound button aria-pressed=false after its current build loaded"
+  },
+  "limitations": [
+    "Every query rescans the bounded inventory: at most 64 documents and 64 MiB source bytes; no persistent or incremental index",
+    "Ownership is explicit prefab-link provenance, not exact field inheritance or arbitrary semantic relationship inference",
+    "Asset traversal covers registered authored component fields, not arbitrary runtime code or resource defaults",
+    "The 64 KiB result limit counts compact JSON; transport envelopes and pretty printing add overhead",
+    "Known-asset lookup was supplied the atlas ID from baseline inspection; this is not independent end-to-end asset discovery",
+    "Measurements come from one Tactics fixture and exclude other workflow phases; no general productivity or latency claim",
+    "Browser evidence is a desktop auto-backend UI/save smoke check, not a full campaign, performance, mobile or dual-backend rendering evaluation",
+    "Native/Wasm evidence compares complete campaign endpoints and exact Wasm save continuation; no native restored-continuation comparison",
+    "Build identity separation and larger query scalability remain future work"
+  ]
+}

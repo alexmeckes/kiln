@@ -173,6 +173,9 @@ impl McpAdapter {
                 })
         };
         match name {
+            "engine_query" => self.project.query(crate::query::QueryRequest::from_json(
+                &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
+            )?),
             "engine_ui_layout" => self.project.ui_layout(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -361,6 +364,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "Discover component schemas and complete guarded authoring request schema",
             json!({}),
             vec![],
+            true,
+        ),
+        (
+            "engine_query",
+            "Query bounded authored entities or declared asset consumers across scenes and prefab sources, or verify a pinned project observation. Current application required for manifest projects; never builds, writes, recovers or runs startup. Entity predicates and fields use entity-relative JSON pointers.",
+            json!({"request":crate::query::request_schema()}),
+            vec!["request"],
             true,
         ),
         (

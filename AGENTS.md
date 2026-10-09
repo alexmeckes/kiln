@@ -96,6 +96,15 @@ acceptance on the affected OS; layout tests alone are not native execution evide
 
 Discover with `engine project --project ROOT`, `engine schema`, and `engine inspect SCENE`. Use `engine world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR` and discover its tools.
 
+`docs/project-query.md` defines bounded authored entity and declared asset-consumer
+queries. Use `engine query` / `engine_query` to obtain an original project
+observation; queries require a current selected application and never build or
+run startup. Preserve that `query_observation` through asset preparation or project
+transactions, and include the complete `guards` read set, even for nonmatching
+documents. Use `apply_content` for read sets containing prefabs or recipes; prefab
+sources are read guards only. New authored documents invalidate the observation.
+Never refresh query-derived guards without reconsidering the edit.
+
 For persistent project edits, use `engine apply RELATIVE_SCENE --project ROOT --request REQUEST.json`, or the matching HTTP/MCP operation. Supply the observed document revision and validation catalog. Reuse the same request ID and payload when retrying an uncertain outcome; obtain a new revision and reconsider the edit after a confirmed conflict. Do not substitute a newer guard blindly. Use stable UUIDs, not labels or ECS indices.
 
 For coordinated scene changes, use `engine transact --project ROOT --request REQUEST.json` / `engine_transact`. Guard the complete consumed read set, including unchanged world members, and validate the candidate world before publication. [Project transactions](docs/project-transactions.md) defines creation/deletion, retries, recovery and grouped undo. Acquire the project guard before content/scene locks, after application dispatch; release source locks before startup or stepping callbacks.

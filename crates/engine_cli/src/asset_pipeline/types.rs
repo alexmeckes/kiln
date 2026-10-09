@@ -85,6 +85,10 @@ pub struct PreparationRequest {
     /// Full payloads are opt-in; ordinary plans return changes and candidate hashes.
     #[serde(default)]
     pub include_candidates: bool,
+    /// Pin the inventory/catalog observed while choosing explicit bindings.
+    /// A retry retains this original observation rather than refreshing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_observation: Option<crate::query::ProjectObservation>,
 }
 
 fn explicit_optional_revision<'de, D: serde::Deserializer<'de>>(

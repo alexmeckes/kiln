@@ -127,6 +127,8 @@ impl ProjectService {
                     | "reserved_path" => 403,
                     "route_not_found" => 404,
                     "revision_conflict"
+                    | "stale_query_observation"
+                    | "stale_query_cursor"
                     | "world_revision_conflict"
                     | "catalog_conflict"
                     | "document_identity_conflict"
@@ -138,7 +140,7 @@ impl ProjectService {
                     | "transaction_pending"
                     | "pending_recovery"
                     | "output_exists" => 409,
-                    "size_limit" | "tick_limit" | "transaction_limit" => 413,
+                    "size_limit" | "tick_limit" | "transaction_limit" | "query_limit" => 413,
                     _ => 400,
                 };
                 (
@@ -185,6 +187,12 @@ impl ProjectService {
                     &body.session_id,
                 )?))
             }
+            ("POST", "/api/query") => Ok(Reply::Json(self.project.query(
+                crate::query::QueryRequest::from_json(&read_json_body(
+                    request,
+                    crate::query::MAX_REQUEST_BYTES as u64,
+                )?)?,
+            )?)),
             ("POST", "/api/debug") => Ok(Reply::Json(self.project.debug(read_json(request)?)?)),
             ("POST", "/api/transact") => {
                 Ok(Reply::Json(self.project.transaction(read_json(request)?)?))
@@ -460,6 +468,15 @@ fn read_json_bounded<T: serde::de::DeserializeOwned>(
     request: &mut Request,
     maximum: u64,
 ) -> Result<T, CliError> {
+    let bytes = read_json_body(request, maximum)?;
+    let source = std::str::from_utf8(&bytes)
+        .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
+    let value = engine_model::parse_unique_json(source, maximum as usize)
+        .map_err(|e| CliError::new("invalid_request", e, json!({})))?;
+    serde_json::from_value(value)
+        .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))
+}
+fn read_json_body(request: &mut Request, maximum: u64) -> Result<Vec<u8>, CliError> {
     let content_type = request
         .headers()
         .iter()
@@ -469,17 +486,11 @@ fn read_json_bounded<T: serde::de::DeserializeOwned>(
     if content_type.split(';').next() != Some("application/json") {
         return Err(CliError::new(
             "invalid_content_type",
-            "Mutations require application/json",
+            "JSON requests require application/json",
             json!({}),
         ));
     }
-    let bytes = read_body(request, maximum)?;
-    let source = std::str::from_utf8(&bytes)
-        .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
-    let value = engine_model::parse_unique_json(source, maximum as usize)
-        .map_err(|e| CliError::new("invalid_request", e, json!({})))?;
-    serde_json::from_value(value)
-        .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))
+    read_body(request, maximum)
 }
 fn query_path(query: &str) -> Result<String, CliError> {
     let paths: Vec<_> = form_urlencoded::parse(query.as_bytes())

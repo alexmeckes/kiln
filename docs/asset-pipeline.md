@@ -36,6 +36,17 @@ built-in consumers. Resource defaults and arbitrary runtime asset choices remain
 outside this authored-component contract. Static preparation and native/Wasm
 agreement alone cannot establish browser rendering or arbitrary game-code closure.
 
+For a compact list of one asset's consumers, use the authored
+[project query](project-query.md) `asset_consumers` operation. Its rows contain the
+exact component and field addresses needed for explicit recipe bindings. Copy the
+original query `observation` into `request.query_observation` when preparing a
+recipe. Both preparation and publication recheck that inventory and application
+identity, including newly added consumers. Source hashes, recipe revisions and
+the preparation hash still guard their respective inputs. After a confirmed stale
+rejection, query again and review the bindings; do not blindly refresh the guard.
+An exact committed retry returns its historical receipt before checking the new
+inventory, so keep the original request and observation for uncertain retries.
+
 Initial adoption requires an already imported immutable asset, a stable recipe
 UUID and explicit bindings. Use the actual source hash and reference addresses
 from inspection. For example:

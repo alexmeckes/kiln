@@ -181,6 +181,12 @@ installers and notarization are separate distribution steps.
 
 Tracked source assets now use [reviewed reimport](docs/asset-pipeline.md): stable recipes, dependency inspection, generated baselines and guarded three-way merges publish scenes and recipes together. The [agent-first architecture decision](docs/agent-first-architecture.md) explains why structured plans and executable checks are the primary authoring surface.
 
+[Project queries](docs/project-query.md) let agents select authored entities by
+component or field, find declared asset consumers, and inspect prefab ownership
+across scenes and templates. CLI, MCP and HTTP return bounded pages tied to the
+original inventory. Carry that observation into a transaction or reimport to
+reject edits based on stale results, including newly added consumers.
+
 ## Contributor navigation
 
 Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They identify ownership, state/revision contracts and the relevant verification command for each kind of change. Browser source uses pinned Prettier: `npm ci`, then `npm run format:check` or `npm run format`.

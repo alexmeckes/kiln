@@ -68,6 +68,7 @@ impl Fixture {
             read_set: self.guards(),
             writes,
             world_roots: vec![],
+            query_observation: None,
         }
     }
     fn apply(&self, value: Value) -> Result<Value, crate::CliError> {
@@ -75,7 +76,12 @@ impl Fixture {
             .transaction(serde_json::from_value(value).unwrap())
     }
     fn decide(&self, id: &str) -> (StoredDecision, Vec<validation::StagedDocument>) {
-        let request = self.request(id);
+        self.decide_request(self.request(id))
+    }
+    fn decide_request(
+        &self,
+        request: TransactionRequest,
+    ) -> (StoredDecision, Vec<validation::StagedDocument>) {
         let hash = digest(&serde_json::to_vec(&request).unwrap());
         let TransactionRequest::Apply {
             request_id,
@@ -83,6 +89,7 @@ impl Fixture {
             read_set,
             writes,
             world_roots,
+            ..
         } = request
         else {
             unreachable!()
@@ -110,6 +117,56 @@ impl Fixture {
         .unwrap();
         (stored, documents)
     }
+}
+
+#[test]
+fn query_guard_is_admission_only_and_durable_recovery_keeps_historical_retry() {
+    let fixture = Fixture::new();
+    let lock = fixture.project.authored_guard().unwrap();
+    let graph = crate::asset_pipeline::graph::observe(&fixture.project).unwrap();
+    let observation = crate::query::observe_identity(&fixture.project, &graph).unwrap();
+    validate_query_read_set(&fixture.project, Some(&observation), &fixture.guards()).unwrap();
+    let mut request = fixture.request("query-interrupted");
+    if let TransactionRequest::Apply {
+        query_observation, ..
+    } = &mut request
+    {
+        *query_observation = Some(observation);
+    }
+    let original = crate::wire_value(&request).unwrap();
+    let before = fixture.bytes(A);
+    let (stored, documents) = fixture.decide_request(request);
+    // Simulate an external new document after the durable decision. Recovery is
+    // completion of that decision, not admission of a new query-derived edit.
+    let mut late = fixture.scene(A);
+    late.id = Uuid::new_v4().to_string();
+    fs::write(
+        fixture.project.root().join("late.scene.json"),
+        late.to_pretty_json().unwrap(),
+    )
+    .unwrap();
+    drop(lock);
+    let query = serde_json::from_value(json!({"operation":"entities"})).unwrap();
+    assert_eq!(
+        fixture.project.query(query).unwrap_err().code,
+        "pending_recovery"
+    );
+    assert_eq!(fixture.bytes(A), before);
+    fixture.apply(json!({"operation":"recover"})).unwrap();
+    for document in documents {
+        assert_eq!(fixture.bytes(&document.path), document.after.unwrap());
+    }
+    let receipt = fixture.apply(original.clone()).unwrap();
+    assert_eq!(
+        receipt["transaction_id"],
+        stored.decision.receipt.transaction_id
+    );
+    let mut new_attempt = original;
+    new_attempt["request_id"] = json!("new-query-edit");
+    assert_eq!(
+        fixture.apply(new_attempt).unwrap_err().code,
+        "stale_query_observation"
+    );
 }
 
 #[test]
@@ -709,6 +766,7 @@ fn mixed_request(fixture: &Fixture, request_id: &str) -> TransactionRequest {
         ]),
         world_roots: vec![],
         request_context_digest: Some("c".repeat(64)),
+        query_observation: None,
     }
 }
 
@@ -722,6 +780,7 @@ fn decide_mixed(fixture: &Fixture, request_id: &str) -> (StoredDecision, Vec<Sta
         writes,
         world_roots,
         request_context_digest,
+        ..
     } = request
     else {
         unreachable!()

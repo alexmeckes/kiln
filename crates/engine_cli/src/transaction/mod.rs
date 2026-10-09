@@ -39,6 +39,9 @@ pub enum TransactionRequest {
         writes: BTreeMap<String, Option<Scene>>,
         #[serde(default)]
         world_roots: Vec<String>,
+        /// Original authored query identity; requires the complete consumed read set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_observation: Option<crate::query::ProjectObservation>,
     },
     ApplyContent {
         request_id: String,
@@ -51,6 +54,8 @@ pub enum TransactionRequest {
         /// Optional digest of an immutable enclosing operation, checked before replanning a retry.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_context_digest: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query_observation: Option<crate::query::ProjectObservation>,
     },
     Undo {
         request_id: String,
@@ -81,15 +86,17 @@ pub fn request_schema() -> Value {
             "revision":{"anyOf":[hash.clone(),{"type":"null"}]}}}});
     let roots = json!({"type":"array","maxItems":MAX_DOCUMENTS,"uniqueItems":true,"items":{"type":"string"}});
     let id = json!({"type":"string","minLength":1,"maxLength":256});
+    let query = json!({"anyOf":[crate::query::observation_schema(),{"type":"null"}],
+        "description":"Pin the original query inventory and catalogs; include the complete read_set from query guards"});
     json!({"oneOf":[
         {"type":"object","additionalProperties":false,"required":["operation","request_id","validation_catalog","read_set","writes"],"properties":{
             "operation":{"const":"apply"},"request_id":id,"validation_catalog":hash,"read_set":reads,
-            "writes":{"type":"object","minProperties":1,"maxProperties":MAX_DOCUMENTS,"additionalProperties":{"type":["object","null"],"description":"Complete Scene retaining guarded UUID, or null to delete"}},"world_roots":roots}},
+            "writes":{"type":"object","minProperties":1,"maxProperties":MAX_DOCUMENTS,"additionalProperties":{"type":["object","null"],"description":"Complete Scene retaining guarded UUID, or null to delete"}},"world_roots":roots,"query_observation":query}},
         {"type":"object","additionalProperties":false,"required":["operation","request_id","transaction_id","validation_catalog","read_set"],"properties":{
             "operation":{"const":"undo"},"request_id":id,"transaction_id":{"type":"string","format":"uuid"},"validation_catalog":hash,"read_set":reads,"world_roots":roots}},
         {"type":"object","additionalProperties":false,"required":["operation","request_id","validation_catalog","read_set","writes"],"properties":{
             "operation":{"const":"apply_content"},"request_id":id,"validation_catalog":hash,"read_set":reads,
-            "writes":{"type":"object","minProperties":1,"maxProperties":MAX_DOCUMENTS,"additionalProperties":{"type":["object","null"],"description":"Complete scene or asset-sources/*.asset.json recipe retaining guarded UUID; null deletes. Prefab writes forbidden."}},"world_roots":roots,"request_context_digest":{"anyOf":[hash,{"type":"null"}]}}},
+            "writes":{"type":"object","minProperties":1,"maxProperties":MAX_DOCUMENTS,"additionalProperties":{"type":["object","null"],"description":"Complete scene or asset-sources/*.asset.json recipe retaining guarded UUID; null deletes. Prefab writes forbidden."}},"world_roots":roots,"request_context_digest":{"anyOf":[hash,{"type":"null"}]},"query_observation":query}},
         {"type":"object","additionalProperties":false,"required":["operation","request_id"],"properties":{"operation":{"const":"status"},"request_id":id}},
         {"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"const":"recover"}}}
     ],"description":"Atomic cooperative publication of guarded scenes and tracked asset recipes. All consulted world members require guards. Prefabs may be read guards only; source/build files and immutable asset blobs are not writes."})
@@ -117,6 +124,7 @@ impl Project {
             writes: writes.clone(),
             world_roots: world_roots.to_vec(),
             request_context_digest: Some("0".repeat(64)),
+            query_observation: None,
         };
         validate_request_size(&request)?;
         let documents = validation::stage_observation(

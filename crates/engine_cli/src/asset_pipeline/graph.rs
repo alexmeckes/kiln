@@ -44,6 +44,8 @@ pub(crate) struct AssetGraph {
     pub inventory_hash: String,
     pub read_set: BTreeMap<String, DocumentGuard>,
     pub scenes: BTreeMap<String, Scene>,
+    /// Source templates are authored documents, separate from runnable scenes.
+    pub prefabs: BTreeMap<String, Scene>,
     pub dependencies: Vec<AssetDependency>,
     pub world_roots: Vec<String>,
 }
@@ -72,6 +74,7 @@ pub(crate) fn observe(project: &Project) -> Result<AssetGraph, CliError> {
         inventory_hash: String::new(),
         read_set: BTreeMap::new(),
         scenes: BTreeMap::new(),
+        prefabs: BTreeMap::new(),
         dependencies: Vec::new(),
         world_roots: Vec::new(),
     };
@@ -164,6 +167,8 @@ pub(crate) fn observe(project: &Project) -> Result<AssetGraph, CliError> {
                     graph.world_roots.push(relative.clone());
                 }
                 graph.scenes.insert(relative.clone(), scene);
+            } else {
+                graph.prefabs.insert(relative.clone(), scene);
             }
         }
         graph.read_set.insert(

@@ -97,8 +97,26 @@ saved JSON across distinct loopback origins. Windows shell/CLI cross-target chec
 pass; actual Windows runtime, native physical input and audible output remain
 open. GitHub native jobs remain blocked by account billing limits.
 
+[Authored project queries](project-query.md) now expose deterministic pages of
+entities and declared asset consumers through one CLI/MCP/HTTP operation. Exact
+paths, all-of registered component filters, canonical JSON equality/existence
+predicates, selected fields and explicit prefab ownership reduce full-document
+inspection when the requested result is smaller. Pages pin the complete authored
+inventory and selected validation/runtime catalogs; original observations can
+continue into asset preparation and complete-read-set project transactions.
+Queries never compile, run startup, recover pending decisions or mutate authored
+sources. This is still a bounded rescan of at most 64 documents, not a persistent
+index or arbitrary relationship inference. The proof command is
+`python3 scripts/check-project-query.py --output NEW_DIRECTORY --export`.
+[Acceptance evidence](project-query-acceptance.json) records all ten Tactics atlas
+consumers, stale observations, guarded reimport, exact native/Wasm continuation,
+and an exported-player rendering/save smoke check. Its single-field lookup used
+2,920 reply bytes versus 163,478 for full-scene inspection; the consumer lookup
+plus complete guards used 12,388 bytes in two calls versus 14,063 in one full
+inspection. These are fixture measurements, not a general agent productivity claim.
+
 Tracked source assets now have stable authoring recipes and immutable runtime
-content hashes. Shared CLI/MCP/HTTP operations inspect complete bounded built-in
+content hashes. Shared CLI/MCP/HTTP operations inspect bounded declared component
 dependencies, prepare three-way merges against generated baselines, and atomically
 publish recipe/scene changes through mixed project transactions. Compact reports
 include exact changes and full-candidate hashes; large payloads are opt-in.
@@ -169,6 +187,7 @@ playable courier level and Lumen Tactics uses animated role templates. See
 | Area | Current contract and limit |
 | --- | --- |
 | Game projects | Trusted Rust, scaffold layout `game/`, linked into matching native/Wasm applications. No binary plugin loader or live state migration. Code reload starts a fresh runtime. |
+| Authored queries | 64-document/64 MiB complete source inventory, 10,000 directory entries and declared reference edges; 64 KiB requests/replies, 1–100 complete rows per page (default 25), at most 16 all-of components, 16 predicates and 32 selected fields. New or nonmatching documents stale the observation. No persistent index, live-state query, code/resource-default asset inference or automatic prefab propagation. See [project queries](project-query.md). |
 | World lifecycle | At most 64 scenes/256 directed edges, one active world and one prepared replacement. Explicit session resources persist; scene-local state resets on entry. A pinned bundle is limited to 64 MiB and each scene to 8 MiB. No additive loading, background simulation of unloaded scenes, automatic entity transfer or archived scene checkpoints on ordinary travel. Isolated debugger checkpoints retain complete session state; debugger artifacts are capped at 128 MiB and ordinary replies at 64 KiB. |
 | Scheduling | Fixed 60 Hz, serial ordered systems with interpolated play presentation. Access declarations are advisory. No parallel scheduler. |
 | Failures | Returned system errors quarantine a runtime. Direct in-process callbacks do not roll writes back. Debugger workers contain returned errors, panics and deadline failures; only valid completed worker state is committed. The supervisor kills the direct worker, not arbitrary game-spawned descendants. |

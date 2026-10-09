@@ -137,6 +137,9 @@ pub(super) fn plan(
     let path = recipe_path(project, &request.path)?;
     let registry = crate::asset_references::application_registry()?;
     let mut graph = graph::observe(project)?;
+    if let Some(observation) = &request.query_observation {
+        crate::query::require_observation(project, &graph, observation)?;
+    }
     let current = if path.exists() {
         Some(read_bounded(&path, engine_model::MAX_JSON_BYTES as u64)?)
     } else {

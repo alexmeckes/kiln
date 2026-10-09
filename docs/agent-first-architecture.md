@@ -27,9 +27,11 @@ measure verified completion, intervention, failures and edit-to-evidence cost.
    scene publication must acquire the destination's observed guards.
 3. **Observation is an API contract.** Agents need identities, dependency edges,
    failure paths and selective state queries. Large JSON dumps should not become
-   the default interaction. The current conservative asset scan is bounded; an
-   indexed/paged query layer is a future scalability improvement, not implemented
-   by this milestone.
+   the default interaction. [Authored project queries](project-query.md) now
+   provide bounded pages of selected entity fields and declared asset consumers,
+   with original observations that guard later preparation/publication. The
+   conservative complete scan remains limited to 64 documents. A persistent index
+   is a future scalability improvement; paging alone does not enlarge the scan.
 4. **Verification is part of ordinary iteration.** A workflow can inspect, propose,
    validate, simulate and publish with recorded evidence. Static admission,
    successful simulation, actual browser rendering and subjective play review are
@@ -68,11 +70,18 @@ build graph should separate editor, presentation and simulation inputs without
 weakening checkpoint compatibility or accepting stale validators. This milestone
 keeps the existing strict build identity unchanged.
 
-The next architectural investments should be semantic project queries, reusable
-typed compound operations and isolated candidate experiments. An agent should be
-able to ask which scenes depend on a changed rig, propose a bounded update, run a
-scenario against it and receive the first failing invariant with reproduction
-inputs. A large editor automation API alone would not provide those contracts.
+The current authored query API joins typed asset declarations to bounded entity
+selection and explicit prefab ownership. A query can identify a changed asset's
+authored consumers, retain the exact observed inventory and carry that observation
+into a reviewed update. It does not interpret natural-language questions, infer
+arbitrary relationships or inspect live runtime state. A new or nonmatching
+source document still invalidates the original decision basis.
+
+The next architectural investments should expand reusable typed compound
+operations, isolated candidate experiments and measured query scalability. An
+agent should be able to propose a bounded update, run a scenario against it and
+receive the first failing invariant with reproduction inputs. An editor automation
+API alone would not provide those contracts.
 
 Parallel authors need explicit ownership and guarded read sets. Use transactions
 for publication and separate candidate workspaces for experiments; a successful

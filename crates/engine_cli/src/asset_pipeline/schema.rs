@@ -19,6 +19,7 @@ pub fn request_schema() -> Value {
     ]});
     let preparation = json!({"type":"object","additionalProperties":false,"required":["path","expected_revision","source_hash"],"properties":{
         "path":{"type":"string","description":"Canonical asset-sources/*.asset.json path"},"expected_revision":{"anyOf":[hash,{"type":"null"}]},"source_hash":hash,"include_candidates":{"type":"boolean","default":false,"description":"Include complete candidate scenes and generated baselines"},
+        "query_observation":{"anyOf":[crate::query::observation_schema(),{"type":"null"}],"description":"Original project query observation used to choose bindings; stale inventory or catalogs reject preparation and publication"},
         "track":{"type":["object","null"],"additionalProperties":false,"required":["id","label","source_path","asset_id","importer","bindings"],"properties":{
             "id":uuid,"label":{"type":"string","maxLength":128},"source_path":string,"asset_id":hash,"importer":importer,
             "bindings":{"type":"array","minItems":1,"maxItems":256,"items":binding}}}
@@ -30,5 +31,5 @@ pub fn request_schema() -> Value {
             "operation":{"const":"prepare"},"request":preparation}},
         {"type":"object","additionalProperties":false,"required":["operation","request_id","request","preparation_hash"],"properties":{
             "operation":{"const":"apply"},"request_id":{"type":"string","minLength":1,"maxLength":256},"request":preparation,"preparation_hash":hash}}
-    ],"description":"Inspect complete built-in asset dependencies, prepare tracked-source three-way reimport, or publish its original reviewed hash. Initial adoption requires track and an explicit null recipe revision. Existing recipes omit track. All operations require a fresh selected build. Undo/status/recovery use engine_transact."})
+    ],"description":"Inspect declared component asset dependencies, prepare tracked-source three-way reimport, or publish its original reviewed hash. Initial adoption requires track and an explicit null recipe revision. Existing recipes omit track. Query-derived bindings may pin query_observation. All operations require a fresh selected build. Undo/status/recovery use engine_transact."})
 }

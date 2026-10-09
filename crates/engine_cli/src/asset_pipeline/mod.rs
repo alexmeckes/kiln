@@ -1,6 +1,6 @@
 //! Tracked source imports: inspect dependencies, prepare a three-way merge, then
 //! publish recipes and scenes in one recoverable project transaction.
-mod graph;
+pub(crate) mod graph;
 mod merge;
 mod prepare;
 mod record;
@@ -160,6 +160,10 @@ impl Project {
                     read_set: prepared.read_set,
                     writes: prepared.writes,
                     world_roots: prepared.world_roots,
+                    // The enclosing plan already checked its original query
+                    // observation under this same project guard. Its context
+                    // digest retains that observation for historical retries.
+                    query_observation: None,
                 })
             }
         }

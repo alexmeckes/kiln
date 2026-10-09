@@ -128,6 +128,32 @@ Undo is another guarded, validated group. Inspect the current documents, supply 
 
 Undo restores exact archived before bytes and deletes a scene or recipe created by the original group. Undoing a deletion restores its bytes. An undo can itself be undone using its receipt and current guards. Do not name a root in `world_roots` if that undo removes its world definition or deletes the root. Undoing recipe metadata does not remove an immutable asset blob or rewrite the external source file.
 
+## Edits derived from project queries
+
+An authored [project query](project-query.md) returns an `observation` pinning the
+complete inventory and selected application's validation/runtime catalogs. Ask
+the query `guards` operation for that original observation's complete `read_set`,
+`world_roots` and `validation_catalog`. Pass the observation as `query_observation`
+on `apply` or `apply_content`. Use `apply_content` when the read set includes
+prefab sources or asset recipes, even when the proposed writes contain only scenes;
+ordinary `apply` retains its scene-only path contract.
+
+Publication rechecks the observation while holding the project guard. New or
+removed documents, changes to nonmatching documents and changed catalogs reject
+the proposal with `stale_query_observation`. Every originally consumed document
+must appear with its exact identity/revision in `read_set`; an omitted or mismatched
+entry returns `query_read_set_incomplete`. New document writes additionally need
+their normal absent guards. A read set on its own does not guard against newly
+created consumers; retain `query_observation` when the decision came from a query.
+
+Exact committed retries are looked up before this new-edit admission check. They
+return the original receipt even though the successful write changed the observed
+inventory. A changed payload under the same request ID still conflicts. Never
+replace the observation in an uncertain retry. After a confirmed stale rejection,
+query again and reconsider the candidate before submitting a new reviewed request.
+Recovery completes a durable decision without reevaluating the query: its archived
+complete read set, original catalog and existing third-value checks remain authoritative.
+
 ## Recovery and visibility
 
 The project advisory lock is acquired before prefab/content and scene locks. Project inspect/discovery, scene edits, world resolution, prefab operations, asset operations, scenario source pinning, and export source reads share it. Source locks are released before simulation startup/stepping or isolated debugger worker execution. Compilation and application dispatch happen before taking the authored lock.

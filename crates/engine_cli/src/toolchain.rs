@@ -1030,6 +1030,7 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             .ok_or_else(|| CliError::new("invalid_request", format!("Missing {name}"), json!({})))
     };
     match operation {
+        "project_query" => project.query(crate::query::QueryRequest::from_json(&bytes)?),
         "project_transaction" => {
             project.transaction(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
