@@ -1,0 +1,28 @@
+{
+  "path": "scenes/terrain.scene.json",
+  "seed": 17,
+  "ticks": 120,
+  "actions": [],
+  "assertions": [
+    {
+      "path": "/resources/lab.course_state@1/deaths",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/scene/entities/89000000-0000-4000-8000-000000000002/components/engine.character_motor2d@1/grounded",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "path": "/scene/entities/89000000-0000-4000-8000-000000000001/components/engine.level_map@1/cells/294",
+      "op": "eq",
+      "value": "earth"
+    },
+    {
+      "path": "/scene/entities/89000000-0000-4000-8000-000000000001/components/engine.tile_collider2d@1/cells/294",
+      "op": "eq",
+      "value": true
+    }
+  ]
+}

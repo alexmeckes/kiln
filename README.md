@@ -11,10 +11,13 @@ See [the particle guide](docs/particles.md), the `Effects` tab, and the two
 
 The [2D content pipeline](docs/tilesets.md) gives agents and Studio shared named
 tilesets, collision generation, paint/fill/rectangle edits, and room stamps.
+Explicit terrain groups add 16 cardinal or 47 corner-aware variants, with
+per-cell mask explanations and complete neighboring-cell change previews.
 [Sprite animation](docs/sprites.md) adds named clips, events, pivots/flips and
 exact saved playback. Open Studio's `Sprites` and `Level maps` tabs, or use
 `engine sprites` / `engine tiles`. The Engine Lab courier course
-(`scenes/sprites.scene.json`) and Lumen Tactics units exercise these features.
+(`scenes/sprites.scene.json`), connected-terrain courier variant
+(`scenes/terrain.scene.json`) and Lumen Tactics units exercise these features.
 
 ## Create an independent game
 

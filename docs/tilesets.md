@@ -13,6 +13,12 @@ frame in a uniform rectangular texture atlas, whether that cell is solid, and
 zero or more semantic tags. Tags have no built-in game behavior: a game plugin
 may interpret `hazard`, `spawn`, `ground`, or any other authored name.
 
+Definitions may also declare explicit terrain rules. Cells keep their semantic
+tile names; the rules select atlas frames from neighboring terrain groups.
+Painting, filling and stamps therefore work on the same source grid, while
+preparation updates the complete visual/collision projection. There is no second
+terrain grid or separate editable array of generated variants.
+
 ## Source and ownership
 
 ```json
@@ -67,6 +73,86 @@ source under one read set does not guarantee another source remains unchanged;
 use a guarded project transaction when that relationship must remain atomic.
 The atlas texture is an explicit asset reference even for an empty map.
 
+## Terrain rules and automatic frames
+
+A tile definition can add `terrain` with a named `group`, a `cardinal` or `blob`
+mode, and a complete mask-to-frame table. For example, this definition requires
+an atlas with at least 16 frames:
+
+```json
+{
+  "frame": 0,
+  "solid": true,
+  "tags": ["ground"],
+  "terrain": {
+    "group": "earth",
+    "mode": "cardinal",
+    "frames": {
+      "0": 0, "1": 1, "2": 2, "3": 3,
+      "4": 4, "5": 5, "6": 6, "7": 7,
+      "8": 8, "9": 9, "10": 10, "11": 11,
+      "12": 12, "13": 13, "14": 14, "15": 15
+    }
+  }
+}
+```
+
+The example table is an explicit correspondence, not an atlas layout convention.
+Use the frame numbers that match the artwork. Multiple masks may deliberately
+select the same frame. The existing `frame` remains required and inside the
+atlas; it supplies a frame only when `terrain` is absent. A terrain definition
+never silently falls back to it when a rule is missing.
+
+A neighbor connects when its tile definition declares exactly the same terrain
+`group`. Different semantic tile names and different terrain modes can share a
+group. Null cells, positions outside the map and definitions without terrain do
+not connect. Tile names, matching images, `solid` flags and tags do not infer a
+connection. Each map resolves independently; touching entities do not connect
+across map boundaries.
+
+Mask directions are relative to the map's authored rows and columns. North is
+the preceding row, east the next column, south the next row and west the
+preceding column. The map entity's world transform does not change that order.
+
+| Bit | Neighbor | Mode |
+| --- | --- | --- |
+| 1 | North | Cardinal and blob |
+| 2 | East | Cardinal and blob |
+| 4 | South | Cardinal and blob |
+| 8 | West | Cardinal and blob |
+| 16 | Northeast | Blob |
+| 32 | Southeast | Blob |
+| 64 | Southwest | Blob |
+| 128 | Northwest | Blob |
+
+Cardinal rules require all 16 masks from 0 through 15. Blob rules consider eight
+neighbors, but a diagonal bit is admitted only when that diagonal **and both
+adjacent cardinal neighbors** connect. Northeast, for example, requires north,
+east and northeast to share the group. This produces exactly 47 possible masks;
+the table must contain precisely those masks. Missing rules and impossible extra
+rules are errors, including in definitions currently unused by the map.
+
+Frame-map keys are canonical unsigned decimal strings: `"1"` is valid, while
+`"01"` and `"+1"` are invalid aliases. All selected frames must fit inside the
+declared atlas. Terrain groups use the same bounded identifier syntax as tile
+names. Resolution is deterministic integer work; it consumes no gameplay RNG
+and runs no game callbacks.
+
+Terrain affects presentation only. A cell keeps its source tile's collision and
+tags regardless of its selected frame. A grass-edged ground tile therefore stays
+solid without duplicating ground definitions for every edge/corner. Define a
+separate semantic tile when collision or tags should differ. An ordinary tile
+without terrain retains its exact explicit frame; neighboring edits cannot
+retile it.
+
+Edits retain their existing meaning: fill follows equal source tile names, and
+stamps place source names rather than copying a previously resolved variant.
+Transparent null stamp cells still preserve their destination. Painting a cell
+can also change the frames of neighboring terrain cells outside the paint or
+stamp footprint. The complete candidate projection includes those changes in
+the same guarded operation. No recursive propagation or random rule priority
+is involved: every frame depends only on the final source grid and definitions.
+
 ## Discover, prepare, and persist
 
 CLI `engine tiles --project ROOT --request REQUEST.json`, MCP `engine_tiles`, and
@@ -82,6 +168,10 @@ Inspect all authored maps, or add `"map": "ENTITY_UUID"` to select one:
 The result includes `document_id`, `document_revision`, `validation_catalog`,
 `maps` with source components, and summaries. A summary reports size, occupied
 and solid counts, and each tag's complete row-major list of cell coordinates.
+Each map also includes complete row-major `resolved_cells`. Each row contains
+`cell`, source `tile`, selected `frame`, `solid`, and, for terrain cells,
+`terrain: {group, mode, mask}`. An empty cell has `tile: null` and `frame: null`.
+These rows explain the projection; they are not a separate source to edit.
 An empty inspection is valid for a scene without maps.
 
 Prepare edits against the original observation:
@@ -130,6 +220,29 @@ The prepared result includes:
 - `preview.scene`: the complete validated candidate scene, without startup or
   gameplay stepping; Studio renders the map projection from this observation.
 - `summary`: candidate counts and semantic cell locations.
+- `resolved_cells`: the candidate's complete row-major frame decisions.
+- `changes`: a complete coordinate-based comparison of original and candidate
+  cells, including changes to neighboring terrain frames outside the edit's
+  footprint.
+
+`changes` reports `compared_cells`, `changed_cells`, `source_cells`,
+`visual_cells`, `solid_cells` and `resolution_cells`. Its `cells` list contains
+only changed coordinates, ordered by row then column. Each entry has `cell`,
+`before`, `after`, and boolean `source_changed`, `visual_changed`,
+`solid_changed` and `resolution_changed` flags. The before/after values use the
+same resolved-cell shape as inspection. A null before/after row means that
+coordinate lies outside the corresponding map dimensions; an empty cell inside
+the map still has a row.
+
+Source comparison includes the semantic tile name and its complete definition,
+including tags and terrain rules. Visual comparison includes the selected frame
+and occupied-cell presentation settings, such as texture, atlas dimensions and
+cell size. Solid comparison includes collision occupancy and solid-cell size.
+Resolution comparison includes terrain group, mode and mask. A changed mask
+therefore appears even when two rules deliberately share a frame. Definition
+changes can mark source cells without changing their selected image or collision.
+The coordinate union contains at most 8,192 cells when map dimensions change;
+reports are complete and never silently truncated.
 
 Persist every returned operation together with the returned original document
 revision and catalog using `engine apply` or `engine transact`. Complete component
@@ -155,17 +268,26 @@ Each source contains up to 64 stamps and 16,384 total stamp cells, with each
 stamp subject to the same rectangular 4,096-cell limit. Preparation allows
 256 edits. Flood fill visits each matching cell at most once.
 
-This contract covers static rectangular tiles, full-cell solid collision, and
-named room placement. It does not add autotiling, tile animation, per-cell
+This contract covers static rectangular tiles, explicit deterministic terrain
+autotiling, full-cell solid collision, and named room placement. It does not add
+inferred terrain rules, automatic atlas slicing, weighted random variants,
+cross-map connectivity, tile animation, per-cell
 transforms, rotated stamps, one-way/platform collision, arbitrary polygons,
 moving tile bodies, automatic grid-navigation generation, or background chunks.
 
 ```sh
-cargo test -p engine_features --test tiles --locked
+cargo test -p engine_features --test tiles --test terrain --locked
 cargo test -p engine_cli --test tiles --locked
+node scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY
 ```
 
 Tests exercise paint/fill/stamp composition, exact visual/collision mapping,
 semantic queries, empty collision removal, drift rejection, bounds diagnostics,
 read-only asset failures and recovery refusal, transport parity, stale guards,
 atomic public apply/retry/undo, and runtime checkpoint restoration.
+Terrain tests independently enumerate all 256 neighbor arrangements, all 47 legal
+blob masks, mixed semantic names, manual cells, boundaries and complete rule
+validation. The [terrain acceptance record](terrain-acceptance.json) retains
+guarded authoring, a completed native/Wasm courier replay, checkpoint continuations
+and a muted WebGPU browser check. The course proof requires a current compiled
+Engine Lab; it never publishes its detached cut preview.

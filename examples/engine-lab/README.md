@@ -58,6 +58,15 @@ Select scenes in Studio, then enter Play:
   reach the summit. Inspect support UUIDs, drop exclusions and requested/applied
   carry in `engine.character_motor2d@1`. See [platform contracts](../../docs/platforms2d.md)
   for guarded scene preparation and the compiled native/Wasm proof.
+- **Terrain courier** — The courier course uses connected ground with outer
+  edges and inner corners, two palettes sharing one terrain group, decorative
+  cardinal conduits and manually placed stone/lamps. A/D or arrows move, Space
+  jumps and R restarts. `engine tiles inspect` explains each resolved frame;
+  `prepare` reports the neighboring cells affected by painting or erasing.
+  Regenerate through `python3 scripts/prepare-terrain-course.py --publish`
+  (add `--replace` only after reviewing an existing course). Verify with
+  `node scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY`. See
+  [terrain rules](../../docs/tilesets.md) for the explicit mask convention.
 
 The checked-in scenes and assets are ready to use. To deliberately regenerate them,
 run `python3 examples/engine-lab/tools/author.py` after the native build. It imports

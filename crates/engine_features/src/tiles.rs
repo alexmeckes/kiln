@@ -7,7 +7,12 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod prepare;
+mod terrain;
 pub use prepare::{TileEdit, prepare_level_map};
+pub use terrain::{
+    ResolvedTerrainCell, ResolvedTileCell, TerrainMode, TerrainRule, TerrainSummary,
+    legal_terrain_masks, level_map_terrain_summary, resolve_level_map,
+};
 
 pub const LEVEL_MAP: &str = "engine.level_map@1";
 pub const MAX_LEVEL_CELLS: usize = 4096;
@@ -27,6 +32,8 @@ pub struct TileDefinition {
     pub solid: bool,
     #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<TerrainRule>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -162,6 +169,13 @@ pub fn validate_level_map(map: &LevelMap) -> Result<(), TileDiagnostic> {
                 None,
             ));
         }
+        if let Some(rule) = &tile.terrain {
+            terrain::validate_rule(
+                rule,
+                map.tileset.atlas_columns * map.tileset.atlas_rows,
+                &format!("{path}/terrain"),
+            )?;
+        }
     }
     if !map
         .cell_size
@@ -259,11 +273,7 @@ pub fn level_map_components(map: &LevelMap) -> Result<BTreeMap<String, Value>, T
         atlas_columns: map.tileset.atlas_columns,
         atlas_rows: map.tileset.atlas_rows,
         columns: map.size[0],
-        tiles: map
-            .cells
-            .iter()
-            .map(|name| name.as_ref().map(|name| map.tileset.tiles[name].frame))
-            .collect(),
+        tiles: terrain::frames_validated(map),
         tint: map.tint,
         layer: map.layer,
         filter: map.filter.clone(),
@@ -298,7 +308,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "requires":["engine.transform3d@1","engine.tilemap@1"],
         "description":"Named reusable tileset, row-major map and room stamps. Top-left local origin; +X right, -Y down. Owns tilemap and optional fixed 2D collision components; edits must regenerate the complete projection with engine tiles prepare.",
         "fields":{
-            "tileset":{"texture":"texture asset SHA-256","atlas_columns":"1..256","atlas_rows":"1..256","tiles":"1..256 identifier keys -> {frame: atlas index, solid: boolean, tags: up to 16 unique identifiers}"},
+            "tileset":{"texture":"texture asset SHA-256","atlas_columns":"1..256","atlas_rows":"1..256","tiles":"1..256 identifier keys -> {frame: atlas index, solid: boolean, tags: up to 16 unique identifiers, terrain?: {group: identifier, mode: cardinal|blob, frames: complete canonical decimal mask -> atlas frame}}"},
             "size":{"type":"integer_array","length":2,"minimum":1,"maximum":128},
             "cell_size":{"type":"number_array","length":2,"minimum":0.01,"maximum":100},
             "cells":{"type":"array","max_length":MAX_LEVEL_CELLS,"items":"named tile or null, complete row-major rectangle"},
@@ -306,6 +316,15 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "layer":{"type":"integer","minimum":-10000,"maximum":10000,"default":0},
             "tint":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[1,1,1,1]},
             "filter":{"enum":["nearest","linear"],"default":"nearest"}
+        },
+        "terrain_rules":{
+            "connection":"Only terrain-annotated definitions with equal group connect; semantic names and modes may differ. Empty, outside and manual cells disconnect. Frame resolution never changes cells, solid flags or tags.",
+            "group":"1..64 ASCII letters, digits, '.', '_' or '-'",
+            "bits":{"north":1,"east":2,"south":4,"west":8,"north_east":16,"south_east":32,"south_west":64,"north_west":128},
+            "diagonals":"Blob diagonals connect only when both adjacent cardinals connect",
+            "cardinal_masks":legal_terrain_masks(TerrainMode::Cardinal),
+            "blob_masks":legal_terrain_masks(TerrainMode::Blob),
+            "coverage":"Exactly16 cardinal or47 blob masks; every frame inside the atlas, including unused rules; no fallback. Base frame remains required and is used only by manual tiles."
         }
     }), |map| validate_level_map(map).map_err(|error| error.to_string()))?;
     builder.register_component_asset_references(

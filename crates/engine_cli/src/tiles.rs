@@ -1,9 +1,10 @@
 //! Read-only named tile editing shared by agents and Studio. Preparation returns
 //! exact guarded source/projection operations; apply/transact owns persistence.
 use crate::{CliError, authoring::component_change_operations, project::Project, wire_value};
-use engine_features::{LEVEL_DERIVED_COMPONENTS, LEVEL_MAP, LevelMap, TileEdit};
+use engine_features::{LEVEL_DERIVED_COMPONENTS, LEVEL_MAP, LevelMap, ResolvedTileCell, TileEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -30,6 +31,121 @@ impl TilesRequest {
             Self::Inspect { scene, .. } | Self::Prepare { scene, .. } => scene,
         }
     }
+}
+
+#[derive(Debug, Serialize)]
+struct InspectedMap {
+    id: String,
+    label: String,
+    component: LevelMap,
+    summary: engine_features::LevelMapSummary,
+    resolved_cells: Vec<ResolvedTileCell>,
+}
+
+/// Coordinates, rather than flat indices, preserve the meaning of changes when
+/// a replacement changes map width. Missing rows describe removed/added bounds.
+#[derive(Debug, Serialize)]
+struct TileCellChange {
+    cell: [u32; 2],
+    before: Option<ResolvedTileCell>,
+    after: Option<ResolvedTileCell>,
+    source_changed: bool,
+    visual_changed: bool,
+    solid_changed: bool,
+    resolution_changed: bool,
+}
+
+#[derive(Debug, Default, Serialize)]
+struct TileChanges {
+    compared_cells: usize,
+    changed_cells: usize,
+    source_cells: usize,
+    visual_cells: usize,
+    solid_cells: usize,
+    resolution_cells: usize,
+    cells: Vec<TileCellChange>,
+}
+
+fn cell_definition<'a>(
+    map: Option<&'a LevelMap>,
+    cell: Option<&ResolvedTileCell>,
+) -> Option<&'a engine_features::TileDefinition> {
+    map?.tileset.tiles.get(cell?.tile.as_ref()?)
+}
+
+fn same_cell_presentation(before: &LevelMap, after: &LevelMap) -> bool {
+    before.tileset.texture == after.tileset.texture
+        && before.tileset.atlas_columns == after.tileset.atlas_columns
+        && before.tileset.atlas_rows == after.tileset.atlas_rows
+        && before.cell_size == after.cell_size
+        && before.tint == after.tint
+        && before.layer == after.layer
+        && before.filter == after.filter
+}
+
+fn cell_changes(
+    original: Option<&LevelMap>,
+    candidate: &LevelMap,
+    resolved: &[ResolvedTileCell],
+) -> Result<TileChanges, CliError> {
+    let before = original
+        .map(engine_features::resolve_level_map)
+        .transpose()
+        .map_err(tile_error)?
+        .unwrap_or_default();
+    // The union contains at most two bounded maps (8192 cells). Sorting Y then X
+    // gives the same row-major order even when either rectangle changes shape.
+    let mut coordinates =
+        BTreeMap::<(u32, u32), (Option<ResolvedTileCell>, Option<ResolvedTileCell>)>::new();
+    for cell in before {
+        let coordinate = (cell.cell[1], cell.cell[0]);
+        coordinates.entry(coordinate).or_default().0 = Some(cell);
+    }
+    for cell in resolved {
+        coordinates
+            .entry((cell.cell[1], cell.cell[0]))
+            .or_default()
+            .1 = Some(cell.clone());
+    }
+    let same_presentation = original.is_some_and(|map| same_cell_presentation(map, candidate));
+    let same_geometry = original.is_some_and(|map| map.cell_size == candidate.cell_size);
+    let mut changes = TileChanges {
+        compared_cells: coordinates.len(),
+        ..Default::default()
+    };
+    for ((y, x), (before, after)) in coordinates {
+        let old = before.as_ref();
+        let new = after.as_ref();
+        let source_changed = old.map(|cell| &cell.tile) != new.map(|cell| &cell.tile)
+            || cell_definition(original, old) != cell_definition(Some(candidate), new);
+        let old_frame = old.and_then(|cell| cell.frame);
+        let new_frame = new.and_then(|cell| cell.frame);
+        let visual_changed = old_frame != new_frame
+            || ((old_frame.is_some() || new_frame.is_some()) && !same_presentation);
+        let old_solid = old.is_some_and(|cell| cell.solid);
+        let new_solid = new.is_some_and(|cell| cell.solid);
+        let solid_changed = old_solid != new_solid || ((old_solid || new_solid) && !same_geometry);
+        let resolution_changed = old.and_then(|cell| cell.terrain.as_ref())
+            != new.and_then(|cell| cell.terrain.as_ref());
+        if !(source_changed || visual_changed || solid_changed || resolution_changed) {
+            continue;
+        }
+        changes.source_cells += usize::from(source_changed);
+        changes.visual_cells += usize::from(visual_changed);
+        changes.solid_cells += usize::from(solid_changed);
+        changes.resolution_cells += usize::from(resolution_changed);
+        changes.cells.push(TileCellChange {
+            cell: [x, y],
+            before,
+            after,
+            source_changed,
+            visual_changed,
+            solid_changed,
+            resolution_changed,
+        });
+    }
+    changes.changed_cells = changes.cells.len();
+    Ok(changes)
 }
 fn tile_error(error: engine_features::TileDiagnostic) -> CliError {
     CliError::new(
@@ -70,6 +186,8 @@ impl Project {
             "tile_definitions": 256,
             "stamps": 64,
             "stamp_cells": 16384,
+            "resolved_cells_per_map": engine_features::MAX_LEVEL_CELLS,
+            "compared_cells": engine_features::MAX_LEVEL_CELLS * 2,
         });
         match request {
             TilesRequest::Inspect { map, .. } => {
@@ -83,11 +201,23 @@ impl Project {
                         .map(|(id, _)| id.clone())
                         .collect(),
                 };
-                let maps = ids.into_iter().map(|id| {
-                    let component = observed_map(&loaded.model, &id)?;
-                    let summary = engine_features::level_map_summary(&component).map_err(tile_error)?;
-                    Ok(json!({"id":id,"label":loaded.model.entities[&id].label,"component":component,"summary":summary}))
-                }).collect::<Result<Vec<_>, CliError>>()?;
+                let maps = ids
+                    .into_iter()
+                    .map(|id| {
+                        let component = observed_map(&loaded.model, &id)?;
+                        let summary =
+                            engine_features::level_map_summary(&component).map_err(tile_error)?;
+                        let resolved_cells =
+                            engine_features::resolve_level_map(&component).map_err(tile_error)?;
+                        Ok(InspectedMap {
+                            label: loaded.model.entities[&id].label.clone(),
+                            id,
+                            component,
+                            summary,
+                            resolved_cells,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, CliError>>()?;
                 result["maps"] = json!(maps);
             }
             TilesRequest::Prepare {
@@ -135,6 +265,14 @@ impl Project {
                 };
                 let candidate =
                     engine_features::prepare_level_map(&source, &edits).map_err(tile_error)?;
+                let original = original_entity
+                    .components
+                    .contains_key(LEVEL_MAP)
+                    .then(|| observed_map(&loaded.model, &map))
+                    .transpose()?;
+                let resolved_cells =
+                    engine_features::resolve_level_map(&candidate).map_err(tile_error)?;
+                let changes = cell_changes(original.as_ref(), &candidate, &resolved_cells)?;
                 let components =
                     engine_features::level_map_components(&candidate).map_err(tile_error)?;
                 let mut scene = loaded.model.clone();
@@ -186,6 +324,8 @@ impl Project {
                     &engine_features::level_map_summary(&candidate).map_err(tile_error)?,
                 )?;
                 result["preview"] = json!({"scene":scene});
+                result["resolved_cells"] = wire_value(&resolved_cells)?;
+                result["changes"] = wire_value(&changes)?;
             }
         }
         Ok(result)
@@ -219,13 +359,60 @@ pub fn request_schema() -> Value {
         {"type":"object","additionalProperties":false,"required":["op","cell","tile"],"properties":{"op":{"const":"fill"},"cell":cell,"tile":tile}},
         {"type":"object","additionalProperties":false,"required":["op","origin","stamp"],"properties":{"op":{"const":"stamp"},"origin":cell,"stamp":{"type":"string"},"transparent":{"type":"boolean","default":true,"description":"Null stamp cells leave destination unchanged; false erases them"}}}
     ]}});
-    json!({"oneOf":[
+    let terrain = terrain_schema();
+    json!({"description":"Read-only named tile preparation. Terrain cells retain semantic tile names; the shared resolver selects frames from complete cardinal/blob rules and recomputes affected neighbors. Persist all returned operations with the original guards.",
+        "x-response":response_schema(),"oneOf":[
         {"type":"object","additionalProperties":false,"required":["action","scene"],"properties":{"action":{"const":"inspect"},"scene":scene,"map":map}},
         {"type":"object","additionalProperties":false,"required":["action","scene","map","document_revision","validation_catalog"],"properties":{
             "action":{"const":"prepare"},"scene":scene,"map":map,"document_revision":{"type":"string"},"validation_catalog":{"type":"string"},
-            "candidate":{"type":"object","description":"Optional complete engine.level_map@1 replacement using its registered schema; source for subsequent edits"},"edits":edits
+            "candidate":{"type":"object","description":"Optional complete engine.level_map@1 replacement using its registered schema; source for subsequent edits. Tile definitions may add terrain while retaining their required manual frame, solid flag and tags.","properties":{
+                "tileset":{"type":"object","properties":{"tiles":{"type":"object","additionalProperties":{"type":"object","properties":{"terrain":{"oneOf":[{"type":"null"},terrain]}}}}}}
+            }},"edits":edits
         }}
     ]})
+}
+
+fn terrain_schema() -> Value {
+    use engine_features::TerrainMode;
+    let rules: Vec<_> = [TerrainMode::Cardinal, TerrainMode::Blob].into_iter().map(|mode| {
+        let masks = engine_features::legal_terrain_masks(mode);
+        let keys: Vec<_> = masks.iter().map(u8::to_string).collect();
+        let frames: BTreeMap<_, _> = keys.iter().map(|key| (key, json!({"type":"integer","minimum":0,"maximum":65535}))).collect();
+        json!({"type":"object","additionalProperties":false,"required":["group","mode","frames"],"properties":{
+            "group":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_.-]+$","description":"Adjacent terrain definitions with the same group connect, including different tile names or modes"},
+            "mode":{"const":mode},
+            "frames":{"type":"object","additionalProperties":false,"required":keys,"properties":frames,
+                "description":"Complete exact decimal-mask lookup (16 cardinal or 47 gated blob masks), each frame inside the selected atlas; duplicate or aliased keys are rejected"}
+        }})
+    }).collect();
+    json!({"description":"Bits N=1,E=2,S=4,W=8; blob adds NE=16,SE=32,SW=64,NW=128 only when both adjacent cardinal neighbors connect. Empty/outside cells do not connect. Terrain rules select the frame instead of the definition's manual frame.","oneOf":rules})
+}
+
+fn response_schema() -> Value {
+    let resolved_cell = json!({"type":"object","description":"One in-bounds cell, including empty cells; terrain explains the exact shared resolver result",
+    "required":["cell","tile","frame","solid"],"properties":{
+        "cell":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":0,"maximum":127}},
+        "tile":{"type":["string","null"]},"frame":{"type":["integer","null"],"minimum":0,"maximum":65535},"solid":{"type":"boolean"},
+        "terrain":{"type":"object","required":["group","mode","mask"],"properties":{"group":{"type":"string"},"mode":{"enum":["cardinal","blob"]},"mask":{"type":"integer","minimum":0,"maximum":255}}}
+    }});
+    let resolved_cells = json!({"type":"array","maxItems":4096,"items":resolved_cell,
+        "description":"Complete row-major list, ordered by Y then X; source bounds guarantee completeness without truncation"});
+    let endpoint = json!({"oneOf":[{"type":"null"},resolved_cell],"description":"Null only for coordinates outside that map's bounds; an empty in-bounds cell still has a resolved row"});
+    json!({"description":"Additional fields in ordinary guarded tile responses. Inspection admits at most 16 maps and 16384 total cells; preparation compares at most 8192 coordinates from two bounded maps.",
+        "inspect":{"maps":{"resolved_cells":resolved_cells}},
+        "prepare":{"resolved_cells":resolved_cells,"changes":{"type":"object","properties":{
+            "compared_cells":{"type":"integer","maximum":8192},"changed_cells":{"type":"integer","maximum":8192},
+            "source_cells":{"type":"integer","maximum":8192},"visual_cells":{"type":"integer","maximum":8192},
+            "solid_cells":{"type":"integer","maximum":8192},"resolution_cells":{"type":"integer","maximum":8192},
+            "cells":{"type":"array","maxItems":8192,"description":"Only changed coordinates, row-major, including neighbors recomputed by the shared terrain resolver", "items":{"type":"object","properties":{
+                "cell":resolved_cell["properties"]["cell"],"before":endpoint,"after":endpoint,
+                "source_changed":{"type":"boolean","description":"Selected tile, its definition, or map bounds changed"},
+                "visual_changed":{"type":"boolean","description":"Resolved frame or occupied-cell texture, atlas, geometry, tint, layer or filter changed"},
+                "solid_changed":{"type":"boolean","description":"Solid occupancy or solid-cell geometry changed"},
+                "resolution_changed":{"type":"boolean","description":"Terrain group, mode or neighbor mask changed, even if the selected frame stayed the same"}
+            }}}
+        }}}
+    })
 }
 
 #[cfg(test)]

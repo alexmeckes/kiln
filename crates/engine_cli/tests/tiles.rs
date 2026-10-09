@@ -292,3 +292,327 @@ fn initial_ownership_never_converts_an_independent_tilemap_implicitly() {
         before
     );
 }
+
+fn terrain_candidate(mut candidate: Value, mode: engine_features::TerrainMode) -> Value {
+    let frames: serde_json::Map<_, _> = engine_features::legal_terrain_masks(mode)
+        .into_iter()
+        .map(|mask| (mask.to_string(), json!(mask)))
+        .collect();
+    candidate["tileset"]["atlas_columns"] = json!(16);
+    candidate["tileset"]["atlas_rows"] = json!(16);
+    for tile in ["wall", "floor"] {
+        candidate["tileset"]["tiles"][tile]["terrain"] =
+            json!({"group":"ground","mode":mode,"frames":frames});
+    }
+    candidate["size"] = json!([3, 3]);
+    candidate["cells"] = json!([null, null, null, null, "wall", null, null, null, null]);
+    candidate
+}
+
+fn publish_candidate(project: &Project, candidate: Value, request_id: &str) -> Value {
+    let prepared = project
+        .tiles(serde_json::from_value(prepare(project, Some(candidate), json!([]))).unwrap())
+        .unwrap();
+    apply(
+        project,
+        &prepared,
+        prepared["operations"].clone(),
+        request_id,
+    )
+    .unwrap();
+    prepared
+}
+
+fn assert_transport_results(directory: &std::path::Path, request: &Value, expected: &Value) {
+    assert_eq!(&http(directory, request)["result"], expected);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(directory, directory).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let reply = mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_tiles","arguments":{"request":request}}})).unwrap();
+    assert_eq!(&reply["result"]["structuredContent"]["result"], expected);
+    let request_path = directory.join("terrain-request.json");
+    fs::write(&request_path, serde_json::to_vec(request).unwrap()).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["tiles", "--project"])
+        .arg(directory)
+        .arg("--request")
+        .arg(request_path)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert_eq!(
+        &serde_json::from_slice::<Value>(&output.stdout).unwrap()["result"],
+        expected
+    );
+}
+
+#[test]
+fn terrain_neighbors_are_explained_across_transports_and_publish_with_original_guards() {
+    let (directory, project, candidate) = fixture();
+    let candidate = terrain_candidate(candidate, engine_features::TerrainMode::Cardinal);
+    publish_candidate(&project, candidate, "terrain-initial");
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    let inspect_request = json!({"action":"inspect","scene":"scene.json","map":MAP});
+    let inspected = project
+        .tiles(serde_json::from_value(inspect_request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(
+        inspected["maps"][0]["resolved_cells"]
+            .as_array()
+            .unwrap()
+            .len(),
+        9
+    );
+    assert_eq!(
+        inspected["maps"][0]["resolved_cells"][4]["terrain"]["mask"],
+        0
+    );
+    assert_transport_results(directory.path(), &inspect_request, &inspected);
+
+    let request = prepare(
+        &project,
+        None,
+        json!([{"op":"paint","cell":[2,1],"tile":"floor"}]),
+    );
+    let prepared = project
+        .tiles(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(prepared["read_only"], true);
+    assert_eq!(prepared["resolved_cells"][4]["frame"], 2);
+    assert_eq!(prepared["resolved_cells"][4]["terrain"]["mask"], 2);
+    assert_eq!(prepared["resolved_cells"][5]["frame"], 8);
+    assert_eq!(prepared["resolved_cells"][5]["tile"], "floor");
+    assert_eq!(prepared["changes"]["changed_cells"], 2);
+    assert_eq!(prepared["changes"]["source_cells"], 1);
+    assert_eq!(prepared["changes"]["visual_cells"], 2);
+    assert_eq!(prepared["changes"]["solid_cells"], 0);
+    assert_eq!(prepared["changes"]["resolution_cells"], 2);
+    assert_eq!(prepared["changes"]["cells"][0]["cell"], json!([1, 1]));
+    assert_eq!(prepared["changes"]["cells"][0]["source_changed"], false);
+    assert_eq!(prepared["changes"]["cells"][0]["visual_changed"], true);
+    assert_transport_results(directory.path(), &request, &prepared);
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+
+    let partial = prepared["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|operation| operation["component"] == LEVEL_MAP)
+        .cloned()
+        .collect::<Vec<_>>();
+    assert!(apply(&project, &prepared, json!(partial), "terrain-source-only").is_err());
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+    let mut stale_catalog = request.clone();
+    stale_catalog["validation_catalog"] = json!("0".repeat(64));
+    assert_eq!(
+        project
+            .tiles(serde_json::from_value(stale_catalog).unwrap())
+            .unwrap_err()
+            .code,
+        "tiles_conflict"
+    );
+
+    let receipt = apply(
+        &project,
+        &prepared,
+        prepared["operations"].clone(),
+        "terrain-paint",
+    )
+    .unwrap();
+    assert_eq!(
+        apply(
+            &project,
+            &prepared,
+            prepared["operations"].clone(),
+            "terrain-paint"
+        )
+        .unwrap(),
+        receipt
+    );
+    assert_eq!(
+        project
+            .tiles(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "tiles_conflict"
+    );
+    let published = project
+        .tiles(serde_json::from_value(inspect_request).unwrap())
+        .unwrap();
+    assert_eq!(
+        published["maps"][0]["resolved_cells"],
+        prepared["resolved_cells"]
+    );
+    assert_eq!(published["maps"][0]["component"]["cells"][4], "wall");
+    assert_eq!(published["maps"][0]["component"]["cells"][5], "floor");
+    let unchanged = project
+        .tiles(serde_json::from_value(prepare(&project, None, json!([]))).unwrap())
+        .unwrap();
+    assert_eq!(unchanged["changes"]["cells"], json!([]));
+    assert_eq!(unchanged["operations"], json!([]));
+    project
+        .undo(
+            "scene.json",
+            receipt["transaction_id"].as_str().unwrap(),
+            "terrain-undo".into(),
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn repeated_frames_still_expose_neighbor_masks_and_blob_diagonals_are_gated() {
+    let (_directory, project, candidate) = fixture();
+    let mut candidate = terrain_candidate(candidate, engine_features::TerrainMode::Blob);
+    candidate["cells"][2] = json!("floor"); // NE alone must not connect diagonally.
+    for tile in ["wall", "floor"] {
+        for frame in candidate["tileset"]["tiles"][tile]["terrain"]["frames"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            *frame = json!(3);
+        }
+    }
+    // Group connectivity crosses definition names and modes.
+    candidate["tileset"]["tiles"]["floor"]["terrain"] = json!({"group":"ground","mode":"cardinal","frames":
+        (0..16).map(|mask|(mask.to_string(),json!(3))).collect::<serde_json::Map<_,_>>()});
+    let original = publish_candidate(&project, candidate, "blob-initial");
+    assert_eq!(original["resolved_cells"][4]["terrain"]["mask"], 0);
+    let request = prepare(
+        &project,
+        None,
+        json!([
+            {"op":"paint","cell":[1,0],"tile":"wall"},
+            {"op":"paint","cell":[2,1],"tile":"floor"}
+        ]),
+    );
+    let prepared = project
+        .tiles(serde_json::from_value(request).unwrap())
+        .unwrap();
+    assert_eq!(prepared["resolved_cells"][4]["terrain"]["mask"], 19); // N + E + NE.
+    let center = prepared["changes"]["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["cell"] == json!([1, 1]))
+        .unwrap();
+    assert_eq!(center["source_changed"], false);
+    assert_eq!(center["visual_changed"], false);
+    assert_eq!(center["resolution_changed"], true);
+    let north_only = project
+        .tiles(
+            serde_json::from_value(prepare(
+                &project,
+                None,
+                json!([
+                    {"op":"paint","cell":[1,0],"tile":"wall"}
+                ]),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(north_only["resolved_cells"][4]["terrain"]["mask"], 1);
+}
+
+#[test]
+fn terrain_replacement_and_resizing_report_source_visual_and_solid_changes_separately() {
+    let (_directory, project, candidate) = fixture();
+    let mut candidate = terrain_candidate(candidate, engine_features::TerrainMode::Cardinal);
+    candidate["size"] = json!([2, 1]);
+    candidate["cells"] = json!(["wall", "floor"]);
+    let initial = publish_candidate(&project, candidate.clone(), "resize-initial");
+    assert_eq!(initial["resolved_cells"][0]["frame"], 2);
+    candidate["tileset"]["tiles"]["wall"]["frame"] = json!(9); // Unused manual frame.
+    candidate["tileset"]["tiles"]["floor"]["solid"] = json!(true);
+    let prepared = project
+        .tiles(
+            serde_json::from_value(prepare(&project, Some(candidate.clone()), json!([]))).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(prepared["changes"]["source_cells"], 2);
+    assert_eq!(prepared["changes"]["visual_cells"], 0);
+    assert_eq!(prepared["changes"]["solid_cells"], 1);
+    assert_eq!(prepared["changes"]["resolution_cells"], 0);
+    candidate["size"] = json!([1, 2]);
+    let resized = project
+        .tiles(serde_json::from_value(prepare(&project, Some(candidate), json!([]))).unwrap())
+        .unwrap();
+    assert_eq!(resized["changes"]["compared_cells"], 3);
+    let changes = resized["changes"]["cells"].as_array().unwrap();
+    assert_eq!(
+        changes
+            .iter()
+            .map(|row| row["cell"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!([0, 0]), json!([1, 0]), json!([0, 1])]
+    );
+    assert_eq!(changes[1]["after"], Value::Null);
+    assert_eq!(changes[2]["before"], Value::Null);
+    assert_eq!(resized["resolved_cells"][0]["frame"], 4);
+    assert_eq!(resized["resolved_cells"][1]["frame"], 1);
+}
+
+#[test]
+fn incomplete_terrain_lookup_rejects_without_writes_and_schema_describes_complete_rules() {
+    let (directory, project, candidate) = fixture();
+    let mut candidate = terrain_candidate(candidate, engine_features::TerrainMode::Cardinal);
+    candidate["tileset"]["tiles"]["wall"]["terrain"]["frames"]
+        .as_object_mut()
+        .unwrap()
+        .remove("15");
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    let request = prepare(&project, Some(candidate), json!([]));
+    let error = project
+        .tiles(serde_json::from_value(request).unwrap())
+        .unwrap_err();
+    assert_eq!(error.code, "tiles_invalid");
+    assert!(
+        error.details["diagnostic"]["path"]
+            .as_str()
+            .unwrap()
+            .contains("/terrain/frames")
+    );
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+    let schema = engine_cli::tiles::request_schema();
+    let rule = &schema["oneOf"][1]["properties"]["candidate"]["properties"]["tileset"]["properties"]
+        ["tiles"]["additionalProperties"]["properties"]["terrain"]["oneOf"][1];
+    assert_eq!(
+        rule["oneOf"][0]["properties"]["frames"]["required"]
+            .as_array()
+            .unwrap()
+            .len(),
+        16
+    );
+    assert_eq!(
+        rule["oneOf"][1]["properties"]["frames"]["required"]
+            .as_array()
+            .unwrap()
+            .len(),
+        47
+    );
+    assert_eq!(
+        schema["x-response"]["prepare"]["resolved_cells"]["maxItems"],
+        4096
+    );
+    assert_eq!(
+        schema["x-response"]["prepare"]["changes"]["properties"]["cells"]["maxItems"],
+        8192
+    );
+}
