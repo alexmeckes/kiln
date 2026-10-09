@@ -31,7 +31,7 @@ pub use audio::*;
 pub use audio_mixer::*;
 pub use camera::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
 pub use grid::*;
 pub use ik::*;
 pub use input::*;
@@ -355,6 +355,13 @@ impl Plugin for FeaturesTypesPlugin {
             AUDIO_SOURCE,
             descriptor(AUDIO_SOURCE),
             validate_audio,
+        )?;
+        builder.register_component_asset_references(
+            AUDIO_SOURCE,
+            vec![AssetReferenceDeclaration::new(
+                AssetKind::Audio,
+                vec![AssetPathSegment::field("asset")],
+            )],
         )?;
         builder.register_component::<AudioState>(
             AUDIO_STATE,

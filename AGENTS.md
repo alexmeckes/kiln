@@ -20,6 +20,8 @@ Use `docs/code-map.md` for entrypoints, state identities and the shortest releva
 
 `docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.
 
+`docs/asset-dependencies.md` defines typed plugin asset declarations. Register authored component references after their component through `EngineBuilder::register_component_asset_references`; keep game field knowledge in plugins. Validation, reimport and export share the bounded registry resolver and catalog identity. Do not infer references from arbitrary strings or runtime/resource defaults; reimport still requires explicit bindings.
+
 `docs/characters.md` describes character inspect/prepare/apply. Preparation is read-only; persist its fragment through guarded scene operations. Keep imported source node indices, joint UUIDs and skin palette order distinct. Export carries a project's bounded `CREDITS.md` attribution file.
 
 `docs/retargeting.md` defines explicit local-rest transfer: inspect both assets,

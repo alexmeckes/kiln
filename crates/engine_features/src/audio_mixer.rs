@@ -1,5 +1,6 @@
 //! Deterministic sound admission, mixing and music. Device clocks never drive gameplay.
 use engine_core::{Component, EngineBuilder};
+use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -312,6 +313,20 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "limits":{"mixers":1,"buses":16,"cues":128,"variants_per_cue":16,"voices":64,"duck_rules":16,"music_layers":16,"music_states":32,"duration_ticks":216000},
         "fields":{"seed":"u32 default 0","voice_limit":"1..64 default 64","buses":"map name to {parent?:name,gain:0..4 default1,mute?:bool,solo?:bool}; master is sole root","cues":"map name to {variants:[{asset:sha256,duration_ticks:1..216000,weight:1..1000 default1,gain:0..4 default1}],bus,priority:i16,concurrency:1..64 default8,cooldown_ticks:0..216000,looped?:bool,gain:[min,max]0..4 default[1,1],spatial?:{min_distance,max_distance,rolloff:linear|inverse}}","ducks":"array {source_bus,target_bus,gain:0..1,attack_ticks,release_ticks}; descendants contribute, logical nonzero voice activity triggers","music":"optional {layers:map name->{cue},states:map name->map layer->gain,initial_state,autoplay}; single-variant equal-duration nonspatial loop cues"}
     }),validate_audio_mixer)?;
+    // Every authored variant is a dependency, including cues that never play.
+    builder.register_component_asset_references(
+        AUDIO_MIXER,
+        vec![AssetReferenceDeclaration::new(
+            AssetKind::Audio,
+            vec![
+                AssetPathSegment::field("cues"),
+                AssetPathSegment::object_values(128),
+                AssetPathSegment::field("variants"),
+                AssetPathSegment::array_items(16),
+                AssetPathSegment::field("asset"),
+            ],
+        )],
+    )?;
     builder.register_component::<AudioMixerState>(AUDIO_MIXER_STATE,json!({"scope":"runtime","requires":[AUDIO_MIXER],"description":"Source hash, bounded voice pool, independent request counter, bus/duck ramps, cooldowns, bounded decision receipts and synchronized current/pending music. Complete checkpoint identity and clocks validated against source."}),validate_audio_mixer_state)?;
     builder
         .model_registry_mut()

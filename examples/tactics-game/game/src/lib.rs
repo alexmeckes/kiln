@@ -10,6 +10,7 @@ mod view;
 
 use engine_core::{Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_features::{FeaturesPlugin, GRID_MAP, GRID_OCCUPANT, GridCell, GridMap, GridOccupant};
+use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -282,6 +283,19 @@ impl Plugin for TacticsPlugin {
                 ]
             }),
             campaign::validate,
+        )?;
+        builder.register_component_asset_references(
+            CAMPAIGN,
+            vec![
+                AssetReferenceDeclaration::new(
+                    AssetKind::Texture,
+                    vec![AssetPathSegment::field("texture")],
+                ),
+                AssetReferenceDeclaration::new(
+                    AssetKind::Audio,
+                    vec![AssetPathSegment::field("sound")],
+                ),
+            ],
         )?;
         builder.register_resource(STATE, TacticsState::default(), validate_state)?;
         progress::register(builder)?;

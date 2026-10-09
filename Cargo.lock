@@ -972,6 +972,7 @@ dependencies = [
 name = "engine_cli"
 version = "0.1.0"
 dependencies = [
+ "bevy_ecs",
  "clap",
  "engine_assets",
  "engine_core",

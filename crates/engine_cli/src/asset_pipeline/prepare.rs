@@ -135,6 +135,7 @@ pub(super) fn plan(
     request: PreparationRequest,
 ) -> Result<PreparedImport, CliError> {
     let path = recipe_path(project, &request.path)?;
+    let registry = crate::asset_references::application_registry()?;
     let mut graph = graph::observe(project)?;
     let current = if path.exists() {
         Some(read_bounded(&path, engine_model::MAX_JSON_BYTES as u64)?)
@@ -297,7 +298,7 @@ pub(super) fn plan(
         })?;
         let base = &recipe.generated[index];
         let incoming = generate(&recipe.importer, binding, &bytes, &next_id)?;
-        let local = local_value(scene, binding, base)?;
+        let local = local_value(&registry, scene, binding, base)?;
         if let Binding::Reference {
             entity_id,
             component,
@@ -427,7 +428,12 @@ pub(super) fn plan(
     })
 }
 
-fn local_value(scene: &Scene, binding: &Binding, baseline: &Value) -> Result<Value, CliError> {
+fn local_value(
+    registry: &engine_model::ComponentRegistry,
+    scene: &Scene,
+    binding: &Binding,
+    baseline: &Value,
+) -> Result<Value, CliError> {
     for (_, id, _) in targets(binding, baseline) {
         if prefab_member(scene, &id) {
             return Err(error(
@@ -451,14 +457,15 @@ fn local_value(scene: &Scene, binding: &Binding, baseline: &Value) -> Result<Val
                     json!({"binding":binding}),
                 )
             })?;
-            let references = crate::project::entity_asset_references(entity)?;
+            let references =
+                crate::asset_references::entity_references(registry, entity_id, entity)?;
             if !references
                 .iter()
-                .any(|reference| reference.component == component && reference.field == *field)
+                .any(|reference| reference.component == *component && reference.field == *field)
             {
                 return Err(error(
                     "asset_binding_unknown",
-                    "Binding must name an inspected built-in asset reference",
+                    "Binding must name an inspected asset reference declared by the selected application",
                     json!({"binding":binding}),
                 ));
             }

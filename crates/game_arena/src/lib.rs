@@ -729,6 +729,28 @@ mod tests {
     use engine_model::{EntityDef, sample_scene};
     use serde_json::json;
 
+    #[test]
+    fn arena_plugin_reuses_authored_descriptors_without_forging_asset_metadata() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(ArenaPlugin).unwrap();
+        let catalog = builder.catalog();
+        for name in ["game.player@1", "game.enemy@1", "game.pickup@1"] {
+            assert_eq!(catalog["components"][name]["asset_references"], json!([]));
+            assert!(catalog["components"][name]["fields"].is_object());
+        }
+        let engine = builder.build(sample_scene(), 7).unwrap();
+        assert!(engine.checkpoint().is_ok());
+    }
+
+    #[test]
+    fn future_arena_asset_declarations_cannot_be_silently_discarded() {
+        let mut catalog = engine_model::default_registry().catalog();
+        catalog["components"]["game.player@1"]["asset_references"] = json!([{
+            "kind":"texture","path":[{"kind":"field","name":"portrait","optional":false}],
+        }]);
+        assert!(arena_component_descriptor(&catalog, "game.player@1").is_err());
+    }
+
     fn controlled_scene() -> Scene {
         let mut scene = sample_scene();
         scene
@@ -1124,17 +1146,17 @@ impl Plugin for ArenaTypesPlugin {
         let catalog = engine_model::default_registry().catalog();
         builder.register_component::<PlayerConfig>(
             "game.player@1",
-            catalog["components"]["game.player@1"].clone(),
+            arena_component_descriptor(&catalog, "game.player@1")?,
             |v| validate_authored("game.player@1", v),
         )?;
         builder.register_component::<EnemyConfig>(
             "game.enemy@1",
-            catalog["components"]["game.enemy@1"].clone(),
+            arena_component_descriptor(&catalog, "game.enemy@1")?,
             |v| validate_authored("game.enemy@1", v),
         )?;
         builder.register_component::<PickupConfig>(
             "game.pickup@1",
-            catalog["components"]["game.pickup@1"].clone(),
+            arena_component_descriptor(&catalog, "game.pickup@1")?,
             |v| validate_authored("game.pickup@1", v),
         )?;
         builder
@@ -1146,6 +1168,24 @@ impl Plugin for ArenaTypesPlugin {
         )?;
         Ok(())
     }
+}
+fn arena_component_descriptor(
+    catalog: &serde_json::Value,
+    name: &str,
+) -> Result<serde_json::Value, String> {
+    let mut descriptor = catalog["components"][name].clone();
+    let fields = descriptor
+        .as_object_mut()
+        .ok_or_else(|| format!("Missing authored descriptor for {name}"))?;
+    // The catalog owns this metadata; raw registration cannot assert it. Arena
+    // currently has no asset fields. Fail explicitly if that contract changes,
+    // so future dependencies must be registered through the typed API.
+    if fields.remove("asset_references") != Some(serde_json::json!([])) {
+        return Err(format!(
+            "Arena component {name} must explicitly register its asset references"
+        ));
+    }
+    Ok(descriptor)
 }
 fn validate_authored(kind: &str, value: &impl Serialize) -> Result<(), String> {
     let value = serde_json::to_value(value).map_err(|e| e.to_string())?;

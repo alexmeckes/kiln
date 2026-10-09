@@ -109,11 +109,25 @@ for scope, [acceptance](asset-pipeline-acceptance.json) for evidence and
 [agent-first architecture](agent-first-architecture.md) for the
 authoring direction. This does not add automatic prefab propagation, custom-field
 reference inference or arbitrary rig remapping.
-Isolated Signal Run and Lumen Tactics updates preserve their authored content,
+The earlier isolated Signal Run and Lumen Tactics updates preserve their authored content,
 pass full native/Wasm campaign comparisons and same-build save continuation, and
 render as fresh browser exports. Signal uses three independent scene recipes;
-Tactics additionally updates its game-owned campaign texture through an explicit
-guarded edit. These proofs do not establish arbitrary plugin-reference discovery.
+that Tactics proof additionally updates its game-owned campaign texture through an
+explicit guarded edit. Those historical proofs do not establish the later plugin
+declaration workflow.
+
+[Typed component asset declarations](asset-dependencies.md) now let game plugins
+register mesh, texture and audio references with bounded literal-field, array-item
+and map-value traversal. One registry resolver supplies validation, dependency
+inspection, reimport bindings and export closure; declarations and limits enter
+catalog identity. Built-in dormant particle/audio references use this same path.
+Lumen Tactics declares its campaign texture and sound, and its updated proof
+harness binds the texture in the same atlas recipe rather than applying a separate
+repair. This covers authored component data, not resource defaults or arbitrary
+runtime asset choices. [Acceptance](asset-dependencies-acceptance.json) records
+701 workspace tests, both compiled native/Wasm fixtures and real browser export
+checks. The guide gives reproducible commands; earlier acceptance records retain
+their original scope and are not relabelled as new evidence.
 
 ## Agent-first contracts
 
@@ -173,7 +187,7 @@ playable courier level and Lumen Tactics uses animated role templates. See
 | Scene model | 4,096 entities, 64 components/entity, 8 MiB input. Unknown built-in fields, invalid ranges and hierarchy cycles fail. Custom unknown-field policies follow registered serde/validators. |
 | Persistence | Cooperative advisory project/scene locks and same-directory replacements. Groups allow 64 guarded scenes, an 8 MiB normalized request, 64 MiB combined archived before/after bytes and a 128 KiB receipt. Uncontrolled filesystem readers may see partial publication; external third values stop recovery. Network filesystems, Windows durability and physical power-loss behavior remain unverified. |
 | Service | Loopback, Host/Origin checks, bounded requests and confined project paths. Trusted local workspace with a bounded HTTP worker pool; cooperating authored operations serialize under project locks. Builds execute trusted Cargo code. |
-| Assets | Content-addressed GLB/PNG/JPEG/WAV storage and integrity checks. Tracked source recipes add reviewed reimport and three-way generated/authored merges; dependencies and recipe/scene publication are guarded together. Project imports capped at 32 MiB. Shared character inspection/preparation validates nodes, skins, accessor ranges, images and clips; renderer/host performs remaining device admission. The shared parser’s 64 MiB GLB limit does not raise the 32 MiB project import limit. |
+| Assets | Content-addressed GLB/PNG/JPEG/WAV storage and integrity checks. Typed plugin declarations expose authored component references through one bounded resolver for validation, inspection, reimport and export; resource defaults/runtime choices are outside scope. Tracked source recipes add reviewed reimport and three-way generated/authored merges; dependencies and recipe/scene publication are guarded together. Project imports capped at 32 MiB. Shared character inspection/preparation validates nodes, skins, accessor ranges, images and clips; renderer/host performs remaining device admission. The shared parser’s 64 MiB GLB limit does not raise the 32 MiB project import limit. |
 | Skinning | Four influences/vertex, 64 joints/skin, 512 active skin bindings and 2,000,000 deformed vertices per frame. Singular or near-singular blends are rejected rather than rendered with invalid normals. No automatic rig retargeting or animation-wide bounds. |
 | Materials/lights | UV0 color, normal, metallic/roughness and emissive PNG/JPEG maps with independent samplers and correct sRGB/linear roles. Opaque/masked/blended alpha and double-sided surfaces. Maximum 4,096 axis and 4,194,304 pixels; 128 MiB texture cache counts GPU role variants. Up to 16 unshadowed point/spot lights. Blended primitive instances sort far-to-near and do not cast shadows; picking remains geometric. No UV1, occlusion maps, texture transforms, material extensions, local-light shadows or order-independent transparency. |
 | Export | Selected scene or complete reachable world, referenced mesh/texture/audio assets, compiled runtime and hash manifest; fresh output only, 256 MiB payload cap. Dedicated player allowlist excludes Studio and project APIs. Optional UTF-8 `CREDITS.md` is bounded to 64 KiB and included in payload hashes; arbitrary project documents are not copied. No automatic hosting/compression configuration. |

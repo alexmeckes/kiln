@@ -80,13 +80,15 @@ simulation must never silently overwrite another agent's intervening edits.
 Persist recipes, decisions and reproducible evidence in the project. Do not make
 correctness depend on a particular agent's conversation history.
 
-Plugin contracts also need explicit dependency declarations. The reimport proof
-exposed a custom Tactics campaign texture used to spawn sprites at runtime: changing
-the built-in scene references did not change that game-owned field. An explicit
-guarded game-config edit is required today. A future typed asset-reference registry
-should let plugins declare such dependencies once for inspection, import planning
-and export closure. Inferring meaning from arbitrary hash-shaped strings would be
-an unreliable substitute. This registration mechanism is not implemented here.
+Plugin contracts now include [typed asset dependency declarations](asset-dependencies.md).
+The original reimport proof exposed a custom Tactics campaign texture used to spawn
+sprites at runtime: changing built-in references left that field unchanged. Plugins
+can now declare authored component asset fields once for inspection, validation,
+reimport planning and export closure. Reimport ownership still requires an explicit
+binding. The shared resolver has bounded field, array and map traversal, with
+declarations included in catalog identity. Resource defaults and arbitrary runtime
+asset choices remain outside its scope; hash-shaped strings have no inferred
+meaning. The original workaround and its acceptance evidence remain historical.
 
 ## Next evidence
 

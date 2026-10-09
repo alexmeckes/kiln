@@ -1,7 +1,7 @@
 //! Named tiles and guarded level preparation share one authored source. Generated
 //! render/physics components are an exact projection, never a second editable map.
 use engine_core::{Component, EngineBuilder, Tilemap};
-use engine_model::{Diagnostic, Scene};
+use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -308,6 +308,16 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "filter":{"enum":["nearest","linear"],"default":"nearest"}
         }
     }), |map| validate_level_map(map).map_err(|error| error.to_string()))?;
+    builder.register_component_asset_references(
+        LEVEL_MAP,
+        vec![AssetReferenceDeclaration::new(
+            AssetKind::Texture,
+            vec![
+                AssetPathSegment::field("tileset"),
+                AssetPathSegment::field("texture"),
+            ],
+        )],
+    )?;
     builder
         .model_registry_mut()
         .register_scene_validator("engine.level_map.projection@1", validate_scene)?;

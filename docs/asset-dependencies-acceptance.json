@@ -1,0 +1,244 @@
+{
+  "format": "declared-component-assets-acceptance-v1",
+  "date": "2026-10-08",
+  "passed": true,
+  "scope": "Typed authored-component dependencies shared by validation, inspection, reviewed reimport and export; exact native/Wasm evidence and bounded browser smoke checks",
+  "base_commit": "16df63ebe04d04a90149d38700589ee074d24cb1",
+  "verification": {
+    "workspace_tests_passed": 701,
+    "commands": [
+      {
+        "command": "cargo test --workspace --locked",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/workspace.log",
+          "sha256": "23ec351cea5ccc40ccb0b7fbcd54c8a9ba7bcbe0393b7f9493ea168e0a788704"
+        }
+      },
+      {
+        "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/clippy.log",
+          "sha256": "596ac74c62e092589c7a3fa277ccbdc17e79b9a1fe34745e6535011f8c9961f7"
+        }
+      },
+      {
+        "command": "cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/wasm-clippy.log",
+          "sha256": "74143584a094a7442cc36c782c5a29e989e60a024bd1158cb75fe097e17eea29"
+        }
+      },
+      {
+        "command": "npm run format:check",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/format.log",
+          "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178"
+        }
+      },
+      {
+        "command": "cargo build -p engine_cli --locked",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/build.log",
+          "sha256": "f3e839ce1687690e6e771000dcef296f32086a076207b0ef7055c3214b7c906b"
+        }
+      },
+      {
+        "command": "./scripts/build-web.sh",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/wasm-build.log",
+          "sha256": "f0987a4e00ec46c0f408969dc074c3fa161032bdaa0d0e58bf701677afb51991"
+        }
+      },
+      {
+        "command": "node scripts/check-conformance.mjs",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/conformance.log",
+          "sha256": "b0c8c3036f8ea278727670e3caa92d16af1d2d51ce1b00e79350db0b9a5b29bc"
+        }
+      },
+      {
+        "command": "node scripts/check-physics-conformance.mjs",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/physics-conformance.log",
+          "sha256": "a7559ccbf308e63565c5017bf22cdd29d24925410edb03075129890c6931d615"
+        }
+      },
+      {
+        "command": "node scripts/check-game-host.mjs",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/host.log",
+          "sha256": "29b0c1ed96bacbfd50dd6fbfe8bb85f848f796e4677b21146a103b4f069d60c6"
+        }
+      },
+      {
+        "command": "node scripts/check-player.mjs",
+        "exit_code": 0,
+        "evidence": {
+          "path": "test-results/declared-assets/checks/player.log",
+          "sha256": "f8534331d47a898c0954459b46b3624c5bbf7a49697f0ae0e083284bcdb8e05e"
+        }
+      }
+    ],
+    "focused_game_test": "Tactics campaign_declares_assets_used_by_runtime_spawned_sprites_and_audio in examples/tactics-game/game/tests/asset_references.rs passed separately"
+  },
+  "independent_plugin": {
+    "evidence": {
+      "path": "test-results/declared-assets/independent-20261008-2/report.json",
+      "sha256": "6b31b94cb9f794fa80e5e439f7e2c6931755fb45239d72995a838efaad1c70c7"
+    },
+    "build_id": "5d8e2a5e502be2ac4ca18fa0bb7dce490565053e69458b85f468054c6e94902c",
+    "source_hash": "69221e791ef8206adac3317ee3f0e400efa56439b8fa298ff8d0be7902d7b1df",
+    "checks": [
+      "Independent factory discovers optional/map/array paths and dormant texture/audio",
+      "One guarded custom-field reimport preserves dormant and ordinary data; retries return exact receipts",
+      "Exact complete native/Wasm state and 12-tick Wasm save continuation pass",
+      "Release manifest packages exactly active texture, dormant texture and dormant audio"
+    ],
+    "conformance": {
+      "format": "asset-reimport-conformance-v1",
+      "passed": true,
+      "mode": "scene",
+      "ticks": 24,
+      "scope": "Complete native/Wasm campaign endpoint and exact Wasm save continuation; no fields removed or numeric tolerances",
+      "save_continuation_ticks": 12
+    },
+    "export_assets": [
+      "56cfed44bd2898b1d440c0fb7af3b67a3d1ac7bbdd951d07c235e595454b1c60",
+      "8428e22ca1a5f934b143fcfca066c9a8c7763399df129e20117166df20675490",
+      "9c895349d4bf967ad0216a1b5408f0302feb8817ad50680fe8bf98414e574994"
+    ],
+    "export_manifest": {
+      "path": "test-results/declared-assets/independent-20261008-2/release-export/export-manifest.json",
+      "sha256": "6e6150f8537f52df79b69b25b5c8a7acbef1264a85f4d61da132bf17f4ba809b"
+    }
+  },
+  "tactics": {
+    "evidence": {
+      "path": "test-results/asset-reimport/tactics-declared-20261008-1/report.json",
+      "sha256": "ed5118d57937c417b0315e5501addb54e424ea4a677a1fc14ad26f0a08cdd315"
+    },
+    "checks": [
+      "Adoption and exact retry preserve every authored scene; preparation writes no content or blob",
+      "Changed source is fully prepared without writes; the stale source digest is rejected",
+      "New consumers invalidate the old preparation; reviewed reimport and exact retry update only bound references",
+      "Entire-scene comparison preserves custom clips, root transforms/parents, animation controllers, cells, tags and collision; unbound scene keeps original asset",
+      "Declared campaign texture and built-in atlas references change in the same guarded recipe transaction; no separate game configuration repair",
+      "Public native campaign passes; Wasm reaches the exact complete native endpoint and restores through 12 idle ticks",
+      "Fresh release export includes the changed asset; player execution remains a separate acceptance step"
+    ],
+    "reimported_reference_count": 10,
+    "tracked_game_configuration": {
+      "recipe_path": "asset-sources/board-atlas-01.asset.json",
+      "transaction_id": "dcc04038-7820-457a-8e8d-777fe43d7c1f",
+      "references": [
+        {
+          "asset_id": "731dae13b9f95bb56926503926a255c3a4a2dc2a5b092e329e8b87c3ca42ff9c",
+          "component": "tactics.campaign@1",
+          "document_id": "20000000-0000-4000-8000-000000000000",
+          "document_kind": "scene",
+          "entity_id": "20000000-0000-4000-8000-000000000001",
+          "field": "/texture",
+          "kind": "texture",
+          "path": "scenes/main.scene.json",
+          "prefab_linked": false
+        }
+      ],
+      "separate_repair_operation": false
+    },
+    "release_evidence": {
+      "path": "test-results/asset-reimport/tactics-declared-20261008-1/release-conformance/report.json",
+      "sha256": "7029d0fdf2b913c6f5e8e0b4291203503e507c9a85ce59cf9b9f95fa1c54aeb3"
+    },
+    "release_build_id": "28b93a3bceabe95beebe7fb7da6feeb9e2d09dff083a5f842d76cb0e764bbd55",
+    "release_source_hash": "a9d4117e781333e4e851783dba4c43ab880ad0054589146e505a7f939c5f0a3b",
+    "release_conformance": {
+      "format": "asset-reimport-conformance-v1",
+      "passed": true,
+      "mode": "scene",
+      "ticks": 691,
+      "scope": "Complete native/Wasm campaign endpoint and exact Wasm save continuation; no fields removed or numeric tolerances",
+      "save_continuation_ticks": 12
+    },
+    "runtime_spawned_sprite_count": 4,
+    "level_map_fixture_present": false
+  },
+  "browser": {
+    "evidence": {
+      "path": "test-results/declared-assets/browser/report.json",
+      "sha256": "08917a23fb72b63d6e83f6f42e982fa95ff5e8332d7d85e495cf3cda55716753"
+    },
+    "observations": {
+      "format": "declared-assets-browser-proof-v1",
+      "passed": true,
+      "scope": "Real standalone browser render, Tactics next-unit UI, local save/load; no full browser campaign, visual-quality, performance or audible-output claim",
+      "studio": {
+        "url": "http://127.0.0.1:4182/?scene=scenes%2Fmain.scene.json&build=89a6428f84bd5c21b06a4c01e8d29bf5cfa7bd263f06876866cd656984f43f56",
+        "mode": "RUNNING",
+        "audio_enabled": "false",
+        "screenshot": "studio-muted.png"
+      },
+      "independent": {
+        "url": "http://127.0.0.1:4197/",
+        "audio_enabled": "false",
+        "status": "Loaded \u201cdeclared-assets-proof\u201d at tick 233. Paused; Resume to continue.",
+        "errors": [],
+        "screenshot": "independent-export.png"
+      },
+      "tactics": {
+        "url": "http://127.0.0.1:4198/",
+        "audio_enabled": "false",
+        "status": "Loaded \u201cdeclared-assets-proof\u201d at tick 897. Paused; Resume to continue.",
+        "unit_after_click": "SCOUT 7 HP",
+        "errors": [],
+        "screenshot": "tactics-export.png"
+      }
+    },
+    "screenshots": [
+      {
+        "path": "test-results/declared-assets/browser/studio-muted.png",
+        "sha256": "f23e01f133cb551ab2e4d562d935b08bb80f49f9f168dffe0eb6620c55adf314"
+      },
+      {
+        "path": "test-results/declared-assets/browser/independent-export.png",
+        "sha256": "0979dfae7e4212d8610c3b5725693c5ba00f3b6142134638b8c0f6df3c1ffdb8"
+      },
+      {
+        "path": "test-results/declared-assets/browser/tactics-export.png",
+        "sha256": "6051e6f064c7a2721076a1e39ad41a355d736afaa709cd6e2b9bfc88a3ed3e35"
+      }
+    ]
+  },
+  "review_fixes": [
+    "Reject empty selectors so every declared dependency can be addressed by tracked reference bindings.",
+    "Preserve concrete escaped paths and share per-entity traversal budgets across components.",
+    "Reserve catalog dependency metadata; verify empty Arena descriptors before re-registering them.",
+    "Reject old preparations after catalog changes while retaining historical committed retries.",
+    "Validate dormant custom media and package it even when startup never consumes it."
+  ],
+  "retained_failed_attempts": [
+    {
+      "path": "test-results/declared-assets/independent-20261008-1/report.json",
+      "reason": "Fixture omitted project host wrappers; corrected harness uses the public game scaffold. Fresh second run passed."
+    },
+    {
+      "path": "test-results/declared-assets/checks/initial-workspace-before-arena-fix.log",
+      "reason": "Run compiled before Arena descriptor compatibility fix. Final frozen-source full workspace run passed."
+    }
+  ],
+  "limitations": [
+    "Dependencies cover explicitly declared authored component fields. Resource defaults, arbitrary Rust-computed paths and network assets are outside the contract.",
+    "Native packaging unit tests use fake web files; the independent and Tactics compiled/browser proofs supply actual runtime evidence.",
+    "Native/Wasm tests compare full endpoints and 12-tick Wasm save continuation; browser checks are render, one Tactics control, save/load and mute observations, not complete browser campaigns.",
+    "No performance, audible-output, mobile, Windows/macOS package or visual-quality acceptance is claimed for this pass.",
+    "Prior asset-pipeline acceptance records remain historical; no earlier proof is relabelled."
+  ]
+}

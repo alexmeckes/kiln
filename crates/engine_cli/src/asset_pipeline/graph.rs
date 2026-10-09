@@ -6,7 +6,7 @@
 //! copies are not authored documents and do not participate in this inventory.
 use crate::{
     CliError,
-    project::{Project, confined_path, entity_asset_references, is_scene_path, relative_string},
+    project::{Project, confined_path, is_scene_path, relative_string},
     store::{SceneStore, digest, read_bounded},
     transaction::{DocumentGuard, MAX_DOCUMENTS, MAX_SOURCE_BYTES},
 };
@@ -23,7 +23,7 @@ use std::{
 const MAX_ENTRIES: usize = 10_000;
 const MAX_DEPENDENCIES: usize = 10_000;
 
-pub(crate) const REFERENCE_COVERAGE: &str = "registered built-in asset fields in all discovered scenes and prefab templates; custom game fields require explicit support; recipe records are guarded provenance, not runtime consumers";
+pub(crate) const REFERENCE_COVERAGE: &str = "selected-application declared component asset fields in all discovered scenes and prefab templates, including optional and collection paths; undeclared code/resource assets are outside this contract; recipe records are guarded provenance, not runtime consumers";
 
 #[derive(Debug, Serialize)]
 pub(crate) struct AssetDependency {
@@ -62,6 +62,7 @@ pub(crate) fn limits() -> Value {
 
 pub(crate) fn observe(project: &Project) -> Result<AssetGraph, CliError> {
     let _guard = project.observation_guard()?;
+    let registry = crate::asset_references::application_registry()?;
     let mut paths = Vec::new();
     let mut entries = 0;
     collect_documents(project, project.root(), 0, &mut entries, &mut paths)?;
@@ -151,7 +152,13 @@ pub(crate) fn observe(project: &Project) -> Result<AssetGraph, CliError> {
             ));
         }
         if let Some(scene) = scene {
-            append_dependencies(&relative, document_kind, &scene, &mut graph.dependencies)?;
+            append_dependencies(
+                &registry,
+                &relative,
+                document_kind,
+                &scene,
+                &mut graph.dependencies,
+            )?;
             if document_kind == "scene" {
                 if crate::world::has_world(&scene) {
                     graph.world_roots.push(relative.clone());
@@ -237,6 +244,7 @@ fn parse_template(relative: &str, bytes: &[u8]) -> Result<Scene, CliError> {
 }
 
 fn append_dependencies(
+    registry: &engine_model::ComponentRegistry,
     path: &str,
     document_kind: &str,
     scene: &Scene,
@@ -258,8 +266,8 @@ fn append_dependencies(
         }
     }
     for (entity_id, entity) in &scene.entities {
-        for reference in
-            entity_asset_references(entity).map_err(|error| document_error(path, error))?
+        for reference in crate::asset_references::entity_references(registry, entity_id, entity)
+            .map_err(|error| document_error(path, error))?
         {
             if output.len() >= MAX_DEPENDENCIES {
                 return Err(invalid(
@@ -269,13 +277,13 @@ fn append_dependencies(
                 ));
             }
             output.push(AssetDependency {
-                asset_id: reference.id,
+                asset_id: reference.asset_id,
                 path: path.into(),
                 document_id: scene.id.clone(),
                 entity_id: entity_id.clone(),
-                component: reference.component.into(),
+                component: reference.component,
                 field: reference.field,
-                kind: reference.kind.into(),
+                kind: reference.kind.as_str().into(),
                 prefab_linked: linked.contains(entity_id),
                 document_kind: document_kind.into(),
             });

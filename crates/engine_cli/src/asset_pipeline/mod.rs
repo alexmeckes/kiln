@@ -23,7 +23,9 @@ pub const MAX_REPORT_BYTES: usize = 8 * 1024 * 1024;
 pub fn limits() -> Value {
     json!({"request_bytes":MAX_REQUEST_BYTES,"report_bytes":MAX_REPORT_BYTES,
         "source_bytes":crate::project::MAX_ASSET_BYTES,"bindings":256,"documents":64,
-        "graph":graph::limits(),"reference_coverage":graph::REFERENCE_COVERAGE,
+        "graph":graph::limits(),"declared_references":engine_model::asset_reference_limits(),
+        "scene_references":crate::asset_references::MAX_SCENE_REFERENCES,
+        "reference_coverage":graph::REFERENCE_COVERAGE,
         "importers":["copy@1","character@1"],"topology_policy":"fixed source node indices, names, hierarchy and ordered skin palettes"})
 }
 

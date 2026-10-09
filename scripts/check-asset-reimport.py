@@ -329,6 +329,19 @@ class Harness:
                        if dependency["document_kind"] == "scene" and dependency["component"] == "engine.tilemap@1"}
         require(len(tile_assets) == 1, "Expected a shared Tactics board atlas")
         asset = next(iter(tile_assets))
+        campaigns = [(path, entity_id, entity["components"]["tactics.campaign@1"])
+                     for path, scene in scenes.items() for entity_id, entity in scene["entities"].items()
+                     if "tactics.campaign@1" in entity["components"]]
+        require(len(campaigns) == 1, "Expected one Tactics campaign configuration")
+        expected_campaign_fields = {(path, entity_id, "/" + field): campaign[field]
+                                    for path, entity_id, campaign in campaigns for field in ("texture", "sound")}
+        custom_dependencies = [item for item in graph["dependencies"]
+                               if item["document_kind"] == "scene" and item["component"] == "tactics.campaign@1"]
+        require({(item["path"], item["entity_id"], item["field"]): item["asset_id"]
+                 for item in custom_dependencies} == expected_campaign_fields,
+                "Typed dependency discovery must include both campaign texture and sound")
+        require(campaigns[0][2]["texture"] == asset, "Campaign sprites must use the tracked board atlas")
+        self.report["declared_game_dependencies"] = custom_dependencies
         consumers = [dependency for dependency in graph["dependencies"] if dependency["asset_id"] == asset]
         require(all(item["document_kind"] == "scene" and not item["prefab_linked"] for item in consumers),
                 "Board atlas consumers must be independently authorable scenes")
@@ -445,47 +458,17 @@ class Harness:
         self.record("Entire-scene comparison preserves custom clips, root transforms/parents, animation controllers, cells, tags and collision; unbound scene keeps original asset")
 
         if self.args.game == "tactics-game":
-            # Asset recipes intentionally discover built-in fields only. Tactics
-            # also has an explicit game-owned source for sprites created at startup.
-            # Author that one known field separately, with both its observed byte
-            # revision and old value guarded; never search/replace arbitrary JSON.
-            scene_path = "scenes/main.scene.json"
-            observed = self.call("inspect", self.project / scene_path)
-            require(observed["scene"] == after[scene_path], "Game config changed before its explicit edit")
-            owners = [(entity_id, entity["components"]["tactics.campaign@1"])
-                      for entity_id, entity in observed["scene"]["entities"].items()
-                      if "tactics.campaign@1" in entity["components"]]
-            require(len(owners) == 1, "Expected one explicit Tactics campaign configuration")
-            entity_id, campaign = owners[0]
-            require(campaign["texture"] == asset
-                    and original_scenes[scene_path]["entities"][entity_id]["components"]["tactics.campaign@1"]["texture"] == asset,
-                    "The separately authorized custom texture value must still be its original asset")
-            edit = {"protocol_version": "1.0", "request_id": "explicit-tactics-campaign-texture",
-                    "method": "project.apply", "params": {
-                        "documents": {observed["document_id"]: observed["document_revision"]},
-                        "validation_catalog": observed["validation_catalog"],
-                        "operations": [{"op": "component.set", "document_id": observed["document_id"],
-                                        "entity_id": entity_id, "component": "tactics.campaign@1",
-                                        "pointer": "/texture", "expected": asset, "value": new_asset}]}}
-            edit_path = self.output / f"{self.sequence + 1:03d}-apply.request.json"
-            save(edit_path, edit)
-            receipt = self.call("apply", scene_path, "--project", self.project, "--request", edit_path)
-            repeated = self.call("apply", scene_path, "--project", self.project, "--request", edit_path)
-            require(receipt == repeated, "Explicit game configuration retry did not return its original receipt")
-            expected[scene_path]["entities"][entity_id]["components"]["tactics.campaign@1"]["texture"] = new_asset
-            after_graph = self.readonly("inspect")
-            after = scenes_from_graph(self.project, after_graph)
-            require(after == expected, "Separate game configuration edit changed other authored data")
-            self.report["explicit_game_configuration"] = {
-                "automatic_recipe_change": False, "scene": scene_path, "entity_id": entity_id,
-                "component": "tactics.campaign@1", "pointer": "/texture",
-                "expected_value": asset, "value": new_asset,
-                "observed_revision": observed["document_revision"], "receipt": receipt,
-                "reason": "Game startup creates sprites from a custom field outside built-in asset dependency discovery"}
-            self.report["limitations"].append(
-                "Tactics requires one separately guarded custom campaign texture edit; recipes do not discover or rewrite arbitrary plugin asset fields")
-            self.report["scene_semantic_hashes"] = {path: digest(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()) for path, value in after.items()}
-            self.record("Separate public component.set updates only the explicitly identified Tactics campaign texture, guarding its original value and observed revision")
+            custom_changes = [item for item in changed_references
+                              if item["component"] == "tactics.campaign@1" and item["field"] == "/texture"]
+            require(len(custom_changes) == 1 and len(recipe_paths) == 1,
+                    "The campaign texture and built-in atlas references must share one recipe transaction")
+            receipt = self.report["reimport_receipts"][recipe_paths[0]]
+            require(any(document["path"] == custom_changes[0]["path"] and document["write"]
+                        for document in receipt["documents"]), "Reimport receipt omitted the campaign scene write")
+            self.report["tracked_game_configuration"] = {
+                "recipe_path": recipe_paths[0], "transaction_id": receipt["transaction_id"],
+                "references": custom_changes, "separate_repair_operation": False}
+            self.record("Declared campaign texture and built-in atlas references change in the same guarded recipe transaction; no separate game configuration repair")
 
         status = self.call("build-status", "--project", self.project)
         require(status["status"] == "ready" and status["stale"] is False and status["build_id"] == build["build_id"],
@@ -493,6 +476,18 @@ class Harness:
         scenario = json.loads((self.project / "tests/campaign.scenario.json").read_text())
         native = self.request("scenario", scenario)
         require(native["passed"] is True, "Public native campaign assertions failed")
+        if self.args.game == "tactics-game":
+            presentation = native["snapshot"]["entities"]
+            authored_ids = set(original_scenes[scenario["path"]]["entities"])
+            spawned = [{"entity_id": entity["id"], "texture": entity["sprite"]["texture"]}
+                       for entity in presentation if "sprite" in entity and entity["id"] not in authored_ids]
+            textures = {entity[component]["texture"] for entity in presentation
+                        for component in ("sprite", "tilemap") if component in entity}
+            require(any(item["texture"] == new_asset for item in spawned),
+                    "Runtime-spawned sprites must consume the reimported campaign texture")
+            require(asset not in textures, "Runtime presentation retained the old campaign atlas")
+            self.report["runtime_spawned_sprites"] = spawned
+            self.report["runtime_presentation_textures"] = sorted(textures)
         native_path = self.output / "campaign.native-result.json"
         save(native_path, native)
         source = (self.request("world", {"path": scenario["path"], "op": "bundle"})["bundle"]
@@ -512,7 +507,12 @@ class Harness:
         if self.args.export:
             self.report["export"] = self.call("export", "--project", self.project, "--scene", scenario["path"],
                                                "--web", ROOT / "web", "--output", self.output / "release-export")
-            self.record("Fresh release export packaged; player execution remains a separate acceptance step")
+            require(new_asset in self.report["export"]["manifest"]["assets"],
+                    "Export must package the changed source asset used by the campaign")
+            require(set(self.report.get("runtime_presentation_textures", []))
+                    <= set(self.report["export"]["manifest"]["assets"]),
+                    "Export omitted a texture used by the campaign endpoint presentation")
+            self.record("Fresh release export includes the changed asset; player execution remains a separate acceptance step")
         require(snapshot_files(self.source) == self.original_files, "Original game changed during proof")
         self.report["passed"] = True
 

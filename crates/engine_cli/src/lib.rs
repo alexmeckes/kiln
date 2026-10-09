@@ -1,6 +1,7 @@
 mod entry;
 pub use entry::main_entry;
 pub mod asset_pipeline;
+mod asset_references;
 pub mod audio;
 mod authoring;
 pub mod character;

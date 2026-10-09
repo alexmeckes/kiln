@@ -25,15 +25,16 @@ First inspect the source and dependency graph:
 
 The result reports the exact source hash, recipe paths/revisions, the full guarded
 scene/prefab/recipe inventory, and concrete asset-reference addresses. Discovery
-includes inactive scenes and dormant particle textures/audio variants. It walks
-supported built-in reference fields shared with admission/export; it does not
-infer references from arbitrary custom game strings. Missing blobs can still be
-reported by inspection; candidate validation subsequently requires valid content.
-Game-owned asset fields require their own explicit guarded authoring changes. For
-example, Lumen Tactics' campaign texture controls runtime-spawned sprites, so its
-board-atlas proof updates that custom field separately from the tracked built-in
-references. Static preparation and native/Wasm agreement alone cannot establish
-that an export contains every asset requested by arbitrary game code.
+includes inactive scenes and dormant particle textures/audio variants. It uses
+the selected application's [declared component references](asset-dependencies.md),
+shared with admission/export. Plugins declare their asset fields through the typed
+registry API; arbitrary custom strings are not inferred references. Missing blobs
+can still be reported by inspection; candidate validation subsequently requires
+valid content. Lumen Tactics declares the campaign texture used by runtime-spawned
+sprites, so that field can be explicitly bound in the same atlas recipe as its
+built-in consumers. Resource defaults and arbitrary runtime asset choices remain
+outside this authored-component contract. Static preparation and native/Wasm
+agreement alone cannot establish browser rendering or arbitrary game-code closure.
 
 Initial adoption requires an already imported immutable asset, a stable recipe
 UUID and explicit bindings. Use the actual source hash and reference addresses
@@ -189,10 +190,12 @@ projects; a paged indexed graph is future work.
 
 ```sh
 cargo test -p engine_assets --lib texture_inspect --locked
-cargo test -p engine_cli --lib --locked -- transaction:: asset_pipeline::
+cargo test -p engine_cli --lib --locked transaction::
+cargo test -p engine_cli --lib --locked asset_pipeline::
 cargo test -p engine_cli --test asset_pipeline --test asset_character_reimport --locked
 python3 scripts/check-asset-reimport.py --game action-game --output test-results/NEW_SIGNAL_DIRECTORY
-python3 scripts/check-asset-reimport.py --game tactics-game --output test-results/NEW_TACTICS_DIRECTORY
+python3 scripts/check-declared-assets.py --output test-results/NEW_DECLARED_ASSETS_DIRECTORY
+python3 scripts/check-asset-reimport.py --game tactics-game --output test-results/NEW_TACTICS_DIRECTORY --export
 ```
 
 The Rust checks exercise shared transports, static admission, local overrides,
@@ -201,4 +204,5 @@ The game harness separately records real source changes, preserved authored work
 scenario results and requested exports. Inspect each report's scope before making
 a browser, GPU or gameplay claim. The checked-in
 [acceptance record](asset-pipeline-acceptance.json) separates native tests,
-compiled game proofs and real browser observations.
+compiled game proofs and real browser observations. It predates plugin dependency
+declarations; its separate Tactics configuration repair remains historical evidence.

@@ -4,6 +4,10 @@ use bevy_ecs::{
     component::Mutable,
     prelude::{Entity, World as EcsWorld},
 };
+pub use engine_model::{
+    AssetKind, AssetPathSegment, AssetReferenceDeclaration, ResolvedAssetReference,
+    asset_reference_limits,
+};
 use engine_model::{ComponentRegistry, EntityDef, Scene};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -373,6 +377,19 @@ impl EngineBuilder {
         self.register_scoped_resource(name, initial, validator, ResourceScope::Scene)
     }
 
+    /// Declare authored component asset fields for shared validation, inspection,
+    /// reimport and export. Register the component first; no asset I/O runs here.
+    pub fn register_component_asset_references(
+        &mut self,
+        name: &str,
+        declarations: Vec<AssetReferenceDeclaration>,
+    ) -> Result<&mut Self, String> {
+        self.registry
+            .model
+            .register_component_asset_references(name, declarations)?;
+        Ok(self)
+    }
+
     /// Register portable progression or other domain state for explicit session
     /// transfer. The same typed validator runs on defaults and injected values.
     pub fn register_session_resource<
@@ -667,6 +684,7 @@ fn catalog(
         "presentation_modifiers": registry.presentation_modifiers.keys().collect::<Vec<_>>(),
         "integer_transport": "Integers outside JavaScript safe range must use decimal string serde adapters",
         "components": registry.model.catalog()["components"],
+        "asset_reference_limits": asset_reference_limits(),
         "scene_validators": registry.model.catalog()["scene_validators"],
         "resources": registry.resources.iter()
             .map(|(n, b)| (n.clone(), b.descriptor.clone()))

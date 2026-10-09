@@ -9,6 +9,13 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+mod asset_references;
+pub use asset_references::{
+    AssetKind, AssetPathSegment, AssetReferenceDeclaration, MAX_ASSET_REFERENCE_COLLECTION,
+    MAX_ASSET_REFERENCE_DECLARATIONS, MAX_ASSET_REFERENCE_DEPTH, MAX_ASSET_REFERENCE_POINTER_BYTES,
+    MAX_ASSET_REFERENCE_VISITS, MAX_RESOLVED_ASSET_REFERENCES, ResolvedAssetReference,
+    asset_reference_limits,
+};
 mod material;
 mod presentation2d;
 pub use material::{AlphaMode, LightDefinition, LightKind, MaterialFeatures};
@@ -204,6 +211,16 @@ impl Scene {
                         format!("Component {kind} is not registered."),
                     )),
                 }
+            }
+            // One shared budget covers all component selectors on this entity.
+            // Unknown components already have precise diagnostics above.
+            if entity.components.keys().all(|name| registry.contains(name))
+                && let Err(errors) = registry.entity_asset_references(entity)
+            {
+                diagnostics.extend(errors.into_iter().map(|mut error| {
+                    error.path = format!("{path}{}", error.path);
+                    error
+                }));
             }
         }
         self.validate_hierarchy(&mut diagnostics);
@@ -540,6 +557,7 @@ struct ComponentSpec {
     validate: ComponentValidator,
     typed: Option<TypedComponentValidation>,
     cache_decode: bool,
+    asset_references: Option<Vec<AssetReferenceDeclaration>>,
 }
 
 /// Explicit registration is the authority for both parsing and discovery.
@@ -570,6 +588,9 @@ impl ComponentRegistry {
         if self.components.contains_key(name) {
             return Err(format!("Component {name} is already registered."));
         }
+        if descriptor.get("asset_references").is_some() {
+            return Err("asset_references is reserved registry metadata; use register_component_asset_references.".into());
+        }
         self.components.insert(
             name.into(),
             ComponentSpec {
@@ -577,6 +598,7 @@ impl ComponentRegistry {
                 validate: std::sync::Arc::new(validate),
                 typed: None,
                 cache_decode: false,
+                asset_references: None,
             },
         );
         Ok(())
@@ -668,24 +690,35 @@ impl ComponentRegistry {
         Ok(())
     }
     pub fn validate_component(&self, name: &str, value: &Value) -> Vec<Diagnostic> {
-        self.components
-            .get(name)
-            .map(|spec| (spec.validate)(value, ""))
-            .unwrap_or_else(|| {
-                vec![Diagnostic::new(
-                    "unknown_component",
-                    "",
-                    format!("Component {name} is not registered."),
-                )]
-            })
+        let Some(spec) = self.components.get(name) else {
+            return vec![Diagnostic::new(
+                "unknown_component",
+                "",
+                format!("Component {name} is not registered."),
+            )];
+        };
+        let mut diagnostics = (spec.validate)(value, "");
+        if let Err(errors) = self.component_asset_references(name, value) {
+            diagnostics.extend(errors);
+        }
+        diagnostics
     }
     pub fn catalog(&self) -> Value {
         let components: BTreeMap<_, _> = self
             .components
             .iter()
-            .map(|(name, spec)| (name.clone(), spec.descriptor.clone()))
+            .map(|(name, spec)| {
+                let mut descriptor = spec.descriptor.clone();
+                if let Some(object) = descriptor.as_object_mut() {
+                    object.insert(
+                        "asset_references".into(),
+                        json!(spec.asset_references.as_deref().unwrap_or_default()),
+                    );
+                }
+                (name.clone(), descriptor)
+            })
             .collect();
-        json!({"format":"engine-component-catalog","version":2,"scene_schema_version":1,"scene_unknown_fields":"reject","component_unknown_fields":"registered serde/validator contract","component_fields_required":"registered serde/validator contract","max_json_bytes":MAX_JSON_BYTES,"max_components_per_entity":MAX_COMPONENTS_PER_ENTITY,"max_entities":MAX_ENTITIES,"components":components,"scene_validators":self.scene_validators.keys().collect::<Vec<_>>()})
+        json!({"format":"engine-component-catalog","version":3,"scene_schema_version":1,"scene_unknown_fields":"reject","component_unknown_fields":"registered serde/validator contract","component_fields_required":"registered serde/validator contract","max_json_bytes":MAX_JSON_BYTES,"max_components_per_entity":MAX_COMPONENTS_PER_ENTITY,"max_entities":MAX_ENTITIES,"asset_reference_limits":asset_reference_limits(),"components":components,"scene_validators":self.scene_validators.keys().collect::<Vec<_>>()})
     }
 }
 
@@ -882,6 +915,40 @@ pub fn builtin_registry() -> ComponentRegistry {
         .unwrap();
     material::register(&mut registry);
     presentation2d::register(&mut registry);
+    for (component, kind, field) in [
+        ("engine.mesh@1", AssetKind::Mesh, "asset"),
+        ("engine.sprite@1", AssetKind::Texture, "texture"),
+        ("engine.tilemap@1", AssetKind::Texture, "texture"),
+    ] {
+        registry
+            .register_component_asset_references(
+                component,
+                vec![AssetReferenceDeclaration::new(
+                    kind,
+                    [AssetPathSegment::field(field)],
+                )],
+            )
+            .expect("builtin asset declaration");
+    }
+    registry
+        .register_component_asset_references(
+            "engine.material@1",
+            [
+                "color_texture",
+                "normal_texture",
+                "metallic_roughness_texture",
+                "emissive_texture",
+            ]
+            .into_iter()
+            .map(|field| {
+                AssetReferenceDeclaration::new(
+                    AssetKind::Texture,
+                    [AssetPathSegment::optional_field(field)],
+                )
+            })
+            .collect(),
+        )
+        .expect("builtin material assets");
     registry
 }
 

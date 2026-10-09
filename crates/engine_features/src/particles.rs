@@ -1,6 +1,7 @@
 //! Bounded deterministic effects. Particles are pooled values, never ECS entities.
 //! Birth sampling uses a private counter hash; observation cannot advance a clock.
 use engine_core::{Component, EngineBuilder};
+use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -223,6 +224,16 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "layer":{"type":"integer","minimum":-10000,"maximum":10000,"default":0}
         }
     }),validate_particle_emitter)?;
+    builder.register_component_asset_references(
+        PARTICLE_EMITTER,
+        vec![AssetReferenceDeclaration::new(
+            AssetKind::Texture,
+            vec![
+                AssetPathSegment::optional_field("texture"),
+                AssetPathSegment::field("asset"),
+            ],
+        )],
+    )?;
     builder.register_component::<ParticleState>(PARTICLE_STATE,json!({
         "scope":"runtime","requires":[PARTICLE_EMITTER],
         "description":"Complete emitter clock, private counter-sampled births, pending commands and saturation receipts. Source changes require restart_particles; birth inputs are explicit historical checkpoint data.",

@@ -368,24 +368,35 @@ impl Project {
         scene: &Scene,
         read_asset: impl Fn(&str) -> Result<Vec<u8>, CliError>,
     ) -> Result<(), CliError> {
-        crate::character::validate_bindings_with(scene, &read_asset)?;
+        let registry = crate::asset_references::application_registry()?;
+        let references = crate::asset_references::scene_references(&registry, scene)?;
         let mut kinds = BTreeMap::new();
-        for id in referenced_assets(scene)? {
-            let bytes = read_asset(&id)?;
-            kinds.insert(id, asset_kind(asset_format(&bytes)?.0));
-        }
-        for (entity_id, entity) in &scene.entities {
-            for reference in entity_asset_references(entity)? {
-                if kinds.get(&reference.id).copied() != Some(reference.kind) {
-                    return Err(CliError::new(
-                        "asset_kind_mismatch",
-                        "Referenced content has the wrong kind for this component",
-                        json!({"entity_id":entity_id,"component":reference.component,"field":reference.field,
-                            "asset_id":reference.id,"expected":reference.kind,"actual":kinds.get(&reference.id)}),
-                    ));
-                }
+        for resolved in &references {
+            let reference = &resolved.reference;
+            if !kinds.contains_key(&reference.asset_id) {
+                let bytes = read_asset(&reference.asset_id).map_err(|mut error| {
+                    error.details = json!({"cause":error.details,
+                        "reference":crate::asset_references::reference_details(resolved)});
+                    error
+                })?;
+                let (format, _) = asset_format(&bytes).map_err(|mut error| {
+                    error.details = json!({"cause":error.details,
+                        "reference":crate::asset_references::reference_details(resolved)});
+                    error
+                })?;
+                kinds.insert(reference.asset_id.clone(), asset_kind(format));
+            }
+            if kinds[&reference.asset_id] != reference.kind.as_str() {
+                let mut details = crate::asset_references::reference_details(resolved);
+                details["actual"] = json!(kinds[&reference.asset_id]);
+                return Err(CliError::new(
+                    "asset_kind_mismatch",
+                    "Referenced content has the wrong kind for this declared field",
+                    details,
+                ));
             }
         }
+        crate::character::validate_bindings_with(scene, &read_asset)?;
         Ok(())
     }
 
@@ -685,93 +696,13 @@ fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
     .collect()
 }
 
-// Keep admission and export dependency discovery on the same reference paths.
-// Particle atlases are referenced even when the emitter has no live particles.
-const ASSET_FIELDS: &[(&str, &str, &str)] = &[
-    ("engine.mesh@1", "/asset", "mesh"),
-    ("engine.material@1", "/color_texture", "texture"),
-    ("engine.material@1", "/normal_texture", "texture"),
-    (
-        "engine.material@1",
-        "/metallic_roughness_texture",
-        "texture",
-    ),
-    ("engine.material@1", "/emissive_texture", "texture"),
-    ("engine.sprite@1", "/texture", "texture"),
-    ("engine.tilemap@1", "/texture", "texture"),
-    ("engine.level_map@1", "/tileset/texture", "texture"),
-    ("engine.audio_source@1", "/asset", "audio"),
-    ("engine.particle_emitter@1", "/texture/asset", "texture"),
-];
-
-pub(crate) struct AssetReference {
-    pub(crate) component: &'static str,
-    pub(crate) field: String,
-    pub(crate) id: String,
-    pub(crate) kind: &'static str,
-}
-
-pub(crate) fn entity_asset_references(
-    entity: &engine_model::EntityDef,
-) -> Result<Vec<AssetReference>, CliError> {
-    let mut references = Vec::new();
-    for &(component, field, kind) in ASSET_FIELDS {
-        if let Some(value) = entity
-            .components
-            .get(component)
-            .and_then(|value| value.pointer(field))
-            .filter(|value| !value.is_null())
-        {
-            let id = value.as_str().filter(|id| is_asset_id(id)).ok_or_else(|| {
-                CliError::new(
-                    "invalid_asset_id",
-                    "Asset references require a content SHA256",
-                    json!({"component":component,"field":field}),
-                )
-            })?;
-            references.push(AssetReference {
-                component,
-                field: field.into(),
-                id: id.into(),
-                kind,
-            });
-        }
-    }
-    // A cue's dormant variants and music stems are dependencies even when no
-    // voice currently plays. Admission and export use this same source walk.
-    if let Some(value) = entity.components.get(crate::audio::AUDIO_MIXER_COMPONENT) {
-        let mixer: engine_features::audio_mixer::AudioMixer =
-            serde_json::from_value(value.clone()).map_err(crate::serialization_error)?;
-        for (cue, source) in &mixer.cues {
-            for (index, variant) in source.variants.iter().enumerate() {
-                if !is_asset_id(&variant.asset) {
-                    return Err(CliError::new(
-                        "invalid_asset_id",
-                        "Cue variants require content SHA256 assets",
-                        json!({"component":crate::audio::AUDIO_MIXER_COMPONENT,"cue":cue,"variant":index}),
-                    ));
-                }
-                let cue_pointer = cue.replace('~', "~0").replace('/', "~1");
-                references.push(AssetReference {
-                    component: crate::audio::AUDIO_MIXER_COMPONENT,
-                    field: format!("/cues/{cue_pointer}/variants/{index}/asset"),
-                    id: variant.asset.clone(),
-                    kind: "audio",
-                });
-            }
-        }
-    }
-    Ok(references)
-}
-
+// Export uses the same selected application declarations as admission and reimport.
 fn referenced_assets(scene: &Scene) -> Result<BTreeSet<String>, CliError> {
-    let mut ids = BTreeSet::new();
-    for entity in scene.entities.values() {
-        for reference in entity_asset_references(entity)? {
-            ids.insert(reference.id);
-        }
-    }
-    Ok(ids)
+    let registry = crate::asset_references::application_registry()?;
+    Ok(crate::asset_references::scene_references(&registry, scene)?
+        .into_iter()
+        .map(|resolved| resolved.reference.asset_id)
+        .collect())
 }
 
 pub fn asset_kind(extension: &str) -> &'static str {
