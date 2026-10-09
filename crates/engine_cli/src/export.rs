@@ -547,6 +547,8 @@ mod tests {
             "game-host-audio.js",
             "game-host-ui.js",
             "desktop-storage.js",
+            "progress-storage.js",
+            "progress-panel.js",
             "package.json",
             "pkg/engine_web.js",
             "pkg/engine_web_bg.wasm",

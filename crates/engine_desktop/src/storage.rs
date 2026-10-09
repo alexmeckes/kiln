@@ -13,6 +13,7 @@ use std::{
 };
 
 const MAX_SAVE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_PROGRESS_BYTES: usize = 1024 * 1024;
 const MAX_RECORD_BYTES: u64 = 9 * 1024 * 1024 - 256;
 const MAX_METADATA_BYTES: usize = 1900;
 const MAX_SLOTS: usize = 64;
@@ -20,10 +21,37 @@ const MAX_SLOTS: usize = 64;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StorageRequest {
-    Get { id: String },
+    Get {
+        id: String,
+    },
     GetAll,
-    Put { item: Value },
-    Delete { id: String },
+    Put {
+        item: Value,
+        #[serde(default)]
+        expected_revision: SlotRevisionGuard,
+    },
+    Delete {
+        id: String,
+        #[serde(default)]
+        expected_revision: SlotRevisionGuard,
+    },
+}
+
+/// Omission retains checkpoint compatibility; explicit null means create-only.
+/// Progress writes always require an observed revision, including empty slots.
+#[derive(Debug, Default)]
+pub enum SlotRevisionGuard {
+    #[default]
+    Unchecked,
+    Expected(Option<String>),
+}
+
+impl<'de> Deserialize<'de> for SlotRevisionGuard {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        Ok(Self::Expected(Option::<String>::deserialize(deserializer)?))
+    }
 }
 
 /// Native storage is application-scoped and intentionally knows no scene rules.
@@ -87,8 +115,18 @@ impl SaveStore {
             StorageRequest::GetAll => Ok(Value::Array(
                 self.items()?.into_iter().map(metadata).collect(),
             )),
-            StorageRequest::Delete { id } => {
+            StorageRequest::Delete {
+                id,
+                expected_revision,
+            } => {
                 let path = self.slot_path(&id)?;
+                self.check_revision(
+                    &path,
+                    &id,
+                    &expected_revision,
+                    id.strip_prefix(&self.prefix)
+                        .is_some_and(|namespace| namespace.starts_with("progress:")),
+                )?;
                 if fs::symlink_metadata(&path).is_ok() {
                     self.read_item(&path, Some(&id))?;
                     fs::remove_file(path).map_err(|e| e.to_string())?;
@@ -96,11 +134,20 @@ impl SaveStore {
                 }
                 Ok(Value::Null)
             }
-            StorageRequest::Put { item } => {
+            StorageRequest::Put {
+                item,
+                expected_revision,
+            } => {
                 self.validate_item(&item)?;
                 let id = item["id"].as_str().ok_or("Save record has no ID")?;
                 let path = self.slot_path(id)?;
                 let existing = self.items()?;
+                self.check_revision(
+                    &path,
+                    id,
+                    &expected_revision,
+                    item["format"] == "engine-progress-save",
+                )?;
                 if existing.len() >= MAX_SLOTS && !existing.iter().any(|entry| entry["id"] == id) {
                     return Err("Application save store is limited to 64 slots".into());
                 }
@@ -126,6 +173,50 @@ impl SaveStore {
         Ok(self.root.join(format!("{}.json", digest(id.as_bytes()))))
     }
 
+    fn check_revision(
+        &self,
+        path: &Path,
+        id: &str,
+        guard: &SlotRevisionGuard,
+        required: bool,
+    ) -> Result<()> {
+        let expected =
+            match guard {
+                SlotRevisionGuard::Unchecked if required => return Err(
+                    "Progress save requires an observed expected_revision (null for an empty slot)"
+                        .into(),
+                ),
+                SlotRevisionGuard::Unchecked => return Ok(()),
+                SlotRevisionGuard::Expected(expected) => expected,
+            };
+        if expected
+            .as_ref()
+            .is_some_and(|revision| !is_revision(revision))
+        {
+            return Err("Invalid expected save revision".into());
+        }
+        let actual = match fs::symlink_metadata(path) {
+            Ok(_) => {
+                let record = self.read_item(path, Some(id))?;
+                Some(digest(
+                    record["json"]
+                        .as_str()
+                        .ok_or("Stored save has no JSON")?
+                        .as_bytes(),
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        if actual.as_deref() != expected.as_deref() {
+            return Err(
+                "Save slot changed since inspection; inspect and reconsider before replacing it"
+                    .into(),
+            );
+        }
+        Ok(())
+    }
+
     fn validate_id(&self, id: &str) -> Result<()> {
         let suffix = id
             .strip_prefix(&self.prefix)
@@ -138,7 +229,7 @@ impl SaveStore {
             || namespace.len() > 256
             || !namespace
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_:-".contains(&b))
+                .all(|b| b.is_ascii_alphanumeric() || b"_:-.".contains(&b))
             || slot.is_empty()
             || slot.len() > 64
             || !slot
@@ -164,6 +255,9 @@ impl SaveStore {
             "build",
             "updated_at",
             "json",
+            "revision",
+            "game_id",
+            "schema_version",
         ];
         if object.keys().any(|field| !fields.contains(&field.as_str())) {
             return Err("Save record contains an unknown field".into());
@@ -186,7 +280,35 @@ impl SaveStore {
         }
         let save: Value = serde_json::from_str(json)
             .map_err(|e| format!("Save envelope is invalid JSON: {e}"))?;
-        if !save.is_object()
+        let progress = save["format"] == "engine-progress-save";
+        let namespace = id.strip_prefix(&self.prefix).unwrap_or("");
+        if progress != namespace.starts_with("progress:") {
+            return Err("Progress saves require their dedicated progress namespace".into());
+        }
+        if progress {
+            if json.len() > MAX_PROGRESS_BYTES {
+                return Err("Progress save exceeds 1 MiB".into());
+            }
+            let game_id = save["game_id"]
+                .as_str()
+                .ok_or("Progress save requires a game_id")?;
+            if save["version"] != 1
+                || save["schema_version"]
+                    .as_u64()
+                    .is_none_or(|version| version == 0)
+                || namespace != format!("progress:{game_id}:{slot}")
+                || item["game_id"] != save["game_id"]
+                || item["schema_version"] != save["schema_version"]
+                || item["format"] != save["format"]
+                || item["label"] != save["label"]
+                || item["revision"].as_str() != Some(digest(json.as_bytes()).as_str())
+                || ["tick", "build", "world_id", "active_scene", "session_tick"]
+                    .iter()
+                    .any(|field| object.contains_key(*field))
+            {
+                return Err("Progress save metadata or revision differs from its envelope".into());
+            }
+        } else if !save.is_object()
             || !matches!(
                 save["format"].as_str(),
                 Some("engine-save" | "engine-session-save")
@@ -194,15 +316,24 @@ impl SaveStore {
         {
             return Err("Save envelope format is unsupported".into());
         }
-        if item["format"] != save["format"]
-            || item["tick"] != save["checkpoint"]["tick"]
-            || item["build"] != save["checkpoint"]["catalog_hash"]
-            || item["label"] != save["label"]
+        if !progress
+            && (object.contains_key("game_id")
+                || object.contains_key("schema_version")
+                || object.get("revision").is_some_and(|revision| {
+                    revision.as_str() != Some(digest(json.as_bytes()).as_str())
+                }))
+        {
+            return Err("Checkpoint metadata contains invalid progress fields or revision".into());
+        }
+        if !progress
+            && (item["format"] != save["format"]
+                || item["tick"] != save["checkpoint"]["tick"]
+                || item["build"] != save["checkpoint"]["catalog_hash"]
+                || item["label"] != save["label"])
         {
             return Err("Save metadata differs from its envelope".into());
         }
-        if item["tick"].as_u64().is_none()
-            || item["build"].as_str().is_none()
+        if (!progress && (item["tick"].as_u64().is_none() || item["build"].as_str().is_none()))
             || item["updated_at"]
                 .as_str()
                 .is_none_or(|value| value.is_empty() || value.len() > 64)
@@ -266,6 +397,13 @@ impl SaveStore {
     }
 }
 
+fn is_revision(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
 fn metadata(mut item: Value) -> Value {
     if let Some(object) = item.as_object_mut() {
         object.remove("json");
@@ -300,6 +438,146 @@ mod tests {
         (temp, store)
     }
 
+    fn progress_item(version: u32, data: Value) -> Value {
+        let save = json!({"format":"engine-progress-save","version":1,"game_id":"com.example.quest",
+            "schema_version":version,"label":"progress","data":data,"seed":17,
+            "provenance":{"application_identity":null,"catalog_hash":"a".repeat(64)},"checksum":"b".repeat(64)}).to_string();
+        json!({"id":"desktop:com.example.game:progress:com.example.quest:quick","slot":"quick",
+            "label":"progress","format":"engine-progress-save","game_id":"com.example.quest","schema_version":version,
+            "revision":digest(save.as_bytes()),"updated_at":"2026-10-08T00:00:00Z","json":save})
+    }
+
+    #[test]
+    fn progress_requires_observed_revision_without_changing_legacy_checkpoints() {
+        let (_temp, store) = store();
+        let checkpoint = test_item("desktop:com.example.game:scene:quick", 9);
+        store
+            .execute(serde_json::from_value(json!({"action":"put","item":checkpoint})).unwrap())
+            .unwrap();
+        let item = progress_item(1, json!([1, 2]));
+        let id = item["id"].as_str().unwrap();
+        assert!(
+            store
+                .execute(serde_json::from_value(json!({"action":"put","item":item})).unwrap())
+                .unwrap_err()
+                .contains("expected_revision")
+        );
+        store
+            .execute(
+                serde_json::from_value(
+                    json!({"action":"put","item":item,"expected_revision":null}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let before = fs::read(store.slot_path(id).unwrap()).unwrap();
+        let updated = progress_item(2, json!({"unlocked":true}));
+        for guard in [Value::Null, json!("a".repeat(64)), json!(false)] {
+            let request = serde_json::from_value(
+                json!({"action":"put","item":updated,"expected_revision":guard}),
+            );
+            assert!(request.is_err() || store.execute(request.unwrap()).is_err());
+            assert_eq!(fs::read(store.slot_path(id).unwrap()).unwrap(), before);
+        }
+        store
+            .execute(
+                serde_json::from_value(
+                    json!({"action":"put","item":updated,"expected_revision":item["revision"]}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            store
+                .execute(serde_json::from_value(json!({"action":"delete","id":id})).unwrap())
+                .is_err()
+        );
+        assert!(
+            store
+                .execute(
+                    serde_json::from_value(
+                        json!({"action":"delete","id":id,"expected_revision":item["revision"]})
+                    )
+                    .unwrap()
+                )
+                .is_err()
+        );
+        store
+            .execute(
+                serde_json::from_value(
+                    json!({"action":"delete","id":id,"expected_revision":updated["revision"]}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .execute(StorageRequest::Get {
+                    id: checkpoint["id"].as_str().unwrap().into()
+                })
+                .unwrap(),
+            checkpoint
+        );
+    }
+
+    #[test]
+    fn progress_bounds_metadata_and_dedicated_namespace_are_checked_before_publication() {
+        let (_temp, store) = store();
+        let original = progress_item(1, json!(true));
+        store
+            .execute(
+                serde_json::from_value(
+                    json!({"action":"put","item":original,"expected_revision":null}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let id = original["id"].as_str().unwrap();
+        let path = store.slot_path(id).unwrap();
+        let before = fs::read(&path).unwrap();
+        let mut wrong_game = original.clone();
+        wrong_game["game_id"] = json!("another.game");
+        let mut wrong_revision = original.clone();
+        wrong_revision["revision"] = json!("c".repeat(64));
+        let mut wrong_namespace = original.clone();
+        wrong_namespace["id"] = json!("desktop:com.example.game:scene:quick");
+        let oversized = progress_item(1, json!("x".repeat(MAX_PROGRESS_BYTES)));
+        for item in [wrong_game, wrong_revision, wrong_namespace, oversized] {
+            assert!(store.execute(serde_json::from_value(json!({"action":"put","item":item,"expected_revision":original["revision"]})).unwrap()).is_err());
+            assert_eq!(fs::read(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn concurrent_progress_creates_cannot_bypass_the_empty_slot_guard() {
+        let (_temp, store) = store();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let peers: Vec<_> = (0..2).map(|index| {
+            let root = store.root.clone(); let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let peer = SaveStore::open(&root,"com.example.game").unwrap();
+                barrier.wait();
+                peer.execute(serde_json::from_value(json!({"action":"put","item":progress_item(1,json!(index)),"expected_revision":null})).unwrap()).is_ok()
+            })
+        }).collect();
+        assert_eq!(
+            peers
+                .into_iter()
+                .map(|peer| usize::from(peer.join().unwrap()))
+                .sum::<usize>(),
+            1
+        );
+        assert_eq!(
+            store
+                .execute(StorageRequest::GetAll)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn native_slots_survive_reopen_and_list_only_metadata() {
         let (_temp, store) = store();
@@ -307,7 +585,10 @@ mod tests {
         let item = test_item(id, 12);
         assert!(
             store
-                .execute(StorageRequest::Put { item: item.clone() })
+                .execute(StorageRequest::Put {
+                    item: item.clone(),
+                    expected_revision: SlotRevisionGuard::Unchecked
+                })
                 .unwrap()
                 .get("json")
                 .is_none()
@@ -323,7 +604,10 @@ mod tests {
         assert_eq!(items.as_array().unwrap().len(), 1);
         assert!(items[0].get("json").is_none());
         reopened
-            .execute(StorageRequest::Delete { id: id.into() })
+            .execute(StorageRequest::Delete {
+                id: id.into(),
+                expected_revision: SlotRevisionGuard::Unchecked,
+            })
             .unwrap();
         assert_eq!(
             reopened
@@ -339,6 +623,7 @@ mod tests {
         for index in 0..64 {
             store
                 .execute(StorageRequest::Put {
+                    expected_revision: SlotRevisionGuard::Unchecked,
                     item: test_item(&format!("desktop:com.example.game:scene:s{index}"), index),
                 })
                 .unwrap();
@@ -346,12 +631,14 @@ mod tests {
         assert!(
             store
                 .execute(StorageRequest::Put {
+                    expected_revision: SlotRevisionGuard::Unchecked,
                     item: test_item("desktop:com.example.game:scene:extra", 0)
                 })
                 .is_err()
         );
         store
             .execute(StorageRequest::Put {
+                expected_revision: SlotRevisionGuard::Unchecked,
                 item: test_item("desktop:com.example.game:scene:s0", 999),
             })
             .unwrap();
@@ -371,7 +658,10 @@ mod tests {
         let id = "desktop:com.example.game:scene:quick";
         let item = test_item(id, 12);
         store
-            .execute(StorageRequest::Put { item: item.clone() })
+            .execute(StorageRequest::Put {
+                item: item.clone(),
+                expected_revision: SlotRevisionGuard::Unchecked,
+            })
             .unwrap();
         for bad in [
             "desktop:com.other.game:scene:quick",
@@ -388,7 +678,10 @@ mod tests {
         mismatch["tick"] = json!(13);
         assert!(
             store
-                .execute(StorageRequest::Put { item: mismatch })
+                .execute(StorageRequest::Put {
+                    item: mismatch,
+                    expected_revision: SlotRevisionGuard::Unchecked
+                })
                 .is_err()
         );
         assert_eq!(

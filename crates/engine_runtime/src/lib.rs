@@ -10,6 +10,7 @@ pub use engine_physics::{NavigationAgent, NavigationAgentState, navigation_agent
 pub use game_arena::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
+pub mod progress;
 pub mod session;
 pub const RUNTIME_VERSION: &str = engine_core::CORE_VERSION;
 

@@ -238,6 +238,8 @@ impl Fixture {
             "game-host-audio.js",
             "game-host-ui.js",
             "desktop-storage.js",
+            "progress-storage.js",
+            "progress-panel.js",
             "pkg/engine_web.js",
         ] {
             fs::write(web.join(file), "/* runtime fixture */").unwrap();

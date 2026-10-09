@@ -41,9 +41,17 @@ cargo engine test --project examples/tactics-game
 node examples/tactics-game/tools/check_conformance.mjs
 ```
 
+[Durable progress saves](docs/progress-saves.md) let a game declare portable data,
+versioned migrations and typed resources to seed before startup. `engine progress`,
+MCP `engine_progress`, HTTP and the shared Studio/player panel expose inspection,
+migration receipts and guarded loading. Signal Run resumes at dispatch; Lumen
+Tactics resumes a fresh mission by stable ID. Existing full checkpoints still
+require their original build and content. Progress slots survive compatible
+updates and use compare-and-swap guards; loading never overwrites the original.
+
 The [world guide](docs/worlds.md) covers scene graphs, persistent session resources, prepared transitions, campaign saves and multi-scene export. Agents use `engine_world` discovery and [guarded project transactions](docs/project-transactions.md) to change a world root and its member scenes together, with one recovery decision and grouped undo.
 
-The [debugger guide](docs/debugger.md) covers isolated scene and campaign experiments, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. Campaign experiments pin the complete world and retain progression across transitions; restoring a checkpoint does not rerun startup. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
+The [debugger guide](docs/debugger.md) covers isolated scene and campaign experiments, bounded queries, step/assert/trace, checkpoint restore, replay and matching-state browser captures. Campaign experiments pin the complete world and retain progression across transitions; restoring a checkpoint does not rerun startup. The [performance report](docs/performance.md) separates measured desktop/browser/build evidence from unverified platform targets. `engine dev` selects incremental development builds; `engine build --profile dev` requests the same profile explicitly. The default `engine build` and exports use optimized release builds. Export retains the selected development preview; exact checkpoint saves remain specific to their build/profile. `engine build-status` checks freshness for both the selected build and each retained dev/release profile without selecting or rewriting a publication.
 
 [Production audio](docs/audio.md) adds named overlapping cues, priority receipts,
 bus fades/ducking and synchronized adaptive music. `engine audio`, MCP

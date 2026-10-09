@@ -132,6 +132,124 @@ fn travel(session: &mut WorldSession) {
     session.activate_pending().unwrap();
 }
 
+fn progress_builder(identity: char) -> EngineBuilder {
+    use engine_core::progress::{ProgressContract, ProgressResources};
+    let mut builder = builder();
+    builder
+        .set_application_identity(&identity.to_string().repeat(64))
+        .unwrap();
+    builder
+        .register_progress(
+            ProgressContract::new(
+                "games.session-test",
+                1,
+                json!({"score":"integer 0..100"}),
+                |value: &Progress| {
+                    if value.score <= 100 {
+                        Ok(())
+                    } else {
+                        Err("score limit".into())
+                    }
+                },
+                |world| {
+                    world
+                        .resource::<Progress>()
+                        .cloned()
+                        .ok_or("Missing progress".into())
+                },
+                |value| {
+                    let mut resources = ProgressResources::new();
+                    resources.insert("test.progress@1", value.clone())?;
+                    Ok(resources)
+                },
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    builder
+}
+
+#[test]
+fn durable_progress_crosses_builds_into_fresh_entry_with_authoritative_session_context() {
+    let mut previous = WorldSession::from_builder(bundle(), 17, progress_builder('a')).unwrap();
+    travel(&mut previous);
+    previous.step(InputState::default()).unwrap();
+    let save = previous.capture_progress("Portable campaign").unwrap();
+    assert_eq!(save.data["score"], 2);
+    let checkpoint = previous.save_game("Exact mission").unwrap();
+    let before = previous.snapshot().unwrap();
+    let current = progress_builder('b');
+    let prepared = current.prepare_progress(&save).unwrap();
+    let mut resumed =
+        WorldSession::from_builder_progress(bundle(), save, current, &prepared.preparation_hash)
+            .unwrap();
+    assert_eq!(previous.snapshot().unwrap(), before);
+    assert_eq!(resumed.active_scene(), HUB);
+    assert_eq!(resumed.session_tick(), 0);
+    assert_eq!(resumed.active().engine().tick(), 0);
+    let snapshot = resumed.snapshot().unwrap();
+    assert_eq!(snapshot.active.resources["test.progress@1"]["score"], 2);
+    assert_eq!(
+        snapshot.active.resources["test.local@1"]["score_at_startup"],
+        2
+    );
+    assert_eq!(snapshot.active.resources["test.local@1"]["steps"], 0);
+    let context = resumed
+        .active()
+        .engine()
+        .world()
+        .resource::<SessionContext>()
+        .unwrap();
+    assert_eq!(context.scene_id, HUB);
+    assert_eq!(context.transition_sequence, 0);
+    assert!(context.entry_transition.is_none());
+    assert!(resumed.load_game(checkpoint).is_err());
+    assert_eq!(resumed.snapshot().unwrap(), snapshot);
+}
+
+#[test]
+fn durable_candidate_startup_failure_and_stale_receipt_preserve_active_session() {
+    let previous = WorldSession::from_builder(bundle(), 17, progress_builder('a')).unwrap();
+    let before = previous.snapshot().unwrap();
+    let save = previous.capture_progress("Portable campaign").unwrap();
+    let current = progress_builder('b');
+    let prepared = current.prepare_progress(&save).unwrap();
+    let stale = WorldSession::from_builder_progress(
+        bundle(),
+        save.clone(),
+        progress_builder('c'),
+        &prepared.preparation_hash,
+    );
+    assert_eq!(stale.err().unwrap().code, "progress_preparation_conflict");
+    let mut changed = bundle();
+    changed.scenes.get_mut(HUB).unwrap().entities.insert(
+        ALTERNATE.into(),
+        EntityDef {
+            label: "Unavailable current checkpoint".into(),
+            parent: None,
+            components: BTreeMap::from([("test.refuse@1".into(), json!({"enabled":true}))]),
+        },
+    );
+    let failed =
+        WorldSession::from_builder_progress(changed, save, current, &prepared.preparation_hash);
+    assert_eq!(failed.err().unwrap().code, "progress_startup");
+    assert_eq!(previous.snapshot().unwrap(), before);
+}
+
+#[test]
+fn progress_capture_does_not_choose_a_policy_for_pending_world_transition() {
+    let mut session = WorldSession::from_builder(bundle(), 17, progress_builder('a')).unwrap();
+    session
+        .step(InputState {
+            actions: BTreeMap::from([("travel".into(), 1.)]),
+        })
+        .unwrap();
+    assert_eq!(
+        session.capture_progress("Ambiguous").unwrap_err().code,
+        "progress_session_busy"
+    );
+}
+
 #[test]
 fn session_profiling_preserves_transition_and_save_history() {
     let mut ordinary = session();

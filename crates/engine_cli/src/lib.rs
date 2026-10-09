@@ -10,6 +10,7 @@ pub mod export;
 pub mod mcp;
 pub mod navigation;
 pub mod profile;
+pub mod progress;
 pub mod project;
 pub mod scenario;
 pub mod service;
@@ -43,6 +44,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Inspect, migrate or verify durable progress in an isolated current runtime.
+    Progress {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Inspect or preview an isolated audio mixer without building or running game startup.
     Audio {
         #[arg(long, default_value = ".")]
@@ -323,6 +331,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "tiles_schema": tiles::request_schema(),
             "sprites_schema": sprites::request_schema(),
             "audio_schema": audio::request_schema(),
+            "progress_schema": progress::request_schema(),
             "world_schema": world::request_schema(),
             "ui_layout_schema": ui::request_schema(),
             "transaction_schema": transaction::request_schema(),
@@ -345,6 +354,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "max_operations": store::MAX_OPERATIONS,
             "debug_limits": debug::schema::limits(),
             "profile_limits": profile::limits(),
+            "progress_limits": progress::limits(),
+            "progress_schema": progress::request_schema(),
             "transaction_limits": transaction::limits(),
             "validation_catalog": catalog_revision(),
             "build_profiles": {
@@ -376,6 +387,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "assets.list",
                 "tiles.inspect",
                 "tiles.prepare",
+                "progress.catalog",
+                "progress.inspect",
+                "progress.prepare",
+                "progress.verify",
+                "progress.capture",
                 "audio.inspect",
                 "audio.preview",
                 "sprites.inspect",
@@ -433,6 +449,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             project::Project::open(&project)?.profile(request)
         }
         Command::Project { project } => project::Project::open(&project)?.describe(),
+        Command::Progress { project, request } => {
+            project::Project::open(&project)?.progress(progress::ProgressRequest::from_json(
+                &read_bounded(&request, progress::MAX_REQUEST_BYTES as u64)?,
+            )?)
+        }
         Command::Audio { project, request } => project::Project::open(&project)?.audio(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,

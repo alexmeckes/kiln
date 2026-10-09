@@ -10,7 +10,7 @@ pub use package::{
     DesktopConfig, DesktopPayload, RendererBackend, VerifiedPackage, verify_package,
 };
 pub use server::{DesktopServer, serve};
-pub use storage::{SaveStore, StorageRequest};
+pub use storage::{SaveStore, SlotRevisionGuard, StorageRequest};
 
 pub type Result<T> = std::result::Result<T, String>;
 

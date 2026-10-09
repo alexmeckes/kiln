@@ -130,13 +130,19 @@ export function createDesktopStorage(
       for (const item of items) validateId(item?.id);
       return items;
     },
-    async put(item) {
+    async put(item, expectedRevision = undefined) {
       validateId(item?.id);
-      return request('put', { item });
+      return request('put', {
+        item,
+        ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+      });
     },
-    async delete(id) {
+    async delete(id, expectedRevision = undefined) {
       validateId(id);
-      return request('delete', { id });
+      return request('delete', {
+        id,
+        ...(expectedRevision !== undefined ? { expected_revision: expectedRevision } : {}),
+      });
     },
   });
 }

@@ -172,3 +172,54 @@ canvas:focus-visible {
   opacity: 0.5;
   pointer-events: none;
 }
+
+#progress-dialog {
+  width: min(620px, calc(100vw - 40px));
+  max-height: 85vh;
+  overflow: auto;
+  padding: 20px;
+  color: #e5eaf4;
+  background: #151c29;
+  border: 1px solid #475166;
+  border-radius: 8px;
+}
+#progress-dialog::backdrop {
+  background: #0009;
+}
+.progress-heading,
+.progress-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.progress-heading {
+  justify-content: space-between;
+}
+#progress-panel {
+  font-size: 12px;
+  line-height: 1.6;
+}
+#progress-panel label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#progress-panel input {
+  color: inherit;
+  background: #0e1420;
+  border: 1px solid #475166;
+  padding: 7px;
+}
+.progress-actions {
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+#progress-panel pre {
+  max-height: 300px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#progress-panel [data-error='true'] {
+  color: #fba8a8;
+}

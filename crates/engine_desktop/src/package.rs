@@ -126,6 +126,8 @@ impl DesktopConfig {
             "game-host-audio.js",
             "game-host-ui.js",
             "desktop-storage.js",
+            "progress-storage.js",
+            "progress-panel.js",
             "pkg/engine_web.js",
             "pkg/engine_web_bg.wasm",
             "export-manifest.json",
@@ -186,6 +188,8 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
             | "game-host-audio.js"
             | "game-host-ui.js"
             | "desktop-storage.js"
+            | "progress-storage.js"
+            | "progress-panel.js"
             | "package.json"
             | "pkg/engine_web.js"
             | "pkg/engine_web_bg.wasm"
@@ -292,6 +296,8 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
         "game-host-audio.js",
         "game-host-ui.js",
         "desktop-storage.js",
+        "progress-storage.js",
+        "progress-panel.js",
         "pkg/engine_web.js",
         "pkg/engine_web_bg.wasm",
         "export-manifest.json",

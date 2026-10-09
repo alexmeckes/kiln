@@ -23,6 +23,7 @@ mod material;
 mod presentation2d;
 pub use material::{AlphaMode, Light, LightKind, Material, RenderLight, RenderMaterialFeatures};
 pub mod profiling;
+pub mod progress;
 mod skin;
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
 pub use profiling::{ProfileSample, TickProfile};
@@ -256,6 +257,7 @@ struct Registry {
     resources: BTreeMap<String, ResourceBinding>,
     actions: BTreeMap<String, ActionDescriptor>,
     presentation_modifiers: BTreeMap<String, PresentationModifier>,
+    progress: Option<progress::ProgressContract>,
 }
 #[derive(Clone)]
 struct RegisteredSystem {
@@ -285,6 +287,7 @@ impl EngineBuilder {
                 resources: BTreeMap::new(),
                 actions: BTreeMap::new(),
                 presentation_modifiers: BTreeMap::new(),
+                progress: None,
             },
             systems: vec![],
             startup: vec![],
@@ -654,7 +657,7 @@ fn catalog(
     systems: &[RegisteredSystem],
     startup: &[RegisteredSystem],
 ) -> Value {
-    json!({
+    let mut value = json!({
         "engine": CORE_VERSION,
         "application_identity": registry.application_identity,
         "tick_hz": TICK_HZ,
@@ -670,7 +673,11 @@ fn catalog(
             .collect::<BTreeMap<_, _>>(),
         "systems": systems.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
         "startup": startup.iter().map(|s| &s.descriptor).collect::<Vec<_>>()
-    })
+    });
+    if let Some(progress) = &registry.progress {
+        value["progress"] = progress.descriptor();
+    }
+    value
 }
 fn ordered(systems: Vec<RegisteredSystem>) -> Result<Vec<RegisteredSystem>, String> {
     let names: BTreeSet<_> = systems.iter().map(|s| s.descriptor.name.clone()).collect();

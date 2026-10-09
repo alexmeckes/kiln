@@ -189,6 +189,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_progress" => self.project.progress(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_audio" => self.project.audio(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -387,6 +391,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_tiles",
             "Inspect named tile maps or prepare bounded paint, fill, rectangle and room stamp edits. Returns original guards, complete visual/collision projection and exact apply operations. Current application required; never builds, writes or runs startup. Persist all returned operations together with guarded apply/transact.",
             json!({"request":crate::tiles::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_progress",
+            "Inspect a durable progress save, preview guarded schema migrations, capture isolated play, or verify fresh-entry reconstruction. Requires a fresh selected build; never builds, writes saves or changes a live game.",
+            json!({"request":crate::progress::request_schema()}),
             vec!["request"],
             true,
         ),
@@ -591,7 +602,14 @@ pub fn run_stdio(project: &Path, web: &Path) -> Result<(), CliError> {
                 json!({}),
             ));
         }
-        let response = match serde_json::from_slice(&bytes) {
+        // Check the original wire text before objects can discard duplicate
+        // guards or action fields. Embedded save_json is validated separately.
+        let message = std::str::from_utf8(&bytes)
+            .map_err(|error| error.to_string())
+            .and_then(|source| {
+                engine_model::parse_unique_json(source, MAX_DOCUMENT_BYTES as usize)
+            });
+        let response = match message {
             Ok(message) => adapter.handle(message),
             Err(_) => Some(rpc_error(Value::Null, -32700, "Invalid JSON")),
         };

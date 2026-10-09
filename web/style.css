@@ -1760,3 +1760,26 @@ body.play-mode .viewport-bottom #interaction-hint {
     grid-column: 1 / -1;
   }
 }
+
+.progress-section {
+  margin: 16px 0;
+}
+.progress-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+#progress-panel {
+  font-size: 12px;
+  line-height: 1.6;
+}
+#progress-panel pre {
+  max-height: 300px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+#progress-panel [data-error='true'] {
+  color: #fba8a8;
+}

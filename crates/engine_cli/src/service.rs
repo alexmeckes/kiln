@@ -271,6 +271,11 @@ impl ProjectService {
                 }
                 Ok(Reply::Json(self.project.scenario(body)?))
             }
+            ("POST", "/api/progress") => {
+                let body: crate::progress::ProgressRequest =
+                    read_json_bounded(request, crate::progress::MAX_REQUEST_BYTES as u64)?;
+                Ok(Reply::Json(self.project.progress(body)?))
+            }
             ("POST", "/api/profile") => {
                 let body: crate::profile::ProfileRequest = read_json(request)?;
                 Ok(Reply::Json(self.project.profile(body)?))
@@ -444,6 +449,12 @@ fn read_body(request: &mut Request, maximum: u64) -> Result<Vec<u8>, CliError> {
     Ok(bytes)
 }
 fn read_json<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T, CliError> {
+    read_json_bounded(request, MAX_DOCUMENT_BYTES)
+}
+fn read_json_bounded<T: serde::de::DeserializeOwned>(
+    request: &mut Request,
+    maximum: u64,
+) -> Result<T, CliError> {
     let content_type = request
         .headers()
         .iter()
@@ -457,7 +468,12 @@ fn read_json<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T,
             json!({}),
         ));
     }
-    serde_json::from_slice(&read_body(request, MAX_DOCUMENT_BYTES)?)
+    let bytes = read_body(request, maximum)?;
+    let source = std::str::from_utf8(&bytes)
+        .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))?;
+    let value = engine_model::parse_unique_json(source, maximum as usize)
+        .map_err(|e| CliError::new("invalid_request", e, json!({})))?;
+    serde_json::from_value(value)
         .map_err(|e| CliError::new("invalid_request", e.to_string(), json!({})))
 }
 fn query_path(query: &str) -> Result<String, CliError> {

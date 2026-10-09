@@ -11,6 +11,8 @@ pub struct Spawn {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Level {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     pub briefing: String,
     pub rows: Vec<String>,
@@ -57,7 +59,13 @@ pub fn validate(campaign: &Campaign) -> Result<(), String> {
             "Campaign needs 1..8 missions and content-addressed texture/sound assets".into(),
         );
     }
+    let mut identities = BTreeSet::new();
     for level in &campaign.levels {
+        if let Some(id) = &level.id
+            && (!progress::valid_id(id) || !identities.insert(id))
+        {
+            return Err("Authored mission IDs must be unique canonical UUIDs".into());
+        }
         if level.name.is_empty()
             || level.name.len() > 80
             || level.briefing.len() > 240

@@ -91,9 +91,11 @@ Desktop Save/Load uses native files scoped to the current user and `app_id`:
 Save filenames are hashes of the logical slot identity. Writes are atomic and
 serialized across app processes. The store permits 64 slots, each containing at
 most 8 MiB of save JSON, with an additional 9 MiB encoded request/record bound.
-Listings contain bounded metadata. The game's existing Rust candidate validation
-still decides whether a save can be restored. Build-incompatible saves remain
-incompatible; desktop export does not add migration.
+Listings contain bounded metadata. The game's Rust candidate validation still
+decides whether a save can be restored. Exact checkpoints keep their same-build
+rules. Separate [durable progress](progress-saves.md) slots hold at most 1 MiB,
+require an observed revision for replacement, and use the game's explicit
+versioned contract to prepare migration before a fresh runtime is admitted.
 
 Each launch serves a verified, immutable player payload from a fresh loopback
 port and random capability path. Saves therefore do not depend on the port or
@@ -132,11 +134,21 @@ The application supports `--verify` for bounded JSON startup diagnostics without
 opening a window. `--smoke-report PATH --smoke-phase ready|save|restore` is an
 opt-in acceptance mode using existing player controls and observations;
 `--data-dir PATH` isolates acceptance saves. It is not exposed in normal play.
-The [acceptance record](desktop-export-acceptance.json) separates current evidence
-from open native-runtime checks. The desktop workflow defines native macOS and
-Windows jobs independently. Passing
-Rust tests or checking a Windows folder layout on macOS does not establish
-Windows WebView behavior.
+The [acceptance record](desktop-export-acceptance.json) records a successful
+October 8, 2026 native macOS arm64 run through the public-export arena fixture.
+The real WKWebView rendered with Apple GPU/WebGL, advanced gameplay, saved, exited,
+and loaded in a new process on a different loopback port. Complete snapshots and
+saved JSON matched exactly. Receipt coverage, relocation, output collision and
+corruption checks also passed. Reports are retained under
+`test-results/desktop-progress-macos-20261008-1/`. Earlier locked-Mac failures remain
+in the record as history.
+
+This run does not establish physical native input, audible output, or a complete
+production campaign; the audio context remained gesture-locked. Native Windows
+WebView behavior remains unverified. The desktop workflow defines independent
+macOS and Windows jobs, but its recorded run was blocked before execution by
+account billing limits. Windows cross-target Rust checking on macOS establishes
+compilation only.
 
 Exports are unsigned application bundles/portable folders. This milestone does
 not produce DMG/MSI installers, install WebView2, sign with a publisher identity,

@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod campaign;
 pub mod effects;
+pub mod progress;
 pub mod rules;
 mod unit_animation;
 mod view;
@@ -263,6 +264,7 @@ impl Plugin for TacticsPlugin {
                 "fields": {
                     "levels": {"type": "array", "min_length": 1, "max_length": 8,
                         "items": {"type": "object", "fields": {
+                            "id": {"type": "string", "format": "uuid", "optional": true, "description": "Stable durable-save identity; never reuse for a different mission"},
                             "name": {"type": "string", "min_length": 1, "max_length": 80},
                             "briefing": {"type": "string", "max_length": 240},
                             "rows": {"type": "array", "length": 8,
@@ -282,6 +284,7 @@ impl Plugin for TacticsPlugin {
             campaign::validate,
         )?;
         builder.register_resource(STATE, TacticsState::default(), validate_state)?;
+        progress::register(builder)?;
         audio::register(builder)?;
         for (name, description) in [
             ("cursor_left", "Move cursor left"),
@@ -312,6 +315,7 @@ impl Plugin for TacticsPlugin {
         builder.add_startup_system(
             SystemDescriptor::new("tactics.initialize")
                 .before("features.initialize")
+                .reads(progress::RESUME)
                 .writes(STATE)
                 .writes(UNIT)
                 .writes(GRID_MAP)
@@ -376,7 +380,17 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         .clone();
     campaign::validate(&campaign)?;
     let mut state = TacticsState::default();
-    campaign::load(world, &mut state, 0)?;
+    let saved = world
+        .resource::<progress::Resume>()
+        .and_then(|seed| seed.mission.clone());
+    let level = match &saved {
+        Some(data) => progress::destination(&campaign, data)?,
+        None => 0,
+    };
+    campaign::load(world, &mut state, level as u32)?;
+    if let Some(data) = saved {
+        state.missions_completed = data.completed_missions.len() as u32;
+    }
     *world.resource_mut::<TacticsState>().unwrap() = state;
     Ok(())
 }

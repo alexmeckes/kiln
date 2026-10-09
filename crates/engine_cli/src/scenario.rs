@@ -67,7 +67,7 @@ pub(crate) struct PreparedScenario {
     metadata: Value,
 }
 
-enum ScenarioSource {
+pub(crate) enum ScenarioSource {
     Scene(engine_model::Scene),
     Session(engine_runtime::session::WorldBundle),
 }
@@ -105,6 +105,12 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
 impl PreparedScenario {
     pub fn identity(&self) -> &Value {
         &self.metadata
+    }
+
+    /// Borrow the same pinned inputs used by scenario execution. Read-only
+    /// progress preparation must not reread a newer scene before admission.
+    pub(crate) fn source(&self) -> &ScenarioSource {
+        &self.source
     }
 
     pub fn load(project: &Project, request: ScenarioRequest) -> Result<Self, CliError> {
@@ -199,9 +205,10 @@ impl PreparedScenario {
     }
 }
 
-impl ScenarioRun {
-    pub fn step(&mut self, input: InputState) -> bool {
-        let result = match &mut self.runtime {
+impl ScenarioRuntime {
+    /// Native scenarios and progress verification share transition admission.
+    pub(crate) fn step(&mut self, input: InputState) -> Result<(), Value> {
+        match self {
             ScenarioRuntime::Scene(simulation) => {
                 simulation.engine_mut().step(input).map_err(Value::String)
             }
@@ -209,7 +216,13 @@ impl ScenarioRun {
                 .step(input)
                 .map_err(session_fault)
                 .and_then(|()| activate_session(session)),
-        };
+        }
+    }
+}
+
+impl ScenarioRun {
+    pub fn step(&mut self, input: InputState) -> bool {
+        let result = self.runtime.step(input);
         self.accept_step(result)
     }
 

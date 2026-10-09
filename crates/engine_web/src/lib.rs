@@ -12,6 +12,7 @@ mod navigation;
 mod particles;
 mod presentation;
 mod profile;
+mod progress;
 
 #[cfg(target_arch = "wasm32")]
 mod renderer;

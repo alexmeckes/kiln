@@ -5,6 +5,7 @@ import init, {
   default_scene_json,
 } from './pkg/engine_web.js';
 import { GameHost, SaveSlots } from './game-host.js';
+import { ProgressPanel } from './progress-panel.js';
 import { EffectsPanel, matchesEffectObservation } from './effects-panel.js';
 import { SpritesPanel } from './sprites-panel.js';
 import { AudioPanel } from './audio-panel.js';
@@ -106,6 +107,15 @@ const gameHost = new GameHost(canvas, $('game-ui'), {
     state.renderer && JSON.parse(state.renderer.camera_json()).projection === '2d'
       ? JSON.parse(state.renderer.screen_to_world_2d(x, y, 0))
       : null,
+});
+const progressPanel = new ProgressPanel($('progress-panel'), {
+  runtime: () => (state.playing ? state.game : null),
+  project: () => state.project?.project_id || location.pathname,
+  busy: () => state.runtimeLoading || Boolean(state.runtimeStepping),
+  load: (json, preparationHash, owner) => {
+    if (state.game !== owner) throw new Error('The game changed. Review progress again.');
+    return loadGameJson(json, false, preparationHash);
+  },
 });
 const keys = new Set();
 let dash = false,
@@ -2622,8 +2632,10 @@ async function loadGame(slot = 'quick') {
   if (!state.playing) throw new Error('Start the game before loading a save.');
   return loadGameJson(await profiler.spanAsync('load.storage', () => state.saves.read(slot)));
 }
-async function loadGameJson(json, checkpoint = false) {
+async function loadGameJson(json, checkpoint = false, preparationHash = null) {
   if (!state.playing) throw new Error('Start the game before loading a save.');
+  if (state.runtimeLoading || state.runtimeStepping)
+    throw new Error('Another runtime operation is in progress.');
   const owner = state.game;
   invalidateRuntimeWork();
   const token = runtimeGeneration.begin(owner);
@@ -2639,6 +2651,10 @@ async function loadGameJson(json, checkpoint = false) {
         () => new WasmSimulation(owner.scene_json(), 17),
       );
       profiler.span('load.restore', () => candidate.restore_checkpoint(json));
+    } else if (preparationHash !== null) {
+      candidate = profiler.span('load.progress_candidate', () =>
+        owner.progress_candidate(json, preparationHash),
+      );
     } else {
       candidate = profiler.span('load.saved_candidate', () => owner.saved_candidate(json));
     }
@@ -2708,6 +2724,7 @@ async function renderSaves() {
 async function showSaves() {
   if (!state.playing) throw new Error('Start the game first.');
   await renderSaves();
+  progressPanel.update();
   $('save-game-dialog').showModal();
 }
 $('save-game-button').addEventListener('click', () => showSaves().catch(fail));

@@ -1,6 +1,6 @@
 {
   "date": "2026-10-08",
-  "status": "implemented; complete native runtime acceptance remains open",
+  "status": "macOS native render/save/relaunch verified; Windows native runtime remains open",
   "host": {
     "os": "Darwin",
     "version": "26.6.2",
@@ -31,12 +31,16 @@
     {
       "command": "cargo check -p engine_desktop --all-targets --features shell --target x86_64-pc-windows-msvc --locked",
       "passed": true,
-      "scope": "Windows type checking on macOS; no native link/run claim"
+      "scope": "Windows type checking on macOS; no native link/run claim",
+      "evidence": "test-results/desktop-progress-windows-check-20261008-1/report.json",
+      "date": "2026-10-08"
     },
     {
       "command": "cargo check -p engine_cli --all-targets --target x86_64-pc-windows-msvc --locked",
       "passed": true,
-      "scope": "Windows type checking on macOS; existing platform-specific warnings remain"
+      "scope": "Windows type checking on macOS; existing platform-specific warnings remain",
+      "evidence": "test-results/desktop-progress-windows-check-20261008-1/report.json",
+      "date": "2026-10-08"
     },
     {
       "command": "npm run test:host; node scripts/check-player.mjs; node scripts/check-game-host-view.mjs",
@@ -164,12 +168,10 @@
   "native_runtime_attempts": {
     "passed": false,
     "initial_attempt": "Native WebView reached at least two rendered frames and simulation ticks, then the Save action failed. Real WebKit isolated Origin:null from same-origin/no-referrer POST. Adapter now uses strict-origin without weakening the native server.",
-    "after_fix": "Native smoke timed out. Computer-use reported the Mac locked. Final progress confirms a hidden, unfocused WebView at player_module with zero frames/ticks; full save/relaunch remains unverified.",
+    "after_fix": "Earlier native smoke timed out. Computer-use reported the Mac locked; progress confirmed a hidden, unfocused WebView at player_module with zero frames/ticks. Full save/relaunch was unverified at that point. The later fresh fixture passed without weakening its assertions.",
     "final_progress": {
       "app_id": "org.engine.acceptance.a86a80691532c4580bb27676bdc060751",
-      "errors": [
-        "Native webview smoke timed out"
-      ],
+      "errors": ["Native webview smoke timed out"],
       "last_progress": {
         "app_id": "org.engine.acceptance.a86a80691532c4580bb27676bdc060751",
         "elapsed_ms": 95,
@@ -184,11 +186,13 @@
       "passed": false,
       "phase": "save"
     },
-    "evidence": "test-results/desktop-macos-diagnostic/report.json"
+    "evidence": "test-results/desktop-macos-diagnostic/report.json",
+    "scope": "Historical failed attempts before the later successful native acceptance recorded in macos_native_runtime"
   },
   "windows_runtime": {
     "status": "not run",
-    "reason": "No local Windows host. GitHub Actions jobs were blocked before execution by account billing/spending limits. Native matrix workflow is committed; cross-target type checking is not runtime evidence."
+    "reason": "No local Windows host. GitHub Actions jobs were blocked before execution by account billing/spending limits. Native matrix workflow is committed; cross-target type checking is not runtime evidence.",
+    "cross_target_evidence": "test-results/desktop-progress-windows-check-20261008-1/report.json"
   },
   "ci": {
     "status": "blocked before execution",
@@ -210,11 +214,65 @@
   },
   "limits": [
     "Unsigned host-architecture .app / portable executable folder; no installer, notarization or automatic updater",
-    "No physical native input, audible output or full native save/relaunch acceptance claim",
-    "No cross-compilation export target; Windows requires WebView2 Runtime"
+    "No physical native input or audible output acceptance claim; successful native runtime evidence currently covers the Mac arena fixture",
+    "No native Windows runtime evidence or cross-compilation export target; Windows requires WebView2 Runtime"
   ],
   "follow_up": [
-    "Unlock the Mac and rerun scripts/check-desktop-export.py with a fresh output directory, then repeat against Signal Run",
+    "Repeat native render/save/relaunch against the current compiled Signal Run campaign; current successful runtime evidence covers the generic arena fixture",
+    "Exercise native physical input and user-gesture audio unlock on the target platforms",
     "Run the native Windows CI job after the account restriction is resolved or on an interactive Windows development machine"
-  ]
+  ],
+  "macos_native_runtime": {
+    "passed": true,
+    "date": "2026-10-08",
+    "scope": "Actual WKWebView render and complete checkpoint save/relaunch through the public-export arena fixture",
+    "command": "python3 scripts/check-desktop-export.py --output test-results/desktop-progress-macos-20261008-1",
+    "evidence": "test-results/desktop-progress-macos-20261008-1/report.json",
+    "save_evidence": "test-results/desktop-progress-macos-20261008-1/native-save.json",
+    "restore_evidence": "test-results/desktop-progress-macos-20261008-1/native-restore.json",
+    "architecture": "arm64",
+    "app_id": "org.engine.acceptance.a4164662204754e409fb5acc6e5fe88ef",
+    "backend": "Gl",
+    "adapter": "Apple GPU",
+    "secure_context": true,
+    "canvas": {
+      "height": 1298,
+      "width": 2560
+    },
+    "launches": [
+      {
+        "phase": "save",
+        "origin": "http://127.0.0.1:49632",
+        "frames": 6,
+        "tick": 2,
+        "state_hash": "05525b68153544cd8efe4d8e4610d5a09341738e912f7e37d28fc3080da50cd8"
+      },
+      {
+        "phase": "restore",
+        "origin": "http://127.0.0.1:49651",
+        "frames": 6,
+        "tick": 2,
+        "state_hash": "05525b68153544cd8efe4d8e4610d5a09341738e912f7e37d28fc3080da50cd8"
+      }
+    ],
+    "exact_complete_snapshot_match": true,
+    "exact_saved_json_match": true,
+    "save_json_bytes": 24795,
+    "executable_sha256": "cc7515d705adfeecbac2987cda871366597a06f6aa53d614aa9284bf95a7ec45",
+    "checks": [
+      "public export produces a native package",
+      "receipt hashes account for every delivered file",
+      "existing output is never replaced",
+      "moved application verifies all packaged content",
+      "actual native WebView renders and advances the packaged Wasm game",
+      "native save survives process exit and relaunch on a different origin",
+      "load restores the exact complete saved state",
+      "corrupt packaged content is rejected before gameplay"
+    ],
+    "limits": [
+      "Physical native input and audible output were not exercised; the audio context remained gesture-locked",
+      "This fixture proves full checkpoint persistence, not a production campaign or cross-release durable-progress migration",
+      "Unsigned application; no installer, notarization or updater claim"
+    ]
+  }
 }

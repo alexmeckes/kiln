@@ -223,6 +223,8 @@ try {
       'player.css',
       'player-runtime.js',
       'desktop-storage.js',
+      'progress-storage.js',
+      'progress-panel.js',
       'game-host.js',
       'game-host-audio.js',
       'package.json',

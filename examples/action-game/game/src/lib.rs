@@ -5,6 +5,7 @@ pub mod audio;
 pub mod campaign;
 pub mod effects;
 pub mod navigation;
+pub mod progress;
 pub mod rules;
 pub mod view;
 
@@ -208,6 +209,7 @@ impl Plugin for SignalPlugin {
         // View selects a named clip after gameplay; the animation system samples it.
         view::register(builder)?;
         campaign::register(builder)?;
+        progress::register(builder)?;
         effects::register(builder)?;
         audio::register(builder)?;
         builder.add_restore_validator(validate_spawn_definitions);

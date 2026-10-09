@@ -1,5 +1,6 @@
 import { GameHost, SaveSlots } from './game-host.js';
 import { createDesktopStorage } from './desktop-storage.js';
+import { ProgressPanel } from './progress-panel.js';
 import {
   configureGameCamera,
   RuntimeGeneration,
@@ -48,7 +49,8 @@ let transitionLoading = false;
 let faulted = false;
 let operationBusy = false,
   saves,
-  desktopStorage = null;
+  desktopStorage = null,
+  progressPanel = null;
 let running = true,
   loadingAssets = false,
   accumulator = 0,
@@ -121,6 +123,7 @@ function updateControls() {
   loadButton.disabled =
     operationBusy || (loadingAssets && !transitionLoading) || !simulation || !saves;
   slotInput.disabled = operationBusy;
+  progressPanel?.update();
 }
 function saveMessage(message, error = false) {
   saveStatus.hidden = false;
@@ -159,7 +162,7 @@ async function playerOperation(operation) {
     if (simulation && !faulted) updateHost();
   }
 }
-async function prepareSimulation(json = null) {
+async function prepareSimulation(json = null, preparationHash = null) {
   let candidate;
   try {
     if (
@@ -175,7 +178,11 @@ async function prepareSimulation(json = null) {
             'load.candidate_construct',
             () => new WasmSimulation(JSON.stringify(scene), 17),
           )
-        : profiler.span('load.saved_candidate', () => simulation.saved_candidate(json));
+        : preparationHash !== null
+          ? profiler.span('load.progress_candidate', () =>
+              simulation.progress_candidate(json, preparationHash),
+            )
+          : profiler.span('load.saved_candidate', () => simulation.saved_candidate(json));
     candidate.set_profiling?.(profiler.enabled);
     verifyWorldIdentity(candidate, manifest);
     const token = runtimeGeneration.begin(candidate);
@@ -323,6 +330,22 @@ async function loadSlot() {
     return false;
   });
 }
+
+async function loadReviewedProgress(json, preparationHash, owner) {
+  return playerOperation(async () => {
+    if (simulation !== owner) throw new Error('The game changed. Review progress again.');
+    installSimulation(await prepareSimulation(json, preparationHash));
+    return false;
+  });
+}
+
+document.getElementById('progress-saves').addEventListener('click', () => {
+  progressPanel?.update();
+  document.getElementById('progress-dialog').showModal();
+});
+document.getElementById('progress-close').addEventListener('click', () => {
+  document.getElementById('progress-dialog').close();
+});
 
 function draw(now) {
   if (faulted) {
@@ -614,6 +637,13 @@ async function boot() {
     scene.format === 'engine-world' ? `world:${scene.root_scene}` : scene.id,
     desktopStorage,
   );
+  progressPanel = new ProgressPanel(document.getElementById('progress-panel'), {
+    runtime: () => simulation,
+    project: () => (desktopStorage ? `desktop:${desktopStorage.appId}` : 'standalone'),
+    storage: () => desktopStorage,
+    busy: () => operationBusy || loadingAssets || !simulation,
+    load: loadReviewedProgress,
+  });
   document.title = scene.label || 'Game';
   document.getElementById('game-title').textContent = scene.label || 'Game';
   renderer = await imported.ArenaRenderer.create(canvas, query.get('backend') || 'auto');

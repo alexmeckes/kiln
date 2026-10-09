@@ -29,6 +29,7 @@
                   "role": "drone"
                 }
               ],
+              "id": "21000000-0000-4000-8000-000000000001",
               "name": "01 / THE OUTER RELAY",
               "players": [
                 {
@@ -89,6 +90,7 @@
                   "role": "drone"
                 }
               ],
+              "id": "21000000-0000-4000-8000-000000000002",
               "name": "02 / THE QUIET FOUNDRY",
               "players": [
                 {
@@ -156,6 +158,7 @@
                   "role": "drone"
                 }
               ],
+              "id": "21000000-0000-4000-8000-000000000003",
               "name": "03 / THE SIGNAL SPIRE",
               "players": [
                 {

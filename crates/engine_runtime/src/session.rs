@@ -317,7 +317,7 @@ impl WorldSession {
         Self::from_builder_save(bundle, save, builder)
     }
 
-    fn builder_for_bundle(bundle: &WorldBundle) -> Result<EngineBuilder, SessionError> {
+    pub(crate) fn builder_for_bundle(bundle: &WorldBundle) -> Result<EngineBuilder, SessionError> {
         let builder = match crate::application_builder()
             .map_err(|error| SessionError::new("session_factory", error, json!({})))?
         {
@@ -373,6 +373,47 @@ impl WorldSession {
         seed: u64,
         builder: EngineBuilder,
     ) -> Result<Self, SessionError> {
+        Self::from_builder_resources(bundle, seed, builder, BTreeMap::new())
+    }
+
+    /// Durable progress always enters the current world's declared entry scene.
+    /// Migration prepares game-owned resources; session authority is reconstructed
+    /// here and cannot be imported from historical progress.
+    pub fn from_builder_progress(
+        bundle: WorldBundle,
+        save: engine_core::progress::ProgressSave,
+        builder: EngineBuilder,
+        expected_preparation_hash: &str,
+    ) -> engine_core::progress::ProgressResult<Self> {
+        let prepared = builder.guarded_progress(&save, expected_preparation_hash)?;
+        Self::from_builder_resources(
+            bundle,
+            u64::from(save.seed),
+            builder,
+            prepared.resource_seeds,
+        )
+        .map_err(|error| {
+            engine_core::progress::ProgressError::new(
+                "progress_startup",
+                error.to_string(),
+                json!({}),
+            )
+        })
+    }
+
+    fn from_builder_resources(
+        bundle: WorldBundle,
+        seed: u64,
+        builder: EngineBuilder,
+        mut resources: BTreeMap<String, Value>,
+    ) -> Result<Self, SessionError> {
+        if resources.contains_key(SESSION_CONTEXT) || resources.contains_key(SESSION_TRANSITION) {
+            return Err(SessionError::new(
+                "progress_resource_reserved",
+                "Progress cannot replace session context or transition authority",
+                json!({}),
+            ));
+        }
         let (definition, revision) = Self::validate_inputs(&bundle, &builder)?;
         let active_scene = definition.entry_scene.clone();
         let context = SessionContext {
@@ -382,10 +423,10 @@ impl WorldSession {
             entry_anchor: None,
             transition_sequence: 0,
         };
-        let resources = BTreeMap::from([(
+        resources.insert(
             SESSION_CONTEXT.into(),
             serde_json::to_value(context).expect("session context"),
-        )]);
+        );
         let engine = builder
             .clone()
             .build_with_resources(bundle.scenes[&active_scene].clone(), seed, resources)
@@ -930,6 +971,36 @@ impl WorldSession {
         self.prepared = None;
         self.failure = None;
         Ok(())
+    }
+
+    /// Capture portable domain state only from a settled authoritative session.
+    /// Pending or failed transitions cannot silently choose a resume policy.
+    pub fn capture_progress(
+        &self,
+        label: &str,
+    ) -> crate::progress::ProgressResult<crate::progress::ProgressSave> {
+        let status = self.status();
+        if status.phase != SessionPhase::Active {
+            return Err(crate::progress::ProgressError::new(
+                "progress_session_busy",
+                "Progress capture requires an active settled world",
+                json!({"phase":status.phase}),
+            ));
+        }
+        self.check_context(
+            self.active.engine(),
+            &self.active_scene,
+            self.transition_sequence,
+            self.active_entry.as_deref(),
+        )
+        .map_err(|error| {
+            crate::progress::ProgressError::new(
+                "progress_session_invalid",
+                error.to_string(),
+                json!({}),
+            )
+        })?;
+        self.active.capture_progress(label)
     }
 
     pub fn save_game(&self, label: &str) -> Result<SessionSave, SessionError> {
