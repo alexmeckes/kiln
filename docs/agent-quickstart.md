@@ -2,6 +2,17 @@
 
 The CLI, MCP server, and browser Studio share project operations and the durable scene transaction layer. Discover schemas before editing; inspect the runtime catalog for systems, resources and logical actions. Address entities by stable UUID and components by versioned name. The [code map](code-map.md) identifies the implementation and verification path for each contract.
 
+For the first edit:
+
+1. [Select and inspect the application](#find-the-right-application); build explicitly if it is stale.
+2. Read the operation's discovered schema. Use [a query](#query-authored-sources-before-a-compound-edit) for a cross-document selection, or inspect a single destination directly.
+3. Prepare with the original guards. Use [a change plan](#test-a-candidate-before-publishing) when the edit needs baseline/candidate evidence, then publish that exact candidate.
+4. Check `result.passed`, retain the request and receipt, and retry an uncertain mutation with the same ID and payload. A confirmed conflict requires reconsidering the edit.
+
+For engine source work, start with [AGENTS.md](../AGENTS.md) and the relevant
+[code-map row](code-map.md#where-to-make-a-change). The longer examples below are
+references; running every workflow is not a prerequisite to an ordinary edit.
+
 ## Find the right application
 
 These are exact CLI shapes; `schema` and `inspect` do **not** accept `--project`. Set `ENGINE` to the absolute executable path and `PROJECT` to the absolute game directory:
@@ -19,21 +30,14 @@ Discovery does not change authored scenes, but manifest project operations can c
 
 Keep temporary request JSON in `.engine/scratch/` inside the game project, and generated logs or evidence in `.engine/evidence/`. These output directories are excluded from build and content scans; large reports in ordinary directories add work to Studio reload polling. Keep game source, reusable helpers, authored scenes and regression tests in their normal project directories so they remain discoverable.
 
-## Connect and prove the complete workflow
-
-```sh
-cargo build -p engine_cli --locked
-./scripts/build-web.sh
-python3 scripts/check-agent-workflow.py
-```
-
-The executable workflow starts a real MCP subprocess against a temporary project. It creates an empty scene, authors physics bodies, checks retry deduplication and stale guards, asserts the simulated result and collision evidence, tests failure reporting, undoes an edit, imports a GLB, and verifies an exported build's payload hashes. No browser clicking is required for these operations.
+## Connect through MCP
 
 Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engine/web` from any MCP client supporting the 2025-11-25 stdio protocol. Send `initialize`, `notifications/initialized`, then `tools/list`. Messages are newline-delimited JSON-RPC; stdout is reserved for protocol responses. Each tool supplies a JSON input schema. Tool responses contain an `{ok,result}` or `{ok:false,error}` envelope in `structuredContent`, with a text equivalent.
 
 | Tool | Purpose |
 | --- | --- |
 | `engine_project`, `engine_schema` | Discover scenes, limits, authoring schema and transaction schema |
+| `engine_change` | Discover the declared suite, prepare immutable scene changes, evaluate synchronously or as a background job, and publish guarded results; see [change plans](changes.md) |
 | `engine_query` | Page authored entities or declared asset consumers, then verify the original observation for a complete guarded edit; see [project queries](project-query.md) |
 | `engine_inspect` | Read source, exact revision, semantic revision and composed runtime catalog |
 | `engine_scene_create` | Create an empty scene or arena template at a fresh project-relative path |
@@ -41,6 +45,7 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | `engine_transact` | Commit, inspect, recover or undo a guarded group of scene documents; validate its complete candidate world |
 | `engine_assets`, `engine_asset_import` | List assets; import project-local GLB, PNG, JPEG or WAV into content-addressed storage |
 | `engine_character` | Inspect a GLB's nodes, skins and clips, or prepare entities for one guarded apply; see [character guide](characters.md) |
+| `engine_sprites`, `engine_tiles` | Inspect and prepare sprite/level-map edits, including resolved terrain neighbors; see [sprites](sprites.md) and [tilesets](tilesets.md) |
 | `engine_world` | Validate a scene graph and discover its pinned scene bundle, revisions and destinations; see [world guide](worlds.md) |
 | `engine_simulate` | Run the bundled compatibility input format and return a checkpoint |
 | `engine_debug` | Isolated sessions, guarded stepping, bounded queries, event traces, replay and evidence bundles; see [debugger guide](debugger.md) |
@@ -49,6 +54,13 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | `engine_build`, `engine_build_status`, `engine_test` | Compile, observe build freshness without compiling, or run game tests and scenarios |
 
 The HTTP service uses the same `Project` methods. Start it with `cargo engine serve --project . --web web --port 4180`. Studio saves immediately through those operations. Studio polls external authored changes, and `engine dev` watches Rust builds while preserving the last successful application. Debugger experiments remain pinned to their original scene/build.
+
+To verify the complete public workflow after changing these interfaces, build
+`cargo build -p engine_cli --locked` and `./scripts/build-web.sh`, then run
+`python3 scripts/check-agent-workflow.py`. It uses a real MCP subprocess in a
+temporary project to test discovery, authoring, retry/conflict behavior,
+simulation, undo, import and export. See the [script guide](../scripts/README.md)
+for other targeted checks and their effects.
 
 ## Query authored sources before a compound edit
 
@@ -85,6 +97,23 @@ The scanner remains capped at 64 authored documents and 64 MiB, with no persiste
 index. Requests and replies are capped at 64 KiB; oversized selected fields fail
 explicitly. See [project queries](project-query.md) for exact row shapes,
 null/missing semantics, ownership metadata, bounds and proof commands.
+
+## Test a candidate before publishing
+
+Use `engine change --project ROOT --request REQUEST.json`, MCP `engine_change`,
+or HTTP `POST /api/change`. Discover the exact request shapes from `change_schema`
+and follow [the change-plan guide](changes.md).
+
+1. Request `{"operation":"suite"}`. Retain its `suite_id`: it pins the exact manifest and declared scenario bytes/order without compiling or running startup.
+2. Query the authored sources and obtain the complete original guards. Prepare proposed writes with that observation, read set, validation catalog and suite selection. Manifest projects require the suite; extra cases supplement its tests.
+3. Run `evaluate`, or start `job_start` and poll `job_status` for a longer evaluation. Inspect every case and `result.passed`; a completed job can contain failures. Evaluation executes pinned baseline/candidate runtimes and does not publish scenes.
+4. Publish the tested candidate. Publication rechecks original content guards, build selection and exact suite sources; changing a scenario can reject publication even when the compiled build remains fresh.
+
+Use returned generations for `job_cancel`/`job_resume` controls and preserve exact
+request IDs on retries. Recovery retains completed sides and does not replay an
+admitted side whose outcome was lost; use a new evaluation when that side must
+run again. Browser captures and play quality are separate evidence from passing
+native scenarios.
 
 ## Create, inspect, edit, verify, undo
 
@@ -211,8 +240,7 @@ Internally, `WasmSimulation.game_host_state_json()` supplies a typed device proj
 
 Use play/stop/pause, named `actionStep`, checkpoint/restore and `runScenario` for controlled experiments. Await `play()`, `actionStep(...)`, `actionTape(...)`, `restore(...)` and save loading before observing their results: world transitions and candidate admission can load assets asynchronously. `actionTape` accepts up to 3,600 ordinary `{actions:{...}}` frames and pauses at admission boundaries. Studio scenarios select session mode for a world root. Persistent changes use guarded `apply`. For bounded queries, replay and retained evidence through CLI/MCP, follow the [debugger guide](debugger.md).
 
-Frame rate, browser visibility, and GPU rendering never advance simulation independently: the host explicitly admits fixed ticks. Read-only snapshot and render calls do not mutate gameplay state. Checkpoint compatibility requires the same initial scene revision and declared runtime catalog. Manifest-based builds include the project/SDK source identity in the runtime catalog. Legacy custom builders must set an application identity or version their declared IDs for behavior changes. No save migration is implicit. Registered resources and physics solver state are captured. Returned system errors quarantine the runtime until reset/restore; arbitrary callbacks are not rolled back transactionally.
-
+Frame rate, browser visibility, and GPU rendering never advance simulation independently: the host explicitly admits fixed ticks. Read-only snapshot and render calls do not mutate gameplay state. Checkpoint compatibility requires the same initial scene revision and declared runtime catalog. Manifest-based builds bind the runtime catalog to `identities.simulation`, not the overall `source_hash` or publication `build_id`; compatible authoring/editor/renderer rebuilds can retain checkpoint compatibility. Legacy custom builders must set an application identity or version their declared IDs for behavior changes. No save migration is implicit. Registered resources and physics solver state are captured. Returned system errors quarantine the runtime until reset/restore; arbitrary callbacks are not rolled back transactionally.
 
 ## Independent projects and builds
 
@@ -221,13 +249,13 @@ Frame rate, browser visibility, and GPU rendering never advance simulation indep
 | Command | Effect |
 | --- | --- |
 | `engine build-status --project ROOT` | Recompute freshness and read diagnostics; no compilation, publication or selection |
-| `engine build --project ROOT --profile dev` | Compile both targets and select an incremental development build |
-| `engine build --project ROOT --profile release` | Compile and select a production build; `release` is the default profile |
+| `engine build --project ROOT --profile dev` | Build/select a coherent native/Wasm development application; reuse verified artifacts when possible |
+| `engine build --project ROOT --profile release` | Build/select a production application; `release` is the default profile |
 | `engine dev --project ROOT --port 4180` | Build/watch development code and serve it; retain the last successful service on compile failure |
 | `engine test --project ROOT` | Ensure a current application, run game crate tests and manifest scenarios; check `result.passed` |
 | `engine export --project ROOT --scene scenes/main.scene.json --output /absolute/game/exports/web-01` | Ensure a current release build and write a fresh player package; preserve the selected preview |
 
-`project`, `schema`, `inspect`, character preparation and other manifest project operations may also ensure a current build before dispatching to the compiled application. In Rust this is `toolchain::ensure_current_build`; `current_build` is an effectful compatibility alias. Use `build-status`/`engine_build_status` for polling. Each retained profile has its own `stale` value and `current_source_hash`; a retained build ID alone does not prove freshness.
+`project`, `schema`, `inspect`, character preparation and other manifest project operations may also ensure a current build before dispatching to the compiled application. In Rust this is `toolchain::ensure_current_build`; `current_build` is an effectful compatibility alias. Queries, suite discovery and retarget preparation require their documented read-only paths; they do not build. Use `build-status`/`engine_build_status` for polling. Each retained profile has its own `stale` value and `current_source_hash`; a retained build ID alone does not prove freshness.
 
 Choose a new `exports/` directory under the project, or an output outside it when using CLI. MCP/HTTP export paths are project-relative. Never overwrite an existing package. Code-bearing files copied into other project directories participate in source identity and can immediately stale the build you just exported; helper scripts there also count as source inputs. Manifest projects select their compiled web bundle automatically; scene-only projects require `--web /absolute/engine/web` for CLI export.
 
@@ -260,7 +288,8 @@ For characters, discover `engine_character` or the `character_schema` returned b
 
 Instantiate/rebase read the latest prefab source while holding the content lock, then record the exact generated intent for retries. `expected_revision` guards the destination scene; it does not pin a previously inspected prefab source version.
 
-For a tested rollout across the project, use `change.prepare_prefab_rebase` with
+For a tested rollout across the project, use `engine change` operation
+`prepare_prefab_rebase` with
 the source path and an original complete query observation after updating the
 source. It derives all linked scene instances, preserves explicit overrides,
 rejects conflicting local edits, and feeds the existing mandatory-suite,
@@ -268,6 +297,21 @@ background-evaluation and grouped-publication workflow. See
 [tested prefab rollouts](prefab-changes.md).
 
 A linked instance has a stable anchor and deterministic child IDs. Override operations are `set_property`, `set_component`, `remove_component` and `set_label`; they address template-local UUIDs. Custom component descriptors may declare `entity_references` JSON pointers for reference remapping. Sources and instance updates are separate transactions; updating a source does not silently rewrite all scenes.
+
+For 2D levels, `engine tiles` / `engine_tiles` inspect semantic map cells and their
+resolved frames. Prepare paint/fill/stamp or definition changes, inspect the full
+source/visual/solid/resolution diff, then apply its complete source/projection
+operations with the original guards. Terrain groups choose neighboring frames
+from the same source grid; they do not change collision or tags. Do not hand-edit
+the map's generated tilemap/collision components. See [tilesets](tilesets.md).
+Sprite clips similarly project playback without rewriting authored frames;
+see [sprites](sprites.md).
+
+For [moving and one-way character platforms](platforms2d.md), schedule game input
+and platform velocity before `physics2d.step`, and edge-detect jump/drop in game
+code. Use the motor's support and carry receipts to assert movement. One-way
+filtering applies to character movement; dynamic bodies, rays and geometric
+collision events keep their existing contract.
 
 The feature catalog documents `engine.animation@1`, `engine.ui@1`, `engine.audio_source@1` and `engine.input_map@1`. Their runtime state is serializable and observable through generic scenarios. UI binds a registered resource's scalar JSON pointer using a literal `{value}` format token. Device input maps produce named actions in Rust; scenarios can supply those actions directly without browser input emulation.
 
@@ -278,4 +322,4 @@ guards, inspect its admission receipts and resolved voices, then apply the retur
 operations through the ordinary journal. Preview never rebuilds or runs game
 startup. See [the audio contract](audio.md) for exact request examples and limits.
 
-Materials reference PNG/JPEG asset IDs through `color_texture`; audio sources reference WAV IDs through `asset`. Content-addressed asset import, integrity checks, metadata and export support meshes, textures and audio. Engine saves contain complete checkpoints plus format/version/checksum. Browser `engineStudio.save(slot)`, `load(slot)`, `listSaves()`, `saveJson(label)` and `loadSaveJson(json)` expose the same validated save contract used by the UI. IndexedDB holds browser slots; native Rust applications can serialize `Simulation::save_game` and restore through `load_game`. Rebuilt code or a changed initial scene requires an explicit migration outside this initial save profile.
+Materials reference PNG/JPEG asset IDs through `color_texture`; audio sources reference WAV IDs through `asset`. Content-addressed asset import, integrity checks, metadata and export support meshes, textures and audio. Engine saves contain complete checkpoints plus format/version/checksum. Browser `engineStudio.save(slot)`, `load(slot)`, `listSaves()`, `saveJson(label)` and `loadSaveJson(json)` expose the same validated save contract used by the UI. IndexedDB holds browser slots; native Rust applications can serialize `Simulation::save_game` and restore through `load_game`. Exact checkpoints require compatible simulation/catalog identity and the same initial scene; compatible renderer/editor changes need not invalidate them. Durable game data crosses supported updates through the separate, explicit [progress-save migration contract](progress-saves.md), not by migrating physics or session checkpoints.

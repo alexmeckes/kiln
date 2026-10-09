@@ -2,6 +2,12 @@
 
 This is a Rust browser game engine whose authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules.
 
+## Start with the task
+
+1. For game authoring, use [the agent quickstart](docs/agent-quickstart.md). For an engine change, use the relevant row in [the code map](docs/code-map.md) to find its owner, contract and checks.
+2. Read the scoped instructions for files you touch: [CLI](crates/engine_cli/AGENTS.md) or [browser](web/AGENTS.md). Read the relevant domain guide below; these links are a reference, not a requirement to read every guide.
+3. Check [implementation status](docs/implementation-status.md) before assuming a feature from [the design](docs/design.md) exists. [README](README.md) covers launch commands; [the scripts guide](scripts/README.md) covers authoring helpers and evidence prerequisites.
+
 ## Architecture
 
 - `engine_assets`: bounded shared GLB decoding, skeleton/clip/material inspection and deterministic animation resampling. No gameplay dependencies or source-asset-specific branches.
@@ -9,7 +15,7 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 - `engine_core`: generic typed components/resources, plugins, logical actions, serial systems, hierarchy, snapshots and checkpoints. No `game.*` dependencies.
 - `engine_physics`: reusable Rapier plugin. Physical bodies may descend from nonphysical anchors with positive uniform composed scale and no shear; nested rigid-body authority is rejected.
 - `engine_physics2d`: dedicated XY Rapier plugin, planar hierarchy validation, filtered queries and complete solver checkpoints. Keep 2D and 3D transform authority separate.
-- `engine_features`: prefabs, timeline animation, audio transport, UI/resource bindings, input maps and bounded grid navigation.
+- `engine_features`: prefabs, animation, sprites/level maps, particles, audio mixing, UI/resource bindings, input maps and bounded navigation.
 - `game_arena`: the example game's rules. Put game behavior here or in another plugin, not in core/rendering.
 - `engine_runtime`: application factory composition, world sessions, prepared scene admission and save envelopes. `engine.toml` projects compile one matching native/Wasm game factory.
 - `engine_cli`: shared project operations, transactions, scenarios, MCP, HTTP and export.
@@ -17,13 +23,15 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 - `engine_web`: Wasm runtime bindings and the renderer adapter. Keep authoritative state reads, interpolation sampling and input here. `web/` is Studio, a client of project operations.
 - `engine_desktop`: optional Wry/Tao window around the exact standalone player, bounded verified local transport and app-scoped native saves. No gameplay or authoring bridge.
 
-Use `docs/code-map.md` for entrypoints, state identities and the shortest relevant verification path. Read `docs/implementation-status.md` before assuming a proposed feature in `docs/design.md` exists. `README.md` gives the current launch and verification commands. `docs/debugger.md` defines isolated runtime experiments and `docs/performance.md` records measurement methods and limits.
+## Domain contracts
+
+### Assets and characters
 
 `docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.
 
 `docs/asset-dependencies.md` defines typed plugin asset declarations. Register authored component references after their component through `EngineBuilder::register_component_asset_references`; keep game field knowledge in plugins. Validation, reimport and export share the bounded registry resolver and catalog identity. Do not infer references from arbitrary strings or runtime/resource defaults; reimport still requires explicit bindings.
 
-`docs/characters.md` describes character inspect/prepare/apply. Preparation is read-only; persist its fragment through guarded scene operations. Keep imported source node indices, joint UUIDs and skin palette order distinct. Export carries a project's bounded `CREDITS.md` attribution file.
+`docs/characters.md` describes character inspect/prepare/apply. Preparation returns a fragment without writing a scene; persist it through guarded scene operations. Keep imported source node indices, joint UUIDs and skin palette order distinct. Export carries a project's bounded `CREDITS.md` attribution file.
 
 `docs/retargeting.md` defines explicit local-rest transfer: inspect both assets,
 provide a node map and translation policy, then apply the returned target fragment
@@ -32,8 +40,13 @@ compiled project and never rebuilds it. `docs/ik.md` defines two-bone pose modif
 sampled targets are checkpoint state, and restore reconstructs animation plus IK.
 Keep the base pose separate from solved poses when changing playback or crossfades.
 
+### Movement, animation and rendering
+
 `docs/physics2d.md` defines swept capsule motors and fixed tile collision. Motor
 inputs belong before `physics2d.step`; button edges belong in the game plugin.
+`docs/platforms2d.md` defines translating support carry and one-way character
+platforms. One-way filtering affects motor sweeps, not dynamic bodies, rays or
+geometric collision events; inspect motor support and movement receipts.
 `docs/animation-blending.md` defines explicit 1D/2D blend spaces and override/additive pose layers;
 `docs/root-motion.md` defines translation and optional Y-axis turn extraction. Root-motion deltas are
 read-only intent: one scheduled consumer converts/applies them to its movement
@@ -52,6 +65,8 @@ Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh.
 
+### Effects, sprites, maps and audio
+
 `docs/particles.md` defines bounded pooled effects and isolated previews. Game
 triggers run before `features.particles`; the private particle sampler must never
 consume gameplay RNG. Preserve source/counter/birth-clock validation on saves.
@@ -67,6 +82,9 @@ map owns its generated tilemap and fixed collision components. Prepare the compl
 source/projection edit through `engine tiles`; partial projection edits are rejected.
 Sprite and map previews retain the original document/catalog guards and run no
 game startup. New map ownership requires an otherwise unowned destination entity.
+Terrain rules select frames from the same semantic source grid; they do not change
+solid flags or tags. Keep rule validation, neighbor resolution and projection in
+Rust, shared by runtime and authoring.
 
 `docs/audio.md` defines deterministic cues, bus envelopes, ducking and synchronized
 music. Game requests run before `features.audio_mixer`; Web Audio only renders
@@ -110,7 +128,17 @@ For persistent project edits, use `engine apply RELATIVE_SCENE --project ROOT --
 
 For coordinated scene changes, use `engine transact --project ROOT --request REQUEST.json` / `engine_transact`. Guard the complete consumed read set, including unchanged world members, and validate the candidate world before publication. [Project transactions](docs/project-transactions.md) defines creation/deletion, retries, recovery and grouped undo. Acquire the project guard before content/scene locks, after application dispatch; release source locks before startup or stepping callbacks.
 
-Legacy `apply` without `--project` is single-file mode and does not resolve assets. Export uses a fresh output directory and never overwrites an existing package. Studio edits and CLI edits share the same journal; Studio polls external scene changes and successful code rebuilds.
+`docs/changes.md` defines immutable scene-change candidates, declared regression
+suites and supervised evaluation jobs. Manifest plans pin the complete suite;
+additional cases supplement it. Publication rechecks original scene/query guards
+and exact test sources independently of build freshness. Job completion is not a
+passing result; never rerun an admitted side whose outcome was lost. See
+`docs/prefab-changes.md` for guarded project-wide rollouts that preserve overrides
+and store resolved writes rather than regenerating them during publication.
+
+Without `--project`, an existing scene inside a manifest project still discovers
+that project. Outside a manifest project, legacy single-file `apply` does not
+resolve project assets. Export uses a fresh output directory and never overwrites an existing package. Studio edits and CLI edits share the same journal; Studio polls external scene changes and successful code rebuilds.
 
 ## Gameplay and verification
 
@@ -118,45 +146,43 @@ Use `crates/engine_core/examples/support/motion.rs` as the minimal complete cust
 
 Scenario assertions address generic state by JSON pointer. Check `result.passed`, not just transport `ok`. See `examples/physics.scenario.json` and `scripts/check-agent-workflow.py` for complete public-interface examples.
 
-Use relevant checks for the change:
+Choose checks from [the task-based code map](docs/code-map.md#where-to-make-a-change).
+Run the affected crate/test target first, then the relevant public workflow or
+native/Wasm comparison. The broad workspace checks remain:
 
 ```sh
+cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo fmt --all -- --check
-node scripts/check-conformance.mjs
-node scripts/check-physics-conformance.mjs
-node scripts/check-game-host.mjs
-node scripts/check-game-host-view.mjs
-node scripts/check-player.mjs
-node scripts/check-character-assets.mjs
-cargo build -p engine_cli --example debug_faults --locked
-python3 scripts/check-debug-workflow.py
-python3 scripts/check-debug-world-workflow.py
-python3 scripts/check-project-workflow.py
-node crates/engine_core/examples/verify_motion.mjs
-node crates/engine_features/examples/verify_features.mjs
-node crates/engine_features/examples/verify_navigation.mjs
-node crates/engine_physics/examples/verify_navigation_character.mjs
-node crates/engine_features/examples/verify_animation_blend.mjs
-node crates/engine_features/examples/verify_controller_conformance.mjs
-node crates/engine_features/examples/verify_root_motion.mjs
-node crates/engine_physics/examples/verify_character_motion.mjs
-node crates/engine_physics/examples/verify_root_motion_character.mjs
-node crates/engine_physics2d/examples/verify_physics2d.mjs
-node scripts/check-engine-lab.mjs
-python3 scripts/check-agent-workflow.py
 ```
 
-The Node conformance checks require freshly built `target/debug/engine` and `web/pkg`. Renderer changes also need Wasm Clippy, shader tests and a real browser check of affected backends. Native tests cannot establish GPU or browser behavior.
+| Change | Additional verification route |
+| --- | --- |
+| Simulation, registry or checkpoints | Matching native/Wasm builds and the subsystem's exact conformance helper |
+| Public authoring, transactions or jobs | Relevant CLI tests and public-interface workflow, including conflicts/retries/recovery |
+| Terrain, sprites or platforms | Feature/physics tests, CLI preparation tests when affected, and the relevant Engine Lab proof |
+| Browser/renderer/device behavior | Host tests; renderer changes also need Wasm Clippy, shader tests and a real browser check of affected backends |
+| Desktop runtime | Native shell Clippy and actual OS acceptance described above |
+
+The [scripts guide](scripts/README.md) states prerequisites and output effects.
+Bundled runtime conformance uses fresh `target/debug/engine` and `web/pkg`;
+independent-game proofs use that project's current native/Wasm build. Native tests
+cannot establish GPU or browser behavior. `docs/debugger.md` defines isolated
+runtime experiments; `docs/performance.md` records measurement methods and limits.
 
 Project builds bind checkpoints to `identities.simulation`, catalog/schedule and initial scene. Overall `source_hash` and publication `build_id` include authoring/editor/presentation inputs and are not checkpoint identities. Validation guards additionally bind `identities.authoring`. See `docs/build-identities.md` for dependency promotion, conservative fallback, verified artifact reuse and the one-time legacy identity boundary. Legacy direct builders must version declarations or set application identity when behavior changes. Exact checkpoint saves do not migrate across incompatible simulation builds. Durable game progress uses the separate explicit contract in `docs/progress-saves.md`: validate each schema step, preserve original preparation and slot guards, and seed typed game resources before fresh startup. Never import physics/session authority or overwrite the source save during loading. JSON numeric transport normalizes signed zero and requires string/binary encoding for values outside supported bounds. Never bypass validation just to make native/Wasm evidence agree.
 
-Shared transform math pins glam's `scalar-math` and `libm` features so native and Wasm use the same arithmetic path. Keep exact snapshot comparisons; `engine_core/tests/presentation_math.rs` covers the x86 SIMD decomposition regression with immutable floating-point bits.
-
+Shared transform math pins glam's `scalar-math` and `libm` features so native and Wasm use the same arithmetic path. Keep exact snapshot comparisons; `crates/engine_core/tests/presentation_math.rs` covers the x86 SIMD decomposition regression with immutable floating-point bits.
 
 ## Readability
 
 Keep source formatted and organized by responsibility. Use named public types and functions for contracts; put game rules in game crates and transport-independent authoring behavior in `Project`. Explain invariants and surprising ordering/recovery choices near the code. Do not compress browser code into one-line callbacks or duplicate native simulation logic in JavaScript.
 
 `npm ci` installs pinned development formatting tools. Run `npm run format:check` and `npm run test:host` after browser changes. Generated artifacts and unrelated preview media are ignored. See scoped instructions in `web/AGENTS.md` and `crates/engine_cli/AGENTS.md` for their local contracts.
+
+Keep authored game code, scenes, scenarios and reusable helpers in their source
+locations. `web/pkg`, `target`, `.engine/builds` and exports are generated; fix the
+source and rebuild. Use `.engine/scratch/` for prepared requests/drafts,
+`.engine/evidence/` for project reports, and ignored `test-results/` for repository
+acceptance runs. Retained evidence describes its recorded build and scope; it does
+not establish correctness of later changes.

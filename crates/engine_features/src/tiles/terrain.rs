@@ -4,6 +4,17 @@ use super::{LevelMap, TileDefinition, TileDiagnostic, error, name_valid, validat
 use serde::{Deserialize, Deserializer, Serialize, de};
 use std::{collections::BTreeMap, fmt};
 
+// These bit positions are the authored rule-map contract, not traversal indices.
+const NORTH: u8 = 1;
+const EAST: u8 = 2;
+const SOUTH: u8 = 4;
+const WEST: u8 = 8;
+const NORTH_EAST: u8 = 16;
+const SOUTH_EAST: u8 = 32;
+const SOUTH_WEST: u8 = 64;
+const NORTH_WEST: u8 = 128;
+const CARDINAL_MASK: u8 = NORTH | EAST | SOUTH | WEST;
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TerrainMode {
@@ -73,7 +84,7 @@ pub struct ResolvedTileCell {
     pub terrain: Option<ResolvedTerrainCell>,
 }
 
-/// Counts are bounded by the map's4096 cells and256 named definitions. Group
+/// Counts are bounded by the map's 4096 cells and 256 named definitions. Group
 /// entries count occupied terrain cells, not a second copy of their coordinates.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -87,9 +98,15 @@ pub struct TerrainSummary {
     pub groups: BTreeMap<String, usize>,
 }
 
-fn gate_diagonals(mut mask: u8) -> u8 {
-    for (diagonal, adjacent) in [(16, 1 | 2), (32, 2 | 4), (64, 4 | 8), (128, 8 | 1)] {
-        if mask & adjacent != adjacent {
+fn remove_disconnected_diagonals(mut mask: u8) -> u8 {
+    // A matching corner cannot connect across a missing edge on either side.
+    for (diagonal, required_cardinals) in [
+        (NORTH_EAST, NORTH | EAST),
+        (SOUTH_EAST, EAST | SOUTH),
+        (SOUTH_WEST, SOUTH | WEST),
+        (NORTH_WEST, WEST | NORTH),
+    ] {
+        if mask & required_cardinals != required_cardinals {
             mask &= !diagonal;
         }
     }
@@ -97,12 +114,12 @@ fn gate_diagonals(mut mask: u8) -> u8 {
 }
 
 /// Cardinal bits are N1/E2/S4/W8. Blob adds NE16/SE32/SW64/NW128, retaining a
-/// diagonal only when both adjacent cardinal bits exist. This yields47 masks.
+/// diagonal only when both adjacent cardinal bits exist. This yields 47 masks.
 pub fn legal_terrain_masks(mode: TerrainMode) -> Vec<u8> {
     match mode {
-        TerrainMode::Cardinal => (0..16).collect(),
-        TerrainMode::Blob => (0..=255)
-            .filter(|mask| gate_diagonals(*mask) == *mask)
+        TerrainMode::Cardinal => (0..=CARDINAL_MASK).collect(),
+        TerrainMode::Blob => (0..=u8::MAX)
+            .filter(|mask| remove_disconnected_diagonals(*mask) == *mask)
             .collect(),
     }
 }
@@ -142,55 +159,70 @@ pub(super) fn validate_rule(
     Ok(())
 }
 
-fn connects(map: &LevelMap, x: i32, y: i32, group: &str) -> bool {
-    if x < 0 || y < 0 || x >= map.size[0] as i32 || y >= map.size[1] as i32 {
+fn same_terrain_group_at(map: &LevelMap, column: i32, row: i32, group: &str) -> bool {
+    if column < 0 || row < 0 || column >= map.size[0] as i32 || row >= map.size[1] as i32 {
         return false;
     }
-    map.cells[(y as u32 * map.size[0] + x as u32) as usize]
+    // Connectivity depends only on the group, even across tile names or modes.
+    // Empty cells and manual tile definitions have no terrain group.
+    map.cells[(row as u32 * map.size[0] + column as u32) as usize]
         .as_ref()
         .and_then(|name| map.tileset.tiles[name].terrain.as_ref())
         .is_some_and(|rule| rule.group == group)
 }
 
-fn mask_at(map: &LevelMap, cell: [u32; 2], rule: &TerrainRule) -> u8 {
-    let [x, y] = cell.map(|value| value as i32);
+fn terrain_mask_at(map: &LevelMap, cell: [u32; 2], rule: &TerrainRule) -> u8 {
+    let [column, row] = cell.map(|value| value as i32);
     // Map rows increase downward, so north is the previous row.
     let neighbors = [
-        (0, -1, 1),
-        (1, 0, 2),
-        (0, 1, 4),
-        (-1, 0, 8),
-        (1, -1, 16),
-        (1, 1, 32),
-        (-1, 1, 64),
-        (-1, -1, 128),
+        (0, -1, NORTH),
+        (1, 0, EAST),
+        (0, 1, SOUTH),
+        (-1, 0, WEST),
+        (1, -1, NORTH_EAST),
+        (1, 1, SOUTH_EAST),
+        (-1, 1, SOUTH_WEST),
+        (-1, -1, NORTH_WEST),
     ];
-    let count = if rule.mode == TerrainMode::Cardinal {
-        4
-    } else {
-        8
+    let allowed_bits = match rule.mode {
+        TerrainMode::Cardinal => CARDINAL_MASK,
+        TerrainMode::Blob => u8::MAX,
     };
     let mut mask = 0;
-    for (dx, dy, bit) in neighbors.into_iter().take(count) {
-        if connects(map, x + dx, y + dy, &rule.group) {
+    for (column_offset, row_offset, bit) in neighbors {
+        if allowed_bits & bit != 0
+            && same_terrain_group_at(map, column + column_offset, row + row_offset, &rule.group)
+        {
             mask |= bit;
         }
     }
-    gate_diagonals(mask)
+    remove_disconnected_diagonals(mask)
 }
 
-fn resolved_frame(map: &LevelMap, cell: [u32; 2], tile: &TileDefinition) -> (u32, Option<u8>) {
+struct ResolvedFrame {
+    frame: u32,
+    terrain_mask: Option<u8>,
+}
+
+fn resolve_frame(map: &LevelMap, cell: [u32; 2], tile: &TileDefinition) -> ResolvedFrame {
     match &tile.terrain {
         Some(rule) => {
-            let mask = mask_at(map, cell, rule);
-            (rule.frames[&mask], Some(mask))
+            let mask = terrain_mask_at(map, cell, rule);
+            ResolvedFrame {
+                frame: rule.frames[&mask],
+                terrain_mask: Some(mask),
+            }
         }
-        None => (tile.frame, None),
+        None => ResolvedFrame {
+            frame: tile.frame,
+            terrain_mask: None,
+        },
     }
 }
 
 /// Repeated scene validation needs only frame indices. Explanation strings are
 /// allocated exclusively by the public inspector, never the runtime projection.
+/// The caller must validate the complete map before these direct rule lookups.
 pub(super) fn frames_validated(map: &LevelMap) -> Vec<Option<u32>> {
     map.cells
         .iter()
@@ -198,7 +230,7 @@ pub(super) fn frames_validated(map: &LevelMap) -> Vec<Option<u32>> {
         .map(|(index, name)| {
             name.as_ref().map(|name| {
                 let cell = [index as u32 % map.size[0], index as u32 / map.size[0]];
-                resolved_frame(map, cell, &map.tileset.tiles[name]).0
+                resolve_frame(map, cell, &map.tileset.tiles[name]).frame
             })
         })
         .collect()
@@ -220,8 +252,8 @@ fn resolve_validated(map: &LevelMap) -> Vec<ResolvedTileCell> {
                 };
             };
             let tile = &map.tileset.tiles[name];
-            let (frame, mask) = resolved_frame(map, cell, tile);
-            let terrain = match (&tile.terrain, mask) {
+            let resolved = resolve_frame(map, cell, tile);
+            let terrain = match (&tile.terrain, resolved.terrain_mask) {
                 (Some(rule), Some(mask)) => Some(ResolvedTerrainCell {
                     group: rule.group.clone(),
                     mode: rule.mode,
@@ -232,7 +264,7 @@ fn resolve_validated(map: &LevelMap) -> Vec<ResolvedTileCell> {
             ResolvedTileCell {
                 cell,
                 tile: Some(name.clone()),
-                frame: Some(frame),
+                frame: Some(resolved.frame),
                 solid: tile.solid,
                 terrain,
             }

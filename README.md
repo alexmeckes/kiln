@@ -1,8 +1,18 @@
 # Rust Web Game Engine
 
-A Rust engine for browser games, built for coding agents and human collaborators. The engine provides typed components and plugins, ordered systems, 3D rigid-body physics with motorized joints, batched 2D sprites/tilemaps, grid and static 3D surface navigation, a WebGPU/WebGL2 renderer, persistent scene authoring, reusable prefabs, imported skinned characters, authored animation state machines, game UI, mapped input, audio, saves, structured tests, and isolated runtime debugging. Its CLI, MCP server, and browser editor share the same guarded project operations.
+A Rust engine for browser games, built for coding agents and human collaborators.
+Typed plugins, fixed-tick simulation, 2D/3D physics, animation and WebGPU/WebGL2
+rendering power independent game projects. The CLI, MCP server and browser Studio
+share guarded authoring operations, executable change plans and runtime debugging.
 
-**Engine Studio** opens the Physics Workshop: 53 entities, 37 rigid bodies, imported GLB columns, materials, shadows, a collapsing stack, rolling spheres, and dominoes. The arena is a separate gameplay plugin. An independent motion plugin demonstrates adding new Rust components, resources, systems, and actions without changing the kernel.
+- **Build a game:** [create a project](#create-an-independent-game), then use the [agent quickstart](docs/agent-quickstart.md).
+- **Explore a running example:** use the [reference games](#play-and-debug-the-reference-games) or [bundled Studio](#run-the-bundled-studio).
+- **Change the engine:** read [AGENTS.md](AGENTS.md), then the relevant [code-map task](docs/code-map.md#where-to-make-a-change).
+- **Check current capabilities:** [implementation status](docs/implementation-status.md) records implemented behavior and limits; [design](docs/design.md) records the larger direction.
+
+Studio opens the Physics Workshop with rigid bodies, imported GLB meshes,
+materials and shadows. The arena is a separate gameplay plugin; game rules do
+not belong in the engine kernel.
 
 Particle effects support deterministic bursts and continuous 2D/3D emitters,
 atlas animation, curves, complete saves, and shared agent/Studio previews.
@@ -21,13 +31,19 @@ exact saved playback. Open Studio's `Sprites` and `Level maps` tabs, or use
 
 ## Create an independent game
 
+Install [Rust with rustup](https://rustup.rs/). Run these commands from this
+repository; the pinned toolchain and build scripts supply the Wasm target and
+matching `wasm-bindgen`.
+
 ```sh
 cargo build -p engine_cli --locked
 target/debug/engine new /tmp/my-game --template game
-target/debug/engine build --project /tmp/my-game
-target/debug/engine dev --project /tmp/my-game --port 4180
+target/debug/engine build --project /tmp/my-game --profile dev
 target/debug/engine test --project /tmp/my-game
+target/debug/engine dev --project /tmp/my-game --port 4180
 ```
+
+`dev` stays running; use another terminal for further CLI operations.
 
 `engine.toml` names the entry scene, trusted engine SDK and game crate. Edit `game/src/lib.rs` to register your game's typed components, resources, actions and systems. The build creates native and Wasm applications with the same factory and simulation identity. Studio, scenarios, CLI/MCP discovery and exports use that project's registry automatically. `dev` rebuilds changed Rust code, publishes only successful builds, and restarts the local service; Studio reloads a successful new version. Compiler failures retain the last working build and expose JSON diagnostics with source spans. Code reload starts a fresh runtime; it does not migrate live state.
 
@@ -38,17 +54,17 @@ code and compatible saves. `engine build-status` explains stale domains, affecte
 artifacts and compatibility. Shared runtime or gameplay changes remain strict
 save boundaries; this is not checkpoint migration.
 
-[`examples/workshop-game`](examples/workshop-game) is a separate kinetic workshop game that combines the new systems without adding game rules to the engine. Run `target/debug/engine build --project examples/workshop-game`, then `target/debug/engine dev --project examples/workshop-game --port 4180`.
+[`examples/workshop-game`](examples/workshop-game) is a separate kinetic workshop game that combines the new systems without adding game rules to the engine. Run `target/debug/engine build --project examples/workshop-game --profile dev`, then `target/debug/engine dev --project examples/workshop-game --port 4180`.
 
 ## Play and debug the reference games
 
 `examples/workshop-game` is a 3D physics game. `examples/tactics-game` is a complete 2D tactics campaign with movement, combat, enemy turns and three missions. `examples/action-game` is Signal Run, a hub-and-missions third-person action game with persistent progression, capsule movement, ramps/stairs, jumping, combat, relay checkpoints and a character integration pipeline built on reusable rig, skinning and camera systems. All three compile as independent game projects using the same SDK. [`examples/engine-lab`](examples/engine-lab/README.md) adds interactive 2D physics, capsule movement over tile collision and translating one-way platforms, 1D/2D animation blending, masked/additive layers, translation/yaw root motion with swept capsule integration, retargeting/two-bone IK and a material/light gallery with executable scenarios.
 
 ```sh
-cargo engine build --project examples/tactics-game
-cargo engine dev --project examples/tactics-game --port 4180
+cargo engine build --project examples/tactics-game --profile dev
 cargo engine test --project examples/tactics-game
 node examples/tactics-game/tools/check_conformance.mjs
+cargo engine dev --project examples/tactics-game --port 4180
 ```
 
 [Durable progress saves](docs/progress-saves.md) let a game declare portable data,
@@ -146,37 +162,32 @@ Game projects compile their plugins into matching native and Wasm applications. 
 
 ## Verify and export
 
+Use the [code map](docs/code-map.md#where-to-make-a-change) to select affected crate
+tests and domain proofs. The [scripts guide](scripts/README.md) distinguishes
+build prerequisites, isolated authoring checks and retained evidence. For a broad
+Rust review:
+
 ```sh
+cargo fmt --all -- --check
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
-./scripts/build-web.sh
+```
+
+| Changed area | Verification path |
+| --- | --- |
+| Simulation, registry or checkpoints | Rebuild matching native/Wasm applications, then run the relevant exact [conformance helper](docs/code-map.md#shared-verification-commands) |
+| Authoring, queries or change plans | Relevant CLI tests and public-interface workflows in the [project operations map](docs/code-map.md#project-operations-and-agent-authoring) |
+| Terrain, sprites or platforms | Feature/physics and preparation tests, then the current project's [2D content proof](docs/code-map.md#2d-content-effects-and-audio) |
+| Browser/editor code | `npm ci`, `npm run format:check`, `npm run test:host`, and an affected real-browser workflow |
+| GPU rendering | [Wasm Clippy, shader tests](docs/code-map.md#shared-verification-commands) and affected WebGPU/WebGL2 browser checks |
+| Desktop runtime | Native shell checks and actual OS acceptance in [desktop exports](docs/desktop-exports.md) |
+
+For the bundled Physics Workshop, build the native CLI and `web/pkg` before
+exporting:
+
+```sh
 cargo build -p engine_cli --locked
-node scripts/check-conformance.mjs
-node scripts/check-physics-conformance.mjs
-node scripts/check-ui-conformance.mjs
-node scripts/check-character-assets.mjs
-node crates/engine_core/examples/verify_motion.mjs
-node crates/engine_features/examples/verify_features.mjs
-node crates/engine_features/examples/verify_sprite_animation.mjs
-node crates/engine_features/examples/verify_rig_camera.mjs
-python3 scripts/check-agent-workflow.py
-node scripts/check-editor-recovery.mjs
-node scripts/check-game-host.mjs
-node scripts/check-game-host-view.mjs
-node scripts/check-world-bindings.mjs
-node scripts/check-world-host.mjs
-cargo build -p engine_cli --example debug_faults --locked
-python3 scripts/check-debug-workflow.py
-python3 scripts/check-debug-world-workflow.py
-python3 scripts/check-performance-campaign-summary.py
-# Campaign checks require a current Signal Run build and fresh world export; see docs/worlds.md.
-node examples/action-game/tools/check_campaign_conformance.mjs
-node scripts/check-character-authoring.mjs
-node scripts/check-player.mjs
-python3 scripts/check-project-workflow.py
-node scripts/check-sprites-browser.mjs --output test-results/sprites-browser --backend all
-node scripts/check-content2d-studio.mjs --output test-results/content2d-studio --backend all
+./scripts/build-web.sh
 cargo engine export --project . --scene examples/physics.scene.json --web web --output dist
 ```
 
@@ -204,16 +215,15 @@ publish the exact tested candidate with its original read guards.
 Start with `{"operation":"suite"}` to discover the project's declared regression
 tests. Manifest projects must pin that suite; additional checks supplement it,
 and changed test files block publication even when the compiled build is fresh.
+Long evaluations use `job_start`/`job_status` with guarded cancellation and recovery;
+completion alone is not a passing result. Native scenario evidence remains
+separate from browser rendering and play-quality checks.
 
 [Tested prefab rollouts](docs/prefab-changes.md) use the same workflow to update
 all scene instances of an observed template. Supply `prepare_prefab_rebase` with
 the source path and original query observation; the engine derives guarded
 writes, preserves explicit overrides and rejects conflicting local edits before
 running the pinned suite and publishing the group.
-
-## Contributor navigation
-
-Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They identify ownership, state/revision contracts and the relevant verification command for each kind of change. Browser source uses pinned Prettier: `npm ci`, then `npm run format:check` or `npm run format`.
 
 ## Structure and current scope
 
@@ -222,16 +232,23 @@ Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They ide
 | `engine_assets` | Shared bounded GLB node/skin/material parsing and deterministic clip sampling |
 | `engine_model` | Versioned scenes, UUID identity, component registry and validation |
 | `engine_core` | Generic ECS interface, plugins, ordered systems, actions, hierarchy, snapshots and checkpoints |
-| `engine_features` | Prefabs, timeline/joint animation, authored animation machines, follow cameras, audio transport, UI, input maps, grid and static 3D surface navigation |
-| `engine_physics2d` | Dedicated XY Rapier solver, box/circle/capsule bodies, sensors, layer filters, ray queries and complete checkpoints |
+| `engine_features` | Prefabs, animation/IK, sprites/terrain maps, particles, audio mixing, UI, input maps and navigation |
+| `engine_physics2d` | XY Rapier bodies, capsule motors, tile collision, character platforms, sensors, queries and complete checkpoints |
 | `engine_physics` | Rapier bodies, motorized joints, capsule controllers, static mesh collision, camera obstruction, contacts, sensors, queries and complete checkpoints |
 | `game_arena` | The example game's movement, combat, pickups and progression |
 | `engine_runtime` | Application factories, scene sessions, candidate admission, campaign saves and bundled compatibility façade |
-| `engine_cli` | Transactions, project service, scenarios, MCP, asset storage and export |
+| `engine_cli` | Shared project operations, queries, guarded transactions/change plans, evaluation jobs, scenarios, MCP and export |
 | `engine_render` | Read-only GPU rendering, geometry, picking and shaders; receives sampled presentation |
 | `engine_web` | Wasm runtime bindings and renderer adapter; `web/` contains Studio |
 | `engine_desktop` | Optional native player window, verified local payload transport and application-scoped saves |
 
-This is an engine under active development. Its 3D profile includes capsule controllers, motorized jointed mechanisms, static triangle collision, weighted GLB skinning, imported fixed-tick clips, pose crossfades, observable animation machines, obstructed follow cameras, base-color textures and anchored prefabs. Bounded 1D/2D animation blend graphs, masked override/additive layers and translation/yaw root motion, dedicated 2D rigid bodies and swept capsule controllers, fixed tile collision, normal/metallic-roughness/emissive maps, material alpha and point/spot lights are implemented. Unified graph-state controllers add explicit phase synchronization, event ownership and inspectable transition decisions; Signal Run uses them for locomotion and actions. Explicit retargeting and two-bone IK are implemented. [2D character platforms](docs/platforms2d.md) add top-only landing, drop-through requests, translating support carry and checkpointed movement receipts. Constrained/full-body IK, foot planting, one-way tiles, arbitrary full-checkpoint migration and physical-mobile performance gates remain ahead. See [implementation status](docs/implementation-status.md) for precise guarantees and limits, [design](docs/design.md) for the larger architecture, and [adversarial review](docs/adversarial-review.md) for the acceptance gates.
+The engine is under active development. [Implementation status](docs/implementation-status.md)
+is the capability reference, including exact native/Wasm, browser and desktop
+acceptance scope. Recent additions include [connected terrain](docs/tilesets.md),
+[2D character platforms](docs/platforms2d.md), [animation controllers](docs/animation-blending.md),
+[retargeting](docs/retargeting.md) and [two-bone IK](docs/ik.md). Constrained/full-body
+IK, foot planting, one-way tiles, arbitrary full-checkpoint migration and physical
+mobile performance gates remain ahead. See the [adversarial review](docs/adversarial-review.md)
+for the broader acceptance gates.
 
 Static 3D navigation provides generated planar walkable surfaces, explicit portal queries, capsule followers and read-only agent/Studio inspection. See [navigation contracts and bounds](docs/navigation.md). The Signal Run navigation course uses keys 1/2/3 for destinations and B for a physical corridor barrier.

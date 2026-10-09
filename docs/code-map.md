@@ -1,6 +1,10 @@
 # Code map for contributors and coding agents
 
-Start with [AGENTS.md](../AGENTS.md), this map and [implementation status](implementation-status.md). Use the [agent quickstart](agent-quickstart.md) for exact CLI/MCP commands. The [design document](design.md) describes the larger direction; implementation status describes what callers can rely on today.
+Read [AGENTS.md](../AGENTS.md), then choose the task below. This map is a lookup for
+owners, contracts and verification, not a list of files to read for every change.
+Use the [agent quickstart](agent-quickstart.md) for CLI/MCP workflows and
+[implementation status](implementation-status.md) for current guarantees. The
+[design document](design.md) describes the larger direction.
 
 Engine-owned physics code lives in `crates/engine_physics/src`. The sibling `crates/vendor/` directory
 contains pinned, licensed upstream Rapier/Parry sources with narrow deterministic
@@ -19,75 +23,126 @@ still include the vendored code.
    A multi-scene `WorldSession` owns one active engine and a prepared replacement. Its scoped resources enter before startup; its save restores an admitted checkpoint without rerunning startup. See [world lifecycle](worlds.md).
 5. `engine_web::WasmSimulation` exposes that runtime. Its `ArenaRenderer` adapter passes sampled entities, camera and particles into `engine_render::SceneRenderer`; the renderer has no dependency on the runtime or browser bindings. The historical `ArenaRenderer` name does not imply arena-specific simulation behavior.
 6. `web/game-host.js` adapts keyboard/mouse/gamepad samples, DOM UI and IndexedDB to serialized engine contracts; its `AudioDevice` base in `web/game-host-audio.js` renders audio intent. `web/app.js` coordinates Studio and the project service.
-
 7. Optional `engine_desktop` hosts the exact exported player in an OS WebView. `web/desktop-storage.js` adapts its bounded native save store; gameplay and save validation remain in Wasm. See [desktop exports](desktop-exports.md).
 
 ## Where to make a change
 
+Paths below are relative to the repository root. Start with the affected Rust
+target, for example `cargo test -p engine_features --test terrain --locked`, then
+run the row's relevant integration evidence. Prefix `.mjs` helpers with `node`
+and `.py` helpers with `python3` unless the command is already shown. Check the
+[script guide](../scripts/README.md) and domain guide for build/browser prerequisites
+and fresh output directories; a named scenario needs that project's current build.
+
+- [Project operations and agent authoring](#project-operations-and-agent-authoring)
+- [Game runtime, state and builds](#game-runtime-state-and-builds)
+- [2D content, effects and audio](#2d-content-effects-and-audio)
+- [3D movement, characters and animation](#3d-movement-characters-and-animation)
+- [Browser, rendering and measurement](#browser-rendering-and-measurement)
+
+### Project operations and agent authoring
+
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
-| Package or host desktop games | `crates/engine_cli/src/export.rs`, `toolchain/desktop.rs`, `crates/engine_desktop/src`, `web/desktop-storage.js` | Desktop/CLI unit tests, host tests, `scripts/check-desktop-export.py` on each native OS |
-| Track asset sources or review reimport | `crates/engine_cli/src/asset_pipeline/{types,graph,prepare,merge,record}.rs`, mixed project transactions, `crates/engine_assets/src/texture_inspect.rs` | Asset pipeline/character/transaction tests, `scripts/check-asset-reimport.py`; see [asset pipeline](asset-pipeline.md) |
-| Test unpublished scene changes | `crates/engine_cli/src/changes/`, shared `transaction/` admission and `scenario.rs` | CLI `changes_evaluation` and `change_transports` tests; `scripts/check-change-plans.py --game action\|tactics --output NEW_DIRECTORY`, then `scripts/capture-change.mjs`; see [executable change plans](changes.md) |
+| Test unpublished scene changes | `crates/engine_cli/src/changes/`, shared `crates/engine_cli/src/transaction/` admission and `crates/engine_cli/src/scenario.rs` | CLI `changes_evaluation` and `change_transports` tests; `python3 scripts/check-change-plans.py --game tactics --output NEW_DIRECTORY` (also run with `--game action` for Signal Run), then `scripts/capture-change.mjs`; see [executable change plans](changes.md) |
 | Control long change evaluations | `crates/engine_cli/src/changes/jobs/`, durable records and supervised evaluation | `crates/engine_cli/tests/change_jobs.rs`; verify independent status, cancellation, exact control retries and recovery without rerunning admitted sides |
-| Query authored entities or asset consumers | `crates/engine_cli/src/query/{mod,types,validation,projection,ownership,schema}.rs`, shared `asset_pipeline/graph.rs`, query guards in `transaction/journal.rs` | CLI `project_query`, `project_query_transports`, `query_publication` tests; `scripts/check-project-query.py --output NEW_DIRECTORY --export`; see [project queries](project-query.md) |
+| Query authored entities or asset consumers | `crates/engine_cli/src/query/{mod,types,validation,projection,ownership,schema}.rs`, shared `crates/engine_cli/src/asset_pipeline/graph.rs`, query guards in `crates/engine_cli/src/transaction/journal.rs` | CLI `project_query`, `project_query_transports`, `query_publication` tests; `scripts/check-project-query.py --output NEW_DIRECTORY --export`; see [project queries](project-query.md) |
+| Change scene transactions | `crates/engine_cli/src/store.rs` | `crates/engine_cli/tests/workflows.rs`, editor recovery harness, real MCP workflow |
+| Change coordinated scene edits or project isolation | `crates/engine_cli/src/transaction/{mod,lock,validation,journal}.rs` | Transaction unit tests, `crates/engine_cli/tests/transaction_transports.rs`; see [project transactions](project-transactions.md) |
+| Change HTTP/MCP/CLI surfaces | `crates/engine_cli/src/{service,mcp,lib,entry}.rs`; delegate behavior to `Project` | `crates/engine_cli/tests/project_service.rs` |
+| Share feature-authoring observations or component changes | `crates/engine_cli/src/authoring.rs`, called by `audio.rs`, `effects.rs`, `sprites.rs` and `tiles.rs` | CLI audio/effects/content2d tests; preserve each operation's guard policy and validation order |
+| Track asset sources or review reimport | `crates/engine_cli/src/asset_pipeline/{types,graph,prepare,merge,record}.rs`, mixed project transactions, `crates/engine_assets/src/texture_inspect.rs` | Asset pipeline/character/transaction tests, `scripts/check-asset-reimport.py`; see [asset pipeline](asset-pipeline.md) |
 | Declare plugin asset dependencies | `crates/engine_model/src/asset_references.rs`, `EngineBuilder::register_component_asset_references`, `crates/engine_cli/src/asset_references.rs`; feature/game registrations | Model/core/features `asset_references` tests, CLI `declared_asset_dependencies`, `scripts/check-declared-assets.py`, fresh Tactics reimport/export; see [asset dependencies](asset-dependencies.md) |
+| Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `crates/engine_cli/tests/project_service.rs` |
+| Roll out a prefab across scenes | `crates/engine_cli/src/changes/prefab.rs`, `crates/engine_cli/src/changes/{mod,types}.rs` | Prefab preparation unit tests and `crates/engine_cli/tests/prefab_changes.rs`; see [tested prefab rollouts](prefab-changes.md) |
+| Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `crates/engine_cli/tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, `scripts/check-debug-world-workflow.py`, matching-build browser capture |
+
+### Game runtime, state and builds
+
+| Intent | Start here | Evidence to run |
+| --- | --- | --- |
 | Add game rules | `examples/workshop-game/game/src/lib.rs`, or a scaffolded project's game crate | Game Rust tests, project scenarios, project native/Wasm comparison |
-| Change ECS registration, scheduling or checkpoints | `crates/engine_core/src/lib.rs` | `crates/engine_core/tests/plugins.rs`, MotionPlugin comparison |
-| Change durable saves or migrations | `crates/engine_core/src/progress.rs`, `crates/engine_runtime/src/progress.rs`, `crates/engine_cli/src/progress.rs`, `web/progress-{storage,panel}.js` | Progress core/runtime/transport tests, `scripts/check-progress-storage.mjs`, `scripts/check-progress-upgrade.py` for both games; see [progress saves](progress-saves.md) |
-| Change world lifecycle or progression transfer | `crates/engine_runtime/src/session.rs`, `crates/engine_features/src/world.rs` | Runtime session tests, core resource-scope tests, `scripts/check-world-bindings.mjs`, Signal Run campaign conformance |
-| Change world graph discovery or packaging | `crates/engine_cli/src/world.rs`, `project.rs`, `scenario.rs` | `crates/engine_cli/tests/worlds.rs`, world export and browser transitions |
+| Change ECS registration, scheduling or checkpoints | `crates/engine_core/src/lib.rs` | `crates/engine_core/tests/plugins.rs`, `node crates/engine_core/examples/verify_motion.mjs` |
 | Change authored scene validation | `crates/engine_model/src/lib.rs`, relevant plugin descriptor/validator | Model/plugin boundary tests, native/Wasm scene parsing |
 | Reuse typed validation decoding | `crates/engine_model/src/validation.rs`, opt-in registry methods | `crates/engine_model/tests/validation_context.rs`, ordered diagnostics and later-tick mutation tests |
-| Change agent profiling | `crates/engine_cli/src/profile.rs`, shared `scenario.rs`, `crates/engine_core/src/profiling.rs` | CLI profiling tests, core profiling tests, `scripts/check-profile-conformance.mjs`; see [profiling API](performance-api.md) |
-| Change interpolation or browser timing | `crates/engine_web/src/{presentation,profile}.rs`, `web/player-runtime.js` | Web presentation/shader tests, host clock tests, `scripts/check-browser-profiler.mjs`, both GPU backends |
-| Change performance evidence summaries | `scripts/performance-campaign-summary.py`, `scripts/performance-campaign-acceptance.mjs` | `python3 scripts/check-performance-campaign-summary.py`, `node scripts/check-performance-campaign-acceptance.mjs`; preserve raw reports and recorded gate scope |
-| Change campaign pacing measurement | `scripts/performance-campaign-{probe,raf,metrics}.mjs` | `scripts/check-performance-campaign.mjs`; pair completed ticks with post-player callback timestamps, preserve active/inclusive observations and negative controls |
-| Add particle effects or triggers | `crates/engine_features/src/particles{,_runtime,_validation,_presentation,_preview}.rs`, game-owned `effects.rs` | Particle tests, `examples/verify_particles.mjs`, `scripts/check-game-effects.mjs`; see [particles](particles.md) |
+| Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `crates/engine_features/tests/features.rs`, `crates/engine_features/examples/verify_features.mjs` |
+| Change durable saves or migrations | `crates/engine_core/src/progress.rs`, `crates/engine_runtime/src/progress.rs`, `crates/engine_cli/src/progress.rs`, `web/progress-{storage,panel}.js` | Progress core/runtime/transport tests, `scripts/check-progress-storage.mjs`, `scripts/check-progress-upgrade.py` for both games; see [progress saves](progress-saves.md) |
+| Change world lifecycle or progression transfer | `crates/engine_runtime/src/session.rs`, `crates/engine_features/src/world.rs` | Runtime session tests, core resource-scope tests, `scripts/check-world-bindings.mjs`, `node examples/action-game/tools/check_campaign_conformance.mjs` (current Signal Run build and fresh world export; see [worlds](worlds.md)) |
+| Change world graph discovery or packaging | `crates/engine_cli/src/{world,project,scenario}.rs` | `crates/engine_cli/tests/worlds.rs`, world export and browser transitions |
+| Change compilation, compatibility boundaries or code reload | `crates/engine_cli/src/toolchain.rs`, `crates/engine_cli/src/toolchain/{identity,publication}.rs`, `web/app.js` | Toolchain unit tests and `scripts/check-studio-progress.mjs`; then `scripts/check-build-domains.py` with a fresh private SDK/game and `scripts/check-project-workflow.py` for watch recovery. See [build identities](build-identities.md). |
+| Package or host desktop games | `crates/engine_cli/src/export.rs`, `crates/engine_cli/src/toolchain/desktop.rs`, `crates/engine_desktop/src`, `web/desktop-storage.js` | Desktop/CLI unit tests, host tests, `scripts/check-desktop-export.py` on each native OS |
+
+### 2D content, effects and audio
+
+| Intent | Start here | Evidence to run |
+| --- | --- | --- |
+| Author tilesets and levels | `crates/engine_features/src/tiles.rs`, `crates/engine_features/src/tiles/{prepare,terrain}.rs`, `crates/engine_cli/src/tiles.rs`, `crates/engine_cli/src/tiles/{changes,schema}.rs` | Pure tile/terrain tests, CLI transport/apply/undo tests, `scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY`, `scripts/check-content2d-studio.mjs`; see [tilesets](tilesets.md) |
+| Animate atlas sprites | `crates/engine_features/src/sprite_animation{,_runtime,_validation,_preview}.rs`, core presentation modifiers | Sprite tests, `crates/engine_features/examples/verify_sprite_animation.mjs`, `scripts/check-sprites-browser.mjs`; see [sprite contract](sprites.md) |
+| Verify 2D gameplay examples | `examples/engine-lab/game/src/sprite_course.rs`, `examples/tactics-game/game/src/unit_animation.rs`, `scripts/author-content2d.py` | Game Rust tests, `node scripts/check-content2d-games.mjs --game lab --output NEW_DIRECTORY` (or `--game tactics`) |
+| Change sprite/map Studio tools | `web/sprites-panel.js`, `web/tiles-panel.js`, `web/content2d-preview.js`, `crates/engine_cli/src/sprites.rs` | `scripts/check-content2d-panels.mjs`, real Studio checks on both backends |
+| Change dedicated 2D physics | `crates/engine_physics2d/src/{types,character,character_motion,platform,tiles,simulation,state,queries,validation}.rs` | Crate tests, `crates/engine_physics2d/examples/verify_physics2d.mjs`, Engine Lab physics scenario; see [2D contracts](physics2d.md) |
+| Author/test one-way and moving platforms | `crates/engine_physics2d/src/{platform,character_motion}.rs`, `examples/engine-lab/game/src/platform_course.rs` | `cargo test -p engine_physics2d --locked`, `node crates/engine_physics2d/examples/verify_physics2d.mjs`, `node scripts/check-platform-course.mjs NEW_OUTPUT_DIRECTORY`; see [platform contracts](platforms2d.md) |
+| Add particle effects or triggers | `crates/engine_features/src/particles{,_runtime,_validation,_presentation,_preview}.rs`, game-owned `effects.rs` | Particle tests, `crates/engine_features/examples/verify_particles.mjs`, `scripts/check-game-effects.mjs`; see [particles](particles.md) |
 | Preview or edit an effect | `crates/engine_cli/src/effects.rs`, `web/effects-panel.js` | CLI transport/stale-guard tests, `scripts/check-effects-panel.mjs`, real Studio check |
 | Render particle quads | `crates/engine_render/src/renderer_particles.rs`, sprite pipeline and shared transparent ordering | Shader/geometry tests, Wasm Clippy, `scripts/check-particles-browser.mjs` on both backends |
-| Animate atlas sprites | `crates/engine_features/src/sprite_animation{,_runtime,_validation,_preview}.rs`, core presentation modifiers | Sprite tests, `verify_sprite_animation.mjs`, `scripts/check-sprites-browser.mjs`; see [sprite contract](sprites.md) |
-| Author tilesets and levels | `crates/engine_features/src/tiles.rs`, `tiles/{prepare,terrain}.rs`, `crates/engine_cli/src/tiles.rs` | Pure tile/terrain tests, CLI transport/apply/undo tests, `scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY`, `scripts/check-content2d-studio.mjs`; see [tilesets](tilesets.md) |
-| Change sprite/map Studio tools | `web/sprites-panel.js`, `web/tiles-panel.js`, `web/content2d-preview.js`, `crates/engine_cli/src/sprites.rs` | `scripts/check-content2d-panels.mjs`, real Studio checks on both backends |
-| Verify 2D gameplay examples | `examples/engine-lab/game/src/sprite_course.rs`, `examples/tactics-game/game/src/unit_animation.rs`, `scripts/author-content2d.py` | Game Rust tests, `scripts/check-content2d-games.mjs --game lab\|tactics --output NEW_DIRECTORY` |
-| Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `crates/engine_features/tests/features.rs`, `crates/engine_features/examples/verify_features.mjs` |
-| Add sound cues, mixing or adaptive music | `crates/engine_features/src/audio_mixer{,_runtime,_presentation,_validation,_preview}.rs` | Audio mixer Rust tests, `verify_audio_mixer.mjs`, `scripts/check-audio-games.mjs`; see [audio](audio.md) |
+| Add sound cues, mixing or adaptive music | `crates/engine_features/src/audio_mixer{,_runtime,_presentation,_validation,_preview}.rs` | Audio mixer Rust tests, `crates/engine_features/examples/verify_audio_mixer.mjs`, `scripts/check-audio-games.mjs`; see [audio](audio.md) |
 | Author or audition a mixer | `crates/engine_cli/src/audio.rs`, `web/audio-panel.js` | CLI audio tests, `scripts/check-audio-panel.mjs`, real Studio workflow |
 | Change browser audio devices | `web/game-host-audio.js`, `crates/engine_web/src/game_host.rs` | `scripts/check-audio-host.mjs`, `scripts/check-audio-browser.mjs`, typed device projection and standalone save/lifecycle checks |
-| Change responsive UI or virtual controls | `crates/engine_features/src/{ui_layout,ui_control,ui_source}.rs`, `web/game-host-ui.js` | Layout/control and `ui_world_view` Rust tests, `scripts/check-ui-conformance.mjs`, `scripts/check-game-host-ui.mjs`, real browser touch/focus/scroll checks; see [UI contracts](ui.md) |
-| Measure UI/device observation costs | `scripts/performance-ui{,-probe}.mjs`, `crates/engine_web/src/game_host.rs` | Retained before/after exports with identical harness; complete query/state/DOM comparison. Use `scripts/check-export-replay.mjs` for exhaustive campaign state parity and the campaign harness for frame budgets. |
-| Inspect UI through agent tools | `crates/engine_cli/src/ui.rs`, `WasmSimulation::ui_layout` | Project/CLI/HTTP/MCP parity test in `project_service.rs`; native/Wasm UI conformance |
-| Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `crates/engine_features/tests/prefabs.rs`; persistence tests if source writes change |
-| Change prefab persistence | `crates/engine_cli/src/content.rs` | Its recovery tests and `crates/engine_cli/tests/project_service.rs` |
-| Roll out a prefab across scenes | `crates/engine_cli/src/changes/prefab.rs`, `changes/{mod,types}.rs` | Prefab preparation unit tests and `crates/engine_cli/tests/prefab_changes.rs`; see [tested prefab rollouts](prefab-changes.md) |
-| Change dedicated 2D physics | `crates/engine_physics2d/src/{types,character,character_motion,platform,tiles,simulation,state,queries,validation}.rs` | Crate tests, `crates/engine_physics2d/examples/verify_physics2d.mjs`, Engine Lab physics scenario; see [2D contracts](physics2d.md) |
-| Author/test one-way and moving platforms | `crates/engine_physics2d/src/{platform,character_motion}.rs`, `examples/engine-lab/game/src/platform_course.rs` | `cargo test -p engine_physics2d --locked`, exact native/Wasm physics conformance, Lab platform scenario; see [platform contracts](platforms2d.md) |
-| Change animation blend graphs | `crates/engine_features/src/animation_blend{,_eval,_space}.rs` | `tests/animation_blend.rs`, `tests/blend_2d.rs`, `examples/verify_animation_blend.mjs`, Engine Lab animation/locomotion scenarios; see [blend contracts](animation-blending.md) |
-| Compose graph states, synchronized clocks and animation events | `crates/engine_features/src/animation_controller{,_clock,_runtime}.rs` | Controller tests and `examples/verify_controller_conformance.mjs`, physical controller fixture, Signal Run `scripts/check-signal-animation.mjs` and `scripts/check-animation-controller-browser.mjs` |
-| Extract or consume root motion | `crates/engine_features/src/root_motion.rs`, `examples/engine-lab/game/src/lib.rs` | Translation/yaw root-motion tests, `examples/verify_root_motion.mjs`, Engine Lab complete replay and browser controls; see [root-motion contract](root-motion.md) |
-| Resolve animation travel against collisions | `crates/engine_physics/src/{character_motion,root_motion}.rs` | Physical request/bridge tests, both `engine_physics/examples/verify_*.mjs` helpers, Engine Lab collision scenarios and browser course; see [character root motion](character-root-motion.md) |
-| Retarget imported clips | `crates/engine_assets/src/retarget.rs`, `crates/engine_cli/src/character_retarget.rs` | Pure mapping/math tests, character operation transport tests and exact native/Wasm comparison; see [retargeting](retargeting.md) |
-| Modify a two-bone pose | `crates/engine_features/src/ik.rs`, rig/blend samplers | IK boundary/control/checkpoint tests, native/Wasm comparison and Engine Lab character browser scene; see [IK](ik.md) |
-| Change PBR maps, alpha or local lights | `crates/engine_model/src/material.rs`, `crates/engine_assets/src/geometry.rs`, `crates/engine_render/src/renderer_{material,material_gpu,lighting}.rs` | Material/asset tests, shader tests, Wasm Clippy, both GPU backends; see [material contracts](materials-lighting.md) |
+
+### 3D movement, characters and animation
+
+| Intent | Start here | Evidence to run |
+| --- | --- | --- |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
 | Add or control jointed mechanisms | `crates/engine_physics/src/{joints,joints_backend}.rs` | `crates/engine_physics/tests/joints.rs`, `examples/physics-joints.scenario.json`, full native/Wasm physics conformance; see [joint contracts](physics-joints.md) |
 | Change capsule locomotion or static mesh collision | `crates/engine_physics/src/{character,geometry}.rs` | `crates/engine_physics/tests/character.rs`, Signal Run traversal/checkpoint comparison |
+| Change animation blend graphs | `crates/engine_features/src/animation_blend{,_eval,_space}.rs` | `crates/engine_features/tests/{animation_blend,blend_2d}.rs`, `crates/engine_features/examples/verify_animation_blend.mjs`, Engine Lab animation/locomotion scenarios; see [blend contracts](animation-blending.md) |
+| Compose graph states, synchronized clocks and animation events | `crates/engine_features/src/animation_controller{,_clock,_runtime}.rs` | Controller tests and `crates/engine_features/examples/verify_controller_conformance.mjs`, physical controller fixture, Signal Run `scripts/check-signal-animation.mjs` and `scripts/check-animation-controller-browser.mjs` |
+| Extract or consume root motion | `crates/engine_features/src/root_motion.rs`, `examples/engine-lab/game/src/lib.rs` | Translation/yaw root-motion tests, `crates/engine_features/examples/verify_root_motion.mjs`, Engine Lab complete replay and browser controls; see [root-motion contract](root-motion.md) |
+| Resolve animation travel against collisions | `crates/engine_physics/src/{character_motion,root_motion}.rs` | Physical request/bridge tests, `crates/engine_physics/examples/verify_character_motion.mjs` and `crates/engine_physics/examples/verify_root_motion_character.mjs`, Engine Lab collision scenarios and browser course; see [character root motion](character-root-motion.md) |
+| Retarget imported clips | `crates/engine_assets/src/retarget.rs`, `crates/engine_cli/src/character_retarget.rs` | Pure mapping/math tests, character operation transport tests and exact native/Wasm comparison; see [retargeting](retargeting.md) |
+| Modify a two-bone pose | `crates/engine_features/src/ik.rs`, rig/blend samplers | IK boundary/control/checkpoint tests, native/Wasm comparison and Engine Lab character browser scene; see [IK](ik.md) |
 | Change joint rigs or follow cameras | `crates/engine_features/src/{rig,camera}.rs` | `crates/engine_features/tests/rig_camera.rs`, `crates/engine_features/examples/verify_rig_camera.mjs`, Signal Run browser play |
 | Import or author weighted characters | `crates/engine_assets/src`, `crates/engine_cli/src/character.rs`, `crates/engine_core/src/skin.rs` | `crates/engine_assets/tests`, `crates/engine_cli/tests/characters.rs`, `crates/engine_assets/examples/verify_characters.mjs` and both GPU backends; see [characters](characters.md) |
 | Change animation decisions or camera obstruction | `crates/engine_features/src/animation_machine.rs`, `crates/engine_physics/src/{camera,queries}.rs` | `crates/engine_features/tests/animation_machine.rs`, `crates/engine_physics/tests/camera.rs`, Signal Run exact replay |
-| Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `crates/engine_cli/tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, `scripts/check-debug-world-workflow.py`, matching-build browser capture |
-| Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_render/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends |
-| Change static 3D navigation | `crates/engine_features/src/navigation.rs`, `navigation_prepare.rs`; `crates/engine_physics/src/navigation.rs`, `navigation_runtime.rs`; `crates/engine_cli/src/navigation.rs` | Navigation feature/physics tests, `verify_navigation.mjs`, `verify_navigation_character.mjs`, `scripts/check-signal-navigation.mjs`, `scripts/check-navigation-browser.mjs` |
+| Change static 3D navigation | `crates/engine_features/src/{navigation,navigation_prepare}.rs`; `crates/engine_physics/src/{navigation,navigation_runtime}.rs`; `crates/engine_cli/src/navigation.rs` | Navigation feature/physics tests, `crates/engine_features/examples/verify_navigation.mjs`, `crates/engine_physics/examples/verify_navigation_character.mjs`, `scripts/check-signal-navigation.mjs`, `scripts/check-navigation-browser.mjs` |
 | Change grid navigation or sight | `crates/engine_features/src/grid.rs` | `crates/engine_features/tests/grid.rs`, tactics movement/combat and full campaign |
-| Change standalone packaging or lifecycle | `web/player*.js`, `crates/engine_cli/src/project.rs` export allowlist | `scripts/check-player.mjs`, player measurements, capture negative controls |
-| Change scene transactions | `crates/engine_cli/src/store.rs` | `crates/engine_cli/tests/workflows.rs`, editor recovery harness, real MCP workflow |
-| Change coordinated scene edits or project isolation | `crates/engine_cli/src/transaction/{mod,lock,validation,journal}.rs` | Transaction unit tests, `crates/engine_cli/tests/transaction_transports.rs`; see [project transactions](project-transactions.md) |
-| Change compilation, compatibility boundaries or code reload | `crates/engine_cli/src/toolchain.rs`, `toolchain/identity.rs`, `toolchain/publication.rs`, `web/app.js` | Toolchain unit tests and `scripts/check-studio-progress.mjs`; then `scripts/check-build-domains.py` with a fresh private SDK/game and `scripts/check-project-workflow.py` for watch recovery. See [build identities](build-identities.md). |
-| Change HTTP/MCP/CLI surfaces | `crates/engine_cli/src/{service,mcp,lib,entry}.rs`; delegate behavior to `Project` | `crates/engine_cli/tests/project_service.rs` |
-| Share feature-authoring observations or component changes | `crates/engine_cli/src/authoring.rs`, called by `audio.rs`, `effects.rs`, `sprites.rs` and `tiles.rs` | CLI audio/effects/content2d tests; preserve each operation's guard policy and validation order |
+| Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `crates/engine_features/tests/prefabs.rs`; persistence tests if source writes change |
+
+### Browser, rendering and measurement
+
+| Intent | Start here | Evidence to run |
+| --- | --- | --- |
+| Change responsive UI or virtual controls | `crates/engine_features/src/{ui_layout,ui_control,ui_source}.rs`, `web/game-host-ui.js` | Layout/control and `ui_world_view` Rust tests, `scripts/check-ui-conformance.mjs`, `scripts/check-game-host-ui.mjs`, real browser touch/focus/scroll checks; see [UI contracts](ui.md) |
+| Inspect UI through agent tools | `crates/engine_cli/src/ui.rs`, `WasmSimulation::ui_layout` | Project/CLI/HTTP/MCP parity test in `project_service.rs`; native/Wasm UI conformance |
+| Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_render/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends |
+| Change PBR maps, alpha or local lights | `crates/engine_model/src/material.rs`, `crates/engine_assets/src/geometry.rs`, `crates/engine_render/src/renderer_{material,material_gpu,lighting}.rs` | Material/asset tests, shader tests, Wasm Clippy, both GPU backends; see [material contracts](materials-lighting.md) |
 | Change GPU assets or rendering | `crates/engine_render/src/renderer*.rs`, `crates/engine_render/src/arena.wgsl` | `cargo test -p engine_render --locked`, Wasm Clippy, both browser backends |
+| Change standalone packaging or lifecycle | `web/player*.js`, `crates/engine_cli/src/project.rs` export allowlist | `scripts/check-player.mjs`, player measurements, capture negative controls |
 | Change browser devices/persistence | `web/game-host.js`, `web/game-host-audio.js` | `scripts/check-game-host.mjs`, audio host/output checks, plus real browser behavior |
 | Change Studio authoring/recovery | `web/app.js` | `scripts/check-editor-recovery.mjs` and browser edit/retry/undo |
+| Change interpolation or browser timing | `crates/engine_web/src/{presentation,profile}.rs`, `web/player-runtime.js` | Web presentation/shader tests, host clock tests, `scripts/check-browser-profiler.mjs`, both GPU backends |
+| Change agent profiling | `crates/engine_cli/src/{profile,scenario}.rs`, `crates/engine_core/src/profiling.rs` | CLI profiling tests, core profiling tests, `scripts/check-profile-conformance.mjs`; see [profiling API](performance-api.md) |
+| Change performance evidence summaries | `scripts/performance-campaign-summary.py`, `scripts/performance-campaign-acceptance.mjs` | `python3 scripts/check-performance-campaign-summary.py`, `node scripts/check-performance-campaign-acceptance.mjs`; preserve raw reports and recorded gate scope |
+| Change campaign pacing measurement | `scripts/performance-campaign-{probe,raf,metrics}.mjs` | `scripts/check-performance-campaign.mjs`; pair completed ticks with post-player callback timestamps, preserve active/inclusive observations and negative controls |
+| Measure UI/device observation costs | `scripts/performance-ui{,-probe}.mjs`, `crates/engine_web/src/game_host.rs` | Retained before/after exports with identical harness; complete query/state/DOM comparison. Use `scripts/check-export-replay.mjs` for exhaustive campaign state parity and the campaign harness for frame budgets. |
+
+## Shared verification commands
+
+For a workspace-wide Rust review, run `cargo fmt --all -- --check`,
+`cargo test --workspace --locked`, and
+`cargo clippy --workspace --all-targets --locked -- -D warnings`.
+Browser changes also use `npm run format:check` and `npm run test:host` after
+`npm ci`. These checks do not replace a relevant runtime or browser proof.
+
+| Scope | Commands and prerequisites |
+| --- | --- |
+| Bundled native/Wasm runtime | Fresh `cargo build -p engine_cli --locked` and `./scripts/build-web.sh`, then `node scripts/check-conformance.mjs`, `node scripts/check-physics-conformance.mjs`, `node scripts/check-ui-conformance.mjs` or `node scripts/check-character-assets.mjs`, according to the changed contract |
+| Public authoring workflow | `python3 scripts/check-agent-workflow.py`; requires the fresh bundled native/Wasm build |
+| Debugger worker faults | `cargo build -p engine_cli --example debug_faults --locked`, then `python3 scripts/check-debug-workflow.py` and `python3 scripts/check-debug-world-workflow.py` |
+| Engine Lab content | Current Engine Lab build, then `node scripts/check-engine-lab.mjs`; targeted terrain/platform helpers are listed above |
+| Browser hosts and recovery | `node scripts/check-game-host.mjs`, `node scripts/check-game-host-view.mjs`, `node scripts/check-world-host.mjs`, `node scripts/check-editor-recovery.mjs`, `node scripts/check-character-authoring.mjs` or `node scripts/check-player.mjs`, according to the changed surface |
+| Renderer target | `cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings`, shader tests and real browser checks on affected GPU backends |
 
 ## Discover and build deliberately
 
@@ -126,7 +181,7 @@ baseline/candidate experiments. All transports share `Project::change`; publish
 uses the original observation and read guards through the transaction journal.
 See [executable change plans](changes.md) for evidence and publication scope.
 `change.suite` discovers the exact manifest-declared regression inputs without
-building or starting a runtime. `changes/suite.rs` owns source pinning and
+building or starting a runtime. `crates/engine_cli/src/changes/suite.rs` owns source pinning and
 publication checks; declared scenario bytes are guarded independently of compiled
 build freshness.
 
@@ -178,5 +233,12 @@ Use `cargo fmt` for Rust and pinned Prettier for browser code. `npm ci` installs
 Do not merge project `.engine/target` directories with the SDK target. The browser bridge emits an unhashed `rlib` alongside its `cdylib`; sharing those artifacts across workspaces caused a verified duplicate-registry bug. Downloads can be shared; compiled outputs are isolated per project. `engine dev` uses incremental development builds; `engine build --profile release` and export use production builds. Profile and effective compilation settings participate in application identity, so exact checkpoints do not cross profiles. Durable progress crosses compatible profiles through its separate game-owned contract. An export retains the selected development preview.
 
 Export into a fresh project `exports/` directory, or outside the project via CLI. MCP/HTTP use confined project-relative output paths. Code-bearing exported files or helper scripts under other project directories enter the source fingerprint and can make a publication stale. Generated build outputs live in excluded directories; an arbitrary output directory is not automatically excluded.
+
+Authored scenes/scenarios, Rust game crates, source artwork and reusable scripts
+are source inputs. `.engine/scratch/` holds drafts and exact prepared requests;
+`.engine/evidence/` and repository `test-results/` hold generated reports. Tracked
+`docs/*acceptance*.json` files describe the retained evidence's build and scope,
+not the current state of every supported platform. See the
+[scripts guide](../scripts/README.md#keep-evidence-and-authoring-separate).
 
 Do not edit `web/pkg`, `target`, `.engine/builds`, or exported copies to fix source behavior. The build regenerates them. After changes to runtime contracts, rebuild native and Wasm together. A browser screenshot establishes rendering, not simulation parity; a native unit test establishes neither GPU behavior nor IndexedDB persistence.
