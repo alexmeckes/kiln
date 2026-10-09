@@ -3,7 +3,7 @@
 //! Sessions advance only by explicit bounded steps. A controller token plus
 //! generation/tick guards prevents accidental competing writers. Each request's
 //! receipt and its resulting state are published in one atomic replacement.
-mod process;
+pub(crate) mod process;
 mod query;
 pub mod schema;
 pub mod types;

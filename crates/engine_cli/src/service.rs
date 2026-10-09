@@ -125,10 +125,14 @@ impl ProjectService {
                     | "forbidden_host"
                     | "path_outside_project"
                     | "reserved_path" => 403,
-                    "route_not_found" => 404,
+                    "route_not_found" | "change_not_found" => 404,
                     "revision_conflict"
                     | "stale_query_observation"
                     | "stale_query_cursor"
+                    | "change_build_conflict"
+                    | "change_candidate_mismatch"
+                    | "change_evaluation_mismatch"
+                    | "change_tests_failed"
                     | "world_revision_conflict"
                     | "catalog_conflict"
                     | "document_identity_conflict"
@@ -140,7 +144,14 @@ impl ProjectService {
                     | "transaction_pending"
                     | "pending_recovery"
                     | "output_exists" => 409,
-                    "size_limit" | "tick_limit" | "transaction_limit" | "query_limit" => 413,
+                    "size_limit"
+                    | "tick_limit"
+                    | "transaction_limit"
+                    | "query_limit"
+                    | "change_limit"
+                    | "change_case_limit"
+                    | "change_tick_limit"
+                    | "change_storage_limit" => 413,
                     _ => 400,
                 };
                 (
@@ -187,6 +198,12 @@ impl ProjectService {
                     &body.session_id,
                 )?))
             }
+            ("POST", "/api/change") => Ok(Reply::Json(self.project.change(
+                crate::changes::ChangeRequest::from_json(&read_json_body(
+                    request,
+                    crate::changes::MAX_REQUEST_BYTES as u64,
+                )?)?,
+            )?)),
             ("POST", "/api/query") => Ok(Reply::Json(self.project.query(
                 crate::query::QueryRequest::from_json(&read_json_body(
                     request,

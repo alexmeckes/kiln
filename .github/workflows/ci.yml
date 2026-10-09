@@ -48,10 +48,14 @@ jobs:
       - run: cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: npm run test:host
+      - run: node scripts/check-build-publication.mjs
+      - run: node scripts/check-capture-state.mjs
       - run: python3 scripts/check-performance-campaign-summary.py
       - run: python3 scripts/campaign-evaluation/test_helpers.py
       - run: node scripts/check-player.mjs
       - run: cargo build -p engine_cli --example debug_faults --locked
+      - name: Failed change evaluations never publish
+        run: cargo test -p engine_cli --test changes_evaluation --locked -- --ignored
       - name: Verify debugger fixture storage headroom
         run: |
           python3 - <<'PY'

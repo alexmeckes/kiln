@@ -1,0 +1,272 @@
+// Full-package capture admission, including controls that old Wasm-only checks
+// would have accepted. Fixtures never execute a real game or browser.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, mkdir, readFile, writeFile, rm, symlink, stat } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  sha256,
+  hashStringMap,
+  publicationIdentity,
+  verifyBuildPublication,
+  stageVerifiedWeb,
+} from './verify-build-publication.mjs';
+
+const marker = 'const loadedBuildId = null; // ENGINE_PACKAGED_BUILD_ID';
+const temporary = await mkdtemp(join(tmpdir(), 'engine-publication-check-'));
+const checks = [];
+
+async function fixture(name) {
+  const project = join(temporary, name);
+  const files = new Map([
+    ['app.js', Buffer.from(`${marker}\n`)],
+    ['game-host.js', Buffer.from('export class GameHost {}\n')],
+    ['player-runtime.js', Buffer.from('export const fixture = true;\n')],
+    ['style.css', Buffer.from('body { color: red; }\n')],
+    ['pkg/package.json', Buffer.from('{"type":"module"}\n')],
+    ['pkg/engine_web.js', Buffer.from('export const fixture = true;\n')],
+    ['pkg/engine_web_bg.wasm', Buffer.from('fake Wasm fixture, never executed')],
+  ]);
+  const native = Buffer.from('fake native fixture, never executed');
+  const inputs = Buffer.from(
+    JSON.stringify({
+      format_version: 2,
+      source_hash: sha256('source'),
+      identities: Object.fromEntries(
+        ['simulation', 'authoring', 'presentation', 'editor', 'native', 'wasm'].map((name) => [
+          name,
+          sha256(name),
+        ]),
+      ),
+      files: {},
+      boundary: { promotions: [], fallback_reasons: [] },
+    }),
+  );
+  const sourceHash = JSON.parse(inputs).source_hash;
+  const nativeHash = sha256(native);
+  const wasmHash = sha256(files.get('pkg/engine_web_bg.wasm'));
+  const webSourceHash = hashStringMap([...files].map(([path, bytes]) => [path, sha256(bytes)]));
+  const buildId = publicationIdentity({
+    source: sourceHash,
+    inputs: sha256(inputs),
+    native: nativeHash,
+    wasm: wasmHash,
+    web: webSourceHash,
+  });
+  files.set('app.js', Buffer.from(`${marker.replace('null', JSON.stringify(buildId))}\n`));
+  const provenance = {
+    format_version: 2,
+    build_id: buildId,
+    source_hash: sourceHash,
+    identities: JSON.parse(inputs).identities,
+    input_hash: sha256(inputs),
+    web_source_hash: webSourceHash,
+    payloads: {
+      native: nativeHash,
+      wasm: wasmHash,
+      web: hashStringMap([...files].map(([path, bytes]) => [path, sha256(bytes)])),
+    },
+    application: 'Descriptive fixture metadata',
+  };
+  const base = join(project, '.engine/builds', buildId);
+  const web = join(base, 'web');
+  for (const [path, bytes] of files) {
+    await mkdir(dirname(join(web, path)), { recursive: true });
+    await writeFile(join(web, path), bytes);
+  }
+  await writeFile(join(base, 'engine_project'), native);
+  await writeFile(join(base, 'inputs.json'), inputs);
+  await writeFile(join(base, 'provenance.json'), JSON.stringify(provenance));
+  return { project, base, web, buildId, nativeHash, files, provenance };
+}
+
+function request(fixture) {
+  return {
+    webRoot: fixture.web,
+    buildId: fixture.buildId,
+    projectRoot: fixture.project,
+    executableHash: fixture.nativeHash,
+  };
+}
+
+async function rejectCaptureEntrypoints(fixture, name, expected) {
+  const output = join(temporary, `output-${name}`);
+  const worker = {
+    request: { ticks: 0, mode: 'scene', scene: {}, seed: 1 },
+    result: { advanced: 0, hashes: [], failure: null },
+    passed: true,
+  };
+  const candidate = {
+    build: {
+      web_root: fixture.web,
+      build_id: fixture.buildId,
+      executable_hash: fixture.nativeHash,
+    },
+  };
+  const change = {
+    format: 'engine-change-bundle',
+    version: 1,
+    candidate_id: 'candidate',
+    project_root: fixture.project,
+    candidate,
+    evaluation: {
+      candidate_id: 'candidate',
+      evidence: { cases: [{ name: 'case', candidate: worker }] },
+    },
+  };
+  const changeBytes = Buffer.from(JSON.stringify(change));
+  const changePath = join(temporary, `${sha256(changeBytes)}.json`);
+  await writeFile(changePath, changeBytes);
+  const debugPath = join(temporary, `debug-${name}.json`);
+  await writeFile(
+    debugPath,
+    JSON.stringify({
+      format: 'engine-debug-bundle',
+      version: 1,
+      seed: 1,
+      scene: {},
+      checkpoint: {},
+      identity: { state_hash: 'unused', build_id: fixture.buildId },
+      web_root: fixture.web,
+      project_root: fixture.project,
+      reproduction: { sha256: fixture.nativeHash },
+    }),
+  );
+  for (const [script, bundle] of [
+    ['capture-change.mjs', changePath],
+    ['capture-debug-session.mjs', debugPath],
+  ]) {
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [fileURLToPath(new URL(script, import.meta.url)), '--bundle', bundle, '--output', output],
+          { encoding: 'utf8', stdio: 'pipe', timeout: 10000 },
+        ),
+      (error) => {
+        assert.match(error.stderr, expected);
+        assert.doesNotMatch(error.stderr, /UNVERIFIED_EXECUTION/);
+        return true;
+      },
+    );
+  }
+  assert.equal(
+    await stat(output).then(
+      () => true,
+      () => false,
+    ),
+    false,
+    'Integrity fails before capture output/execution',
+  );
+}
+
+try {
+  const valid = await fixture('valid');
+  const verified = await verifyBuildPublication(request(valid));
+  assert.equal(verified.files.size, valid.files.size);
+  assert.equal(verified.webHash, valid.provenance.payloads.web);
+  checks.push('Valid complete format2 publication admitted');
+
+  const mutations = [
+    [
+      'javascript',
+      async (item) =>
+        writeFile(
+          join(item.web, 'pkg/engine_web.js'),
+          'throw new Error("UNVERIFIED_EXECUTION");\n',
+        ),
+      /Full browser publication differs/,
+    ],
+    [
+      'host-javascript',
+      async (item) =>
+        writeFile(join(item.web, 'game-host.js'), 'throw new Error("UNVERIFIED_EXECUTION");\n'),
+      /Full browser publication differs/,
+    ],
+    [
+      'wasm',
+      async (item) => writeFile(join(item.web, 'pkg/engine_web_bg.wasm'), 'changed Wasm'),
+      /Wasm payload differs/,
+    ],
+    [
+      'provenance',
+      async (item) =>
+        writeFile(
+          join(item.base, 'provenance.json'),
+          JSON.stringify({ ...item.provenance, source_hash: sha256('different source') }),
+        ),
+      /Source identity differs/,
+    ],
+    [
+      'extra-file',
+      async (item) =>
+        writeFile(join(item.web, 'injected.js'), 'throw new Error("UNVERIFIED_EXECUTION");\n'),
+      /Full browser publication differs/,
+    ],
+  ];
+  for (const [name, mutate, expected] of mutations) {
+    const item = await fixture(name);
+    await mutate(item);
+    await assert.rejects(verifyBuildPublication(request(item)), expected);
+    await rejectCaptureEntrypoints(item, name, expected);
+    checks.push(`${name}: helper and both capture entrypoints reject before execution`);
+  }
+
+  const forged = await fixture('forged-hashes');
+  forged.files.set('pkg/engine_web.js', Buffer.from('export const changed = true;\n'));
+  await writeFile(join(forged.web, 'pkg/engine_web.js'), forged.files.get('pkg/engine_web.js'));
+  forged.provenance.payloads.web = hashStringMap(
+    [...forged.files].map(([path, bytes]) => [path, sha256(bytes)]),
+  );
+  forged.provenance.web_source_hash = hashStringMap(
+    [...forged.files].map(([path, bytes]) => [
+      path,
+      sha256(path === 'app.js' ? Buffer.from(`${marker}\n`) : bytes),
+    ]),
+  );
+  await writeFile(join(forged.base, 'provenance.json'), JSON.stringify(forged.provenance));
+  await assert.rejects(
+    verifyBuildPublication(request(forged)),
+    /Recomputed publication identity differs/,
+  );
+  checks.push('Coherently forged web payload hashes cannot retain the pinned build identity');
+
+  const linked = await fixture('symlink');
+  await symlink(join(linked.web, 'app.js'), join(linked.web, 'alias.js'));
+  await assert.rejects(verifyBuildPublication(request(linked)), /cannot contain symlinks/);
+  checks.push('Symlinked browser payload rejected');
+
+  const frozen = await stageVerifiedWeb(verified);
+  try {
+    await writeFile(
+      join(valid.web, 'pkg/engine_web.js'),
+      'throw new Error("UNVERIFIED_EXECUTION");\n',
+    );
+    const module = await import(pathToFileURL(join(frozen.root, 'pkg/engine_web.js')));
+    assert.equal(module.fixture, true);
+    assert.deepEqual(
+      await readFile(join(frozen.root, 'pkg/engine_web.js')),
+      verified.files.get('pkg/engine_web.js'),
+    );
+  } finally {
+    await frozen.dispose();
+  }
+  checks.push('Execution snapshot retains verified bytes after original publication changes');
+
+  assert.equal(
+    hashStringMap([
+      ['2', 'two'],
+      ['10', 'ten'],
+      ['1', 'one'],
+      ['𐀀', 'astral'],
+      ['', 'bmp'],
+    ]),
+    sha256('{"1":"one","10":"ten","2":"two","":"bmp","𐀀":"astral"}'),
+  );
+  checks.push('Rust UTF8 map ordering and integer-like keys reproduced exactly');
+  console.log(JSON.stringify({ passed: true, checks }, null, 2));
+} finally {
+  await rm(temporary, { recursive: true, force: true });
+}

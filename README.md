@@ -194,6 +194,11 @@ across scenes and templates. CLI, MCP and HTTP return bounded pages tied to the
 original inventory. Carry that observation into a transaction or reimport to
 reject edits based on stale results, including newly added consumers.
 
+[Executable change plans](docs/changes.md) connect guarded scene edits to fixed
+baseline/candidate scenarios. Use `engine change --project ROOT --request REQUEST.json`
+(or MCP `engine_change` / HTTP `/api/change`) to prepare, evaluate, inspect and
+publish the exact tested candidate with its original read guards.
+
 ## Contributor navigation
 
 Start with [AGENTS.md](AGENTS.md) and the [code map](docs/code-map.md). They identify ownership, state/revision contracts and the relevant verification command for each kind of change. Browser source uses pinned Prettier: `npm ci`, then `npm run format:check` or `npm run format`.

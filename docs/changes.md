@@ -1,0 +1,264 @@
+# Executable change plans
+
+`Project::change` connects guarded scene authoring to isolated gameplay evidence.
+Prepare a candidate, run the same fixed scenarios against its observed baseline
+and proposed scenes, inspect the results, then publish the exact candidate that
+passed. Preparation and evaluation leave authored scenes unchanged. Publication
+uses the existing project transaction journal and the original guards.
+
+| Surface | Invocation |
+| --- | --- |
+| CLI | `engine change --project ROOT --request REQUEST.json` |
+| MCP | `engine_change` with `{"request": {...}}` |
+| HTTP | `POST /api/change` with the request as its JSON body |
+| Rust | `Project::change(ChangeRequest)` |
+
+Discover `change_schema` through `engine schema` or `engine_schema`, and
+`change_limits` through capabilities/project discovery. CLI, HTTP, MCP and the
+compiled application's `change` operation share one implementation. The request
+parser rejects duplicate JSON keys. MCP marks the tool as a write operation:
+preparation and evaluation persist evidence records, and publication edits scenes.
+
+Manifest projects need an already current selected application for new preparation
+and publication. Status, bundles and evaluations use retained immutable records
+and the pinned worker, so a later source edit does not prevent reproducing the
+experiment. Exact recorded retries and committed publication receipts remain
+retrievable after the build becomes stale or broken. Change operations never
+compile code or silently select another application. Legacy projects use the
+bundled application. The scene experiment is distinct from Studio's live runtime.
+
+## Observe, prepare and evaluate
+
+Start with [authored queries](project-query.md). Keep the returned project
+observation, ask `guards` for its complete read set, and inspect the scene values
+needed to construct the proposed writes. Include nonmatching documents, prefab
+sources and recipe dependencies in the read set. Creating another authored
+document changes the observation even if it would not match the original query.
+
+The `prepare` operation pins that observation, validation catalog, complete
+read set, candidate scene writes, affected world roots and named scenario cases.
+The `prepare` fields are:
+
+| Field | Source |
+| --- | --- |
+| `request_id` | A new ID for this exact preparation payload |
+| `observation` | The original query's `observation` |
+| `validation_catalog` | The original `guards` response |
+| `read_set` | The complete original `guards` response; include guarded absences for creations |
+| `writes` | A map of canonical scene paths to complete proposed scenes; `null` explicitly deletes a guarded scene |
+| `world_roots` | Affected world roots, including unchanged members in `read_set`; defaults to `[]` |
+| `cases` | Fixed named scenario cases, each with `name`, `scenario`, optional `invariants` and optional `timeout_ms` |
+
+Each case contains the same `ScenarioRequest` used by the ordinary scenario
+operation; optional invariants check intermediate ticks. `timeout_ms` defaults
+to 5,000 for each supervised run. Positive-tick cases check invariants after each
+successfully committed tick; a zero-tick case checks the startup snapshot. These
+inputs belong to the candidate. An evaluation request cannot substitute different inputs, weaker
+assertions or a newer source revision.
+
+A case uses ordinary snapshot JSON pointers. For example, this requests a
+60-tick scene run and retains an explicit post-tick fault invariant:
+
+```json
+{
+  "name": "scene startup",
+  "scenario": {
+    "path": "scenes/main.scene.json",
+    "ticks": 60,
+    "seed": 1,
+    "assertions": [{"path": "/tick", "op": "eq", "value": 60}]
+  },
+  "invariants": [{"path": "/fault", "op": "eq", "value": null}],
+  "timeout_ms": 5000
+}
+```
+
+Add meaningful game assertions and input frames for the behavior being edited;
+this minimal case establishes only that the scene completes 60 healthy ticks.
+Session cases use `"mode":"session"`, address the complete session snapshot
+(`/active` is its current scene) and resolve every world member from the pinned
+source map. Missing pinned sources never fall back to current files.
+
+Preparation validates the proposed scene/world result through the transaction
+admission path. This catches invalid components, asset references and world
+membership before gameplay runs. A successful preparation is static admission,
+not a passing gameplay result.
+
+Preparation returns `candidate_id`. Evaluation fixes its own retry identity:
+
+```json
+{
+  "operation": "evaluate",
+  "candidate_id": "CANDIDATE_ID_FROM_PREPARE",
+  "request_id": "evaluate-jump-change-1"
+}
+```
+
+`evaluate` runs fresh baseline and candidate runtimes from the pinned inputs.
+Read the report's gameplay outcome separately from the transport envelope's
+`ok`: delivery of a valid report does not mean its scenarios passed. Reports retain
+assertion failures, runtime faults, reproduction inputs and bounded differences.
+A difference between the baseline and candidate is evidence to review; the
+assertions and invariants define which resulting behavior is acceptable. The
+candidate's cases must all pass for publication. A failing baseline remains
+recorded evidence and can demonstrate a repair; it does not veto a passing
+candidate.
+
+## Inspect, preview and publish
+
+`status` retrieves a candidate's preparation summary without changing its inputs.
+It does not discover a latest evaluation; retain the evaluation ID and its request
+receipt. `bundle` writes an immutable JSON artifact containing the larger pinned
+before/after payload needed for independent replay or browser capture. Ordinary reports remain bounded. A native simulation
+pass does not establish GPU rendering, browser input, physical audio or enjoyable
+play; retain those checks separately when they matter to the change.
+
+Use `{"operation":"status","candidate_id":"CANDIDATE_ID"}` for the compact
+record. The full bundle request additionally supplies the recorded evaluation:
+
+```json
+{
+  "operation": "bundle",
+  "candidate_id": "CANDIDATE_ID_FROM_PREPARE",
+  "evaluation_id": "EVALUATION_ID_FROM_EVALUATE"
+}
+```
+
+The response returns the artifact's absolute local path and SHA-256. Read and
+verify that artifact to access the immutable candidate, complete evidence,
+scene/world inputs, final checkpoints/snapshots and pinned build/browser root for
+a matching capture. Legacy projects have no packaged browser root. Creating the
+bundle does not advance a live game or mark it captured.
+
+After reviewing the passing evidence, publish with:
+
+```json
+{
+  "operation": "publish",
+  "candidate_id": "CANDIDATE_ID_FROM_PREPARE",
+  "evaluation_id": "EVALUATION_ID_FROM_EVALUATE",
+  "request_id": "publish-jump-change-1"
+}
+```
+
+`publish` supplies the candidate ID, passing evaluation ID and a publication
+request ID. It publishes the stored writes through the shared transaction journal;
+callers cannot attach replacement writes. Original document/catalog and complete
+inventory guards are checked again. Manifest projects must also retain the exact
+prepared build publication, even if a newer build would preserve simulation
+compatibility. A build-selection guard is acquired before source guards and held
+through the durable decision, so another build cannot be selected between the
+last check and publication. The authoring process must match the pinned worker.
+A stale conflict requires reconsidering the
+change and preparing another candidate; it never authorizes copying in newer
+guards to reuse old evidence.
+
+Evaluation writes a durable admission receipt before invoking any game callback.
+On normal completion, that receipt atomically becomes the recorded result. If the
+coordinator dies or cannot record completion, an exact retry returns
+`passed: false`, `interrupted: true` and no evaluation ID instead of running the
+callbacks again. Use a new evaluation request ID to deliberately rerun the pinned
+experiment. Immutable candidate/evaluation artifacts are distinct from this single
+admission-to-completion receipt transition.
+
+If a publication outcome is uncertain, repeat its exact request ID and payload.
+Use the transaction receipt for status, recovery and grouped undo. An intentional
+new publication uses a new request ID. See [project transactions](project-transactions.md)
+for durable-decision recovery and the distinction between cooperative isolation
+and raw filesystem readers.
+
+If Rust embeds an edited scene (including a conservatively tracked test include),
+publication can make the compiled build stale. Exact publication retries still
+return their recorded receipt. A later undo is a separate operation: explicitly
+rebuild if needed, observe its fresh complete guards and submit grouped undo.
+This does not authorize refreshing the original candidate's publication guards.
+
+## Bounds and evidence
+
+A request is limited to 8 MiB and a compact reply to 256 KiB, with 1–64 read guards
+and scene writes and 1–8
+uniquely named cases. Each case permits at most 10,000 ticks, the suite at most
+20,000 ticks per side, and the seed must fit unsigned 32 bits. Worker deadlines
+range from 100 to 300,000 ms for each baseline or candidate process; the default
+remains 5,000 ms. Long campaign cases must opt into the longer deadline explicitly.
+The ordinary interactive debugger retains its separate 10,000 ms maximum. An
+evaluation may take the sum of its requested case budgets on both sides. Scenario endpoint assertions and optional invariants
+each retain the existing 128-assertion limit. Consult `change_limits` for the
+current complete contract before constructing large requests.
+
+Final authoritative snapshots and checkpoints are retained when a worker returns.
+The debugger retains the last 128 committed tick traces, with system/event
+attribution. Earlier ticks have state hashes, not complete snapshots or traces.
+Reports disclose omitted traces and dropped events within retained traces; dropped
+events in omitted ticks are unknown. This is a bounded observation of execution,
+not a proof that a changed system caused a particular difference.
+
+Runtime state, retained trace and retained event comparisons preserve at most 16
+changes each. Compact replies show fewer entries and distinguish summary
+truncation from truncation of the retained artifact's diff. Omitted values and
+long paths carry hashes; a truncated path is display text, not a JSON pointer to
+apply. Numeric comparison uses canonical engine semantics, including equal integer
+and floating representations and signed zero, without lossy rounding.
+
+The local `.engine/changes` store holds immutable plans and evaluation artifacts,
+request receipts and pinned executables. An individual JSON artifact is bounded
+to 128 MiB, with 96 MiB reserved for evaluation evidence; the store permits 512
+files and 1 GiB. Archive old experiment artifacts
+explicitly when the storage limit is reached. Wall times are single local
+observations including worker startup and evidence transport, not performance
+budgets or a general agent-productivity measurement.
+
+## Scope
+
+This workflow tests authored scene changes against a fixed compiled application.
+The deadline-supervised processes isolate runtime instances; they are not a sandbox
+for untrusted plugins. Trusted Rust callbacks can have external side effects,
+which is why interrupted requests must not silently rerun. The coordinator's
+operations preserve authored files during evaluation; this is not a guarantee
+against a plugin deliberately writing those files itself.
+It does not compile candidate Rust, edit asset bytes, generate natural-language
+tests, infer intended gameplay or prove untested input sequences. Reusable prefab
+sources and asset recipes participate as guarded dependencies; scene preparation
+is not an implicit prefab propagation or asset reimport operation.
+
+Evidence must describe its actual coverage. Bounded retained event/state changes
+are not an exhaustive history when a limit is reached. Deterministic replay and
+canonical numeric equality retain the engine's existing contracts; differences
+are never hidden by rounding.
+
+## Verification
+
+The [recorded acceptance](change-plans-acceptance.json) covers private Signal Run
+and Lumen Tactics fixtures: 76 public CLI calls, 12 passing baseline/candidate
+scenario runs, rejected failed/stale publications, exact tested scene bytes,
+retries and grouped undo. Ten matching Wasm/browser captures cover both preview
+sides on WebGPU/WebGL and each candidate campaign on WebGPU. The record preserves
+the initial native and capture failures, their repairs and all artifact hashes.
+Its earlier 765-test workspace run is separate from the final 275-test CLI run
+and explicitly invoked fault test. These checks establish the recorded cases,
+not performance or agent productivity.
+
+```sh
+cargo test -p engine_cli --test changes_evaluation --test change_transports --locked
+node scripts/check-build-publication.mjs
+python3 scripts/check-change-plans.py --game action --output NEW_ACTION_DIRECTORY --cache-from examples/action-game
+python3 scripts/check-change-plans.py --game tactics --output NEW_TACTICS_DIRECTORY --cache-from examples/tactics-game
+node scripts/capture-change.mjs --bundle RETAINED_BUNDLE_ARTIFACT --case preview --side candidate --output NEW_CAPTURE_DIRECTORY --backend webgpu
+```
+
+Freeze and rebuild the SDK before the game proofs. The harness defaults to the
+`dev` profile; `--profile release` explicitly selects a production-profile proof.
+Each harness run makes a fresh private game copy; `--cache-from` optionally performs a macOS APFS copy with
+distinct inodes, never a shared Cargo target. The proof changes visible UI plus a
+gameplay value, keeps existing campaign and short scenario cases, rejects failed
+and stale publication, verifies exact tested scene bytes and retries, then undoes
+the transaction to restore the clone's authored bytes. Original games remain
+unchanged. The report retains requests, envelopes, worker evidence and the bundle
+path. Raw failures remain in the output directory.
+
+Capture is a separate check against the retained build. It replays the selected
+case in matching Wasm, compares each tick hash and the complete final snapshot and
+checkpoint, then restores and renders that checkpoint in a real browser with
+audio disabled. Repeat with `--side baseline` and the affected `webgl` backend
+when reviewing a visual change. Capture covers its selected case and backend;
+it does not claim visual quality or runtime performance.

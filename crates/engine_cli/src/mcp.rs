@@ -173,6 +173,11 @@ impl McpAdapter {
                 })
         };
         match name {
+            "engine_change" => self
+                .project
+                .change(crate::changes::ChangeRequest::from_json(
+                    &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
+                )?),
             "engine_query" => self.project.query(crate::query::QueryRequest::from_json(
                 &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
             )?),
@@ -365,6 +370,13 @@ pub fn tool_definitions() -> Vec<Value> {
             json!({}),
             vec![],
             true,
+        ),
+        (
+            "engine_change",
+            "Prepare immutable guarded scene changes, evaluate fixed baseline/candidate scenarios in isolated pinned workers, inspect evidence and publish exactly the passing tested candidate. New preparation/publication require a current selected application; retained evaluation/status/bundles and exact retries remain available after source changes. Never builds. Original observations and complete guards reject stale publication. Writes candidate/evaluation records; publish writes scenes.",
+            json!({"request":crate::changes::request_schema()}),
+            vec!["request"],
+            false,
         ),
         (
             "engine_query",

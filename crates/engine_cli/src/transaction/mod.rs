@@ -3,12 +3,14 @@
 //! Project operations acquire the project lock before prefab or scene locks.
 //! Cooperating readers see a recovered complete group or an explicit recovery
 //! error. Filesystem readers ignoring that lock may observe intermediate writes.
+mod candidate;
 mod document;
 mod journal;
 mod lock;
 mod validation;
 
 use crate::{CliError, project::Project};
+pub(crate) use candidate::{PreparedChangeOverlay, pinned_scene, pinned_world};
 use engine_model::Scene;
 pub use lock::ProjectGuard;
 use serde::{Deserialize, Serialize};
@@ -178,6 +180,18 @@ impl Project {
         ) {
             return result;
         }
+        self.transaction_current_application(request)
+    }
+
+    /// Execute after the enclosing operation dispatched into its selected
+    /// application. Never dispatch again while it holds a project/source guard:
+    /// a concurrent build selection could otherwise launch a child under that
+    /// lock and change the validator that admitted the candidate.
+    pub(crate) fn transaction_current_application(
+        &self,
+        request: TransactionRequest,
+    ) -> Result<Value, CliError> {
+        validate_request_size(&request)?;
         let _guard = self.authored_guard()?;
         journal::execute(self, request)
     }

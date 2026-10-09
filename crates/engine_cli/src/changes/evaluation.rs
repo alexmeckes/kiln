@@ -1,0 +1,578 @@
+//! Runs both sides of a prepared change in deadline-supervised game workers.
+//!
+//! The coordinator supplies immutable authored bytes and a pinned executable.
+//! This module never observes the project filesystem or advances the live game.
+//! Full requests/results remain evidence; summaries explicitly bound their view.
+use super::diff::{self, DiffLimits, DiffReport};
+use crate::{
+    CliError,
+    debug::{
+        process,
+        types::{DebugMode, WorkerRequest, WorkerResult},
+    },
+    scenario::{Assertion, ScenarioMode, ScenarioRequest, evaluate_assertions},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::Write,
+    path::Path,
+    time::Instant,
+};
+
+pub(crate) type Documents = BTreeMap<String, Option<Vec<u8>>>;
+pub(super) const MAX_EVIDENCE_BYTES: usize = 96 * 1024 * 1024;
+pub(super) const MAX_TIMEOUT_MS: u64 = 300_000;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvaluationCase {
+    pub name: String,
+    pub scenario: ScenarioRequest,
+    #[serde(default)]
+    pub invariants: Vec<Assertion>,
+    #[serde(default = "crate::debug::types::timeout_default")]
+    pub timeout_ms: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct EvaluationEvidence {
+    pub passed: bool,
+    pub cases: Vec<CaseEvidence>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct CaseEvidence {
+    pub name: String,
+    pub scenario: ScenarioRequest,
+    pub invariants: Vec<Assertion>,
+    pub baseline: RunEvidence,
+    pub candidate: RunEvidence,
+    pub comparison: Comparison,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct RunEvidence {
+    pub passed: bool,
+    pub wall_time_ms: u64,
+    pub request: Option<WorkerRequest>,
+    pub result: Option<WorkerResult>,
+    pub failure: Option<Value>,
+    pub endpoint_assertions: Vec<Value>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub(crate) struct Comparison {
+    pub state: Option<DiffReport>,
+    pub retained_trace: Option<DiffReport>,
+    pub retained_events: Option<DiffReport>,
+    pub coverage: Value,
+}
+
+pub(crate) fn validate_cases(cases: &[EvaluationCase]) -> Result<(), CliError> {
+    if cases.is_empty() || cases.len() > 8 {
+        return Err(error(
+            "change_case_limit",
+            "A change requires 1–8 evaluation cases",
+        ));
+    }
+    let mut names = BTreeSet::new();
+    let mut total_ticks = 0usize;
+    for case in cases {
+        if case.name.is_empty()
+            || case.name.len() > 128
+            || case.name.chars().any(char::is_control)
+            || !names.insert(&case.name)
+        {
+            return Err(error(
+                "change_case_name",
+                "Case names must be unique, printable strings of 1–128 bytes",
+            ));
+        }
+        crate::scenario::validate_request(&case.scenario)?;
+        if case.scenario.ticks as usize > crate::debug::types::MAX_TICKS {
+            return Err(error(
+                "change_tick_limit",
+                "Each case permits at most 10000 ticks",
+            ));
+        }
+        total_ticks += case.scenario.ticks as usize;
+        if total_ticks > 20_000 {
+            return Err(error(
+                "change_tick_limit",
+                "Cases permit at most 20000 ticks per side",
+            ));
+        }
+        if case.scenario.seed > u32::MAX as u64 {
+            return Err(error(
+                "invalid_seed",
+                "Evaluation seeds must fit in unsigned 32 bits",
+            ));
+        }
+        if !(100..=MAX_TIMEOUT_MS).contains(&case.timeout_ms) {
+            return Err(error(
+                "invalid_timeout",
+                "Each worker deadline must be 100–300000 milliseconds",
+            ));
+        }
+        if !case.invariants.is_empty() {
+            crate::scenario::validate_assertions(&case.invariants)?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn evaluate(
+    executable: &Path,
+    executable_hash: &str,
+    cases: &[EvaluationCase],
+    baseline: &Documents,
+    candidate: &Documents,
+) -> Result<EvaluationEvidence, CliError> {
+    validate_cases(cases)?;
+    let mut evidence = Vec::new();
+    let mut budget = EvidenceBudget { bytes: 0 };
+    for case in cases {
+        // Baseline faults are observations, not a veto on testing a repair.
+        let baseline = execute_case(executable, executable_hash, case, baseline);
+        let candidate = execute_case(executable, executable_hash, case, candidate);
+        let comparison = compare_runs(&baseline, &candidate)?;
+        let retained = CaseEvidence {
+            name: case.name.clone(),
+            scenario: case.scenario.clone(),
+            invariants: case.invariants.clone(),
+            baseline,
+            candidate,
+            comparison,
+        };
+        // Account without allocating another serialized copy. Stop before an
+        // arbitrary number of large checkpoints can accumulate in memory; a
+        // partial comparison must never become a publication-eligible record.
+        serde_json::to_writer(&mut budget, &retained).map_err(|_| {
+            error(
+                "change_evidence_limit",
+                "Evaluation evidence exceeds 96 MiB; prepare fewer cases or smaller worlds",
+            )
+        })?;
+        evidence.push(retained);
+    }
+    Ok(EvaluationEvidence {
+        passed: evidence.iter().all(|case| case.candidate.passed),
+        cases: evidence,
+    })
+}
+
+struct EvidenceBudget {
+    bytes: usize,
+}
+
+impl Write for EvidenceBudget {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.bytes = self.bytes.saturating_add(bytes.len());
+        if self.bytes > MAX_EVIDENCE_BYTES {
+            return Err(std::io::Error::other("change evidence byte limit"));
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn execute_case(
+    executable: &Path,
+    executable_hash: &str,
+    case: &EvaluationCase,
+    documents: &Documents,
+) -> RunEvidence {
+    let started = Instant::now();
+    let request = match worker_request(documents, case) {
+        Ok(request) => request,
+        Err(error) => return failed_run(None, error, started),
+    };
+    let result = process::invoke_with_timeout_limit(
+        executable,
+        executable_hash,
+        &request,
+        case.timeout_ms,
+        MAX_TIMEOUT_MS,
+    );
+    match result {
+        Ok(output) => finish_run(request, output, case, started),
+        Err(error) => failed_run(Some(request), error, started),
+    }
+}
+
+fn worker_request(documents: &Documents, case: &EvaluationCase) -> Result<WorkerRequest, CliError> {
+    let world = match case.scenario.mode {
+        ScenarioMode::Scene => None,
+        ScenarioMode::Session => Some(crate::transaction::pinned_world(
+            documents,
+            &case.scenario.path,
+        )?),
+    };
+    let scene = crate::transaction::pinned_scene(documents, &case.scenario.path)?;
+    Ok(WorkerRequest {
+        pin_world: None,
+        mode: match case.scenario.mode {
+            ScenarioMode::Scene => DebugMode::Scene,
+            ScenarioMode::Session => DebugMode::Session,
+        },
+        world,
+        session_save: None,
+        scene: crate::wire_value(&scene)?,
+        seed: case.scenario.seed,
+        checkpoint: None,
+        actions: case.scenario.actions.clone(),
+        ticks: case.scenario.ticks,
+        assertions: case.invariants.clone(),
+        watch: vec![],
+        replay_hashes: None,
+        baseline_hash: None,
+    })
+}
+
+fn finish_run(
+    request: WorkerRequest,
+    output: WorkerResult,
+    case: &EvaluationCase,
+    started: Instant,
+) -> RunEvidence {
+    let complete = output.advanced == case.scenario.ticks as usize;
+    let mut failure = output.failure.clone();
+    // A zero-tick case still evaluates its invariant contract against startup.
+    // Positive cases check each successfully committed tick inside the worker.
+    if failure.is_none() && case.scenario.ticks == 0 {
+        let assertions = evaluate_assertions(&output.snapshot, &case.invariants, false);
+        if assertions
+            .iter()
+            .any(|assertion| assertion["passed"] != true)
+        {
+            failure = Some(
+                json!({"kind":"assertion_failed","first_failing_tick":0,"assertions":assertions}),
+            );
+        }
+    }
+    if failure.is_none() && !complete {
+        failure = Some(
+            json!({"kind":"incomplete_run","requested_ticks":case.scenario.ticks,"advanced":output.advanced}),
+        );
+    }
+    let endpoint_assertions = evaluate_assertions(
+        &output.snapshot,
+        &case.scenario.assertions,
+        failure.is_some(),
+    );
+    let passed = failure.is_none()
+        && endpoint_assertions
+            .iter()
+            .all(|assertion| assertion["passed"] == true);
+    if failure.is_none() && !passed {
+        failure =
+            Some(json!({"kind":"endpoint_assertion_failed","assertions":endpoint_assertions}));
+    }
+    RunEvidence {
+        passed,
+        wall_time_ms: elapsed_ms(started),
+        request: Some(request),
+        result: Some(output),
+        failure,
+        endpoint_assertions,
+    }
+}
+
+fn failed_run(request: Option<WorkerRequest>, error: CliError, started: Instant) -> RunEvidence {
+    RunEvidence {
+        passed: false,
+        wall_time_ms: elapsed_ms(started),
+        request,
+        result: None,
+        failure: Some(json!({"kind":error.code,"message":error.message,"details":error.details})),
+        endpoint_assertions: vec![],
+    }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
+fn error(code: &str, message: &str) -> CliError {
+    CliError::new(code, message, json!({}))
+}
+
+fn compare_runs(baseline: &RunEvidence, candidate: &RunEvidence) -> Result<Comparison, CliError> {
+    let coverage = json!({
+        "baseline":trace_coverage(baseline.result.as_ref()),
+        "candidate":trace_coverage(candidate.result.as_ref()),
+        "state":"Complete final authoritative snapshots are retained when the worker returns; bounded diffs do not infer causal responsibility.",
+        "trace":"Only the worker's final 128 committed tick traces are retained. Scheduled system/event attribution is observed; declared access is advisory. Earlier tick state is available only as state hashes, not snapshots.",
+        "events":"Compares emitted events from retained system traces only; event drops and omitted tick traces are reported independently.",
+        "invariants":"After every committed tick, stopping at the first failure. Zero-tick cases inspect initial startup. Positive cases do not assert the pre-tick startup state.",
+        "timing":"One local wall-clock observation per side, including worker startup and evidence transport; not a performance guarantee."
+    });
+    let (Some(left), Some(right)) = (&baseline.result, &candidate.result) else {
+        return Ok(Comparison {
+            state: None,
+            retained_trace: None,
+            retained_events: None,
+            coverage,
+        });
+    };
+    let limits = DiffLimits {
+        entries: 16,
+        value_bytes: 128,
+        path_bytes: 256,
+        ..DiffLimits::default()
+    };
+    let state = diff::compare_with_limits(Some(&left.snapshot), Some(&right.snapshot), limits)?;
+    // Index by committed global tick: runs that stop at different ticks must not
+    // accidentally compare unrelated entries by retained-vector position.
+    let left_trace = trace_by_tick(left, false);
+    let right_trace = trace_by_tick(right, false);
+    let left_events = trace_by_tick(left, true);
+    let right_events = trace_by_tick(right, true);
+    Ok(Comparison {
+        state: Some(state),
+        retained_trace: Some(diff::compare_with_limits(
+            Some(&left_trace),
+            Some(&right_trace),
+            limits,
+        )?),
+        retained_events: Some(diff::compare_with_limits(
+            Some(&left_events),
+            Some(&right_events),
+            limits,
+        )?),
+        coverage,
+    })
+}
+
+fn trace_by_tick(result: &WorkerResult, events_only: bool) -> Value {
+    let mut ticks = serde_json::Map::new();
+    for trace in &result.trace {
+        let Some(tick) = trace["tick"].as_u64() else {
+            continue;
+        };
+        let value = if events_only {
+            let systems: Vec<_> = trace["systems"].as_array().into_iter().flatten().map(|system| json!({
+                "system":system["system"],"events":system["events"],"events_dropped":system["events_dropped"]
+            })).collect();
+            json!(systems)
+        } else {
+            trace.clone()
+        };
+        ticks.insert(tick.to_string(), value);
+    }
+    Value::Object(ticks)
+}
+
+fn trace_coverage(result: Option<&WorkerResult>) -> Value {
+    let Some(result) = result else {
+        return json!({"available":false});
+    };
+    let dropped_events: u64 = result
+        .trace
+        .iter()
+        .flat_map(|trace| trace["systems"].as_array().into_iter().flatten())
+        .map(|system| system["events_dropped"].as_u64().unwrap_or(0))
+        .sum();
+    json!({
+        "available":true,
+        "advanced_ticks":result.advanced,
+        "retained_tick_hashes":result.hashes.len(),
+        "retained_trace_ticks":result.trace.len(),
+        "omitted_trace_ticks":result.advanced.saturating_sub(result.trace.len()),
+        "first_retained_tick":result.trace.first().map(|trace|&trace["tick"]),
+        "last_retained_tick":result.trace.last().map(|trace|&trace["tick"]),
+        "events_dropped_within_retained_ticks":dropped_events,
+        "dropped_events_in_omitted_ticks":"unknown"
+    })
+}
+
+impl EvaluationEvidence {
+    pub(crate) fn candidate_passed(&self) -> bool {
+        self.passed
+    }
+
+    pub(crate) fn summary(&self) -> Value {
+        json!({
+            "passed":self.passed,
+            "candidate_passed":self.passed,
+            "cases":self.cases.iter().map(|case|json!({
+                "name":case.name,
+                "baseline":case.baseline.summary(),
+                "candidate":case.candidate.summary(),
+                "comparison": {
+                    "state":case.comparison.state.as_ref().map(|report|diff_summary(report,2)),
+                    "retained_trace":case.comparison.retained_trace.as_ref().map(|report|diff_summary(report,1)),
+                    "retained_events":case.comparison.retained_events.as_ref().map(|report|diff_summary(report,1)),
+                    "coverage":case.comparison.coverage
+                }
+            })).collect::<Vec<_>>()
+        })
+    }
+}
+
+impl RunEvidence {
+    fn summary(&self) -> Value {
+        let failed: Vec<_> = self
+            .endpoint_assertions
+            .iter()
+            .filter(|assertion| assertion["passed"] != true)
+            .take(4)
+            .map(assertion_summary)
+            .collect();
+        json!({
+            "passed":self.passed,
+            "wall_time_ms":self.wall_time_ms,
+            "advanced":self.result.as_ref().map(|result|result.advanced),
+            "state_hash":self.result.as_ref().map(|result|&result.snapshot["state_hash"]),
+            "failure":self.failure.as_ref().map(compact_failure),
+            "endpoint_assertions":{
+                "total":self.endpoint_assertions.len(),
+                "failed":self.endpoint_assertions.iter().filter(|assertion|assertion["passed"]!=true).count(),
+                "retained_failed":failed
+            }
+        })
+    }
+}
+
+fn assertion_summary(assertion: &Value) -> Value {
+    json!({
+        "path":assertion["path"].as_str().map(|path|path.chars().take(128).collect::<String>()),
+        "path_truncated":assertion["path"].as_str().is_some_and(|path|path.chars().count()>128),
+        "op":assertion["op"],"passed":false,
+        "actual_exists":assertion["actual_exists"],
+        "values_in_artifact":true
+    })
+}
+
+fn diff_summary(report: &DiffReport, maximum_changes: usize) -> Value {
+    json!({
+        "changes":report.changes.iter().take(maximum_changes).collect::<Vec<_>>(),
+        "complete":report.complete && report.changes.len() <= maximum_changes,
+        "artifact_diff_complete":report.complete,
+        "artifact_retained_changes":report.retained_changes,
+        "summary_truncated":report.changes.len() > maximum_changes,
+        "visited_nodes":report.visited_nodes,
+        "full_diff_in_artifact":true
+    })
+}
+
+fn compact_failure(failure: &Value) -> Value {
+    json!({
+        "kind":failure["kind"],
+        "message":failure["message"].as_str().map(|message|message.chars().take(512).collect::<String>()),
+        "first_failing_tick":failure["first_failing_tick"],
+        "attempted_tick":failure["attempted_tick"],
+        "details_in_artifact":true
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn case() -> EvaluationCase {
+        serde_json::from_value(json!({
+            "name":"ticks", "scenario":{"path":"main.scene.json","ticks":5,"assertions":[{"path":"/tick","op":"eq","value":5}]},
+            "invariants":[{"path":"/tick","op":"lte","value":2}]
+        })).unwrap()
+    }
+
+    #[test]
+    fn explicit_batch_deadlines_do_not_expand_interactive_debugger_deadlines() {
+        let mut case = case();
+        case.timeout_ms = MAX_TIMEOUT_MS;
+        validate_cases(&[case.clone()]).unwrap();
+        let request = worker_request(&documents(), &case).unwrap();
+        let cause = process::invoke(Path::new("/unused"), "unused", &request, 10_001).unwrap_err();
+        assert_eq!(cause.code, "invalid_timeout");
+        case.timeout_ms += 1;
+        assert_eq!(validate_cases(&[case]).unwrap_err().code, "invalid_timeout");
+    }
+
+    fn documents() -> Documents {
+        BTreeMap::from([("main.scene.json".into(),Some(serde_json::to_vec(&json!({
+            "schema_version":1,"id":"10000000-0000-4000-8000-000000000001","label":"Change fixture","entities":{}
+        })).unwrap()))])
+    }
+
+    #[test]
+    fn retains_first_invariant_failure_and_never_passes_an_incomplete_candidate() {
+        let case = case();
+        let request = worker_request(&documents(), &case).unwrap();
+        let output =
+            crate::debug::worker::run(worker_request(&documents(), &case).unwrap()).unwrap();
+        let run = finish_run(request, output, &case, Instant::now());
+        assert!(!run.passed);
+        assert_eq!(run.result.as_ref().unwrap().advanced, 3);
+        assert_eq!(run.failure.as_ref().unwrap()["first_failing_tick"], 3);
+        assert!(
+            run.endpoint_assertions
+                .iter()
+                .all(|assertion| assertion["passed"] == false)
+        );
+    }
+
+    #[test]
+    fn zero_tick_case_checks_startup_and_endpoint_failures_are_distinct() {
+        let mut case = case();
+        case.scenario.ticks = 0;
+        case.invariants = vec![];
+        let request = worker_request(&documents(), &case).unwrap();
+        let output =
+            crate::debug::worker::run(worker_request(&documents(), &case).unwrap()).unwrap();
+        let run = finish_run(request, output, &case, Instant::now());
+        assert!(!run.passed);
+        assert_eq!(run.failure.unwrap()["kind"], "endpoint_assertion_failed");
+        case.invariants =
+            vec![serde_json::from_value(json!({"path":"/tick","op":"gt","value":0})).unwrap()];
+        let request = worker_request(&documents(), &case).unwrap();
+        let output =
+            crate::debug::worker::run(worker_request(&documents(), &case).unwrap()).unwrap();
+        let run = finish_run(request, output, &case, Instant::now());
+        assert_eq!(run.failure.unwrap()["first_failing_tick"], 0);
+    }
+
+    #[test]
+    fn missing_baseline_does_not_stop_candidate_evaluation_and_missing_binary_fails_closed() {
+        let case = case();
+        let evidence = evaluate(
+            Path::new("/definitely-missing-change-worker"),
+            "unused",
+            &[case],
+            &BTreeMap::new(),
+            &documents(),
+        )
+        .unwrap();
+        assert!(!evidence.passed);
+        assert!(evidence.cases[0].baseline.request.is_none());
+        assert!(evidence.cases[0].candidate.request.is_some());
+        assert_eq!(
+            evidence.cases[0].candidate.failure.as_ref().unwrap()["kind"],
+            "io_error"
+        );
+    }
+
+    #[test]
+    fn trace_comparison_uses_ticks_and_reports_omitted_coverage() {
+        let mut case = case();
+        case.scenario.ticks = 130;
+        case.scenario.assertions[0].value = Some(json!(130));
+        case.invariants.clear();
+        let request = worker_request(&documents(), &case).unwrap();
+        let output =
+            crate::debug::worker::run(worker_request(&documents(), &case).unwrap()).unwrap();
+        let run = finish_run(request, output, &case, Instant::now());
+        assert!(run.passed);
+        let coverage = trace_coverage(run.result.as_ref());
+        assert_eq!(coverage["omitted_trace_ticks"], 2);
+        assert_eq!(coverage["first_retained_tick"], 3);
+        let comparison = compare_runs(&run, &run).unwrap();
+        assert!(comparison.state.unwrap().changes.is_empty());
+        assert!(comparison.retained_trace.unwrap().changes.is_empty());
+    }
+}

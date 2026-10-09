@@ -325,56 +325,69 @@ pub(super) fn validate_overlay_with_assets(
     }
     let mut reports = Vec::new();
     for root in roots {
-        let scene = scenes.get(&root).ok_or_else(|| {
-            CliError::new(
-                "read_set_incomplete",
-                "World root must exist in the final guarded read set",
-                json!({"path":root}),
-            )
-        })?;
-        let definition = crate::world::definition(scene)?;
-        if definition
-            .scenes
-            .get(&scene.id)
-            .is_none_or(|entry| entry.path != root)
-        {
-            return Err(CliError::new(
-                "world_invalid",
-                "World root must declare its own guarded path",
-                json!({"path":root}),
-            ));
-        }
-        let mut members = BTreeMap::new();
-        for (id, entry) in &definition.scenes {
+        let bundle = world_bundle(&root, &scenes)?;
+        let definition = crate::world::definition(&bundle.scenes[&bundle.root_scene])?;
+        for entry in definition.scenes.values() {
             scene_path(project, &entry.path)?;
-            let member = scenes.get(&entry.path).ok_or_else(|| {
-                CliError::new(
-                    "read_set_incomplete",
-                    "Every final world dependency must be a present guarded scene",
-                    json!({"world_root":root,"path":entry.path,"scene_id":id}),
-                )
-            })?;
-            if &member.id != id {
-                return Err(CliError::new(
-                    "world_invalid",
-                    "World member path resolves to another UUID",
-                    json!({"path":entry.path,"expected":id,"actual":member.id}),
-                ));
-            }
-            members.insert(id.clone(), member.clone());
         }
-        let bundle = WorldBundle {
-            format: "engine-world".into(),
-            version: 1,
-            root_scene: scene.id.clone(),
-            scenes: members,
-        };
         bundle.validate().map_err(|message| {
             CliError::new("world_invalid", message, json!({"world_root":root}))
         })?;
-        reports.push(json!({"path":root,"world_id":scene.id,"world_revision":bundle.revision().map_err(crate::runtime_error)?}));
+        reports.push(json!({"path":root,"world_id":bundle.root_scene,"world_revision":bundle.revision().map_err(crate::runtime_error)?}));
     }
     Ok(json!(reports))
+}
+
+/// Pure graph assembly shared by publication and pinned runtime experiments.
+/// No application registry or plugin validator runs here. Publication validates
+/// the assembled bundle; experiments do so inside their bounded worker.
+pub(super) fn world_bundle(
+    root: &str,
+    scenes: &BTreeMap<String, Scene>,
+) -> Result<WorldBundle, CliError> {
+    let scene = scenes.get(root).ok_or_else(|| {
+        CliError::new(
+            "read_set_incomplete",
+            "World root must exist in the final guarded read set",
+            json!({"path":root}),
+        )
+    })?;
+    let definition = crate::world::definition(scene)?;
+    if definition
+        .scenes
+        .get(&scene.id)
+        .is_none_or(|entry| entry.path != root)
+    {
+        return Err(CliError::new(
+            "world_invalid",
+            "World root must declare its own guarded path",
+            json!({"path":root}),
+        ));
+    }
+    let mut members = BTreeMap::new();
+    for (id, entry) in &definition.scenes {
+        let member = scenes.get(&entry.path).ok_or_else(|| {
+            CliError::new(
+                "read_set_incomplete",
+                "Every final world dependency must be a present guarded scene",
+                json!({"world_root":root,"path":entry.path,"scene_id":id}),
+            )
+        })?;
+        if &member.id != id {
+            return Err(CliError::new(
+                "world_invalid",
+                "World member path resolves to another UUID",
+                json!({"path":entry.path,"expected":id,"actual":member.id}),
+            ));
+        }
+        members.insert(id.clone(), member.clone());
+    }
+    Ok(WorldBundle {
+        format: "engine-world".into(),
+        version: 1,
+        root_scene: scene.id.clone(),
+        scenes: members,
+    })
 }
 
 /// Existing files use their canonical spelling and (on Unix) physical identity.

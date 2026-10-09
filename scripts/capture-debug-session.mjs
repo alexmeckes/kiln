@@ -5,6 +5,11 @@ import { resolve, dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import {
+  verifyBuildPublication,
+  stageVerifiedWeb,
+  publicationSummary,
+} from './verify-build-publication.mjs';
+import {
   argumentsMap,
   boundedInteger,
   staticServer,
@@ -39,21 +44,12 @@ assert.equal(
   'string',
   'This experiment has no matching retained browser build; rebuild and start an independent game project',
 );
-const web = await realpath(bundle.web_root);
-if (bundle.identity.build_id) {
-  const provenance = JSON.parse(await readFile(join(web, '..', 'provenance.json'), 'utf8'));
-  assert.equal(
-    provenance.build_id,
-    bundle.identity.build_id,
-    'Selected web bundle build differs from debug identity',
-  );
-  const wasmBytes = await readFile(join(web, 'pkg/engine_web_bg.wasm'));
-  assert.equal(
-    createHash('sha256').update(wasmBytes).digest('hex'),
-    provenance.payloads.wasm,
-    'Selected Wasm payload differs from build provenance',
-  );
-}
+const publication = await verifyBuildPublication({
+  webRoot: bundle.web_root,
+  buildId: bundle.identity.build_id,
+  projectRoot: bundle.project_root,
+  executableHash: bundle.reproduction?.sha256,
+});
 const assets = await realpath(join(bundle.project_root, 'assets')).catch(() => null);
 const width = boundedInteger(options, 'width', 1280, 320, 4096);
 const height = boundedInteger(options, 'height', 720, 240, 2160);
@@ -101,12 +97,14 @@ const routes = new Map([
   ['/__bundle.json', { body: bundleBytes, type: 'application/json' }],
   [
     '/__capture-runtime.js',
-    { body: await readFile(join(web, 'player-runtime.js')), type: 'text/javascript' },
+    { body: publication.files.get('player-runtime.js'), type: 'text/javascript' },
   ],
 ]);
-const server = await staticServer(web, { routes, assets, verifyAssetHashes: true });
+const executionWeb = await stageVerifiedWeb(publication);
+let server;
 let browser;
 try {
+  server = await staticServer(executionWeb.root, { routes, assets, verifyAssetHashes: true });
   browser = await launchBrowser({
     executable: options.get('executable'),
     software: options.has('software'),
@@ -144,6 +142,7 @@ try {
     software_forced: options.has('software'),
     bundle_sha256: createHash('sha256').update(bundleBytes).digest('hex'),
     verifier_sha256: createHash('sha256').update(verifierBytes).digest('hex'),
+    publication: publicationSummary(publication),
     image: {
       path: 'capture.png',
       sha256: createHash('sha256').update(image).digest('hex'),
@@ -156,10 +155,11 @@ try {
   await context.close();
   console.log(JSON.stringify({ ok: true, output, capture: record }, null, 2));
 } catch (error) {
-  if (server.integrityErrors.length)
+  if (server?.integrityErrors.length)
     throw new Error('Asset SHA256 integrity check failed before capture', { cause: error });
   throw error;
 } finally {
   await browser?.close();
-  await server.close();
+  await server?.close();
+  await executionWeb.dispose();
 }

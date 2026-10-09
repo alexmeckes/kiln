@@ -4,6 +4,7 @@ pub mod asset_pipeline;
 mod asset_references;
 pub mod audio;
 mod authoring;
+pub mod changes;
 pub mod character;
 pub mod content;
 pub mod debug;
@@ -47,6 +48,13 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Prepare, evaluate and publish a guarded scene change against fixed scenarios.
+    Change {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
     /// Query bounded authored entities and asset consumers without building or running startup.
     Query {
         #[arg(long, default_value = ".")]
@@ -316,6 +324,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         return result;
     }
     match cli.command {
+        Command::Change { project, request } => {
+            project::Project::open(&project)?.change(changes::ChangeRequest::from_json(
+                &read_bounded(&request, changes::MAX_REQUEST_BYTES as u64)?,
+            )?)
+        }
         Command::Query { project, request } => {
             project::Project::open(&project)?.query(query::QueryRequest::from_json(&read_bounded(
                 &request,
@@ -357,6 +370,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             "asset_pipeline_schema": asset_pipeline::request_schema(),
             "progress_schema": progress::request_schema(),
             "query_schema": query::request_schema(),
+            "change_schema": changes::request_schema(),
             "world_schema": world::request_schema(),
             "ui_layout_schema": ui::request_schema(),
             "transaction_schema": transaction::request_schema(),
@@ -462,6 +476,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "Group isolation requires cooperating Project operations and their project lock; raw filesystem readers can observe partial publication"
             ],
             });
+            value["change_schema"] = changes::request_schema();
+            value["change_limits"] = changes::limits();
             value["query_schema"] = query::request_schema();
             value["query_limits"] = query::limits();
             value["asset_pipeline_schema"] = asset_pipeline::request_schema();
@@ -470,6 +486,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .as_array_mut()
                 .expect("capability operations")
                 .extend([
+                    json!("change.prepare"),
+                    json!("change.status"),
+                    json!("change.evaluate"),
+                    json!("change.bundle"),
+                    json!("change.publish"),
                     json!("query.entities"),
                     json!("query.asset_consumers"),
                     json!("query.guards"),

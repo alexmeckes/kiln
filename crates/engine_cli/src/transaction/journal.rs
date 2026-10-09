@@ -277,7 +277,7 @@ pub(super) fn execute(project: &Project, request: TransactionRequest) -> Result<
 /// absence of other matching entities. Check after historical retry lookup but
 /// before staging, while holding the project guard. Archive every consumed
 /// document as a read dependency so recovery retains the same contract.
-fn validate_query_read_set(
+pub(super) fn validate_query_read_set(
     project: &Project,
     observation: Option<&crate::query::ProjectObservation>,
     read_set: &BTreeMap<String, super::DocumentGuard>,

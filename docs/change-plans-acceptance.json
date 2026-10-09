@@ -1,0 +1,1685 @@
+{
+  "format": "engine-change-plans-acceptance",
+  "version": 1,
+  "status": "passed_recorded_scope",
+  "passed": true,
+  "recorded_date": "2026-10-08",
+  "date_timezone": "America/Los_Angeles",
+  "scope": "Executable scene change plans: public operations, supervised fixed baseline/candidate scenarios, exact guarded publication and undo, and separately verified matching Wasm/browser captures.",
+  "evidence_storage": "Raw reports, immutable bundles, generated builds and captures are retained locally under ignored test-results/change-plans; this checked-in record preserves their hashes. Validation logs are local /tmp artifacts.",
+  "native": {
+    "passed": true,
+    "summary": {
+      "path": "test-results/change-plans/20261008-2/native-summary.json",
+      "sha256": "c9d19968edc78026febbd855db8de0c603667b7ebd8d71382a7e919dfac73f42",
+      "bytes": 8062
+    },
+    "profile": "dev",
+    "games": {
+      "action": {
+        "name": "Signal Run",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/action/report.json",
+          "sha256": "225de9a8dfe5c9c1e81de879f86c66c0598509f783404b98c1b8881492e936d6",
+          "bytes": 59550
+        },
+        "build": {
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "source_hash": "600a462254e3a84de436a5d09e6e42df7417edbf1e2589ad363a0a4a4326fbbd",
+          "identities": {
+            "authoring": "34b6b833393eb9cfade64225a7808b15264d1693a921ae0d43c0d753664fcaed",
+            "editor": "fb6fe4809bd8293baf17f459081c546ec4eaa52453478859c3e71aebf9a1d8db",
+            "native": "d994553b7dbcad0d789fbb32fdb6190c6e2e0c6ff252320d748532e0897fb814",
+            "presentation": "cac23fdaf1f212a939352948f09c275063a0a411dc1ca6106814df21e29caf26",
+            "simulation": "d8df5b87a5c643d32aaef63c0d6fa42f6f7a64daa0192115d0ccaed76b0019a3",
+            "wasm": "1c8a16829d44f76377c427318dd2d3698d49057ed2619dc9bf46f5bebde2a3d7"
+          },
+          "native": "test-results/change-plans/20261008-2/action/game/.engine/builds/5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96/engine_project",
+          "web": "test-results/change-plans/20261008-2/action/game/.engine/builds/5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96/web"
+        },
+        "candidate_id": "daf76bfabcdbb22350dd928131ad6a2f1fb92c970e09e5c426c3b390e84c7367",
+        "evaluation_id": "1dbe30b662284e53ef2509f80b485b803a0e242c63b84c6632f92eee0e50a2f4",
+        "query_observation": {
+          "inventory_hash": "755d7a863d74873480fb50b4803bf3c3f79f120ab25c79873dbf0871fe8bcb80",
+          "project_id": "e569fca25ce9ba09ce194d8547983f90fb86447c6935a2280a96e8442aa697aa",
+          "runtime_catalog": "4d7b55815428a61b3eccc7465fe868d5c2e6f840dbffc3c10601cb192a47387d",
+          "validation_catalog": "0b3eb4de30f75f32a4aac242510c4b45d420d9a13d4482d6da69d34b37733f90"
+        },
+        "bundle": {
+          "path": "test-results/change-plans/20261008-2/action/game/.engine/changes/bundles/3ada15c043c73dd667c82136ad9c778ef9b8ce82765d8caa7019c1d6630a0ced.json",
+          "sha256": "3ada15c043c73dd667c82136ad9c778ef9b8ce82765d8caa7019c1d6630a0ced",
+          "bytes": 125339928,
+          "capture_status_in_immutable_bundle": "not_captured"
+        },
+        "gameplay_mutations": [
+          {
+            "entity": "30000000-0000-4000-8000-000000000200",
+            "component": "signal.drone_navigation@1",
+            "field": "patrol_speed",
+            "before": 1.5,
+            "after": 1.25
+          }
+        ],
+        "observed_runtime_scalar": {
+          "pointer": "/scene/entities/30000000-0000-4000-8000-000000000200/components/engine.navigation_agent@1/speed",
+          "candidate": 1.25,
+          "baseline": 1.5
+        },
+        "presentation_check": {
+          "artifact": {
+            "path": "test-results/change-plans/20261008-2/action/presentation-check.json",
+            "sha256": "afa16ee1a4d7649321685e3630c271e05ad2ad1a8e6ac00d747428f49d494341",
+            "bytes": 1035
+          },
+          "entity": "30000000-0000-4000-8000-000000000605",
+          "case": "preview",
+          "tick": 60,
+          "baseline": {
+            "text": "Restart / R",
+            "background": [
+              0.15000000596046448,
+              0.20000000298023224,
+              0.27000001072883606,
+              0.8999999761581421
+            ]
+          },
+          "candidate": {
+            "text": "Retry / R",
+            "background": [
+              0.3499999940395355,
+              0.11999999731779099,
+              0.25999999046325684,
+              0.9599999785423279
+            ]
+          },
+          "expected_typed": {
+            "text": "Retry / R",
+            "background": [
+              0.3499999940395355,
+              0.11999999731779099,
+              0.25999999046325684,
+              0.9599999785423279
+            ]
+          },
+          "passed": true
+        },
+        "cases": [
+          {
+            "endpoint_assertions": 6,
+            "invariants": 0,
+            "mode": "session",
+            "name": "campaign",
+            "path": "scenes/hub.scene.json",
+            "seed": 17,
+            "ticks": 1820,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 1820,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 6
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "43bc035198a41ac6c9d19a798b1fd86e20682df13aec1b296641638c9549fcc7",
+              "wall_time_ms": 233932
+            },
+            "candidate": {
+              "advanced": 1820,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 6
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "4df01474b2cf8997d2d9366e9b31586713d1dd36a3cdd9cdb9133aac88b08250",
+              "wall_time_ms": 189829
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 1820,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1693,
+                "last_retained_tick": 1820,
+                "omitted_trace_ticks": 1692,
+                "retained_tick_hashes": 1820,
+                "retained_trace_ticks": 128
+              },
+              "candidate": {
+                "advanced_ticks": 1820,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1693,
+                "last_retained_tick": 1820,
+                "omitted_trace_ticks": 1692,
+                "retained_tick_hashes": 1820,
+                "retained_trace_ticks": 128
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 2,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "traversal",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 71,
+            "timeout_ms": 10000,
+            "baseline": {
+              "advanced": 71,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "270fd000d0742338c765280a31b48f4e48b4c33668b94f9a9df9fda926aea108",
+              "wall_time_ms": 4761
+            },
+            "candidate": {
+              "advanced": 71,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "f933572e6e2094ae581d64756d1a8ef1d5e0bc8b919ec24742ce6b3653f35784",
+              "wall_time_ms": 4852
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 71,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 71,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 71,
+                "retained_trace_ticks": 71
+              },
+              "candidate": {
+                "advanced_ticks": 71,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 71,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 71,
+                "retained_trace_ticks": 71
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 1,
+            "invariants": 1,
+            "mode": "scene",
+            "name": "preview",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 60,
+            "timeout_ms": 10000,
+            "baseline": {
+              "advanced": 60,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "da6e318d1cd5a297458909631a30fa6e5f43d6d9b9c6118546902e6ca2ed9ba8",
+              "wall_time_ms": 4140
+            },
+            "candidate": {
+              "advanced": 60,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "df915e6e1c0ff7c70cda125788c196b4a4bdba8d44ff70586c90d33c365588bd",
+              "wall_time_ms": 4098
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 60,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 60,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 60,
+                "retained_trace_ticks": 60
+              },
+              "candidate": {
+                "advanced_ticks": 60,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 60,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 60,
+                "retained_trace_ticks": 60
+              }
+            }
+          }
+        ],
+        "negative_controls": [
+          {
+            "error_code": "change_tests_failed",
+            "exit_code": 1,
+            "request": {
+              "path": "test-results/change-plans/20261008-2/action/009-change.request.json",
+              "sha256": "8c7eae51026424818e3cf755a49db53e7fdc95e0cf2873187cb70114e65f6125",
+              "bytes": 238
+            },
+            "response": {
+              "path": "test-results/change-plans/20261008-2/action/009-change.stdout.json",
+              "sha256": "c9d8460b2f904f5630d61f8f871076d905860429ebda66dcb13bcba3c7bbe884",
+              "bytes": 163
+            }
+          },
+          {
+            "error_code": "stale_query_observation",
+            "exit_code": 1,
+            "request": {
+              "path": "test-results/change-plans/20261008-2/action/017-change.request.json",
+              "sha256": "370d82707200729415609adc40ecc0bef5bf049e9103a943bf241f7d43c25024",
+              "bytes": 235
+            },
+            "response": {
+              "path": "test-results/change-plans/20261008-2/action/017-change.stdout.json",
+              "sha256": "9acac549b38d3de68f1a82eb6baa94ba4dc8327230f26f3a075e34f6d6b2f0c3",
+              "bytes": 1016
+            }
+          }
+        ],
+        "stale_candidate": {
+          "candidate_id": "f9937517aa34e4c848f80e466c0ae469ebf50d4232d9435448a684b1621f31bd",
+          "evaluation_id": "a960fe42a4de61e36746a95a09e850bf2bbe05087db389f63d3ab8459c5d7389"
+        },
+        "checks": [
+          "Failed endpoint assertion cannot publish and leaves every authored file unchanged",
+          "New nonmatching authored document rejects publication; retained experiment reproduces; grouped undo restores sources",
+          "Full campaign and short cases pass on both sides; native preview consumes changed gameplay value and presentation",
+          "Publication and exact retry use tested scene bytes and the shared durable journal",
+          "Grouped undo restores exact authored bytes; original game remains unchanged; immutable capture bundle retained"
+        ],
+        "publication": {
+          "transaction_id": "70322120-037d-4e4a-bd1d-2ec808cbdfd3",
+          "exact_retry_and_journal_status_checked": true,
+          "writes": [
+            {
+              "path": "scenes/main.scene.json",
+              "before_revision": "63fba3cf04c29f8854178ade1bc7c3767444722672f7cd175b21415bb33be93a",
+              "after_revision": "caeacc29121bb381641d50f2f2fb5804652fee1bdb00a1df0f96b9686dbce70d"
+            }
+          ]
+        },
+        "undo": {
+          "transaction_id": "a7d73f14-178c-4fde-a53f-7eab3672424e",
+          "undo_of": "70322120-037d-4e4a-bd1d-2ec808cbdfd3",
+          "exact_authored_bytes_restored": true,
+          "source_inventory": {
+            "path": "test-results/change-plans/20261008-2/action/source-files.json",
+            "sha256": "accd21335b9ea12fb17d8dc29302f4651afe4459260e6d71557989a40d402112",
+            "bytes": 10139
+          },
+          "clone_before_inventory": {
+            "path": "test-results/change-plans/20261008-2/action/project-files-before.json",
+            "sha256": "1150be66c599bd2dc9764510db911af1c64a6769a3d3fa3902ae004656d2fd56",
+            "bytes": 10139
+          },
+          "clone_after_inventory": {
+            "path": "test-results/change-plans/20261008-2/action/project-files-after-undo.json",
+            "sha256": "1150be66c599bd2dc9764510db911af1c64a6769a3d3fa3902ae004656d2fd56",
+            "bytes": 10139
+          }
+        },
+        "source_game_unchanged": true,
+        "cache_warmup": {
+          "source": "test-results/change-plans/20261008-1/action/game/.engine/target",
+          "target": "test-results/change-plans/20261008-2/action/game/.engine/target",
+          "separate_inodes": true,
+          "witness": "wasm32-unknown-unknown/release/deps/libuuid-3620749391c24634.rlib",
+          "scope": "Cargo compilation cache only; no old build selection or provenance copied"
+        },
+        "public_cli_commands": 38
+      },
+      "tactics": {
+        "name": "Lumen Tactics",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/tactics/report.json",
+          "sha256": "def60197fcbdfa01a71a26ee349f39cae6c55191071f3052a2f805fa7d5fb54c",
+          "bytes": 57442
+        },
+        "build": {
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "source_hash": "cb4aa2a0f64f64a1773426927965dc8a545cc57d5f5baf6d345cd65880c6da03",
+          "identities": {
+            "authoring": "4ece8dbd19e539512bf37f821d092eba1620af9f6cacbb6d22d524845cbc2281",
+            "editor": "fb6fe4809bd8293baf17f459081c546ec4eaa52453478859c3e71aebf9a1d8db",
+            "native": "1d938cfa0f46de71ebc4333226f4ae0f618f8bdd0c1556c32b3c1fe61096af74",
+            "presentation": "1a95faaae7755283fba12ec66999adbcf6ea640d9d60feea49d61d6897c1c03d",
+            "simulation": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+            "wasm": "674b315297881b95e91de91906b3bf5839bbdff9b0d7349ec480ef114e1301ce"
+          },
+          "native": "test-results/change-plans/20261008-2/tactics/game/.engine/builds/1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5/engine_project",
+          "web": "test-results/change-plans/20261008-2/tactics/game/.engine/builds/1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5/web"
+        },
+        "candidate_id": "700381e9091e1de076b808aa3325536780715019eb65148e69d9543a21fdeb59",
+        "evaluation_id": "081111eaede6481f6efae8fb5f544e884f58fdfb3cadfdefe22880969e90bfde",
+        "query_observation": {
+          "inventory_hash": "421b21d03bcdd13173b2c7a743419ac37fb1f77bf8554ac8c3bbbd1bc68f6233",
+          "project_id": "92c165ace7db03ab4936a78c191e30952325456a77e00ecfe5b88c88e5713e6d",
+          "runtime_catalog": "c065261a7826e6962d8e60d09b6a8277c70ef7ba8ae80e3598c7e0ccc446ad56",
+          "validation_catalog": "1323a194bf6065670d4b621bee7a79a9ee65424807cfb195908108c9831f8c42"
+        },
+        "bundle": {
+          "path": "test-results/change-plans/20261008-2/tactics/game/.engine/changes/bundles/79bc3a621b3e81ba07f69e9455032710bf673207a9a1109fd230526b1e3b081a.json",
+          "sha256": "79bc3a621b3e81ba07f69e9455032710bf673207a9a1109fd230526b1e3b081a",
+          "bytes": 3120977,
+          "capture_status_in_immutable_bundle": "not_captured"
+        },
+        "gameplay_mutations": [
+          {
+            "entity": "20000000-0000-4000-8000-000000000001",
+            "component": "tactics.campaign@1",
+            "field": "levels[0].rows[0][0]",
+            "before": ".",
+            "after": "~",
+            "meaning": "Corner traversal cost changes from 1 to 2"
+          }
+        ],
+        "observed_runtime_scalar": {
+          "pointer": "/scene/entities/20000000-0000-4000-8000-000000000002/components/engine.grid_map@1/costs/0",
+          "candidate": 2,
+          "baseline": 1
+        },
+        "presentation_check": {
+          "artifact": {
+            "path": "test-results/change-plans/20261008-2/tactics/presentation-check.json",
+            "sha256": "b8eda731e3fdbfd214f5e7330ff0866adddb8a782139e2d9b19a5cc546ec82c8",
+            "bytes": 992
+          },
+          "entity": "20000000-0000-4000-8000-000000000301",
+          "case": "preview",
+          "tick": 60,
+          "baseline": {
+            "text": "LUMEN / TACTICS",
+            "color": [
+              0.44999998807907104,
+              0.9100000262260437,
+              0.9599999785423279,
+              1.0
+            ]
+          },
+          "candidate": {
+            "text": "LUMEN / FIELD TEST",
+            "color": [
+              0.9399999976158142,
+              0.6800000071525574,
+              0.2800000011920929,
+              1.0
+            ]
+          },
+          "expected_typed": {
+            "text": "LUMEN / FIELD TEST",
+            "color": [
+              0.9399999976158142,
+              0.6800000071525574,
+              0.2800000011920929,
+              1.0
+            ]
+          },
+          "passed": true
+        },
+        "cases": [
+          {
+            "endpoint_assertions": 4,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "campaign",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 691,
+            "timeout_ms": 300000,
+            "baseline": {
+              "advanced": 691,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 4
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "e90201393a47c3859874d5a5578564d5220497a7e18d709771807ecb739516bd",
+              "wall_time_ms": 5844
+            },
+            "candidate": {
+              "advanced": 691,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 4
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "6d64778145a6547f7781b6df4ff79efc719afdf97d1c46cc00bec7a931844932",
+              "wall_time_ms": 6604
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 691,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 564,
+                "last_retained_tick": 691,
+                "omitted_trace_ticks": 563,
+                "retained_tick_hashes": 691,
+                "retained_trace_ticks": 128
+              },
+              "candidate": {
+                "advanced_ticks": 691,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 564,
+                "last_retained_tick": 691,
+                "omitted_trace_ticks": 563,
+                "retained_tick_hashes": 691,
+                "retained_trace_ticks": 128
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 2,
+            "invariants": 0,
+            "mode": "scene",
+            "name": "movement",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 6,
+            "timeout_ms": 10000,
+            "baseline": {
+              "advanced": 6,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "8a5033b0a3694fd0b40a7900cd4c7caa0d7b9b5fae125d63c8e0649e2a84bb8a",
+              "wall_time_ms": 269
+            },
+            "candidate": {
+              "advanced": 6,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 2
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "36da6d8967c0fa1c9c3a30cd8b33d9abf4b80bd7692700c2fbe0d46d151a115c",
+              "wall_time_ms": 223
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 6,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 6,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 6,
+                "retained_trace_ticks": 6
+              },
+              "candidate": {
+                "advanced_ticks": 6,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 6,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 6,
+                "retained_trace_ticks": 6
+              }
+            }
+          },
+          {
+            "endpoint_assertions": 1,
+            "invariants": 1,
+            "mode": "scene",
+            "name": "preview",
+            "path": "scenes/main.scene.json",
+            "seed": 17,
+            "ticks": 60,
+            "timeout_ms": 10000,
+            "baseline": {
+              "advanced": 60,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "36b1423edf3b87169a81c8bb75b62f6a80709872fe4078d658ddcb195d76187f",
+              "wall_time_ms": 727
+            },
+            "candidate": {
+              "advanced": 60,
+              "endpoint_assertions": {
+                "failed": 0,
+                "retained_failed": [],
+                "total": 1
+              },
+              "failure": null,
+              "passed": true,
+              "state_hash": "1310f473d1a8095b0eba9de725b50c3d41a606f4488bcffade3e17236735491d",
+              "wall_time_ms": 769
+            },
+            "retained_coverage": {
+              "baseline": {
+                "advanced_ticks": 60,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 60,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 60,
+                "retained_trace_ticks": 60
+              },
+              "candidate": {
+                "advanced_ticks": 60,
+                "available": true,
+                "dropped_events_in_omitted_ticks": "unknown",
+                "events_dropped_within_retained_ticks": 0,
+                "first_retained_tick": 1,
+                "last_retained_tick": 60,
+                "omitted_trace_ticks": 0,
+                "retained_tick_hashes": 60,
+                "retained_trace_ticks": 60
+              }
+            }
+          }
+        ],
+        "negative_controls": [
+          {
+            "error_code": "change_tests_failed",
+            "exit_code": 1,
+            "request": {
+              "path": "test-results/change-plans/20261008-2/tactics/009-change.request.json",
+              "sha256": "8a0b27f59e1cdf351838b6c4988cdbf9759af369c61a23ee9b28ce56e1dcdf9a",
+              "bytes": 238
+            },
+            "response": {
+              "path": "test-results/change-plans/20261008-2/tactics/009-change.stdout.json",
+              "sha256": "c9d8460b2f904f5630d61f8f871076d905860429ebda66dcb13bcba3c7bbe884",
+              "bytes": 163
+            }
+          },
+          {
+            "error_code": "stale_query_observation",
+            "exit_code": 1,
+            "request": {
+              "path": "test-results/change-plans/20261008-2/tactics/017-change.request.json",
+              "sha256": "4e0ccca374a48c0b92518f8bed71f567b05ae26d1555e07b2514d569478ad3b1",
+              "bytes": 235
+            },
+            "response": {
+              "path": "test-results/change-plans/20261008-2/tactics/017-change.stdout.json",
+              "sha256": "960d909ab9382c44195902330b07e5d8a3a48bb5ba4918647241bccd4357f235",
+              "bytes": 1016
+            }
+          }
+        ],
+        "stale_candidate": {
+          "candidate_id": "bb88a5be643fde025baf830f06059390712330193287407ed63106762b2120c8",
+          "evaluation_id": "75ea97ad79a4601ba1383d22d8fd4f464c7f3868302cb3427f86b2b3d8d7bd35"
+        },
+        "checks": [
+          "Failed endpoint assertion cannot publish and leaves every authored file unchanged",
+          "New nonmatching authored document rejects publication; retained experiment reproduces; grouped undo restores sources",
+          "Full campaign and short cases pass on both sides; native preview consumes changed gameplay value and presentation",
+          "Publication and exact retry use tested scene bytes and the shared durable journal",
+          "Grouped undo restores exact authored bytes; original game remains unchanged; immutable capture bundle retained"
+        ],
+        "publication": {
+          "transaction_id": "24339233-ddad-4e82-809b-7bcbd730f36a",
+          "exact_retry_and_journal_status_checked": true,
+          "writes": [
+            {
+              "path": "scenes/main.scene.json",
+              "before_revision": "34354ad3509afc5443affb881d4c4b27dfc775407ccd6012291f55b5fe61128e",
+              "after_revision": "a9dfceed56e57c308af0919fabbef520c1e5344aa62b32853cc67391cc28ab1f"
+            }
+          ]
+        },
+        "undo": {
+          "transaction_id": "296fb3be-c34b-40c7-b4ba-f6c5ccef6e22",
+          "undo_of": "24339233-ddad-4e82-809b-7bcbd730f36a",
+          "exact_authored_bytes_restored": true,
+          "source_inventory": {
+            "path": "test-results/change-plans/20261008-2/tactics/source-files.json",
+            "sha256": "620ee0824b6474103c8b4d72ff5ee7fa8e29688d086167b95a42cbd0846cb075",
+            "bytes": 7004
+          },
+          "clone_before_inventory": {
+            "path": "test-results/change-plans/20261008-2/tactics/project-files-before.json",
+            "sha256": "716b5427a61d9460c98d6506b53a391a4a83098ea261ef30bc268ea520314066",
+            "bytes": 7004
+          },
+          "clone_after_inventory": {
+            "path": "test-results/change-plans/20261008-2/tactics/project-files-after-undo.json",
+            "sha256": "716b5427a61d9460c98d6506b53a391a4a83098ea261ef30bc268ea520314066",
+            "bytes": 7004
+          }
+        },
+        "source_game_unchanged": true,
+        "cache_warmup": {
+          "source": "test-results/change-plans/20261008-1/tactics/game/.engine/target",
+          "target": "test-results/change-plans/20261008-2/tactics/game/.engine/target",
+          "separate_inodes": true,
+          "witness": "wasm32-unknown-unknown/release/deps/libuuid-3620749391c24634.rlib",
+          "scope": "Cargo compilation cache only; no old build selection or provenance copied"
+        },
+        "public_cli_commands": 38
+      }
+    },
+    "coverage": {
+      "games": 2,
+      "check_groups_per_game": 5,
+      "fixed_cases_per_game": 3,
+      "positive_baseline_candidate_runs": 12,
+      "positive_simulated_ticks_across_both_sides": 5416,
+      "source_games_unchanged": true,
+      "private_clones_restored_to_exact_authored_bytes": true,
+      "public_cli_commands": 76
+    },
+    "scope": "The 12 positive runs exclude the intentional failing-assertion and stale-inventory control experiments. CLI command count includes expected rejected operations. Every fixed case is replayed independently on baseline and candidate.",
+    "ui_verification": "The native harness processes started before the explicit UI checker was added. Supplemental presentation-check.json files independently compare exact native snapshot UI text and typed f32 color/background fields against the pinned proposed scenes at tick 60. No tolerance or observed-value rounding was introduced.",
+    "timing_scope": "Recorded wall times are single local dev-profile observations including worker startup, per-tick snapshot/checkpoint capture and evidence transport. They are not runtime performance benchmarks or productivity measurements."
+  },
+  "validation": [
+    {
+      "stage": "earlier_before_final_sdk_refinements",
+      "command": "cargo test --workspace --locked",
+      "passed": true,
+      "log": {
+        "path": "/tmp/engine-change-workspace-tests.log",
+        "sha256": "1733b6a79b906ee1180d142cc1973666d28f949627f540d70d47363adee7f2af",
+        "bytes": 84755
+      },
+      "test_result_blocks": 102,
+      "tests": {
+        "passed": 765,
+        "failed": 0,
+        "ignored": 1
+      }
+    },
+    {
+      "stage": "final_sdk",
+      "command": "cargo test -p engine_cli --locked",
+      "passed": true,
+      "log": {
+        "path": "/tmp/engine-change-cli-final.log",
+        "sha256": "e62219b3477636d9740dcece3b0b3751e46e26ff1b7136b544b95a9ab46e80ae",
+        "bytes": 31525
+      },
+      "test_result_blocks": 28,
+      "tests": {
+        "passed": 275,
+        "failed": 0,
+        "ignored": 1
+      }
+    },
+    {
+      "stage": "final_sdk_explicit_ignored_test",
+      "command": "cargo test -p engine_cli --test changes_evaluation --locked -- --ignored",
+      "passed": true,
+      "log": {
+        "path": "/tmp/engine-change-fault-final.log",
+        "sha256": "213261ca26081761fefca1487943201b9103479be6f43125cf0529482fecc79d",
+        "bytes": 1040
+      },
+      "test_result_blocks": 1,
+      "tests": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      }
+    },
+    {
+      "stage": "final_sdk",
+      "command": "cargo build -p engine_cli --example debug_faults --locked",
+      "passed": true,
+      "log": {
+        "path": "/tmp/engine-change-fault-build-final.log",
+        "sha256": "160b7e3411fa55a2b254a986232c44fa2b7dec72083e8bffbc71a29520ccfd5c",
+        "bytes": 754
+      }
+    },
+    {
+      "stage": "final_sdk",
+      "command": "cargo build -p engine_cli --locked",
+      "passed": true,
+      "log": {
+        "path": "/tmp/engine-change-build-final.log",
+        "sha256": "3a8df169eb2929f4567cc30aec79e45c6752688187a1a9232a6f93df277d9c3c",
+        "bytes": 853
+      }
+    },
+    {
+      "stage": "final_sdk",
+      "command": "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "passed": true,
+      "log": {
+        "path": "/tmp/engine-change-clippy-final.log",
+        "sha256": "a615332ffab72a76be77952509f271c2ff5a6b562768c385fb2a648af949594e",
+        "bytes": 878
+      }
+    },
+    {
+      "stage": "final_sdk",
+      "command": "npm run format:check",
+      "passed": true,
+      "log": {
+        "path": "/tmp/engine-change-format-final.log",
+        "sha256": "1f3f9ea97b217362df7f30528f25f53b64deb15193191b3db1223d4061870178",
+        "bytes": 231
+      }
+    },
+    {
+      "stage": "feature_validation",
+      "command": "npm run test:host",
+      "passed": true,
+      "log": {
+        "path": "/tmp/engine-change-host.log",
+        "sha256": "22e39c400f3d8cd78db39cf450243f3e45be75692a01a0855714f1f9893df0c9",
+        "bytes": 10283
+      },
+      "script_commands": [
+        "node scripts/check-editor-recovery.mjs",
+        "node scripts/check-game-host.mjs",
+        "node scripts/check-debug-panel.mjs",
+        "node scripts/check-character-authoring.mjs",
+        "node scripts/check-studio-progress.mjs",
+        "node scripts/check-navigation-overlay.mjs",
+        "node scripts/check-world-host.mjs",
+        "node scripts/check-browser-profiler.mjs",
+        "node scripts/check-performance-campaign.mjs",
+        "node scripts/check-performance-campaign-acceptance.mjs",
+        "node scripts/check-player-observation-contract.mjs",
+        "node scripts/check-effects-panel.mjs",
+        "node scripts/check-content2d-panels.mjs",
+        "node scripts/check-audio-host.mjs",
+        "node scripts/check-audio-panel.mjs",
+        "node scripts/check-desktop-storage.mjs",
+        "node scripts/check-progress-storage.mjs",
+        "node scripts/check-progress-admission.mjs"
+      ]
+    },
+    {
+      "stage": "final_capture_harness",
+      "command": "node scripts/check-capture-state.mjs",
+      "passed": true,
+      "report": {
+        "path": "test-results/change-plans/20261008-2/check-capture-state-report.json",
+        "sha256": "a7a909bb52e06dc938871e13422fd06699d94cba60716efff923a513231071d4",
+        "bytes": 392
+      },
+      "checks": {
+        "passed": true,
+        "checks": [
+          "Complete equality passes independent of object key order",
+          "Bounded diagnostic identifies escaped JSON pointer and exact scalar values",
+          "Signed-zero mismatch remains strict and raw JSON/binary64 evidence is retained",
+          "Large mismatch fails exact comparison without an assertion diff; complete states retained despite bounded locator"
+        ]
+      }
+    },
+    {
+      "stage": "final_capture_harness",
+      "passed": true,
+      "report": {
+        "path": "test-results/change-plans/20261008-2/checkpoint-contract-jnbYBL/report.json",
+        "sha256": "a3139da696bcb5dfbd37d486b6c7d6fca341b0abbd6f2bb205df31eb4e7b0d8f",
+        "bytes": 472
+      },
+      "scope": "Actual pinned Wasm scene/session checkpoint export contract at tick zero; separate from campaign replay and browser capture.",
+      "checks": {
+        "passed": true,
+        "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+        "checks": [
+          {
+            "name": "campaign",
+            "mode": "session",
+            "exact_active_checkpoint": true,
+            "exact_session_save": true,
+            "complete_startup_snapshot": true
+          },
+          {
+            "name": "preview",
+            "mode": "scene",
+            "exact_active_checkpoint": true,
+            "exact_session_save": false,
+            "complete_startup_snapshot": true
+          }
+        ]
+      }
+    }
+  ],
+  "browser": {
+    "status": "passed_recorded_scope",
+    "planned_capture_configurations": 10,
+    "completed_capture_configurations": 10,
+    "captures": [
+      {
+        "game": "action",
+        "configuration": "campaign-candidate-webgpu-3",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/action/captures/campaign-candidate-webgpu-3/report.json",
+          "sha256": "8fb25b8667e7e8aba012e0173f8a9699a2050971cb2d7117aafe2977a0b089c2",
+          "bytes": 9802
+        },
+        "passed": true,
+        "case": "campaign",
+        "side": "candidate",
+        "matching_tick_hashes": 1820,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "exact_session_save": true,
+        "bundle_sha256": "3ada15c043c73dd667c82136ad9c778ef9b8ce82765d8caa7019c1d6630a0ced",
+        "identity": {
+          "candidate_id": "daf76bfabcdbb22350dd928131ad6a2f1fb92c970e09e5c426c3b390e84c7367",
+          "evaluation_id": "1dbe30b662284e53ef2509f80b485b803a0e242c63b84c6632f92eee0e50a2f4",
+          "case": "campaign",
+          "side": "candidate",
+          "mode": "session",
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "application_identity": "d8df5b87a5c643d32aaef63c0d6fa42f6f7a64daa0192115d0ccaed76b0019a3",
+          "state_hash": "4df01474b2cf8997d2d9366e9b31586713d1dd36a3cdd9cdb9133aac88b08250",
+          "tick": 1820,
+          "local_tick": 1,
+          "active_scene": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+          "world_id": "e4917b6f-6026-4631-acb8-f5a2f70a2530",
+          "transition_sequence": 4,
+          "world_revision": "e2d0abddfa9353f8ecbad7a1649a9cfd39ee8283c3afffb63272bd9da416abc5",
+          "scene_revision": "b93a04913ed457f52d0193d8210fd1c875ca1aa2039518e7b81151500290c761"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "web_sha256": "60f7220110c1e2429707f20baee20a8c0192b8113161e4822f4f2e901b431af9",
+          "normalized_web_sha256": "9febe1ae5966f1c2a91237974f2263299e316fd91cf8523fc1a604f4d19ea21d",
+          "native_sha256": "7fc19c40f44ed1a94fd43f00e049ed8759d4c6dfdea51e9031fc0a730204f497",
+          "wasm_sha256": "1d411e712361662909c39864bcee76e9aad13d55c5f84d29838e9965dd8a6d35",
+          "provenance_sha256": "ffd0d2939321f927bf37db9f90a55bf47673826307352fae5a4593ff376c569e",
+          "files": 27,
+          "bytes": 33187623,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:46:36.173Z",
+        "requested_backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "adapter": "",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/action/captures/campaign-candidate-webgpu-3/browser/capture.png",
+          "sha256": "d94156ee003c7d21214aee656b01dc26032a8df09bae93d4d6e5a1b269114043",
+          "bytes": 70830
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf",
+        "process": {
+          "path": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu-3.process.json",
+          "sha256": "7b73a88399af07fa177ea762eda3291e417d6fb2e36d6c4afc809debc1e092dd",
+          "bytes": 512
+        },
+        "process_log": {
+          "path": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu-3.capture.stderr.log",
+          "sha256": "c948783e0bc7faaf169d9c8ebf21f1fa721eab8934bc9e5ca772136ba1d98cbc",
+          "bytes": 8030
+        }
+      },
+      {
+        "game": "action",
+        "configuration": "preview-baseline-webgl",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/action/captures/preview-baseline-webgl/report.json",
+          "sha256": "136182a7d02fab59829091b9d3f4d9c9717f59b66cc0711dc24fba548e6ec61f",
+          "bytes": 9732
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "baseline",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "3ada15c043c73dd667c82136ad9c778ef9b8ce82765d8caa7019c1d6630a0ced",
+        "identity": {
+          "candidate_id": "daf76bfabcdbb22350dd928131ad6a2f1fb92c970e09e5c426c3b390e84c7367",
+          "evaluation_id": "1dbe30b662284e53ef2509f80b485b803a0e242c63b84c6632f92eee0e50a2f4",
+          "case": "preview",
+          "side": "baseline",
+          "mode": "scene",
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "application_identity": "d8df5b87a5c643d32aaef63c0d6fa42f6f7a64daa0192115d0ccaed76b0019a3",
+          "state_hash": "da6e318d1cd5a297458909631a30fa6e5f43d6d9b9c6118546902e6ca2ed9ba8",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "694521b50c68dee47301c882527ba079758fae0be18d5ff5c1b5febe6e8bc650"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "web_sha256": "60f7220110c1e2429707f20baee20a8c0192b8113161e4822f4f2e901b431af9",
+          "normalized_web_sha256": "9febe1ae5966f1c2a91237974f2263299e316fd91cf8523fc1a604f4d19ea21d",
+          "native_sha256": "7fc19c40f44ed1a94fd43f00e049ed8759d4c6dfdea51e9031fc0a730204f497",
+          "wasm_sha256": "1d411e712361662909c39864bcee76e9aad13d55c5f84d29838e9965dd8a6d35",
+          "provenance_sha256": "ffd0d2939321f927bf37db9f90a55bf47673826307352fae5a4593ff376c569e",
+          "files": 27,
+          "bytes": 33187623,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:31:23.109Z",
+        "requested_backend": "webgl",
+        "actual_backend": "Gl",
+        "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/action/captures/preview-baseline-webgl/browser/capture.png",
+          "sha256": "004da0a84c1384e92c09d3e4d0b9f0bd7bc1b40c899c93174eb881a21cbafdf6",
+          "bytes": 72455
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "action",
+        "configuration": "preview-baseline-webgpu",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/action/captures/preview-baseline-webgpu/report.json",
+          "sha256": "b5115276b86a1d48394c0b962e01686420395a52868bc828621d3caf17a1ff40",
+          "bytes": 9674
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "baseline",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "3ada15c043c73dd667c82136ad9c778ef9b8ce82765d8caa7019c1d6630a0ced",
+        "identity": {
+          "candidate_id": "daf76bfabcdbb22350dd928131ad6a2f1fb92c970e09e5c426c3b390e84c7367",
+          "evaluation_id": "1dbe30b662284e53ef2509f80b485b803a0e242c63b84c6632f92eee0e50a2f4",
+          "case": "preview",
+          "side": "baseline",
+          "mode": "scene",
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "application_identity": "d8df5b87a5c643d32aaef63c0d6fa42f6f7a64daa0192115d0ccaed76b0019a3",
+          "state_hash": "da6e318d1cd5a297458909631a30fa6e5f43d6d9b9c6118546902e6ca2ed9ba8",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "694521b50c68dee47301c882527ba079758fae0be18d5ff5c1b5febe6e8bc650"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "web_sha256": "60f7220110c1e2429707f20baee20a8c0192b8113161e4822f4f2e901b431af9",
+          "normalized_web_sha256": "9febe1ae5966f1c2a91237974f2263299e316fd91cf8523fc1a604f4d19ea21d",
+          "native_sha256": "7fc19c40f44ed1a94fd43f00e049ed8759d4c6dfdea51e9031fc0a730204f497",
+          "wasm_sha256": "1d411e712361662909c39864bcee76e9aad13d55c5f84d29838e9965dd8a6d35",
+          "provenance_sha256": "ffd0d2939321f927bf37db9f90a55bf47673826307352fae5a4593ff376c569e",
+          "files": 27,
+          "bytes": 33187623,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:31:22.974Z",
+        "requested_backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "adapter": "",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/action/captures/preview-baseline-webgpu/browser/capture.png",
+          "sha256": "004da0a84c1384e92c09d3e4d0b9f0bd7bc1b40c899c93174eb881a21cbafdf6",
+          "bytes": 72455
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "action",
+        "configuration": "preview-candidate-webgl",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/action/captures/preview-candidate-webgl/report.json",
+          "sha256": "2d07c6a2c45112ac684472d0c144c01d0434db73b883a79ed32e58f64539c134",
+          "bytes": 9734
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "candidate",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "3ada15c043c73dd667c82136ad9c778ef9b8ce82765d8caa7019c1d6630a0ced",
+        "identity": {
+          "candidate_id": "daf76bfabcdbb22350dd928131ad6a2f1fb92c970e09e5c426c3b390e84c7367",
+          "evaluation_id": "1dbe30b662284e53ef2509f80b485b803a0e242c63b84c6632f92eee0e50a2f4",
+          "case": "preview",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "application_identity": "d8df5b87a5c643d32aaef63c0d6fa42f6f7a64daa0192115d0ccaed76b0019a3",
+          "state_hash": "df915e6e1c0ff7c70cda125788c196b4a4bdba8d44ff70586c90d33c365588bd",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "b9dd549b4219c0d27b6f2fe257be3d19bbdc39957f9ddbf902538676dc5d58da"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "web_sha256": "60f7220110c1e2429707f20baee20a8c0192b8113161e4822f4f2e901b431af9",
+          "normalized_web_sha256": "9febe1ae5966f1c2a91237974f2263299e316fd91cf8523fc1a604f4d19ea21d",
+          "native_sha256": "7fc19c40f44ed1a94fd43f00e049ed8759d4c6dfdea51e9031fc0a730204f497",
+          "wasm_sha256": "1d411e712361662909c39864bcee76e9aad13d55c5f84d29838e9965dd8a6d35",
+          "provenance_sha256": "ffd0d2939321f927bf37db9f90a55bf47673826307352fae5a4593ff376c569e",
+          "files": 27,
+          "bytes": 33187623,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:31:29.121Z",
+        "requested_backend": "webgl",
+        "actual_backend": "Gl",
+        "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/action/captures/preview-candidate-webgl/browser/capture.png",
+          "sha256": "574d5d6c3cd69d97de3f3e50bb5fc9ae0dd7ad46f4c7b35aceac9877281f7107",
+          "bytes": 72199
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "action",
+        "configuration": "preview-candidate-webgpu",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/action/captures/preview-candidate-webgpu/report.json",
+          "sha256": "187f55a0c4ce25f2364bbfdb298b43400bed00b09e6f944630aaba39752a08c3",
+          "bytes": 9676
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "candidate",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "3ada15c043c73dd667c82136ad9c778ef9b8ce82765d8caa7019c1d6630a0ced",
+        "identity": {
+          "candidate_id": "daf76bfabcdbb22350dd928131ad6a2f1fb92c970e09e5c426c3b390e84c7367",
+          "evaluation_id": "1dbe30b662284e53ef2509f80b485b803a0e242c63b84c6632f92eee0e50a2f4",
+          "case": "preview",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "application_identity": "d8df5b87a5c643d32aaef63c0d6fa42f6f7a64daa0192115d0ccaed76b0019a3",
+          "state_hash": "df915e6e1c0ff7c70cda125788c196b4a4bdba8d44ff70586c90d33c365588bd",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "378d981f-2ef4-4b2c-b7b2-81ecf40a1b53",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "b9dd549b4219c0d27b6f2fe257be3d19bbdc39957f9ddbf902538676dc5d58da"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "5ef4844a1d6efdefdd41777d525ac505848a20dc20ce94b49aa8c86b40d46c96",
+          "web_sha256": "60f7220110c1e2429707f20baee20a8c0192b8113161e4822f4f2e901b431af9",
+          "normalized_web_sha256": "9febe1ae5966f1c2a91237974f2263299e316fd91cf8523fc1a604f4d19ea21d",
+          "native_sha256": "7fc19c40f44ed1a94fd43f00e049ed8759d4c6dfdea51e9031fc0a730204f497",
+          "wasm_sha256": "1d411e712361662909c39864bcee76e9aad13d55c5f84d29838e9965dd8a6d35",
+          "provenance_sha256": "ffd0d2939321f927bf37db9f90a55bf47673826307352fae5a4593ff376c569e",
+          "files": 27,
+          "bytes": 33187623,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:31:28.975Z",
+        "requested_backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "adapter": "",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/action/captures/preview-candidate-webgpu/browser/capture.png",
+          "sha256": "574d5d6c3cd69d97de3f3e50bb5fc9ae0dd7ad46f4c7b35aceac9877281f7107",
+          "bytes": 72199
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "tactics",
+        "configuration": "campaign-candidate-webgpu",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/campaign-candidate-webgpu/report.json",
+          "sha256": "33fcd96e4af93f27b6ef99f7ea34e609b8faff618f99b63db90e1befc6215a05",
+          "bytes": 9665
+        },
+        "passed": true,
+        "case": "campaign",
+        "side": "candidate",
+        "matching_tick_hashes": 691,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "79bc3a621b3e81ba07f69e9455032710bf673207a9a1109fd230526b1e3b081a",
+        "identity": {
+          "candidate_id": "700381e9091e1de076b808aa3325536780715019eb65148e69d9543a21fdeb59",
+          "evaluation_id": "081111eaede6481f6efae8fb5f544e884f58fdfb3cadfdefe22880969e90bfde",
+          "case": "campaign",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "application_identity": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+          "state_hash": "6d64778145a6547f7781b6df4ff79efc719afdf97d1c46cc00bec7a931844932",
+          "tick": 691,
+          "local_tick": 691,
+          "active_scene": "20000000-0000-4000-8000-000000000000",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "485ea961306288957449e02fbf4441d525bd6459f0b05b85c9126e19180d8ca8"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "web_sha256": "b1ed3a6d87db5457a9616fb5eb9805edf5cb9a74f5671fb7e7cf6e5e82a210bf",
+          "normalized_web_sha256": "381c3ef6b68909731c7c117e0ca9a155d48946a1b9a91318f498390dc2d3f25f",
+          "native_sha256": "43afc52ae43ece864589da2cd9e35a1c807bfc96caeb933f19d0fd6a939abb88",
+          "wasm_sha256": "82351cb467d0e81ade2145ae07564d7933d8fa3415e3fcf9e9d6f704abccacae",
+          "provenance_sha256": "6532cab012727ad6de731d6466010b2af2ce145c6bff3b7aac5af91d48f08da7",
+          "files": 27,
+          "bytes": 28329596,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:23:22.821Z",
+        "requested_backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "adapter": "",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/campaign-candidate-webgpu/browser/capture.png",
+          "sha256": "8a82ac3e651047433255db7336ca6baa79af780c995129897a4cdbad896a5498",
+          "bytes": 28994
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "tactics",
+        "configuration": "preview-baseline-webgl",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/preview-baseline-webgl/report.json",
+          "sha256": "89a0231efb8b776517df531eef2f59ad9b6cbfd567aee6ead837cb85ebc07c0b",
+          "bytes": 9713
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "baseline",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "79bc3a621b3e81ba07f69e9455032710bf673207a9a1109fd230526b1e3b081a",
+        "identity": {
+          "candidate_id": "700381e9091e1de076b808aa3325536780715019eb65148e69d9543a21fdeb59",
+          "evaluation_id": "081111eaede6481f6efae8fb5f544e884f58fdfb3cadfdefe22880969e90bfde",
+          "case": "preview",
+          "side": "baseline",
+          "mode": "scene",
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "application_identity": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+          "state_hash": "36b1423edf3b87169a81c8bb75b62f6a80709872fe4078d658ddcb195d76187f",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "20000000-0000-4000-8000-000000000000",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "f355344d644b47baedaca2d4727ae076e45eda821666340d822f6e617dd72022"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "web_sha256": "b1ed3a6d87db5457a9616fb5eb9805edf5cb9a74f5671fb7e7cf6e5e82a210bf",
+          "normalized_web_sha256": "381c3ef6b68909731c7c117e0ca9a155d48946a1b9a91318f498390dc2d3f25f",
+          "native_sha256": "43afc52ae43ece864589da2cd9e35a1c807bfc96caeb933f19d0fd6a939abb88",
+          "wasm_sha256": "82351cb467d0e81ade2145ae07564d7933d8fa3415e3fcf9e9d6f704abccacae",
+          "provenance_sha256": "6532cab012727ad6de731d6466010b2af2ce145c6bff3b7aac5af91d48f08da7",
+          "files": 27,
+          "bytes": 28329596,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:23:09.463Z",
+        "requested_backend": "webgl",
+        "actual_backend": "Gl",
+        "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/preview-baseline-webgl/browser/capture.png",
+          "sha256": "9889126c3edbb0c64bbab16092074672b855ed8c5c705195edfc2f2aa246d532",
+          "bytes": 27259
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "tactics",
+        "configuration": "preview-baseline-webgpu",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/preview-baseline-webgpu/report.json",
+          "sha256": "b8c3146234271a27c3109d5da7bf6272a38943f8d520c32674895ca6f386995d",
+          "bytes": 9655
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "baseline",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "79bc3a621b3e81ba07f69e9455032710bf673207a9a1109fd230526b1e3b081a",
+        "identity": {
+          "candidate_id": "700381e9091e1de076b808aa3325536780715019eb65148e69d9543a21fdeb59",
+          "evaluation_id": "081111eaede6481f6efae8fb5f544e884f58fdfb3cadfdefe22880969e90bfde",
+          "case": "preview",
+          "side": "baseline",
+          "mode": "scene",
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "application_identity": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+          "state_hash": "36b1423edf3b87169a81c8bb75b62f6a80709872fe4078d658ddcb195d76187f",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "20000000-0000-4000-8000-000000000000",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "f355344d644b47baedaca2d4727ae076e45eda821666340d822f6e617dd72022"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "web_sha256": "b1ed3a6d87db5457a9616fb5eb9805edf5cb9a74f5671fb7e7cf6e5e82a210bf",
+          "normalized_web_sha256": "381c3ef6b68909731c7c117e0ca9a155d48946a1b9a91318f498390dc2d3f25f",
+          "native_sha256": "43afc52ae43ece864589da2cd9e35a1c807bfc96caeb933f19d0fd6a939abb88",
+          "wasm_sha256": "82351cb467d0e81ade2145ae07564d7933d8fa3415e3fcf9e9d6f704abccacae",
+          "provenance_sha256": "6532cab012727ad6de731d6466010b2af2ce145c6bff3b7aac5af91d48f08da7",
+          "files": 27,
+          "bytes": 28329596,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:23:08.890Z",
+        "requested_backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "adapter": "",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/preview-baseline-webgpu/browser/capture.png",
+          "sha256": "9889126c3edbb0c64bbab16092074672b855ed8c5c705195edfc2f2aa246d532",
+          "bytes": 27259
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "tactics",
+        "configuration": "preview-candidate-webgl",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/preview-candidate-webgl/report.json",
+          "sha256": "c515ca483f063edcf49f42bb4deec381e5d29d0607887eee77be1fc03ee303e2",
+          "bytes": 9715
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "candidate",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "79bc3a621b3e81ba07f69e9455032710bf673207a9a1109fd230526b1e3b081a",
+        "identity": {
+          "candidate_id": "700381e9091e1de076b808aa3325536780715019eb65148e69d9543a21fdeb59",
+          "evaluation_id": "081111eaede6481f6efae8fb5f544e884f58fdfb3cadfdefe22880969e90bfde",
+          "case": "preview",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "application_identity": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+          "state_hash": "1310f473d1a8095b0eba9de725b50c3d41a606f4488bcffade3e17236735491d",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "20000000-0000-4000-8000-000000000000",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "485ea961306288957449e02fbf4441d525bd6459f0b05b85c9126e19180d8ca8"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "web_sha256": "b1ed3a6d87db5457a9616fb5eb9805edf5cb9a74f5671fb7e7cf6e5e82a210bf",
+          "normalized_web_sha256": "381c3ef6b68909731c7c117e0ca9a155d48946a1b9a91318f498390dc2d3f25f",
+          "native_sha256": "43afc52ae43ece864589da2cd9e35a1c807bfc96caeb933f19d0fd6a939abb88",
+          "wasm_sha256": "82351cb467d0e81ade2145ae07564d7933d8fa3415e3fcf9e9d6f704abccacae",
+          "provenance_sha256": "6532cab012727ad6de731d6466010b2af2ce145c6bff3b7aac5af91d48f08da7",
+          "files": 27,
+          "bytes": 28329596,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:23:14.600Z",
+        "requested_backend": "webgl",
+        "actual_backend": "Gl",
+        "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/preview-candidate-webgl/browser/capture.png",
+          "sha256": "777e8ffb02a2ebc4054ad5aea490f85f1af43c74bccd6a2a49fdf6bbc1ff8f4f",
+          "bytes": 27120
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      },
+      {
+        "game": "tactics",
+        "configuration": "preview-candidate-webgpu",
+        "report": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/preview-candidate-webgpu/report.json",
+          "sha256": "0dacded1ce02de2f76cb6ba86c0514ddb220f2245d7248f6f32d593fe6f755c7",
+          "bytes": 9657
+        },
+        "passed": true,
+        "case": "preview",
+        "side": "candidate",
+        "matching_tick_hashes": 60,
+        "exact_final_snapshot": true,
+        "exact_active_checkpoint": true,
+        "bundle_sha256": "79bc3a621b3e81ba07f69e9455032710bf673207a9a1109fd230526b1e3b081a",
+        "identity": {
+          "candidate_id": "700381e9091e1de076b808aa3325536780715019eb65148e69d9543a21fdeb59",
+          "evaluation_id": "081111eaede6481f6efae8fb5f544e884f58fdfb3cadfdefe22880969e90bfde",
+          "case": "preview",
+          "side": "candidate",
+          "mode": "scene",
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "application_identity": "86cd51f840f558b37050edd56247a600935905fa9183bcb5d2ed7ca48bfc957f",
+          "state_hash": "1310f473d1a8095b0eba9de725b50c3d41a606f4488bcffade3e17236735491d",
+          "tick": 60,
+          "local_tick": 60,
+          "active_scene": "20000000-0000-4000-8000-000000000000",
+          "world_id": null,
+          "transition_sequence": null,
+          "world_revision": null,
+          "scene_revision": "485ea961306288957449e02fbf4441d525bd6459f0b05b85c9126e19180d8ca8"
+        },
+        "publication": {
+          "format_version": 2,
+          "build_id": "1d785ee39e94145c9efdbf5154627e57fb8ff162dd285532dbe5e895f729abd5",
+          "web_sha256": "b1ed3a6d87db5457a9616fb5eb9805edf5cb9a74f5671fb7e7cf6e5e82a210bf",
+          "normalized_web_sha256": "381c3ef6b68909731c7c117e0ca9a155d48946a1b9a91318f498390dc2d3f25f",
+          "native_sha256": "43afc52ae43ece864589da2cd9e35a1c807bfc96caeb933f19d0fd6a939abb88",
+          "wasm_sha256": "82351cb467d0e81ade2145ae07564d7933d8fa3415e3fcf9e9d6f704abccacae",
+          "provenance_sha256": "6532cab012727ad6de731d6466010b2af2ce145c6bff3b7aac5af91d48f08da7",
+          "files": 27,
+          "bytes": 28329596,
+          "execution_source": "private snapshot of verified publication bytes",
+          "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+        },
+        "captured_at": "2026-10-09T06:23:14.019Z",
+        "requested_backend": "webgpu",
+        "actual_backend": "BrowserWebGpu",
+        "adapter": "",
+        "browser": "155.0.8059.39",
+        "software_forced": false,
+        "dimensions": {
+          "width": 1280,
+          "height": 720
+        },
+        "image": {
+          "path": "test-results/change-plans/20261008-2/tactics/captures/preview-candidate-webgpu/browser/capture.png",
+          "sha256": "777e8ffb02a2ebc4054ad5aea490f85f1af43c74bccd6a2a49fdf6bbc1ff8f4f",
+          "bytes": 27120
+        },
+        "verifier_sha256": "b7a64415c5f8750714cb222c48d732d6f9849638a5c40ecf6abcf584560f1abf"
+      }
+    ],
+    "coverage_scope": "Preview baseline and candidate on WebGPU and WebGL for both games, plus candidate campaign on WebGPU for each game. Every completed replay checks each native tick hash, complete final snapshot and active checkpoint; the browser restores and draws that checkpoint without stepping and with audio disabled. Signal Run campaign also compares the complete session-save envelope separately from its active checkpoint.",
+    "not_covered": [
+      "Campaign baseline browser replay/capture",
+      "Campaign WebGL replay/capture",
+      "Traversal and movement case Wasm parity in this acceptance run",
+      "Physical keyboard, pointer, gamepad or audio behavior",
+      "Human visual-quality review, enjoyable play or mobile/browser-matrix acceptance"
+    ],
+    "bundle_capture_status": "Original immutable bundles retain capture_status=not_captured. These separate capture reports provide the later replay/render evidence; bundle contents are not rewritten.",
+    "matching_tick_hash_comparisons": 2991,
+    "tick_count_scope": "Sum of replayed comparisons across capture configurations; baseline/candidate previews are repeated on both backends, so this is not a unique-tick count.",
+    "distinct_case_side_sequences": 6
+  },
+  "earlier_failures": [
+    {
+      "stage": "first_native_fixture",
+      "game": "action",
+      "passed": false,
+      "report": {
+        "path": "test-results/change-plans/20261008-1/action/report.json",
+        "sha256": "b8082e66d779d58c77374f5b8517334293ad94899398fa777d47d4e027d56e9f",
+        "bytes": 45013
+      },
+      "error": "AssertionError: Campaign/short/preview candidate cases must all pass; inspect retained report",
+      "repair": "Explicit change-specific supervised campaign deadline, retaining full tape/assertions",
+      "details": "Both 1,820-tick campaign sides exceeded the previous 10-second budget; traversal/preview passed. The full candidate was not published. The successful second fixture retained the full tape and assertions with an explicit 300,000 ms change-worker deadline. Ordinary debugger limits were unchanged."
+    },
+    {
+      "stage": "first_native_fixture",
+      "game": "tactics",
+      "passed": false,
+      "report": {
+        "path": "test-results/change-plans/20261008-1/tactics/report.json",
+        "sha256": "c3d5f614c774f01dfbbe21e68df6cbf1a754fc5f45169777a1708e156d1dee7d",
+        "bytes": 53100
+      },
+      "error": "AssertionError: {'error': {'code': 'build_not_fresh', 'details': {'stale': True, 'status': 'stale'}, 'message': 'This read-only operation requires a fresh selected build; run engine build explicitly first'}, 'ok': False}",
+      "repair": "Explicit rebuild before observing fresh guards for a separate undo operation; candidate guards are never refreshed",
+      "details": "Gameplay, exact publication and retries passed, then fresh guard discovery for grouped undo rejected a stale build. The authored scene was a tracked embedded Rust input. The successful second fixture explicitly rebuilt before the new undo observation; original candidate guards were never refreshed."
+    },
+    {
+      "stage": "first_action_campaign_capture",
+      "passed": false,
+      "report": {
+        "path": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu.failure.json",
+        "sha256": "2d71be5f461988f4f49409f682afa260851636fa7faa06adfc7ccfc0c7399b1a",
+        "bytes": 774
+      },
+      "details": {
+        "passed": false,
+        "status": "killed",
+        "command": "node scripts/capture-change.mjs --case campaign --side candidate --backend webgpu",
+        "exit_code": -9,
+        "report_produced": false,
+        "evidence": "2026-10-08 23:36:37.932 kernel memorystatus: killing largest compressed process node [49067] 274126 MB",
+        "stdout": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu.capture.stdout.json",
+        "stderr": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu.capture.stderr.log",
+        "capture_output": "test-results/change-plans/20261008-2/action/captures/campaign-candidate-webgpu",
+        "diagnosis": "Operating-system memory kill. Instrumented retry needed to locate the allocation phase; this is not passing replay or capture evidence."
+      },
+      "stdout": {
+        "path": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu.capture.stdout.json",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      "stderr": {
+        "path": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu.capture.stderr.log",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      "kernel_log": {
+        "path": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu.kernel.log",
+        "sha256": "b5d69639efdbad8b6c849c99497fc932bff6783908f1aa22a2868f28a792e5d2",
+        "bytes": 433
+      },
+      "retry_status": "Third attempt passed; prior attempts remain failed evidence",
+      "retry_output": "test-results/change-plans/20261008-2/action/captures/campaign-candidate-webgpu-3"
+    },
+    {
+      "stage": "second_action_campaign_capture",
+      "passed": false,
+      "exit_code": 1,
+      "process": {
+        "path": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu-2.process.json",
+        "sha256": "829e335f521d9c60e346eb6beb26c52f3908cef1daf0fb02ce8eda6723010718",
+        "bytes": 505
+      },
+      "stdout": {
+        "path": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu-2.capture.stdout.json",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        "bytes": 0
+      },
+      "stderr": {
+        "path": "test-results/change-plans/20261008-2/action/campaign-candidate-webgpu-2.capture.stderr.log",
+        "sha256": "500c8cb73362ed657187aed60bc6be31ec95ac34cd4a7178eaa843106703b633",
+        "bytes": 7836
+      },
+      "diagnostic": {
+        "path": "test-results/change-plans/20261008-2/action/captures/campaign-candidate-webgpu-2/final-checkpoint.difference.json",
+        "sha256": "0b1cde2ea5a9b8cf4e9cc169daec4d1d651926754a2e31436361146d1c80abf4",
+        "bytes": 1171
+      },
+      "actual_value": {
+        "path": "test-results/change-plans/20261008-2/action/captures/campaign-candidate-webgpu-2/final-checkpoint.actual.json",
+        "sha256": "c96e34a2785cd3d260ee1d6bb9bceb2e2b8f0056d4bb73b0fdb8d5f239f3e4c7",
+        "bytes": 1597934
+      },
+      "expected_value": {
+        "path": "test-results/change-plans/20261008-2/action/captures/campaign-candidate-webgpu-2/final-checkpoint.expected.json",
+        "sha256": "c98b694f67397f50fbcf45ebfe31e81b520c1dd0c6d0053943453cf2f1cf340f",
+        "bytes": 1593360
+      },
+      "first_difference": {
+        "complete": true,
+        "visited_nodes": 2,
+        "path": "/format",
+        "path_truncated": false,
+        "reason": "value",
+        "actual": {
+          "present": true,
+          "value": "engine-session-save"
+        },
+        "expected": {
+          "present": true,
+          "value": 1,
+          "binary64": "3ff0000000000000"
+        }
+      },
+      "diagnosis": "The capture harness compared an exported SessionSave envelope to its active scene Checkpoint. All 1,820 tick hashes and the complete final session snapshot had matched before this wrong-kind comparison failed. No browser capture report was produced.",
+      "repair": "Use separate exact comparisons for the whole session save and its active checkpoint. Keep full equality; bound failure diagnostics rather than formatting large expected/actual objects into an assertion message.",
+      "process_observation": {
+        "seconds": 97.88330925,
+        "peak_memory_footprint_bytes": 1332287000,
+        "scope": "One instrumented diagnostic run, not a performance result."
+      },
+      "retry_status": "Third attempt passed; prior attempts remain failed evidence",
+      "retry_output": "test-results/change-plans/20261008-2/action/captures/campaign-candidate-webgpu-3"
+    }
+  ],
+  "limitations": [
+    "Earlier full-workspace 765-test evidence predates final race, process-coherence and deadline refinements. Final engine_cli validation is 275 passing tests plus one separately invoked ignored fault test; these overlapping runs are not added into a unique-test total.",
+    "Fixed action tapes and assertions cover only the recorded scenarios. World admission does not imply that inactive members were executed.",
+    "Bounded trace/diff evidence is not an exhaustive event history or causal attribution.",
+    "Trusted Rust plugin callbacks execute in supervised processes, not a security sandbox; they may have external effects.",
+    "No performance, agent productivity, game quality or parity with another engine is inferred from these acceptance results.",
+    "The Action campaign capture needed three attempts: the first was killed by the OS; the second used bounded diagnostics and exposed a SessionSave-versus-Checkpoint harness comparison error; the corrected third attempt passed full replay, session/active checkpoint comparison and browser rendering. These failures remain in the record."
+  ],
+  "reproduction": [
+    "Freeze SDK sources and build the matching native CLI before creating fresh private fixtures.",
+    "python3 scripts/check-change-plans.py --game action --output NEW_ACTION_DIRECTORY --cache-from examples/action-game",
+    "python3 scripts/check-change-plans.py --game tactics --output NEW_TACTICS_DIRECTORY --cache-from examples/tactics-game",
+    "node scripts/capture-change.mjs --bundle RETAINED_BUNDLE_ARTIFACT --case preview --side baseline --output NEW_CAPTURE_DIRECTORY --backend webgpu",
+    "Repeat preview captures for baseline/candidate and webgpu/webgl; select campaign/candidate/webgpu for the full campaign capture. Every output directory must be fresh."
+  ]
+}

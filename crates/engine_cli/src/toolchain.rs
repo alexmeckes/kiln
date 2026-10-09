@@ -578,17 +578,33 @@ pub fn production_build(path: &Path) -> Result<Value, CliError> {
     build_profile(path, BuildProfile::Release, false)
 }
 
-fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Value, CliError> {
-    let (root, manifest) = manifest(path)?;
-    fs::create_dir_all(root.join(".engine/builds")).map_err(|e| CliError::io(&root, e))?;
+/// Excludes compilation and selection while an operation verifies and publishes
+/// against one selected application. Acquire only after application dispatch and
+/// before any project/content/scene guard. Read-only status never takes this lock.
+pub(crate) struct BuildSelectionGuard {
+    _lock: fs::File,
+}
+
+pub(crate) fn guard_build_selection(root: &Path) -> Result<BuildSelectionGuard, CliError> {
+    let directory = root.join(".engine");
+    crate::store::create_durable_directory(&directory)?;
+    let path = directory.join("build.lock");
+    crate::store::history_file_exists(&path)?;
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .read(true)
         .write(true)
-        .open(root.join(".engine/build.lock"))
-        .map_err(|e| CliError::io(&root, e))?;
-    fs2::FileExt::lock_exclusive(&lock).map_err(|e| CliError::io(&root, e))?;
+        .open(&path)
+        .map_err(|error| CliError::io(&path, error))?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(|error| CliError::io(&path, error))?;
+    Ok(BuildSelectionGuard { _lock: lock })
+}
+
+fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Value, CliError> {
+    let (root, manifest) = manifest(path)?;
+    let _build_guard = guard_build_selection(&root)?;
+    fs::create_dir_all(root.join(".engine/builds")).map_err(|e| CliError::io(&root, e))?;
     let metadata = Process::new("cargo")
         .arg("+1.98.1")
         .args(["metadata", "--format-version", "1"])
@@ -1199,6 +1215,7 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             .ok_or_else(|| CliError::new("invalid_request", format!("Missing {name}"), json!({})))
     };
     match operation {
+        "change" => project.change(crate::changes::ChangeRequest::from_json(&bytes)?),
         "project_query" => project.query(crate::query::QueryRequest::from_json(&bytes)?),
         "project_transaction" => {
             project.transaction(serde_json::from_value(args).map_err(crate::serialization_error)?)
@@ -1583,6 +1600,43 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn publication_guard_defers_concurrent_build_selection_until_after_release() {
+        use std::{sync::mpsc, thread};
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().to_path_buf();
+        let guard = guard_build_selection(&root).unwrap();
+        save_status(&root, &json!({"build_id":"original"})).unwrap();
+
+        // This is the same OS lock acquired by build_profile. A separate file
+        // description cannot select a build while publication retains its guard.
+        let competing = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(root.join(".engine/build.lock"))
+            .unwrap();
+        assert!(fs2::FileExt::try_lock_exclusive(&competing).is_err());
+        drop(competing);
+
+        let (attempted_tx, attempted_rx) = mpsc::channel();
+        let (selected_tx, selected_rx) = mpsc::channel();
+        let next_root = root.clone();
+        let builder = thread::spawn(move || {
+            attempted_tx.send(()).unwrap();
+            let _guard = guard_build_selection(&next_root).unwrap();
+            save_status(&next_root, &json!({"build_id":"next"})).unwrap();
+            selected_tx.send(()).unwrap();
+        });
+        attempted_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(selected_rx.recv_timeout(Duration::from_millis(50)).is_err());
+        assert_eq!(saved_status(&root)["build_id"], "original");
+        drop(guard);
+        selected_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        builder.join().unwrap();
+        assert_eq!(saved_status(&root)["build_id"], "next");
+    }
+
     #[test]
     fn vendored_http_source_participates_in_application_identity() {
         let temporary = tempfile::tempdir().unwrap();

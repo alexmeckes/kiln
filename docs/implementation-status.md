@@ -132,6 +132,26 @@ and an exported-player rendering/save smoke check. Its single-field lookup used
 plus complete guards used 12,388 bytes in two calls versus 14,063 in one full
 inspection. These are fixture measurements, not a general agent productivity claim.
 
+[Executable change plans](changes.md) now pin a complete query observation,
+read guards, proposed scenes and fixed named scenario cases before publication.
+The shared CLI/MCP/HTTP operation prepares immutable candidates, evaluates fresh
+baseline/candidate runtimes in supervised processes, exposes bounded differences
+and optional full bundles, and publishes exactly the passing tested writes through
+the project transaction journal. Original inventory/catalog/document guards reject
+intervening edits; exact request retries retain recorded outcomes. Authored scenes
+remain unchanged during preparation and evaluation. This covers scene content
+against the selected compiled application, not candidate Rust compilation or an
+inference that native simulation establishes browser rendering or game quality.
+
+The [change-plan acceptance record](change-plans-acceptance.json) retains two
+private-game proofs, 12 passing native baseline/candidate runs, failed/stale
+publication rejection, exact publication/retries and grouped undo. Ten matching
+Wasm/browser captures cover both preview sides on WebGPU/WebGL and the candidate
+campaigns on WebGPU, including Signal Run's complete session save. The earlier
+765-test workspace run and final 275-test CLI run plus explicit fault test are
+reported separately. Initial native/capture failures remain recorded; these
+fixed cases make no performance, productivity or game-quality claim.
+
 Tracked source assets now have stable authoring recipes and immutable runtime
 content hashes. Shared CLI/MCP/HTTP operations inspect bounded declared component
 dependencies, prepare three-way merges against generated baselines, and atomically
@@ -204,6 +224,7 @@ playable courier level and Lumen Tactics uses animated role templates. See
 | Area | Current contract and limit |
 | --- | --- |
 | Game projects | Trusted Rust, scaffold layout `game/`, linked into matching native/Wasm applications. No binary plugin loader or live state migration. Code reload starts a fresh runtime. |
+| Executable change plans | Immutable scene candidates, complete original query/read guards, fixed baseline/candidate cases and supervised evaluation. Publish only the stored passing candidate through the transaction journal. Full browser/replay evidence is opt-in. No candidate Rust compilation, prefab source writes, asset-byte edits, automatic test generation or proof of untested gameplay. See [change plans](changes.md). |
 | Authored queries | 64-document/64 MiB complete source inventory, 10,000 directory entries and declared reference edges; 64 KiB requests/replies, 1–100 complete rows per page (default 25), at most 16 all-of components, 16 predicates and 32 selected fields. New or nonmatching documents stale the observation. No persistent index, live-state query, code/resource-default asset inference or automatic prefab propagation. See [project queries](project-query.md). |
 | World lifecycle | At most 64 scenes/256 directed edges, one active world and one prepared replacement. Explicit session resources persist; scene-local state resets on entry. A pinned bundle is limited to 64 MiB and each scene to 8 MiB. No additive loading, background simulation of unloaded scenes, automatic entity transfer or archived scene checkpoints on ordinary travel. Isolated debugger checkpoints retain complete session state; debugger artifacts are capped at 128 MiB and ordinary replies at 64 KiB. |
 | Scheduling | Fixed 60 Hz, serial ordered systems with interpolated play presentation. Access declarations are advisory. No parallel scheduler. |

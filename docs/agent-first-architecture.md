@@ -64,11 +64,13 @@ cannot establish whether a game is enjoyable.
 Optimize the complete edit-to-evidence loop: relevant context bytes, build latency,
 repair attempts and verified result quality. Runtime frame time remains essential,
 but it is a separate performance budget from the developer's iteration loop.
-The current conservative build identity includes the browser authoring sources;
-even a Studio-only mute control changes that identity. A future dependency-aware
-build graph should separate editor, presentation and simulation inputs without
-weakening checkpoint compatibility or accepting stale validators. This milestone
-keeps the existing strict build identity unchanged.
+[Dependency-aware builds](build-identities.md) now separate editor, presentation,
+authoring and simulation inputs. Studio-only edits repackage browser sources;
+renderer edits compile Wasm; native authoring changes refresh validators and their
+guards. Compatible changes preserve exact saves because checkpoint compatibility
+uses the simulation identity, while the publication identity verifies the complete
+native/Wasm/browser payload. Shared and uncertain dependencies are conservatively
+promoted; a filename alone is not evidence that an input is presentation-only.
 
 The current authored query API joins typed asset declarations to bounded entity
 selection and explicit prefab ownership. A query can identify a changed asset's
@@ -77,11 +79,15 @@ into a reviewed update. It does not interpret natural-language questions, infer
 arbitrary relationships or inspect live runtime state. A new or nonmatching
 source document still invalidates the original decision basis.
 
-The next architectural investments should expand reusable typed compound
-operations, isolated candidate experiments and measured query scalability. An
-agent should be able to propose a bounded update, run a scenario against it and
-receive the first failing invariant with reproduction inputs. An editor automation
-API alone would not provide those contracts.
+[Executable change plans](changes.md) connect bounded scene updates to isolated
+baseline/candidate experiments. Preparation pins original observations, complete
+read guards, proposed writes and fixed scenario cases. Evaluation retains failure
+and reproduction evidence; publication applies exactly the passing candidate
+through the transaction journal. Agents can repair a rejected proposal without
+changing authored scenes. These contracts cover explicit test cases against the
+selected application, not candidate Rust compilation or untested gameplay.
+Measured query scalability and additional reusable compound operations remain
+separate investments.
 
 Parallel authors need explicit ownership and guarded read sets. Use transactions
 for publication and separate candidate workspaces for experiments; a successful

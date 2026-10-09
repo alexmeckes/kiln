@@ -28,6 +28,7 @@ still include the vendored code.
 | --- | --- | --- |
 | Package or host desktop games | `crates/engine_cli/src/export.rs`, `toolchain/desktop.rs`, `crates/engine_desktop/src`, `web/desktop-storage.js` | Desktop/CLI unit tests, host tests, `scripts/check-desktop-export.py` on each native OS |
 | Track asset sources or review reimport | `crates/engine_cli/src/asset_pipeline/{types,graph,prepare,merge,record}.rs`, mixed project transactions, `crates/engine_assets/src/texture_inspect.rs` | Asset pipeline/character/transaction tests, `scripts/check-asset-reimport.py`; see [asset pipeline](asset-pipeline.md) |
+| Test unpublished scene changes | `crates/engine_cli/src/changes/`, shared `transaction/` admission and `scenario.rs` | CLI `changes_evaluation` and `change_transports` tests; `scripts/check-change-plans.py --game action\|tactics --output NEW_DIRECTORY`, then `scripts/capture-change.mjs`; see [executable change plans](changes.md) |
 | Query authored entities or asset consumers | `crates/engine_cli/src/query/{mod,types,validation,projection,ownership,schema}.rs`, shared `asset_pipeline/graph.rs`, query guards in `transaction/journal.rs` | CLI `project_query`, `project_query_transports`, `query_publication` tests; `scripts/check-project-query.py --output NEW_DIRECTORY --export`; see [project queries](project-query.md) |
 | Declare plugin asset dependencies | `crates/engine_model/src/asset_references.rs`, `EngineBuilder::register_component_asset_references`, `crates/engine_cli/src/asset_references.rs`; feature/game registrations | Model/core/features `asset_references` tests, CLI `declared_asset_dependencies`, `scripts/check-declared-assets.py`, fresh Tactics reimport/export; see [asset dependencies](asset-dependencies.md) |
 | Add game rules | `examples/workshop-game/game/src/lib.rs`, or a scaffolded project's game crate | Game Rust tests, project scenarios, project native/Wasm comparison |
@@ -115,6 +116,12 @@ or startup. Manifest projects must already have a current selected application.
 All transports share `Project::query`; each page rescans the complete bounded
 inventory. Use its original observation and the complete `guards` read set for
 query-derived publication. See [project queries](project-query.md).
+
+`engine change --project ROOT --request REQUEST.json` / `engine_change` /
+`POST /api/change` pins proposed scene writes and fixed scenarios before running
+baseline/candidate experiments. All transports share `Project::change`; publish
+uses the original observation and read guards through the transaction journal.
+See [executable change plans](changes.md) for evidence and publication scope.
 
 ## State and identity contracts
 

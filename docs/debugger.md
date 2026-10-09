@@ -131,6 +131,15 @@ node scripts/capture-debug-session.mjs \
 
 The capture tool verifies build provenance, restores the checkpoint or campaign save in Wasm without startup, compares every supplied authoritative snapshot field plus tick/hash, renders the exact active scene without advancing simulation, and rechecks state. It writes `capture.png` and `capture.json` with generation, tick, build, backend, camera, dimensions and artifact hashes. Output must be a new directory. Browser dependencies are development tools; exported games do not require Node or Playwright.
 
+Capture verifies the complete format-2 publication: native and Wasm payloads,
+input index, browser files, Studio stamp and the resulting build identity. It
+executes a private snapshot of those verified browser bytes. Older publications
+without full browser integrity metadata fail explicitly and require their original
+capture tool. `node scripts/check-build-publication.mjs` covers modified payloads,
+extra files, forged hashes and snapshot isolation. The reported provenance-file
+hash records descriptive metadata; the pinned build identity binds executable
+payloads and input identities.
+
 Studio's **Preview exact state** transfers the complete checkpoint explicitly and verifies the current browser build can reproduce it. It does not overwrite authored data. If a retained session belongs to a different build, use its bundle capture tool rather than trying to migrate the checkpoint. Bundled projects without `engine.toml` have no coherent published browser bundle and support native inspection only. Version 1 evidence remains readable, but historical Wasm modules without the static restoration APIs fail explicitly; use the capture tool matching their original build. The startup-free capture guarantee applies to capable matching modules.
 
 ## Bounds and verification

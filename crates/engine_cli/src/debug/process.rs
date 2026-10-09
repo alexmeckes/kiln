@@ -18,10 +18,22 @@ pub fn invoke(
     request: &WorkerRequest,
     timeout_ms: u64,
 ) -> Result<WorkerResult, CliError> {
-    if !(100..=10_000).contains(&timeout_ms) {
+    invoke_with_timeout_limit(executable, expected_hash, request, timeout_ms, 10_000)
+}
+
+/// Batch scenario evaluation can explicitly budget a longer worker lifetime.
+/// Interactive debugger callers retain their shorter bound through `invoke`.
+pub(crate) fn invoke_with_timeout_limit(
+    executable: &Path,
+    expected_hash: &str,
+    request: &WorkerRequest,
+    timeout_ms: u64,
+    maximum_timeout_ms: u64,
+) -> Result<WorkerResult, CliError> {
+    if !(100..=maximum_timeout_ms).contains(&timeout_ms) {
         return Err(error(
             "invalid_timeout",
-            "Timeout must be 100–10000 milliseconds",
+            format!("Timeout must be 100–{maximum_timeout_ms} milliseconds"),
         ));
     }
     let bytes = fs::read(executable).map_err(|e| CliError::io(executable, e))?;
