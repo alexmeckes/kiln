@@ -1,10 +1,24 @@
-# Shared character assets
+# Shared asset decoding and validation
 
 `CharacterAsset::parse(&bytes)` reads a self-contained glTF 2.0 GLB and returns
 serializable import data or structured `{code, path, message}` diagnostics. It is
 independent of the ECS, scene authoring and renderer. Native preparation and Wasm
 rendering call this same parser. `asset.inspect()` returns counts, clip names and
 lengths, warnings, and deformed rest-pose bounds for choosing scale and placement.
+
+This crate also owns explicit local-rest retargeting, texture inspection and
+portable material-program validation. It does not publish scenes, choose gameplay
+policy or allocate GPU resources.
+
+## Find the implementation
+
+| Responsibility | Source | Contract |
+| --- | --- | --- |
+| GLB admission and source identities | [parse.rs](src/parse.rs), [lib.rs](src/lib.rs) | [Characters](../../docs/characters.md) |
+| Geometry, maps and embedded image decoding | [geometry.rs](src/geometry.rs), [textures.rs](src/textures.rs) | [Materials and lighting](../../docs/materials-lighting.md) |
+| Fixed-tick transform and morph resampling | [animation.rs](src/animation.rs), [morph_animation.rs](src/morph_animation.rs), [morph.rs](src/morph.rs) | [Animation modifiers](../../docs/animation-modifiers.md) |
+| Explicit node-map retargeting | [retarget.rs](src/retarget.rs) | [Retargeting](../../docs/retargeting.md) |
+| Bounded material programs and texture dependencies | [material_program.rs](src/material_program.rs) | [Material programs](../../docs/material-programs.md) |
 
 ## Coordinate and identity contract
 
@@ -35,10 +49,13 @@ LINEAR translations/scales, shortest-arc quaternion slerp, STEP channels and glT
 CUBICSPLINE Hermite channels are baked at 60 Hz by the same Rust code on both
 platforms. Cubic quaternion components and tangents retain their authored signs;
 results are normalized after evaluation. A curve passing through a zero quaternion
-is rejected. Morph targets are unsupported.
+is rejected. Morph position, normal and tangent deltas are supported; scalar weight
+channels use the same LINEAR/STEP/CUBICSPLINE resampling clock. Their explicit
+runtime playback lives in `engine_features`.
 
-Tracks contain one four-float sample per integer tick, including tick zero and the
-endpoint. XYZ channels reserve W=0. Duration is `ceil(source_seconds * 60)` using
+Transform tracks contain one four-float sample per integer tick, including tick
+zero and the endpoint. XYZ channels reserve W=0. Morph tracks contain one weight
+per target at each tick. Duration is `ceil(source_seconds * 60)` using
 the exact decoded f32 source time promoted to f64; the final sample holds the source
 endpoint. Channels clamp before their first key and after their last key. A zero-
 duration clip occupies one tick. Source timestamps must increase strictly.
@@ -56,28 +73,34 @@ contain no inferred looping, events, root-motion extraction, retargeting or IK.
 | Skins / joints per skin | 32 / 64 |
 | Active primitive instances | 2,048 |
 | Active vertices / triangle indices | 500,000 / 1,500,000 |
+| Morph targets per primitive / total target vertices | 32 / 2,000,000 |
 | Clips / clip duration | 32 / 600 seconds |
-| Source animation keys / baked transform samples | 250,000 / 1,000,000 |
+| Source animation keys/weights / baked transform/weight samples | 250,000 / 1,000,000 |
 | Sampled textures / decoded images | 128 / 64 |
 | Encoded image / base RGBA image | 16 MiB / 16 MiB |
 | Image dimension | 4,096 |
 | Total reserved decoded mip pyramids | 128 MiB |
 
-The parser accepts 8-bit PNG/JPEG base-color, normal, metallic/roughness and emissive
-maps, their factors, opaque/mask/blend alpha and double-sided flags. Raw decoded
+The parser accepts 8-bit PNG/JPEG base-color, normal, metallic/roughness, emissive
+and occlusion maps, their factors, opaque/mask/blend alpha and double-sided flags.
+UV0/UV1 selection and per-map `KHR_texture_transform` are retained. Raw decoded
 RGBA is shared per image; consumers apply sRGB to color/emissive and linear
-interpretation to normal/MR data, including role-specific mipmaps. Each texture
+interpretation to normal/MR/occlusion data, including role-specific mipmaps. Each texture
 retains its own sampler. FLOAT VEC4 tangents preserve unit XYZ and handedness W;
 an absent tangent has zero XYZ so renderers can derive a frame from UV0.
-Missing normals are generated with a structured warning. Unsupported extensions,
-sparse accessors, cameras, morph data, vertex colors, additional UV/skin influence
-sets and occlusion maps produce errors rather than silent loss. See the shared
+Missing normals are generated with a structured warning. Extensions other than
+`KHR_texture_transform`, sparse accessors, cameras, vertex colors, UV sets beyond
+UV1 and additional skin influence sets produce errors rather than silent loss. See the shared
 [material and lighting contract](../../docs/materials-lighting.md).
 
 These are parser bounds. An authoring/runtime consumer may have smaller scene,
 component, rig or GPU limits and must report those before committing an import.
 
 ## Verification
+
+Run these commands from the repository root. Focused integration targets include
+`characters`, `materials`, `morph`, `retarget`, `validation` and `material_program`
+under [tests/](tests).
 
 ```sh
 cargo test -p engine_assets --locked

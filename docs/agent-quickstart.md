@@ -57,6 +57,10 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | `engine_transact` | Commit, inspect, recover or undo a guarded group of scene documents; validate its complete candidate world |
 | `engine_assets`, `engine_asset_import` | List assets; import project-local GLB, PNG, JPEG or WAV into content-addressed storage |
 | `engine_character` | Inspect a GLB's nodes, skins and clips, or prepare entities for one guarded apply; see [character guide](characters.md) |
+| `engine_behavior` | Inspect typed command/condition capabilities and prepare authored state machines with original guards; see [behaviors](behaviors.md) |
+| `engine_ui_layout` | Inspect resolved rectangles, focus order, typed control values and locale resolution without applying device edits; see [UI](ui.md) and [controls](ui-controls.md) |
+| `engine_sequence`, `engine_audio`, `engine_material` | Inspect and prepare property sequences, audio intent and portable material programs through their shared operations; see [sequences](sequences.md), [audio](audio.md) and [materials](material-programs.md) |
+| `engine_progress` | Inspect saves, prepare guarded migrations and verify isolated fresh-entry reconstruction without changing live games or save slots; see [progress saves](progress-saves.md) |
 | `engine_sprites`, `engine_tiles` | Inspect and prepare sprite/level-map edits, including resolved terrain neighbors; see [sprites](sprites.md) and [tilesets](tilesets.md) |
 | `engine_world` | Validate a scene graph and discover its pinned scene bundle, revisions and destinations; see [world guide](worlds.md) |
 | `engine_simulate` | Run the bundled compatibility input format and return a checkpoint |

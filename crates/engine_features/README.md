@@ -1,8 +1,87 @@
 # Deterministic game features
 
-Animation, rig poses, cameras, audio transport, UI and input intent live in registered
-components. Browser devices remain outside fixed-tick gameplay. Imported character
-clips are represented by the same `Rig`/`Joint` data as authored clips.
+Reusable gameplay behaviors, animation, cameras, audio, UI, input, navigation and
+content composition live here. Fixed-tick intent belongs in registered components
+and resources; browser devices remain in the host. Game-specific rules belong in
+game plugins. Imported character clips use the same `Rig`/`Joint` data as authored
+clips.
+
+Install `FeaturesPlugin` for the registered types and scheduled runtime systems.
+`FeaturesTypesPlugin` registers authoring contracts without running the feature
+schedule. [lib.rs](src/lib.rs) owns registration, system ordering and shared scene
+validation; start with the relevant module below before changing that composition.
+
+## Find the implementation
+
+| Capability | Source entry point | Contract |
+| --- | --- | --- |
+| Gameplay state machines and typed capabilities | [behavior/](src/behavior/mod.rs) | [Behaviors](../../docs/behaviors.md) |
+| UI values, fixed-tick edits and localization | [ui_widgets.rs](src/ui_widgets.rs), [ui_locale.rs](src/ui_locale.rs) | [UI controls](../../docs/ui-controls.md) |
+| UI layout, measured text and virtual controls | [ui_layout.rs](src/ui_layout.rs), [ui_text.rs](src/ui_text.rs), [ui_control.rs](src/ui_control.rs) | [UI](../../docs/ui.md) |
+| Skeletal playback, controllers and blend graphs | [rig.rs](src/rig.rs), [animation_controller.rs](src/animation_controller.rs), [animation_blend.rs](src/animation_blend.rs) | [Animation blending](../../docs/animation-blending.md) |
+| IK, pose constraints, foot locks and morph playback | [ik.rs](src/ik.rs), [pose_constraints.rs](src/pose_constraints.rs), [foot_plant.rs](src/foot_plant.rs), [morph_animation.rs](src/morph_animation.rs) | [Animation modifiers](../../docs/animation-modifiers.md) |
+| Typed property sequences and previews | [sequence.rs](src/sequence.rs), [sequence_targets/](src/sequence_targets/mod.rs) | [Sequences](../../docs/sequences.md) |
+| Prefab expansion and source composition | [prefab.rs](src/prefab.rs), [prefab/composition/](src/prefab/composition/mod.rs) | [Prefab composition](../../docs/prefab-composition.md) |
+| World layers and persistent groups | [world.rs](src/world.rs), [scene_layers.rs](src/scene_layers.rs) | [Worlds](../../docs/worlds.md) |
+| Navigation surfaces and route preparation | [navigation.rs](src/navigation.rs), [navigation_prepare.rs](src/navigation_prepare.rs) | [Navigation](../../docs/navigation.md) |
+| Sprites, tiles and semantic terrain | [sprite_animation.rs](src/sprite_animation.rs), [tiles.rs](src/tiles.rs) | [Sprites](../../docs/sprites.md), [tilesets](../../docs/tilesets.md) |
+| Particle pools and sampled presentation | [particles.rs](src/particles.rs) | [Particles](../../docs/particles.md) |
+| Audio transport, mixing and synchronized music | [audio.rs](src/audio.rs), [audio_mixer.rs](src/audio_mixer.rs) | [Audio](../../docs/audio.md) |
+
+Keep neighboring responsibilities with their owners: generic ordered input messages
+are in `engine_core`; browser forms are in [game-host-widgets.js](../../web/game-host-widgets.js).
+[2D lighting](../../docs/lighting2d.md) uses authored types in
+[engine_model](../engine_model/src/lighting2d.rs), sampled state in
+[engine_core](../engine_core/src/lighting2d.rs), and GPU admission in
+[engine_render](../engine_render/src/renderer_lighting2d.rs). It does not add a
+gameplay lighting system to this crate. Physics bridges live in
+[engine_physics](../engine_physics/README.md).
+
+## Behaviors and UI integration
+
+`engine.behavior@1` is a bounded flat state machine over registered typed Rust
+commands and conditions. Install a custom `BehaviorRegistry` before the feature
+plugin; preserve versioned descriptors and explicit UUID binding tables. Commands
+must use subsystem control APIs rather than bypassing movement or animation
+authority. Inspect `engine.behavior_state@1` for current state, timers and ordered
+transition decisions. Queued signals, input edges and decisions survive checkpoints.
+The shared `engine behavior` authoring operation inspects and prepares graphs
+without executing their commands; see the [behavior guide](../../docs/behaviors.md).
+
+`engine.ui_widget@1` supplies typed text, toggle, slider, select and list values.
+`engine.ui_locale@1` and `engine.ui_localized@1` supply explicit locale selection,
+fallbacks and literal label interpolation. Device edits carry an observed revision
+through `InputState.messages`. Widget/locale input runs before `features.behavior`,
+which runs before sequence, animation, audio, particle and resolved UI consumers.
+Deliver messages only on the first tick of a multi-tick advance; held actions repeat.
+Consumer systems must filter retained events to the current tick. DOM focus and IME
+composition remain device state, outside checkpointed values and locale selection.
+
+Localization does not provide plural rules, translated option labels, complex-script
+shaping or bidi layout. Behaviors do not provide hierarchical statecharts, behavior
+trees or arbitrary scripts. The linked contracts define the supported bounds.
+
+## Focused verification
+
+Run commands from the repository root. Select the affected target first; the
+[code map](../../docs/code-map.md#where-to-make-a-change) and
+[scripts guide](../../scripts/README.md) define broader checks and prerequisites.
+
+```sh
+cargo test -p engine_features --test behavior --locked
+node crates/engine_features/examples/verify_behavior.mjs
+cargo test -p engine_features --test ui_widgets --test ui_layout --test ui_world_view --locked
+node crates/engine_features/examples/verify_ui_widgets.mjs
+node scripts/check-ui-widgets-host.mjs
+```
+
+The native/Wasm helpers compare complete deterministic results and restored
+continuation. Host harnesses exercise device contracts; neither establishes real
+browser or GPU behavior. The [UI controls guide](../../docs/ui-controls.md#verification)
+defines the isolated browser fixture, and the
+[2D lighting guide](../../docs/lighting2d.md#verification) defines its renderer checks.
+For crate-wide checks, run `cargo test -p engine_features --locked` and
+`cargo clippy -p engine_features --all-targets --locked -- -D warnings`.
 
 ## Animation state machines
 

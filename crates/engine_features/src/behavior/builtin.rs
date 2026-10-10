@@ -2,6 +2,7 @@ use super::*;
 use crate::{
     AnimationParameter, AnimationParameters, AudioMixer, AudioPlayOptions, Sequence, SequenceState,
 };
+use BehaviorValueType::{Bool, Integer, Number, Text};
 use engine_model::Scene;
 use serde::de::DeserializeOwned;
 
@@ -150,10 +151,41 @@ fn set_parameter(
     world.insert(id, candidate)
 }
 pub(super) fn registry() -> BehaviorRegistry {
-    use BehaviorValueType::{Bool, Integer, Number, Text};
     let mut registry = BehaviorRegistry::default();
+    register_sequence_commands(&mut registry);
+    register_particle_commands(&mut registry);
+    register_audio_commands(&mut registry);
+    register_animation_commands(&mut registry);
+    register_signal_commands(&mut registry);
+    register_scalar_conditions(&mut registry);
+    register_sequence_conditions(&mut registry);
+    register_ui_capabilities(&mut registry);
+    register_parameter_commands(&mut registry);
+    registry
+}
+
+fn register_sequence_commands(registry: &mut BehaviorRegistry) {
     for (name, play) in [("sequence.play", true), ("sequence.pause", false)] {
-        registry.register_command(descriptor(name, "Control an existing sequence through its public transport; retain exclusive property ownership.", Some(crate::SEQUENCE), &[], &[crate::SEQUENCE_STATE]), |_: &Empty| Ok(()), |_, _, _: &Empty| Ok(()), move |world, id, _: &Empty, _| if play { crate::play_sequence(world, id) } else { crate::pause_sequence(world, id) }).unwrap();
+        registry
+            .register_command(
+                descriptor(
+                    name,
+                    "Control an existing sequence through its public transport; retain exclusive property ownership.",
+                    Some(crate::SEQUENCE),
+                    &[],
+                    &[crate::SEQUENCE_STATE],
+                ),
+                |_: &Empty| Ok(()),
+                |_, _, _: &Empty| Ok(()),
+                move |world, id, _: &Empty, _| {
+                    if play {
+                        crate::play_sequence(world, id)
+                    } else {
+                        crate::pause_sequence(world, id)
+                    }
+                },
+            )
+            .unwrap();
     }
     registry
         .register_command(
@@ -184,6 +216,9 @@ pub(super) fn registry() -> BehaviorRegistry {
             |world, id, args, _| crate::play_sequence_section(world, id, Some(&args.name)),
         )
         .unwrap();
+}
+
+fn register_particle_commands(registry: &mut BehaviorRegistry) {
     registry
         .register_command(
             descriptor(
@@ -226,7 +261,50 @@ pub(super) fn registry() -> BehaviorRegistry {
             )
             .unwrap();
     }
-    registry.register_command(descriptor("audio.play", "Request a nonspatial mixer cue. Admission/cooldown/steal decisions stay in the audio mixer receipt.", Some(crate::AUDIO_MIXER), &[("cue", Text), ("gain", Number)], &[crate::AUDIO_MIXER_STATE]), |args: &Sound| if validation::name(&args.cue) && args.gain.is_finite() && (0.0..=4.0).contains(&args.gain) { Ok(()) } else { Err("Audio requires a cue and gain 0..4".into()) }, |scene, id, args| { let mixer: AudioMixer = component(scene, id, crate::AUDIO_MIXER)?; let cue = mixer.cues.get(&args.cue).ok_or("Unknown audio cue")?; if cue.spatial.is_some() { return Err("audio.play requires a nonspatial cue".into()); } Ok(()) }, |world, id, args, _| crate::play_cue(world, id, &args.cue, AudioPlayOptions { gain: args.gain, position: None }).map(|_| ())).unwrap();
+}
+
+fn register_audio_commands(registry: &mut BehaviorRegistry) {
+    registry
+        .register_command(
+            descriptor(
+                "audio.play",
+                "Request a nonspatial mixer cue. Admission/cooldown/steal decisions stay in the audio mixer receipt.",
+                Some(crate::AUDIO_MIXER),
+                &[("cue", Text), ("gain", Number)],
+                &[crate::AUDIO_MIXER_STATE],
+            ),
+            |args: &Sound| {
+                if validation::name(&args.cue)
+                    && args.gain.is_finite()
+                    && (0.0..=4.0).contains(&args.gain)
+                {
+                    Ok(())
+                } else {
+                    Err("Audio requires a cue and gain 0..4".into())
+                }
+            },
+            |scene, id, args| {
+                let mixer: AudioMixer = component(scene, id, crate::AUDIO_MIXER)?;
+                let cue = mixer.cues.get(&args.cue).ok_or("Unknown audio cue")?;
+                if cue.spatial.is_some() {
+                    return Err("audio.play requires a nonspatial cue".into());
+                }
+                Ok(())
+            },
+            |world, id, args, _| {
+                crate::play_cue(
+                    world,
+                    id,
+                    &args.cue,
+                    AudioPlayOptions { gain: args.gain, position: None },
+                )
+                .map(|_| ())
+            },
+        )
+        .unwrap();
+}
+
+fn register_animation_commands(registry: &mut BehaviorRegistry) {
     registry
         .register_command(
             descriptor(
@@ -279,7 +357,32 @@ pub(super) fn registry() -> BehaviorRegistry {
             },
         )
         .unwrap();
-    registry.register_command(descriptor("signal.broadcast", "Broadcast a named signal from the target entity to all behaviors on the next tick.", None, &[("name", Text)], &[BEHAVIOR_SIGNALS]), |args: &Name| if validation::name(&args.name) { Ok(()) } else { Err("Invalid behavior signal name".into()) }, |_, _, _| Ok(()), |world, id, args, _| emit_behavior_signal(world, id, None, &args.name).map(|_| ())).unwrap();
+}
+
+fn register_signal_commands(registry: &mut BehaviorRegistry) {
+    registry
+        .register_command(
+            descriptor(
+                "signal.broadcast",
+                "Broadcast a named signal from the target entity to all behaviors on the next tick.",
+                None,
+                &[("name", Text)],
+                &[BEHAVIOR_SIGNALS],
+            ),
+            |args: &Name| {
+                if validation::name(&args.name) {
+                    Ok(())
+                } else {
+                    Err("Invalid behavior signal name".into())
+                }
+            },
+            |_, _, _| Ok(()),
+            |world, id, args, _| emit_behavior_signal(world, id, None, &args.name).map(|_| ()),
+        )
+        .unwrap();
+}
+
+fn register_scalar_conditions(registry: &mut BehaviorRegistry) {
     registry
         .register_condition(
             descriptor(
@@ -336,6 +439,9 @@ pub(super) fn registry() -> BehaviorRegistry {
             |_, _, args, _| Ok(args.left == args.right),
         )
         .unwrap();
+}
+
+fn register_sequence_conditions(registry: &mut BehaviorRegistry) {
     registry
         .register_condition(
             descriptor(
@@ -356,6 +462,9 @@ pub(super) fn registry() -> BehaviorRegistry {
             },
         )
         .unwrap();
+}
+
+fn register_ui_capabilities(registry: &mut BehaviorRegistry) {
     registry
         .register_condition(
             descriptor(
@@ -478,6 +587,9 @@ pub(super) fn registry() -> BehaviorRegistry {
             },
         )
         .unwrap();
+}
+
+fn register_parameter_commands(registry: &mut BehaviorRegistry) {
     registry
         .register_command(
             descriptor(
@@ -493,18 +605,7 @@ pub(super) fn registry() -> BehaviorRegistry {
                 }
                 BehaviorValue::Bool(args.value).validate()
             },
-            |scene, id, args| {
-                let behavior: Behavior = component(scene, id, BEHAVIOR)?;
-                if behavior
-                    .parameters
-                    .get(&args.name)
-                    .is_some_and(|value| value.value_type() == BehaviorValueType::Bool)
-                {
-                    Ok(())
-                } else {
-                    Err("Behavior parameter must exist with the declared type".into())
-                }
-            },
+            |scene, id, args| validate_behavior_parameter(scene, id, &args.name, Bool),
             |world, id, args, _| {
                 set_behavior_parameter(world, id, &args.name, BehaviorValue::Bool(args.value))
             },
@@ -525,18 +626,7 @@ pub(super) fn registry() -> BehaviorRegistry {
                 }
                 BehaviorValue::Integer(args.value).validate()
             },
-            |scene, id, args| {
-                let behavior: Behavior = component(scene, id, BEHAVIOR)?;
-                if behavior
-                    .parameters
-                    .get(&args.name)
-                    .is_some_and(|value| value.value_type() == BehaviorValueType::Integer)
-                {
-                    Ok(())
-                } else {
-                    Err("Behavior parameter must exist with the declared type".into())
-                }
-            },
+            |scene, id, args| validate_behavior_parameter(scene, id, &args.name, Integer),
             |world, id, args, _| {
                 set_behavior_parameter(world, id, &args.name, BehaviorValue::Integer(args.value))
             },
@@ -557,18 +647,7 @@ pub(super) fn registry() -> BehaviorRegistry {
                 }
                 BehaviorValue::Number(args.value).validate()
             },
-            |scene, id, args| {
-                let behavior: Behavior = component(scene, id, BEHAVIOR)?;
-                if behavior
-                    .parameters
-                    .get(&args.name)
-                    .is_some_and(|value| value.value_type() == BehaviorValueType::Number)
-                {
-                    Ok(())
-                } else {
-                    Err("Behavior parameter must exist with the declared type".into())
-                }
-            },
+            |scene, id, args| validate_behavior_parameter(scene, id, &args.name, Number),
             |world, id, args, _| {
                 set_behavior_parameter(world, id, &args.name, BehaviorValue::Number(args.value))
             },
@@ -589,18 +668,7 @@ pub(super) fn registry() -> BehaviorRegistry {
                 }
                 BehaviorValue::Text(args.value.clone()).validate()
             },
-            |scene, id, args| {
-                let behavior: Behavior = component(scene, id, BEHAVIOR)?;
-                if behavior
-                    .parameters
-                    .get(&args.name)
-                    .is_some_and(|value| value.value_type() == BehaviorValueType::Text)
-                {
-                    Ok(())
-                } else {
-                    Err("Behavior parameter must exist with the declared type".into())
-                }
-            },
+            |scene, id, args| validate_behavior_parameter(scene, id, &args.name, Text),
             |world, id, args, _| {
                 set_behavior_parameter(
                     world,
@@ -611,5 +679,22 @@ pub(super) fn registry() -> BehaviorRegistry {
             },
         )
         .unwrap();
-    registry
+}
+
+fn validate_behavior_parameter(
+    scene: &Scene,
+    id: &str,
+    name: &str,
+    expected: BehaviorValueType,
+) -> Result<(), String> {
+    let behavior: Behavior = component(scene, id, BEHAVIOR)?;
+    if behavior
+        .parameters
+        .get(name)
+        .is_some_and(|value| value.value_type() == expected)
+    {
+        Ok(())
+    } else {
+        Err("Behavior parameter must exist with the declared type".into())
+    }
 }

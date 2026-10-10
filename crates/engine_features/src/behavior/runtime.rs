@@ -193,8 +193,7 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             state.entry_pending = false;
             state.reason = "initial entry".into();
         }
-        let mut order: Vec<_> = node.transitions.iter().enumerate().collect();
-        order.sort_by_key(|(index, transition)| (std::cmp::Reverse(transition.priority), *index));
+        let order = ordered_transitions(node);
         state.decisions.clear();
         state.evaluated_state = node.name.clone();
         let mut selected = None;
@@ -370,7 +369,16 @@ fn trigger(
             name,
         } => {
             let target = registry::resolve_target(owner, source, Some(binding))?;
-            let matched = crate::last_sequence_cues(world).is_some_and(|frame| context.tick.checked_sub(1) == Some(frame.tick) && frame.deliveries.iter().any(|delivery| delivery.owner == target && matches!(&delivery.action, crate::SequenceCueKind::Marker { name: marker } if marker == name)));
+            let matched = crate::last_sequence_cues(world).is_some_and(|frame| {
+                context.tick.checked_sub(1) == Some(frame.tick)
+                    && frame.deliveries.iter().any(|delivery| {
+                        delivery.owner == target
+                            && matches!(
+                                &delivery.action,
+                                crate::SequenceCueKind::Marker { name: marker } if marker == name
+                            )
+                    })
+            });
             (matched, format!("sequence {binding} marker {name}"))
         }
     };
@@ -445,9 +453,7 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .iter()
             .find(|node| node.name == state.evaluated_state)
             .ok_or("Behavior evaluated state is unknown")?;
-        let mut expected_order: Vec<_> = evaluated.transitions.iter().enumerate().collect();
-        expected_order
-            .sort_by_key(|(index, transition)| (std::cmp::Reverse(transition.priority), *index));
+        let expected_order = ordered_transitions(evaluated);
         for (position, decision) in state.decisions.iter().enumerate() {
             if expected_order
                 .get(position)
@@ -485,4 +491,12 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         return Err("Behavior signal delivery is outside the next-tick window".into());
     }
     Ok(())
+}
+
+/// Stepping and restore validation share one priority order. Authored indices
+/// break ties and remain the stable indices recorded in transition decisions.
+fn ordered_transitions(node: &BehaviorNode) -> Vec<(usize, &BehaviorTransition)> {
+    let mut transitions: Vec<_> = node.transitions.iter().enumerate().collect();
+    transitions.sort_by_key(|(index, transition)| (std::cmp::Reverse(transition.priority), *index));
+    transitions
 }

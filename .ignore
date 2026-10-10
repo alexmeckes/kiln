@@ -1,3 +1,17 @@
 # Keep default agent/code searches focused on engine-owned code.
 # Search the pinned upstream sources explicitly with: rg --no-ignore PATTERN crates/vendor
 /crates/vendor/
+
+# Mirror generated-directory exclusions from .gitignore for search callers that
+# disable VCS filtering. These files remain available through explicit paths.
+/test-results/
+/web/pkg/
+/node_modules/
+/dist/
+/previews/
+/.tools/
+target/
+.engine/
+exports/
+__pycache__/
+.DS_Store

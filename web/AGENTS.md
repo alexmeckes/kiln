@@ -4,6 +4,7 @@ Read the root `AGENTS.md` first. These files are development source, not generat
 
 - `app.js` owns Studio state, discovery, document transactions, inspector/viewport controls and build reload. Its named functions are organized in commented sections.
 - `game-host.js` coordinates physical input sampling, game DOM UI and save slots. `game-host-ui.js` owns UI nodes and focus. Simulation decisions and input mapping stay in Rust.
+- `game-host-widgets.js` owns native form devices, composition and bounded edit queues. It submits revision-guarded messages to Rust; typed values, validation and locale resolution remain in the runtime.
 - `game-host-audio.js` adapts Rust audio intent to bounded Web Audio devices. Its shared voice lifecycle serves legacy sources, mixer voices and isolated auditions. Keep generation cancellation, decode reservations and node ownership distinct from simulation clocks.
 - `desktop-storage.js` adapts the optional frozen shell descriptor to Promise-backed save operations. Keep web saves on IndexedDB, desktop save identities independent of shell ports and install paths, and runtime save validation in Wasm.
 - `index.html` defines stable control IDs; event handlers in `app.js` use those IDs. `style.css` defines their presentation.

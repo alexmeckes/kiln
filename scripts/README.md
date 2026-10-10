@@ -21,13 +21,23 @@ operations. Scripts are callers of those operations, not alternate engine APIs.
 | Draft or regenerate the platform example | `python3 scripts/prepare-platform-course.py` | Writes a scratch draft. `--publish` enables a guarded scene write; an existing destination also requires `--replace`. |
 | Draft or regenerate the mechanisms example | `python3 scripts/prepare-mechanics-course.py --replace` | Requires a current Engine Lab; imports the procedural atlas, obtains Rust tile projection and retains a scratch scene/request. Add `--publish` for complete guarded scene validation/publication. |
 | Generate source artwork | `content2d_assets.py`, `terrain_assets.py`, `mechanics_assets.py`, `audio_assets.py` | Imported helper modules produce original atlas/audio bytes. Authoring scripts import assets and publish references through public operations. |
-| Check host/editor behavior | `npm run test:host` | Runs the selected Node harnesses listed in `package.json`; mock-device checks do not establish real browser rendering or audio output. |
+| Check host/editor behavior | `npm run test:host` | Runs the ordered Node harnesses listed in `check-host.mjs`, with a fresh process for each and a stop on the first failure; mock-device checks do not establish real browser rendering or audio output. |
 
 The `check-*` prefix means verification, not universally read-only behavior:
 some checks create temporary projects, export packages or exercise mutations in
 isolated fixtures. Read a script's header and options before running it against
 a project. Browser checks additionally need a real browser; their screenshots
 and backend reports are distinct from headless simulation evidence.
+
+`npm run format:check` checks Rust, browser source and JavaScript helpers,
+including nested `scripts/fixtures/` and `scripts/campaign-evaluation/` modules.
+`npm run format` applies the same formatting rules. The quoted globs are expanded
+by pinned Prettier, so coverage does not depend on the caller's shell.
+
+The host suite is intentionally an explicit list rather than every `check-*`
+script: other checks may need compiled projects, a browser or export directories.
+Run an individual harness directly, for example
+`node scripts/check-ui-widgets-host.mjs`, while working on its subsystem.
 
 ## Keep evidence and authoring separate
 
