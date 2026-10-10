@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::sync::Arc;
 
 /// A capability is executable trusted Rust with a versioned, discoverable
-/// contract. Parameters are scalars; entity references always use target bindings.
+/// contract. Parameters are scalars; entity arguments resolve explicit named bindings.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BehaviorCapabilityDescriptor {
@@ -277,7 +277,7 @@ impl BehaviorRegistry {
                 call.capability, descriptor.required_component
             ));
         }
-        let arguments = arguments(call, parameters, descriptor)?;
+        let arguments = arguments(call, source, parameters, descriptor)?;
         validate(&arguments)?;
         scene_validate(scene, &target, &arguments)
     }
@@ -295,7 +295,7 @@ impl BehaviorRegistry {
             .get(&call.capability)
             .ok_or("Unknown behavior command")?;
         let target = resolve_target(owner, source, call.target.as_deref())?;
-        let args = arguments(call, &state.parameters, &command.descriptor)?;
+        let args = arguments(call, source, &state.parameters, &command.descriptor)?;
         (command.validate)(&args)?;
         (command.execute)(world, &target, &args, context)
     }
@@ -313,7 +313,7 @@ impl BehaviorRegistry {
             .get(&call.capability)
             .ok_or("Unknown behavior condition")?;
         let target = resolve_target(owner, source, call.target.as_deref())?;
-        let args = arguments(call, &state.parameters, &condition.descriptor)?;
+        let args = arguments(call, source, &state.parameters, &condition.descriptor)?;
         (condition.validate)(&args)?;
         (condition.evaluate)(world, &target, &args, context)
     }
@@ -324,6 +324,7 @@ fn decode<P: DeserializeOwned>(args: &Value) -> Result<P, String> {
 }
 fn arguments(
     call: &BehaviorCall,
+    source: &Behavior,
     parameters: &BTreeMap<String, BehaviorValue>,
     descriptor: &BehaviorCapabilityDescriptor,
 ) -> Result<Value, String> {
@@ -335,16 +336,28 @@ fn arguments(
     }
     let mut result = serde_json::Map::new();
     for (name, expected) in &descriptor.arguments {
-        let value = call
+        let argument = call
             .arguments
             .get(name)
-            .ok_or_else(|| format!("Missing behavior argument {name}"))?
-            .resolve(parameters)?;
-        value.validate()?;
-        if &value.value_type() != expected {
-            return Err(format!("Behavior argument {name} requires {expected:?}"));
-        }
-        result.insert(name.clone(), value.plain());
+            .ok_or_else(|| format!("Missing behavior argument {name}"))?;
+        // UUIDs are never smuggled through scalar parameters: this indirection
+        // keeps every entity reference visible to prefab and world remapping.
+        let value = if *expected == BehaviorValueType::Entity {
+            let BehaviorArgument::Binding { name: binding } = argument else {
+                return Err(format!(
+                    "Behavior argument {name} requires an entity binding"
+                ));
+            };
+            Value::String(resolve_target("owner", source, Some(binding))?)
+        } else {
+            let value = argument.resolve(parameters)?;
+            value.validate()?;
+            if &value.value_type() != expected {
+                return Err(format!("Behavior argument {name} requires {expected:?}"));
+            }
+            value.plain()
+        };
+        result.insert(name.clone(), value);
     }
     Ok(result.into())
 }

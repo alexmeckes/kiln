@@ -223,6 +223,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if !agent.enabled || agent.destination.is_none() {
             state = NavigationAgentState {
                 admitted_tick: state.admitted_tick,
+                request: state.request.clone(),
                 status: if agent.enabled {
                     NavigationStatus::Idle
                 } else {
@@ -237,21 +238,24 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 ..Default::default()
             };
         } else {
-            let route_invalidated = state.route.as_ref().is_none_or(|r| {
-                r.source_hash != bake.source_hash
-                    || r.request.profile != profile
-                    || r.request.excluded_regions != excluded
-                    || r.request.max_projection_distance != agent.projection_distance
-                    || r.request.excluded_links != agent.excluded_links
-                    || r.request.traversal
-                        != capabilities(&agent, world.get::<CharacterController>(&id).unwrap())
-            }) || state.settings.as_ref().is_none_or(|previous| {
-                previous.mesh != agent.mesh
-                    || !previous.enabled
-                    || previous.arrival_radius != agent.arrival_radius
-                    || previous.blocked_ticks != agent.blocked_ticks
-                    || previous.max_replans != agent.max_replans
-            });
+            let request_pending = state.request.revision != state.request.sampled_revision;
+            let route_invalidated = request_pending
+                || state.route.as_ref().is_none_or(|r| {
+                    r.source_hash != bake.source_hash
+                        || r.request.profile != profile
+                        || r.request.excluded_regions != excluded
+                        || r.request.max_projection_distance != agent.projection_distance
+                        || r.request.excluded_links != agent.excluded_links
+                        || r.request.traversal
+                            != capabilities(&agent, world.get::<CharacterController>(&id).unwrap())
+                })
+                || state.settings.as_ref().is_none_or(|previous| {
+                    previous.mesh != agent.mesh
+                        || !previous.enabled
+                        || previous.arrival_radius != agent.arrival_radius
+                        || previous.blocked_ticks != agent.blocked_ticks
+                        || previous.max_replans != agent.max_replans
+                });
             // Terminal observations belong to the policy and physical pose that
             // produced them. Replan after edited arrival/retry bounds, or when a
             // supported external movement displaces an arrived capsule.
@@ -375,6 +379,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             }
         }
 
+        state.request.sampled_revision = state.request.revision;
         state.obstacles = obstacle_samples;
         state.settings = Some(agent.clone());
         let steering = if state.traversal.is_none() && target.is_some() {
@@ -501,11 +506,30 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             .get::<NavigationAgentState>(&id)
             .ok_or("Navigation state missing on restore")?;
         validate_state(state)?;
+        if let Some(submitted) = state.request.submitted_tick
+            && (submitted > world.tick()
+                || submitted < state.admitted_tick
+                || (state.request.sampled_revision < state.request.revision
+                    && state
+                        .sample
+                        .as_ref()
+                        .is_some_and(|sample| submitted < sample.tick))
+                || (state.request.sampled_revision == state.request.revision
+                    && state
+                        .sample
+                        .as_ref()
+                        .is_none_or(|sample| submitted > sample.tick)))
+        {
+            return Err(
+                "Navigation request identity is inconsistent with its sampled clock".into(),
+            );
+        }
         if state.sample.is_none() {
             if state.admitted_tick != world.tick()
                 || *state
                     != (NavigationAgentState {
                         admitted_tick: state.admitted_tick,
+                        request: state.request.clone(),
                         ..Default::default()
                     })
             {

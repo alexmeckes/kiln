@@ -10,7 +10,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod behavior_interaction;
+mod behavior_navigation;
 mod camera;
+pub use behavior_interaction::{
+    PHYSICS_INTERACTION_FRAME, PhysicsBehaviorPlugin, PhysicsBehaviorTypesPlugin,
+    PhysicsInteractionFrame, inspect_physics_interactions, register_physics_behaviors,
+};
+pub use behavior_navigation::register_navigation_behaviors;
 mod character;
 mod character_motion;
 mod collision_prepare;
@@ -44,9 +51,10 @@ pub use joints::{
 pub use navigation::{
     MAX_NAVIGATION_AGENTS, MAX_NAVIGATION_OBSTACLES, NAV_AGENT, NAVIGATION_AGENT_STATE,
     NAVIGATION_OBSTACLE, NavigationAgent, NavigationAgentState, NavigationAvoidance,
-    NavigationNeighbor, NavigationObstacle, NavigationObstacleSample, NavigationSample,
-    NavigationStatus, NavigationSteeringSample, NavigationTraversalState, PhysicsNavigationPlugin,
-    navigation_agent_foot,
+    NavigationNeighbor, NavigationObstacle, NavigationObstacleSample, NavigationRequestKind,
+    NavigationRequestObservation, NavigationRequestState, NavigationSample, NavigationStatus,
+    NavigationSteeringSample, NavigationTraversalState, PhysicsNavigationPlugin, cancel_navigation,
+    inspect_navigation_request, move_navigation_to, navigation_agent_foot,
 };
 pub use queries::{
     MAX_OVERLAP_RESULTS3D, MAX_QUERY_EXCLUSIONS3D, OverlapQuery3d, OverlapResult3d, QueryFilter3d,
@@ -436,24 +444,32 @@ impl Plugin for PhysicsPlugin {
                 .writes(PHYSICS_STATE),
             initialize,
         )?;
-        builder.add_system(
-            SystemDescriptor::new("physics.step")
-                .reads(PHYSICS_SETTINGS)
-                .reads(COLLIDER)
-                .reads(TRIMESH_COLLIDER)
-                .reads(CONVEX_COLLIDER)
-                .reads(COMPOUND_COLLIDER)
-                .reads(COLLISION_GROUPS)
-                .reads(CHARACTER_CONTROLLER)
-                .reads(PHYSICS_JOINT)
-                .writes(JOINT_STATE)
-                .writes(CHARACTER_MOTOR)
-                .writes(CHARACTER_MOTION)
-                .writes(RIGID_BODY)
-                .writes("engine.transform3d@1")
-                .writes(PHYSICS_STATE),
-            step,
-        )?;
+        let mut step_descriptor = SystemDescriptor::new("physics.step")
+            .reads(PHYSICS_SETTINGS)
+            .reads(COLLIDER)
+            .reads(TRIMESH_COLLIDER)
+            .reads(CONVEX_COLLIDER)
+            .reads(COMPOUND_COLLIDER)
+            .reads(COLLISION_GROUPS)
+            .reads(CHARACTER_CONTROLLER)
+            .reads(PHYSICS_JOINT)
+            .writes(JOINT_STATE)
+            .writes(CHARACTER_MOTOR)
+            .writes(CHARACTER_MOTION)
+            .writes(RIGID_BODY)
+            .writes("engine.transform3d@1")
+            .writes(PHYSICS_STATE);
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "features.behavior")
+            })
+        {
+            step_descriptor = step_descriptor.after("features.behavior");
+        }
+        builder.add_system(step_descriptor, step)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("physics.reconcile")
                 .reads(RIGID_BODY)

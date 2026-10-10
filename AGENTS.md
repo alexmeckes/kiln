@@ -38,7 +38,10 @@ separate decisions.
 commands/conditions. UUID references belong in explicit binding tables. Preserve
 signal delivery, input edges, timers and transition decisions on restore; failed
 trusted callbacks quarantine the runtime. Authoring preparation never executes
-commands. Keep movement and animation writes behind their subsystem adapters.
+commands. Entity capability arguments resolve binding names, never UUID text.
+Keep movement and animation writes behind their subsystem adapters. Interaction
+and animation conditions read producer-owned prior-tick observations, never the
+lossy diagnostic event ring; preserve pending requests and deliveries on restore.
 
 `docs/ui-controls.md` defines widgets, localization and ordered input messages.
 Browser edits carry the observed value revision and commit only at a fixed tick.

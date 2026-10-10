@@ -1,0 +1,435 @@
+use crate::{AnimationController, AnimationControllerEventKind, Rig, SpriteAnimation};
+use engine_core::{Component, EngineBuilder, EngineWorld, MAX_TICK};
+use engine_model::Diagnostic;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+pub const ANIMATION_OBSERVATIONS: &str = "engine.animation_observations@1";
+/// A frame reports occurrence presence, not multiplicity. Distinct entries are
+/// never silently dropped; exceeding this bound fails the producing system.
+pub const MAX_ANIMATION_OCCURRENCES: usize = 256;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationProducer {
+    Sprite,
+    Rig,
+    Controller,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimationOccurrenceKind {
+    Marker,
+    Looped,
+    Finished,
+}
+impl From<AnimationControllerEventKind> for AnimationOccurrenceKind {
+    fn from(value: AnimationControllerEventKind) -> Self {
+        match value {
+            AnimationControllerEventKind::Marker => Self::Marker,
+            AnimationControllerEventKind::Looped => Self::Looped,
+            AnimationControllerEventKind::Finished => Self::Finished,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationOccurrence {
+    pub clip: String,
+    pub kind: AnimationOccurrenceKind,
+    pub marker: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationObservationFrame {
+    pub tick: u64,
+    pub occurrences: Vec<AnimationOccurrence>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationObservationStream {
+    pub source_hash: String,
+    pub frames: Vec<AnimationObservationFrame>,
+}
+#[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationObservations {
+    pub streams: BTreeMap<AnimationProducer, AnimationObservationStream>,
+}
+fn name(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 96 && !value.chars().any(char::is_control)
+}
+pub fn validate_animation_observations(value: &AnimationObservations) -> Result<(), String> {
+    for stream in value.streams.values() {
+        if !crate::asset_id(&stream.source_hash)
+            || stream.frames.is_empty()
+            || stream.frames.len() > 2
+            || stream
+                .frames
+                .windows(2)
+                .any(|frames| frames[0].tick.checked_add(1) != Some(frames[1].tick))
+        {
+            return Err(
+                "Animation observations require a source hash and one or two ordered frames".into(),
+            );
+        }
+        for frame in &stream.frames {
+            if frame.tick > MAX_TICK
+                || frame.occurrences.len() > MAX_ANIMATION_OCCURRENCES
+                || frame
+                    .occurrences
+                    .windows(2)
+                    .any(|events| events[0] >= events[1])
+            {
+                return Err(
+                    "Animation observation frame exceeds its clock or occurrence bound".into(),
+                );
+            }
+            for event in &frame.occurrences {
+                if !name(&event.clip)
+                    || (event.kind == AnimationOccurrenceKind::Marker) != event.marker.is_some()
+                    || event.marker.as_ref().is_some_and(|marker| !name(marker))
+                {
+                    return Err(
+                        "Animation occurrence requires a clip and marker only for marker events"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn source_hash(
+    world: &EngineWorld,
+    id: &str,
+    producer: AnimationProducer,
+) -> Result<String, String> {
+    match producer {
+        AnimationProducer::Sprite => {
+            let source = world
+                .get::<SpriteAnimation>(id)
+                .ok_or("Sprite observations require sprite animation")?;
+            // Features validates sprite source/state before observation streams.
+            // Reuse that verified identity rather than hashing every repeated atlas twice.
+            world
+                .get::<crate::SpriteAnimationState>(id)
+                .map(|state| Ok(state.source_hash.clone()))
+                .unwrap_or_else(|| crate::sprite_animation_source_hash(source))
+        }
+        AnimationProducer::Rig => {
+            if world.get::<crate::AnimationBlendGraph>(id).is_some()
+                || world.get::<AnimationController>(id).is_some()
+            {
+                return Err("Rig observations conflict with graph/controller authority".into());
+            }
+            engine_core::canonical_hash(&(
+                "rig-observations-v1",
+                rig_event_source(
+                    world
+                        .get::<Rig>(id)
+                        .ok_or("Rig observations require a rig")?,
+                ),
+            ))
+        }
+        AnimationProducer::Controller => engine_core::canonical_hash(&(
+            "controller-observations-v1",
+            rig_event_source(
+                world
+                    .get::<Rig>(id)
+                    .ok_or("Controller observations require a rig")?,
+            ),
+            world
+                .get::<AnimationController>(id)
+                .ok_or("Controller observations require a controller")?,
+        )),
+    }
+}
+
+// Occurrence identity covers timing, markers and names; pose keyframes do not
+// affect occurrence delivery and need not be rehashed for every actor each tick.
+fn rig_event_source(rig: &Rig) -> BTreeMap<&str, (u32, bool, &[crate::AnimationMarker])> {
+    rig.clips
+        .iter()
+        .map(|(name, clip)| {
+            (
+                name.as_str(),
+                (clip.duration_ticks, clip.looped, clip.markers.as_slice()),
+            )
+        })
+        .collect()
+}
+
+/// Begin even paused frames so consumers distinguish an empty completed sample
+/// from old occurrences. Commands in a frame append without erasing the previous
+/// frame: behavior owner ordering cannot change another owner's observation.
+pub(crate) fn begin_frame(
+    world: &mut EngineWorld,
+    id: &str,
+    producer: AnimationProducer,
+) -> Result<(), String> {
+    let tick = world.tick();
+    let existing = world
+        .get::<AnimationObservations>(id)
+        .and_then(|value| value.streams.get(&producer));
+    if existing.is_some_and(|stream| stream.frames.last().is_some_and(|frame| frame.tick == tick)) {
+        return Ok(());
+    }
+    let hash = existing
+        .map(|stream| Ok(stream.source_hash.clone()))
+        .unwrap_or_else(|| source_hash(world, id, producer))?;
+    if world.get::<AnimationObservations>(id).is_none() {
+        world.insert(id, AnimationObservations::default())?;
+    }
+    let stream = world
+        .get_mut::<AnimationObservations>(id)
+        .unwrap()
+        .streams
+        .entry(producer)
+        .or_insert_with(|| AnimationObservationStream {
+            source_hash: hash,
+            frames: Vec::new(),
+        });
+    if stream.frames.len() == 2 {
+        stream.frames.remove(0);
+    }
+    stream.frames.push(AnimationObservationFrame {
+        tick,
+        occurrences: Vec::new(),
+    });
+    Ok(())
+}
+
+/// Zero-delta admission creates new producer streams without advancing or
+/// trimming retained frames. Unrelated layer changes preserve exact observations.
+pub(crate) fn ensure_stream(
+    world: &mut EngineWorld,
+    id: &str,
+    producer: AnimationProducer,
+) -> Result<(), String> {
+    if world
+        .get::<AnimationObservations>(id)
+        .is_some_and(|value| value.streams.contains_key(&producer))
+    {
+        return Ok(());
+    }
+    begin_frame(world, id, producer)
+}
+pub(crate) fn record(
+    world: &mut EngineWorld,
+    id: &str,
+    producer: AnimationProducer,
+    occurrence: AnimationOccurrence,
+) -> Result<(), String> {
+    begin_frame(world, id, producer)?;
+    let frame = world
+        .get_mut::<AnimationObservations>(id)
+        .unwrap()
+        .streams
+        .get_mut(&producer)
+        .unwrap()
+        .frames
+        .last_mut()
+        .unwrap();
+    if let Err(index) = frame.occurrences.binary_search(&occurrence) {
+        if frame.occurrences.len() == MAX_ANIMATION_OCCURRENCES {
+            return Err("Animation observation frame exceeds 256 distinct occurrences".into());
+        }
+        frame.occurrences.insert(index, occurrence);
+    }
+    Ok(())
+}
+
+pub(crate) fn adopt_sprite_source(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    let hash = crate::sprite_animation_source_hash(
+        world
+            .get::<SpriteAnimation>(id)
+            .ok_or("Sprite source missing")?,
+    )?;
+    if let Some(value) = world.get_mut::<AnimationObservations>(id)
+        && value
+            .streams
+            .get(&AnimationProducer::Sprite)
+            .is_some_and(|stream| stream.source_hash != hash)
+    {
+        value.streams.remove(&AnimationProducer::Sprite);
+    }
+    begin_frame(world, id, AnimationProducer::Sprite)?;
+    world
+        .get_mut::<AnimationObservations>(id)
+        .unwrap()
+        .streams
+        .get_mut(&AnimationProducer::Sprite)
+        .unwrap()
+        .source_hash = hash;
+    Ok(())
+}
+
+/// Read presence in the exact prior completed tick, without consuming shared
+/// observations. Tick zero initialization is first observable on tick one.
+pub fn animation_occurred(
+    world: &EngineWorld,
+    id: &str,
+    producer: AnimationProducer,
+    clip: &str,
+    kind: AnimationOccurrenceKind,
+    marker: Option<&str>,
+    evaluation_tick: u64,
+) -> bool {
+    let Some(previous) = evaluation_tick.checked_sub(1) else {
+        return false;
+    };
+    world
+        .get::<AnimationObservations>(id)
+        .and_then(|value| value.streams.get(&producer))
+        .and_then(|stream| stream.frames.iter().find(|frame| frame.tick == previous))
+        .is_some_and(|frame| {
+            frame.occurrences.contains(&AnimationOccurrence {
+                clip: clip.into(),
+                kind,
+                marker: marker.map(str::to_owned),
+            })
+        })
+}
+
+pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    for (ids, producer) in [
+        (
+            world.query::<crate::SpriteAnimationState>(),
+            AnimationProducer::Sprite,
+        ),
+        (world.query::<crate::RigState>(), AnimationProducer::Rig),
+        (
+            world.query::<crate::AnimationControllerState>(),
+            AnimationProducer::Controller,
+        ),
+    ] {
+        for id in ids {
+            if world
+                .get::<AnimationObservations>(&id)
+                .is_none_or(|value| !value.streams.contains_key(&producer))
+            {
+                return Err(
+                    "Animation playback state is missing its authoritative observation stream"
+                        .into(),
+                );
+            }
+        }
+    }
+    for id in world.query::<AnimationObservations>() {
+        let value = world.get::<AnimationObservations>(&id).unwrap();
+        validate_animation_observations(value)?;
+        for (producer, stream) in &value.streams {
+            if stream.source_hash != source_hash(world, &id, *producer)? {
+                return Err("Animation observations disagree with their producer source".into());
+            }
+            if stream.frames.last().is_none_or(|frame| {
+                frame.tick != world.tick() && frame.tick.checked_add(1) != Some(world.tick())
+            }) {
+                return Err(
+                    "Animation observation latest frame does not match the simulation clock".into(),
+                );
+            }
+            for frame in &stream.frames {
+                if frame.tick > world.tick() {
+                    return Err("Animation observations are ahead of the world clock".into());
+                }
+                for event in &frame.occurrences {
+                    validate_occurrence(world, &id, *producer, event)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+fn validate_occurrence(
+    world: &EngineWorld,
+    id: &str,
+    producer: AnimationProducer,
+    event: &AnimationOccurrence,
+) -> Result<(), String> {
+    if producer == AnimationProducer::Controller
+        && !super::registry::controller_event_clips(world.get::<AnimationController>(id).unwrap())
+            .contains(&event.clip)
+    {
+        return Err("Animation occurrence clip is not an explicit controller event source".into());
+    }
+    let (looped, marker_exists) = if producer == AnimationProducer::Sprite {
+        let clip = world
+            .get::<SpriteAnimation>(id)
+            .unwrap()
+            .clips
+            .get(&event.clip)
+            .ok_or("Animation occurrence clip is missing")?;
+        (
+            clip.looped,
+            clip.frames.iter().any(|step| step.marker == event.marker),
+        )
+    } else {
+        let clip = world
+            .get::<Rig>(id)
+            .unwrap()
+            .clips
+            .get(&event.clip)
+            .ok_or("Animation occurrence clip is missing")?;
+        (
+            clip.looped,
+            clip.markers
+                .iter()
+                .any(|marker| Some(&marker.name) == event.marker.as_ref()),
+        )
+    };
+    if match event.kind {
+        AnimationOccurrenceKind::Marker => !marker_exists,
+        AnimationOccurrenceKind::Looped => !looped,
+        AnimationOccurrenceKind::Finished => looped,
+    } {
+        return Err("Animation occurrence disagrees with its authored clip".into());
+    }
+    Ok(())
+}
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<AnimationObservations>(ANIMATION_OBSERVATIONS, json!({
+        "scope":"runtime",
+        "description":"Producer-written source-bound animation occurrence presence. Two frames preserve the prior completed tick while same-tick commands append. Independent observers do not consume; no diagnostic event-history scan.",
+        "limits":{"frames_per_producer":2,"distinct_occurrences_per_frame":MAX_ANIMATION_OCCURRENCES},
+        "fields":{"streams":"map sprite|rig|controller -> {source_hash,frames:[{tick,occurrences:[{clip,kind:marker|looped|finished,marker:null|string}]}]}"}
+    }), validate_animation_observations)?;
+    builder.model_registry_mut().register_scene_validator(
+        "engine.animation_observations.scene@1",
+        |scene| {
+            scene
+                .entities
+                .iter()
+                .filter_map(|(id, entity)| {
+                    let value = entity.components.get(ANIMATION_OBSERVATIONS)?;
+                    let result = serde_json::from_value::<AnimationObservations>(value.clone())
+                        .and_then(|value| {
+                            for producer in value.streams.keys() {
+                                let required = match producer {
+                                    AnimationProducer::Sprite => crate::SPRITE_ANIMATION,
+                                    AnimationProducer::Rig => crate::RIG,
+                                    AnimationProducer::Controller => crate::ANIMATION_CONTROLLER,
+                                };
+                                if !entity.components.contains_key(required) {
+                                    return Err(serde::de::Error::custom(
+                                        "Animation observation producer is missing",
+                                    ));
+                                }
+                            }
+                            Ok(())
+                        });
+                    result.err().map(|error| {
+                        Diagnostic::new(
+                            "animation_observations",
+                            format!("/entities/{id}/components/{ANIMATION_OBSERVATIONS}"),
+                            error.to_string(),
+                        )
+                    })
+                })
+                .collect()
+        },
+    )?;
+    Ok(())
+}

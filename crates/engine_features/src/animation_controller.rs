@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, BTreeSet};
 mod clock;
 #[path = "animation_controller_runtime.rs"]
 mod runtime;
-pub(crate) use clock::{advance_clocks, advance_leaf, interval_steps, validate_sync_clocks};
+pub(crate) use clock::{
+    advance_clocks, advance_leaf, event_leaves, interval_steps, validate_sync_clocks,
+};
 pub(crate) use runtime::{initialize, update, validate_world};
 pub use runtime::{
     pause_animation_controller, reset_animation_controller, resume_animation_controller,

@@ -1,6 +1,9 @@
 //! Deterministic hierarchy rigs. Joints drive ordinary local transforms; this is
 //! shared timeline playback for rigid parts and skin joints; import and vertex
 //! deformation remain separate authoring and rendering responsibilities.
+use crate::behavior_animation::{
+    self, AnimationOccurrence, AnimationOccurrenceKind, AnimationProducer,
+};
 use crate::{AnimationMarker, AnimationProperty, Keyframe};
 use bevy_ecs::prelude::Component;
 use engine_core::{EngineBuilder, EngineWorld, TickContext, Transform};
@@ -587,6 +590,7 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
             continue;
         }
         ensure_state(world, &id)?;
+        behavior_animation::ensure_stream(world, &id, AnimationProducer::Rig)?;
     }
     Ok(())
 }
@@ -598,6 +602,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             continue;
         }
         ensure_state(world, &id)?;
+        behavior_animation::begin_frame(world, &id, AnimationProducer::Rig)?;
         let mut state = world.get::<RigState>(&id).unwrap().clone();
         // Mutable game-system edits must fail before bounded clock arithmetic,
         // including while paused; do not accidentally heal invalid fade state.
@@ -650,12 +655,42 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             .collect();
         sample_rig_state(world, &id, state.clone())?;
         for marker in markers {
+            behavior_animation::record(
+                world,
+                &id,
+                AnimationProducer::Rig,
+                AnimationOccurrence {
+                    clip: state.clip.clone().unwrap(),
+                    kind: AnimationOccurrenceKind::Marker,
+                    marker: Some(marker.clone()),
+                },
+            )?;
             world.emit("rig.marker", &id, None, &marker);
         }
         if looped {
+            behavior_animation::record(
+                world,
+                &id,
+                AnimationProducer::Rig,
+                AnimationOccurrence {
+                    clip: state.clip.clone().unwrap(),
+                    kind: AnimationOccurrenceKind::Looped,
+                    marker: None,
+                },
+            )?;
             world.emit("rig.looped", &id, None, state.clip.as_deref().unwrap());
         }
         if !state.playing {
+            behavior_animation::record(
+                world,
+                &id,
+                AnimationProducer::Rig,
+                AnimationOccurrence {
+                    clip: state.clip.clone().unwrap(),
+                    kind: AnimationOccurrenceKind::Finished,
+                    marker: None,
+                },
+            )?;
             world.emit("rig.finished", &id, None, state.clip.as_deref().unwrap());
         }
     }

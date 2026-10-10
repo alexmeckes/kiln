@@ -2,6 +2,7 @@
 //! transforms; complete pinned Rapier2D solver state lives in a registered resource.
 #[cfg(test)]
 extern crate self as engine_physics2d;
+mod behavior_interaction;
 mod character;
 mod geometry;
 mod joints;
@@ -14,6 +15,10 @@ mod tiles;
 mod types;
 mod validation;
 
+pub use behavior_interaction::{
+    PHYSICS2D_INTERACTION_FRAME, Physics2dBehaviorPlugin, Physics2dBehaviorTypesPlugin,
+    Physics2dInteractionFrame, inspect_physics2d_interactions, register_physics2d_behaviors,
+};
 pub use character::*;
 pub use joints::*;
 pub use platform::*;
@@ -73,21 +78,29 @@ impl Plugin for Physics2dPlugin {
                 .writes(PHYSICS2D_STATE),
             simulation::initialize,
         )?;
-        builder.add_system(
-            SystemDescriptor::new("physics2d.step")
-                .reads(PHYSICS_JOINT2D)
-                .writes(JOINT_STATE2D)
-                .reads(COLLIDER2D)
-                .reads(TILE_COLLIDER2D)
-                .reads(CHARACTER_CONTROLLER2D)
-                .reads(CHARACTER_PLATFORM2D)
-                .writes(CHARACTER_MOTOR2D)
-                .reads(PHYSICS2D_SETTINGS)
-                .writes(RIGID_BODY2D)
-                .writes("engine.transform3d@1")
-                .writes(PHYSICS2D_STATE),
-            simulation::step,
-        )?;
+        let mut step_descriptor = SystemDescriptor::new("physics2d.step")
+            .reads(PHYSICS_JOINT2D)
+            .writes(JOINT_STATE2D)
+            .reads(COLLIDER2D)
+            .reads(TILE_COLLIDER2D)
+            .reads(CHARACTER_CONTROLLER2D)
+            .reads(CHARACTER_PLATFORM2D)
+            .writes(CHARACTER_MOTOR2D)
+            .reads(PHYSICS2D_SETTINGS)
+            .writes(RIGID_BODY2D)
+            .writes("engine.transform3d@1")
+            .writes(PHYSICS2D_STATE);
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "features.behavior")
+            })
+        {
+            step_descriptor = step_descriptor.after("features.behavior");
+        }
+        builder.add_system(step_descriptor, simulation::step)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("physics2d.reconcile")
                 .reads(RIGID_BODY2D)

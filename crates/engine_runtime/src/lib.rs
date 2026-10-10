@@ -57,7 +57,19 @@ pub fn application_behavior_registry() -> Result<engine_features::behavior::Beha
             .cloned()
             .ok_or_else(|| "The selected application has no behavior registry".into());
     }
-    Ok(engine_features::behavior::BehaviorRegistry::builtin())
+    gameplay_behavior_registry()
+}
+
+/// Builtin feature controls plus optional 3D navigation and 2D/3D interaction
+/// adapters. Install before FeaturesPlugin; install the matching physics and
+/// observation plugins to execute their capabilities. Custom factories remain
+/// authoritative and may register a smaller set instead.
+pub fn gameplay_behavior_registry() -> Result<engine_features::behavior::BehaviorRegistry, String> {
+    let mut registry = engine_features::behavior::BehaviorRegistry::builtin();
+    engine_physics::register_navigation_behaviors(&mut registry)?;
+    engine_physics::register_physics_behaviors(&mut registry)?;
+    engine_physics2d::register_physics2d_behaviors(&mut registry)?;
+    Ok(registry)
 }
 
 pub fn application_registry() -> Result<ComponentRegistry, String> {
@@ -68,7 +80,10 @@ fn builtin_type_builder() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dTypesPlugin.build(&mut builder)?;
+    gameplay_behavior_registry()?.install(&mut builder)?;
     engine_features::FeaturesTypesPlugin.build(&mut builder)?;
+    engine_physics::PhysicsBehaviorTypesPlugin.build(&mut builder)?;
+    engine_physics2d::Physics2dBehaviorTypesPlugin.build(&mut builder)?;
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
     Ok(builder)
 }
@@ -142,7 +157,10 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
     let mut builder = EngineBuilder::new();
     engine_physics::PhysicsPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dPlugin.build(&mut builder)?;
+    gameplay_behavior_registry()?.install(&mut builder)?;
     engine_features::FeaturesPlugin.build(&mut builder)?;
+    engine_physics::PhysicsBehaviorPlugin.build(&mut builder)?;
+    engine_physics2d::Physics2dBehaviorPlugin.build(&mut builder)?;
     engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
     Ok(builder.catalog())
@@ -224,7 +242,20 @@ impl Simulation {
         } else {
             game_arena::ArenaTypesPlugin.build(&mut builder)?;
         }
+        gameplay_behavior_registry()?.install(&mut builder)?;
         engine_features::FeaturesPlugin.build(&mut builder)?;
+        if builder
+            .resource_scope(engine_physics::PHYSICS_STATE)
+            .is_some()
+        {
+            engine_physics::PhysicsBehaviorPlugin.build(&mut builder)?;
+        }
+        if builder
+            .resource_scope(engine_physics2d::PHYSICS2D_STATE)
+            .is_some()
+        {
+            engine_physics2d::Physics2dBehaviorPlugin.build(&mut builder)?;
+        }
         if scene
             .entities
             .values()

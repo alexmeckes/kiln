@@ -322,3 +322,123 @@ fn custom_application_validation_runs_without_startup() {
             .any(|d| d["code"] == "game.behavior_policy")
     );
 }
+
+#[test]
+fn integration_capabilities_are_discoverable_and_prepare_checks_bound_entities() {
+    let (directory, project) = fixture();
+    let before = fs::read(directory.path().join(SCENE)).unwrap();
+    let observed = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+    let commands = observed["contracts"]["commands"].as_array().unwrap();
+    let conditions = observed["contracts"]["conditions"].as_array().unwrap();
+    for name in [
+        "navigation.move_to",
+        "navigation.cancel",
+        "sprite.set_clip",
+        "rig.set_clip",
+        "animation.text",
+    ] {
+        assert!(
+            commands.iter().any(|item| item["name"] == name),
+            "missing {name}"
+        );
+    }
+    for name in [
+        "navigation.arrived",
+        "physics.sensor_entered",
+        "physics2d.contact_exited",
+        "sprite.marker",
+        "rig.finished_event",
+    ] {
+        assert!(
+            conditions.iter().any(|item| item["name"] == name),
+            "missing {name}"
+        );
+    }
+    let contact = conditions
+        .iter()
+        .find(|item| item["name"] == "physics2d.contact_touching")
+        .unwrap();
+    assert_eq!(contact["arguments"]["other"], "entity");
+    // Discovery must expose the same admission contracts as preparation, with no
+    // fallback to arbitrary UUID text or commands on missing target components.
+    for call in [
+        json!({"capability":"navigation.cancel"}),
+        json!({"capability":"sprite.play"}),
+        json!({"capability":"rig.play"}),
+    ] {
+        let mut request = prepare(&observed);
+        request["candidate"]["states"][0]["enter"] = json!([call]);
+        let error = project
+            .behavior(serde_json::from_value(request).unwrap())
+            .unwrap_err();
+        assert_eq!(error.code, "behavior_candidate_invalid");
+    }
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), before);
+}
+
+#[test]
+fn interaction_preparation_preserves_entity_bindings_and_original_publication_guards() {
+    let (directory, project) = fixture();
+    let other = "bf000000-0000-4000-8000-000000000002";
+    let observed = project.inspect(SCENE).unwrap();
+    let transform = json!(engine_core::Transform::default());
+    // Public authored JSON exercises the selected runtime registry without
+    // coupling this transport test to the optional solver crate.
+    let body = json!({"kind":"dynamic"});
+    let collider = json!({"shape":"box","sensor":false});
+    publish(
+        &project,
+        &observed,
+        json!([
+            {"op":"component.add","document_id":observed["document_id"],"entity_id":OWNER,"component":"engine.transform3d@1","value":transform},
+            {"op":"component.add","document_id":observed["document_id"],"entity_id":OWNER,"component":"engine.rigid_body2d@1","value":body},
+            {"op":"component.add","document_id":observed["document_id"],"entity_id":OWNER,"component":"engine.collider2d@1","value":collider},
+            {"op":"entity.create","document_id":observed["document_id"],"entity_id":other,"entity":{"label":"Other body","parent":null,"components":{
+                "engine.transform3d@1":transform, "engine.rigid_body2d@1":body, "engine.collider2d@1":collider
+            }}}
+        ]),
+        "create-interaction-pair",
+    );
+    let observed = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+    let before = fs::read(directory.path().join(SCENE)).unwrap();
+    let mut request = prepare(&observed);
+    request["candidate"] = json!({"initial":"waiting","bindings":[{"name":"other","entity_id":other}],"states":[
+        {"name":"waiting","transitions":[{"to":"touching","trigger":{"kind":"always"},"conditions":[{
+            "capability":"physics2d.contact_touching","arguments":{"other":{"kind":"binding","name":"other"}}
+        }]}]}, {"name":"touching"}
+    ]});
+    let prepared = behavior(&project, request.clone());
+    assert_eq!(prepared["document_revision"], observed["document_revision"]);
+    assert_eq!(
+        prepared["validation_catalog"],
+        observed["validation_catalog"]
+    );
+    assert_eq!(
+        prepared["candidate_component"][BEHAVIOR]["bindings"][0]["entity_id"],
+        other
+    );
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), before);
+    let mut hidden = request.clone();
+    hidden["candidate"]["states"][0]["transitions"][0]["conditions"][0]["arguments"]["other"] =
+        json!({"kind":"literal","value":{"type":"text","value":other}});
+    assert_eq!(
+        project
+            .behavior(serde_json::from_value(hidden).unwrap())
+            .unwrap_err()
+            .code,
+        "behavior_candidate_invalid"
+    );
+    publish(
+        &project,
+        &observed,
+        prepared["operations"].clone(),
+        "publish-interaction-behavior",
+    );
+    assert_eq!(
+        project
+            .behavior(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "behavior_conflict"
+    );
+}

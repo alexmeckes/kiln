@@ -1,4 +1,7 @@
 use super::*;
+use crate::behavior_animation::{
+    self, AnimationOccurrence, AnimationOccurrenceKind, AnimationProducer,
+};
 use engine_core::{EngineWorld, RenderEntity, TickContext};
 
 fn initial_with_hash(source: &SpriteAnimation, hash: &str) -> SpriteAnimationState {
@@ -58,26 +61,29 @@ pub fn sprite_frame<'a>(
     let name = &clip.frames[step_at(clip, state.position_ticks)].frame;
     Ok((name, &source.frames[name]))
 }
-fn frame_events(
-    source: &SpriteAnimation,
-    state: &SpriteAnimationState,
-) -> Vec<(&'static str, String)> {
+type SpriteEvent = (&'static str, String, Option<AnimationOccurrence>);
+fn frame_events(source: &SpriteAnimation, state: &SpriteAnimationState) -> Vec<SpriteEvent> {
     let clip = &source.clips[&state.clip];
     let index = step_at(clip, state.position_ticks);
     let step = &clip.frames[index];
     let mut events = vec![(
         "sprite.frame",
         json!({"clip":state.clip,"frame":step.frame,"step":index,"cycle":state.cycles}).to_string(),
+        None,
     )];
     if let Some(marker) = &step.marker {
-        events.push(("sprite.marker",json!({"clip":state.clip,"frame":step.frame,"marker":marker,"step":index,"cycle":state.cycles}).to_string()));
+        events.push(("sprite.marker",json!({"clip":state.clip,"frame":step.frame,"marker":marker,"step":index,"cycle":state.cycles}).to_string(),Some(AnimationOccurrence { clip:state.clip.clone(), kind:AnimationOccurrenceKind::Marker, marker:Some(marker.clone()) })));
     }
     events
 }
-fn emit_events(world: &mut EngineWorld, id: &str, events: Vec<(&str, String)>) {
-    for (kind, message) in events {
+fn emit_events(world: &mut EngineWorld, id: &str, events: Vec<SpriteEvent>) -> Result<(), String> {
+    for (kind, message, occurrence) in events {
+        if let Some(occurrence) = occurrence {
+            behavior_animation::record(world, id, AnimationProducer::Sprite, occurrence)?;
+        }
         world.emit(kind, id, None, &message);
     }
+    Ok(())
 }
 /// Resume the retained clock. A completed nonloop stays complete until restarted.
 pub fn sprite_play(world: &mut EngineWorld, id: &str) -> Result<(), String> {
@@ -108,7 +114,8 @@ pub fn sprite_restart(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     }
     state.playing = true;
     let events = frame_events(source, &state);
-    emit_events(world, id, events);
+    behavior_animation::observations::adopt_sprite_source(world, id)?;
+    emit_events(world, id, events)?;
     world.insert(id, state)
 }
 /// Switch clips at position zero. An unchanged clip is a no-op unless restart is
@@ -131,7 +138,7 @@ pub fn sprite_set_clip(
     state.cycles = 0;
     state.playing = true;
     let events = frame_events(source, &state);
-    emit_events(world, id, events);
+    emit_events(world, id, events)?;
     world.insert(id, state)
 }
 /// Seek samples directly, emits no crossed markers and retains cycles/playing.
@@ -165,13 +172,14 @@ pub fn sprite_set_flips(
 pub(crate) fn initialize(world: &mut EngineWorld, _context: &TickContext) -> Result<(), String> {
     let mut source_memo = validation::SourceMemo::default();
     for id in world.query::<SpriteAnimation>() {
+        behavior_animation::ensure_stream(world, &id, AnimationProducer::Sprite)?;
         if world.get::<SpriteAnimationState>(&id).is_none() {
             let source = world.get::<SpriteAnimation>(&id).unwrap();
             let state = initial_with_hash(source, source_memo.hash(source)?);
             // Initial frame markers fire once at fresh admission. Restore never
             // runs startup, and pure presentation never emits events.
             let events = frame_events(source, &state);
-            emit_events(world, &id, events);
+            emit_events(world, &id, events)?;
             world.insert(&id, state)?;
         }
     }
@@ -181,6 +189,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     initialize(world, context)?;
     let mut source_memo = validation::SourceMemo::default();
     for id in world.query::<SpriteAnimation>() {
+        behavior_animation::begin_frame(world, &id, AnimationProducer::Sprite)?;
         let source = world.get::<SpriteAnimation>(&id).unwrap();
         let mut state = world.get::<SpriteAnimationState>(&id).unwrap().clone();
         validation::validate_pair_hash(source, &state, source_memo.hash(source)?)?;
@@ -202,16 +211,32 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     .filter(|value| *value <= engine_core::MAX_TICK)
                     .ok_or("Sprite cycle bound reached")?;
                 wrapped = true;
-                events.push(("sprite.loop", state.clip.clone()));
+                events.push((
+                    "sprite.loop",
+                    state.clip.clone(),
+                    Some(AnimationOccurrence {
+                        clip: state.clip.clone(),
+                        kind: AnimationOccurrenceKind::Looped,
+                        marker: None,
+                    }),
+                ));
             } else {
                 state.playing = false;
-                events.push(("sprite.finished", state.clip.clone()));
+                events.push((
+                    "sprite.finished",
+                    state.clip.clone(),
+                    Some(AnimationOccurrence {
+                        clip: state.clip.clone(),
+                        kind: AnimationOccurrenceKind::Finished,
+                        marker: None,
+                    }),
+                ));
             }
         }
         if wrapped || step_at(clip, state.position_ticks) != previous {
             events.extend(frame_events(source, &state));
         }
-        emit_events(world, &id, events);
+        emit_events(world, &id, events)?;
         world.insert(&id, state)?;
     }
     Ok(())

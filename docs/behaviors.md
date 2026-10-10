@@ -46,8 +46,11 @@ the mechanism should visually close again.
 
 Calls use `{capability, target?, arguments?}`. Omitting the target selects the
 behavior owner. A target names a binding, never an arbitrary UUID in an argument.
-Each argument is either `{kind:"parameter",name}` or
-`{kind:"literal",value:{type,value}}`. Values have exactly one of `bool`, `integer`,
+Scalar arguments use `{kind:"parameter",name}` or
+`{kind:"literal",value:{type,value}}`. An argument declared as `entity` instead
+requires `{kind:"binding",name}` and resolves that named binding to a UUID for the
+typed callback. Entity arguments cannot use UUID text literals or scalar parameters;
+bindings cannot appear in scalar arguments or timers. Scalar values have exactly one of `bool`, `integer`,
 `number` or `text` types; integers/numbers are bounded to ±1e12 and text to 256 bytes.
 Capability argument names and types must match exactly. Entity identities live
 only in the binding table, whose bounded UUID slots participate in ordinary
@@ -133,32 +136,135 @@ both the bound sequence owner and marker name. They never scan the bounded
 `GameEvent` history. Signals and markers are notifications; payload expressions,
 request/reply correlation and arbitrary event-pattern matching are not provided.
 
-Physics-trigger and animation-marker policies can bridge into
-`emit_behavior_signal` in their owning game/plugin systems. Schedule a bridge
-after its producer and select only current-tick events if reading `world.events()`;
-that diagnostic history is bounded and may have dropped events. A bridge requiring
-lossless guarantees must instead read an authoritative producer state/receipt or
-emit the behavior signal directly at the producer. This milestone does not claim
-automatic lossless physics or rig-marker subscription from the diagnostic ring.
+Physics interaction and animation event conditions also read the preceding
+completed producer tick. Their own bounded, checkpointed observations are
+independent of `GameEvent` retention. Multiple owners can see the same occurrence;
+reading it does not consume it. An owner paused during delivery does not accumulate
+a notification backlog.
+
+## Movement, interaction and animation adapters
+
+The bundled runtime and newly scaffolded projects expose these integrations through
+the same `engine behavior` discovery and guarded preparation operations. Independent
+factories opt in explicitly; discovery always reports the selected factory.
+
+| Adapter | Commands | Conditions |
+| --- | --- | --- |
+| 3D navigation | `navigation.move_to` with numeric world-space `x`, `y`, `z`; `navigation.cancel` | `navigation.pending`, `following`, `arrived`, `blocked`, `failed`, `cancelled` |
+| 2D/3D interactions | None; the solver owns contacts | `physics.sensor_touching`, `sensor_entered`, `sensor_exited`, `contact_touching`, `contact_entered`, `contact_exited`; corresponding `physics2d.*` names |
+| Sprite playback | `sprite.set_clip` with `clip`, `restart`; `sprite.play`, `pause`, `restart` | `sprite.clip`, `playing`, `finished`, `marker`, `looped`, `finished_event` |
+| Rig playback | `rig.set_clip` with `clip`, `restart`, integer `fade_ticks`; `rig.play`, `pause`, `restart` | `rig.clip`, `playing`, `finished`, `marker`, `looped`, `finished_event` |
+| Animation controllers | Existing `animation.bool`, `animation.number`, plus `animation.text` | `animation.controller_state` |
+
+All table abbreviations retain their row's namespace. Discover exact argument
+names/types rather than inferring optional defaults: every declared argument is
+required. Clip comparisons and completion conditions take `clip`; marker conditions
+also take `marker`. Playback conditions take no arguments.
+
+Navigation commands submit intent through the existing 3D capsule follower and
+preserve its authored enabled setting.
+Every explicit command increments a request revision, including another request
+for the same goal. Prior arrival/failure is hidden while that request is pending.
+`inspect_navigation_request` exposes submitted and sampled revisions, the latest
+explicit request kind (`move_to` or `cancel`), destination, status and reason.
+Legacy Rust policy edits that clear a destination do not claim an explicit cancel. Conditions refer to the follower's latest request, not a private
+ticket retained by each caller. Multiple owners targeting one follower share and
+replace its policy in deterministic owner order; normally give a follower one
+behavior owner. `failed` includes blocked and unreachable outcomes; `blocked`
+selects physical blocking specifically. Cancellation removes route intent while
+preserving the capsule's existing airborne/gravity behavior. It does not teleport,
+zero physical state or take displacement authority from a root-motion consumer.
+These adapters do not add a 2D pathfinder.
+
+Interaction conditions use the target binding (or owner) and an explicit second
+entity argument:
+
+```json
+{
+  "capability": "physics2d.sensor_entered",
+  "target": "zone",
+  "arguments": { "other": { "kind": "binding", "name": "actor" } }
+}
+```
+
+Both bindings must have the matching dimension's rigid body and collider. Sensor
+conditions require at least one sensor; contact conditions require two solid
+colliders. Each
+optional observation plugin retains at most 256 unique authored pairs per dimension,
+deduplicated across behavior owners. It samples the Rapier narrow phase after the
+solver. Collision masks and sensor/contact semantics therefore remain the solver's
+contract. Startup and zero-time world reconciliation establish a baseline without
+inventing edges; ordinary fixed ticks compare previous/current membership. Tick-end
+sensors can miss crossings between samples.
+
+Additive layer edits preserve pending observations for unchanged pairs. Replacement
+world travel creates a new scene-local solver and observation frame, even when
+bound entities persist: pending old-world physics edges expire, the continuous
+clock is retained, and the destination can report a new entry after its first
+completed physics step. Saving/restoring that destination preserves its new frame.
+These conditions do not perform ray
+picking, select the nearest interactable or infer game-specific use permissions.
+
+Sprite and rig commands call existing playback controls. `finished` reports retained
+nonlooping completion, whereas `finished_event` reports completion in the prior tick.
+`marker` and `looped` likewise report prior-tick occurrence presence. The runtime
+stores up to two frames per producer and 256 distinct occurrences per frame;
+duplicate identical occurrences report presence once, and overflow faults explicitly.
+Restarting or selecting a clip during the current behavior tick preserves the prior
+frame for other observers. Existing producer semantics are preserved: sprite
+restart/clip selection can emit an initial-frame marker, while rig/controller
+seek or reset does not invent crossed markers. Playback streams validate their
+source, clip/marker names and clocks on restore.
+
+Direct rig playback commands reject rigs owned by blend graphs, animation machines
+or controllers. Drive those through typed animation parameters. Controller marker, clip and completion conditions accept only clips declared as
+event sources. Clip/completion checks use the controller's sampled parameter gates;
+explicitly admitted leaves may count independently of their visual weight.
+Standalone blend graphs have no authoritative clip event source and reject named
+clip/completion conditions (their overall playing state remains inspectable). Existing pose blending, root-motion
+extraction and physical displacement ownership remain in their subsystems.
+
+To compose an independent factory:
+
+```rust
+let mut behaviors = engine_features::BehaviorRegistry::builtin();
+engine_physics::register_navigation_behaviors(&mut behaviors)?;
+engine_physics::register_physics_behaviors(&mut behaviors)?;
+engine_physics2d::register_physics2d_behaviors(&mut behaviors)?;
+behaviors.install(&mut builder)?;
+builder.add_plugin(engine_physics::PhysicsPlugin)?;
+builder.add_plugin(engine_physics2d::Physics2dPlugin)?;
+builder.add_plugin(engine_features::FeaturesPlugin)?;
+builder.add_plugin(engine_physics::PhysicsNavigationPlugin)?;
+builder.add_plugin(engine_physics::PhysicsBehaviorPlugin)?;
+builder.add_plugin(engine_physics2d::Physics2dBehaviorPlugin)?;
+```
+
+`engine_runtime::gameplay_behavior_registry()` returns the same combined registry
+for factories already depending on the runtime crate. Feature-only factories get
+sprite/rig/controller adapters in `BehaviorRegistry::builtin()`. Keep physics
+capabilities and their corresponding runtime plugins paired. Authoring-only builders
+can use `PhysicsBehaviorTypesPlugin` / `Physics2dBehaviorTypesPlugin` after feature
+and physics types to validate subscriptions without running a solver.
 
 ## Capabilities and authority
 
 `BehaviorRegistry::builtin().descriptors()` returns discoverable command and
 condition contracts. Builtin commands control sequences, particle playback/bursts,
-nonspatial audio cues, numeric/boolean animation parameters, typed behavior
+nonspatial audio cues, sprite/rig playback, typed animation and behavior
 parameters, named broadcasts and UI locales. Builtin conditions compare typed
-scalars, inspect sequence playback and inspect toggle/numeric/text UI values.
+scalars, inspect animation/sequence playback and inspect toggle/numeric/text UI values.
 
 Behavior runs after typed widget/locale input consumers and before UI resolution,
-sequence, animation decisions, mixer and particle consumers. Widget edits can
+sequence, animation decisions/playback, physics, mixer and particle consumers. Widget edits can
 therefore drive an authored behavior and update its locale during the same tick.
 Sequence markers are deliberately observed from the preceding producer tick.
 
 All commands call existing public subsystem controls. Sequences retain exclusive
 property ownership; the mixer owns voice admission; particle bursts use the bounded
 queue. Behavior does not directly move rigid bodies, capsule controllers or rigs.
-Navigation and physics projects can register typed commands that issue movement
-requests to their owning plugin and order behavior before the movement consumer.
+Optional navigation commands issue requests to the physical follower, which runs
+after behavior and before physics. Interaction observations run after physics.
 Do not register a second displacement consumer for a root-motion or navigation
 controlled character.
 
@@ -203,6 +309,9 @@ inspecting authored data never executes registered commands.
 | Arguments per capability                 | 16      |
 | Commands plus conditions per registry    | 128     |
 | Pending signals                          | 256     |
+| Interaction pairs per physics dimension   | 256     |
+| Animation frames per producer             | 2       |
+| Distinct animation occurrences per frame  | 256     |
 | Transitions per owner per tick           | 1       |
 
 Flat state machines are implemented. Hierarchical/parallel statecharts, behavior
@@ -221,3 +330,10 @@ cover custom typed commands, explicit callback failure quarantine, source mutati
 forged saves, prefab binding remapping, queue bounds and UUID-independent broadcast
 observation. These are simulation proofs; they do not establish GPU or device
 behavior.
+
+For the integrations, run the `behavior_bindings` and `behavior_animation` feature
+tests, `behavior_navigation` physics tests, and each physics crate's interaction
+tests. `node crates/engine_runtime/examples/verify_behavior_integrations.mjs` builds
+one engine-only fixture for native and Wasm and compares the complete result,
+including request state, producer observations and saved continuation. This helper
+writes its reports under `target/`; it does not run a browser or render audio.

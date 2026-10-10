@@ -96,6 +96,9 @@ pub struct NavigationSample {
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationAgentState {
+    /// Explicit control requests are separate from throttled direct policy edits.
+    #[serde(default)]
+    pub request: NavigationRequestState,
     #[serde(default)]
     pub admitted_tick: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -113,6 +116,24 @@ pub struct NavigationAgentState {
     pub sample: Option<NavigationSample>,
     /// Last sampled policy, allowing a pending game destination change on restore.
     pub settings: Option<NavigationAgent>,
+}
+
+/// Monotonic identities distinguish a fresh same-goal request from an old outcome.
+/// A request may be pending across a checkpoint until `navigation.follow` samples it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationRequestState {
+    pub kind: Option<NavigationRequestKind>,
+    pub revision: u64,
+    pub sampled_revision: u64,
+    pub submitted_tick: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavigationRequestKind {
+    MoveTo,
+    Cancel,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -177,7 +198,15 @@ fn validate_agent(agent: &NavigationAgent) -> Result<(), String> {
     Ok(())
 }
 fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
-    if state.admitted_tick > engine_core::MAX_TICK
+    if state.request.revision > engine_core::MAX_TICK
+        || state.request.sampled_revision > state.request.revision
+        || (state.request.revision == 0) != state.request.submitted_tick.is_none()
+        || (state.request.revision == 0) != state.request.kind.is_none()
+        || state
+            .request
+            .submitted_tick
+            .is_some_and(|tick| tick > engine_core::MAX_TICK)
+        || state.admitted_tick > engine_core::MAX_TICK
         || state.reason.len() > 512
         || state.waypoint > 2561
         || state.planned_tick > engine_core::MAX_TICK
@@ -286,7 +315,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<NavigationAgentState>(NAVIGATION_AGENT_STATE,json!({
         "scope":"runtime","requires":[NAV_AGENT],
         "description":"Inspectable route, cursor, failure reason, sampled policy, blockage retries and exact physics receipt. Restore recomputes route and submitted displacement; it does not authenticate historical counters.",
-        "fields":{"status":"idle | disabled | following | arrived | unreachable | blocked","route":"NavigationRoute or null","waypoint":"next waypoint index","planned_tick":"last planning tick","replan_count":"blockage retries only","blocked_ticks":"consecutive no-progress samples","last_motion":"physics CharacterMotionReceipt or null","sample":"pre-sweep intent or null","settings":"last sampled NavigationAgent or null","reason":"bounded diagnostic text"}
+        "fields":{"request":"{kind,revision,sampled_revision,submitted_tick}; explicit public controls increment revision and force one new plan, including same-goal retries","status":"idle | disabled | following | arrived | unreachable | blocked","route":"NavigationRoute or null","waypoint":"next waypoint index","planned_tick":"last planning tick","replan_count":"blockage retries only","blocked_ticks":"consecutive no-progress samples","last_motion":"physics CharacterMotionReceipt or null","sample":"pre-sweep intent or null","settings":"last sampled NavigationAgent or null","reason":"bounded diagnostic text"}
     }),validate_state)?;
     builder.model_registry_mut().register_scene_validator("engine.physics.navigation@1",|scene| {
         let mut diagnostics=Vec::new();
@@ -331,9 +360,19 @@ impl Plugin for PhysicsNavigationPlugin {
                 .writes(NAVIGATION_AGENT_STATE),
             runtime::initialize,
         )?;
+        let mut follow = SystemDescriptor::new("navigation.follow").before("physics.step");
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "features.behavior")
+            })
+        {
+            follow = follow.after("features.behavior");
+        }
         builder.add_system(
-            SystemDescriptor::new("navigation.follow")
-                .before("physics.step")
+            follow
                 .reads(NAV_AGENT)
                 .reads(NAVIGATION_MESH)
                 .reads(NAVIGATION_OBSTACLE)
@@ -398,5 +437,107 @@ fn profile(
         radius: t.scale[0] * 0.5 + config.skin_width,
         height: t.scale[1] + 2. * config.skin_width,
         max_slope_degrees: config.max_slope_angle.to_degrees(),
+    })
+}
+
+/// Submit a fresh destination, including retrying an unchanged terminal goal.
+/// Call before `navigation.follow`; only the follower submits physical displacement.
+/// The returned revision is checkpoint state and becomes sampled on the next follow.
+pub fn move_navigation_to(
+    world: &mut EngineWorld,
+    id: &str,
+    destination: [f32; 3],
+) -> Result<u64, String> {
+    set_navigation_destination(world, id, Some(destination))
+}
+
+/// Stop future navigation displacement without cancelling physics gravity or
+/// teleporting an airborne character. Existing completed receipts stay observable.
+pub fn cancel_navigation(world: &mut EngineWorld, id: &str) -> Result<u64, String> {
+    set_navigation_destination(world, id, None)
+}
+
+fn set_navigation_destination(
+    world: &mut EngineWorld,
+    id: &str,
+    destination: Option<[f32; 3]>,
+) -> Result<u64, String> {
+    let mut agent = world
+        .get::<NavigationAgent>(id)
+        .ok_or("Navigation control requires a navigation agent")?
+        .clone();
+    agent.destination = destination;
+    // Validation precedes both writes. Failed control leaves policy and identity
+    // untouched; authority and controller bounds are shared with the follower.
+    profile(world, id, &agent)?;
+    let mut state = world
+        .get::<NavigationAgentState>(id)
+        .ok_or("Install PhysicsNavigationPlugin before issuing navigation controls")?
+        .clone();
+    validate_state(&state)?;
+    let revision = state
+        .request
+        .revision
+        .checked_add(1)
+        .filter(|value| *value <= engine_core::MAX_TICK)
+        .ok_or("Navigation request revision exhausted")?;
+    state.request.kind = Some(if destination.is_some() {
+        NavigationRequestKind::MoveTo
+    } else {
+        NavigationRequestKind::Cancel
+    });
+    state.request.revision = revision;
+    state.request.submitted_tick = Some(world.tick());
+    world.insert(id, agent)?;
+    world.insert(id, state)?;
+    Ok(revision)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationRequestObservation {
+    pub kind: Option<NavigationRequestKind>,
+    pub revision: u64,
+    pub sampled_revision: u64,
+    pub submitted_tick: Option<u64>,
+    /// True until the latest request and policy have a matching completed sample.
+    pub pending: bool,
+    pub destination: Option<[f32; 3]>,
+    pub status: NavigationStatus,
+    pub reason: String,
+}
+
+/// Observe completed authoritative navigation state without stepping or planning.
+/// While `pending`, `status` and `reason` describe the preceding sampled request.
+pub fn inspect_navigation_request(
+    world: &EngineWorld,
+    id: &str,
+) -> Result<NavigationRequestObservation, String> {
+    let agent = world
+        .get::<NavigationAgent>(id)
+        .ok_or("Navigation agent missing")?;
+    let state = world
+        .get::<NavigationAgentState>(id)
+        .ok_or("Navigation state missing; install PhysicsNavigationPlugin")?;
+    let pending = state.request.revision != state.request.sampled_revision
+        || state.sample.as_ref().is_none_or(|sample| {
+            state
+                .last_motion
+                .as_ref()
+                .is_none_or(|receipt| receipt.tick != sample.tick)
+        })
+        || state.settings.as_ref() != Some(agent)
+        || (agent.enabled
+            && agent.destination.is_some()
+            && state.route.as_ref().map(|route| route.request.goal) != agent.destination);
+    Ok(NavigationRequestObservation {
+        kind: state.request.kind,
+        revision: state.request.revision,
+        sampled_revision: state.request.sampled_revision,
+        submitted_tick: state.request.submitted_tick,
+        pending,
+        destination: agent.destination,
+        status: state.status,
+        reason: state.reason.clone(),
     })
 }

@@ -7,6 +7,7 @@ pub mod animation_machine;
 pub mod audio;
 pub mod audio_mixer;
 pub mod behavior;
+pub mod behavior_animation;
 pub mod camera;
 pub mod foot_plant;
 pub mod grid;
@@ -51,6 +52,7 @@ pub use animation_machine::*;
 pub use audio::*;
 pub use audio_mixer::*;
 pub use behavior::*;
+pub use behavior_animation::*;
 pub use camera::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
@@ -367,6 +369,7 @@ impl Plugin for FeaturesTypesPlugin {
         navigation::register(builder)?;
         particles::register(builder)?;
         sprite_animation::register(builder)?;
+        behavior_animation::register(builder)?;
         tiles::register(builder)?;
         audio_mixer::register(builder)?;
         world::register(builder)?;
@@ -577,6 +580,7 @@ impl Plugin for FeaturesPlugin {
         builder.add_plugin(FeaturesTypesPlugin)?;
         builder.add_startup_system(
             SystemDescriptor::new("features.initialize")
+                .writes(ANIMATION_OBSERVATIONS)
                 .writes(ANIMATION_STATE)
                 .writes(PARTICLE_STATE)
                 .writes(SPRITE_ANIMATION_STATE)
@@ -657,6 +661,7 @@ impl Plugin for FeaturesPlugin {
         )?;
         builder.add_system(
             SystemDescriptor::new("features.animation_blend")
+                .writes(ANIMATION_OBSERVATIONS)
                 .after("features.animation")
                 .before("features.rig")
                 .reads(ANIMATION_BLEND_GRAPH)
@@ -675,6 +680,7 @@ impl Plugin for FeaturesPlugin {
         )?;
         builder.add_system(
             SystemDescriptor::new("features.rig")
+                .writes(ANIMATION_OBSERVATIONS)
                 .after("features.animation")
                 .reads(RIG)
                 .reads(JOINT)
@@ -736,12 +742,14 @@ impl Plugin for FeaturesPlugin {
         builder.add_system(particles, particles::update)?;
         builder.add_system(
             SystemDescriptor::new("features.sprite_animation")
+                .writes(ANIMATION_OBSERVATIONS)
                 .reads(SPRITE_ANIMATION)
                 .writes(SPRITE_ANIMATION_STATE),
             sprite_animation::update,
         )?;
         builder.add_reconcile_system(
             SystemDescriptor::new("features.reconcile")
+                .writes(ANIMATION_OBSERVATIONS)
                 .writes(RIG_STATE)
                 .writes(ANIMATION_BLEND_STATE)
                 .writes(ANIMATION_CONTROLLER_STATE)
@@ -780,6 +788,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     audio_mixer::validate_world(world)?;
     particles::validate_world(world)?;
     sprite_animation::validate_world(world)?;
+    behavior_animation::validate_world(world)?;
     ui_widgets::validate_world(world)?;
     ui_locale::validate_world(world)?;
     ui::validate_actions(world)?;

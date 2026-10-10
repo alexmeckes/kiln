@@ -129,6 +129,10 @@ not establish authoring guards or runtime continuation, which have separate test
 
 `node crates/engine_features/examples/verify_behavior.mjs` compares complete
 native/Wasm behavior catalogs, state machines and checkpoint continuation.
+`node crates/engine_runtime/examples/verify_behavior_integrations.mjs` compares
+movement requests, physics interaction and animation observations plus saved
+continuation with a fresh native/Wasm engine-only fixture. Both helpers compile
+their sources and write comparison artifacts under `target/`.
 `node crates/engine_features/examples/verify_ui_widgets.mjs` checks typed control
 messages, locale resolution and saved values. `node crates/engine_core/examples/verify_lighting2d.mjs`
 checks exact lighting component/presentation transport and saved continuation;

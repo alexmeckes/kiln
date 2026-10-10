@@ -2,6 +2,7 @@
 //! Authored graphs select capabilities; all clocks, signal delivery and decisions
 //! are authoritative state shared by native and Wasm runtimes.
 mod builtin;
+pub mod interaction;
 mod registry;
 mod runtime;
 mod validation;
@@ -36,6 +37,8 @@ pub enum BehaviorValueType {
     Integer,
     Number,
     Text,
+    /// Capability arguments only; resolves a named entry in the binding table.
+    Entity,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -89,6 +92,7 @@ impl BehaviorValue {
 pub enum BehaviorArgument {
     Literal { value: BehaviorValue },
     Parameter { name: String },
+    Binding { name: String },
 }
 impl BehaviorArgument {
     fn resolve(
@@ -96,6 +100,9 @@ impl BehaviorArgument {
         parameters: &BTreeMap<String, BehaviorValue>,
     ) -> Result<BehaviorValue, String> {
         match self {
+            Self::Binding { .. } => {
+                Err("Entity bindings require an entity capability argument".into())
+            }
             Self::Literal { value } => Ok(value.clone()),
             Self::Parameter { name } => parameters
                 .get(name)
@@ -256,8 +263,12 @@ impl Plugin for BehaviorPlugin {
         let catalog = builder.catalog();
         for name in [
             "features.sequence",
+            "features.rig",
+            "features.sprite_animation",
+            "physics.step",
+            "physics2d.step",
             "features.animation_machine",
-            "features.animation_controller",
+            "features.animation_blend",
             "features.audio_mixer",
             "features.particles",
             "features.ui",
@@ -316,7 +327,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description":"Bounded deterministic gameplay state machine over registered typed Rust commands/conditions. One transition per owner per tick, descending priority then source order. Binding table owns all UUID references.",
         "entity_references":references,
         "limits":{"owners":MAX_BEHAVIORS,"states":MAX_BEHAVIOR_STATES,"transitions":MAX_BEHAVIOR_TRANSITIONS,"parameters":MAX_BEHAVIOR_PARAMETERS,"bindings":MAX_BEHAVIOR_BINDINGS,"calls_per_list":MAX_BEHAVIOR_CALLS},
-        "fields":{"initial":"existing state name","parameters":"map of names to {type:bool|integer|number|text,value}","bindings":"array {name,entity_id:UUID}","states":"array {name,enter?:[call],exit?:[call],transitions?:[{to,priority?:integer,trigger,conditions?:[call]}]}","call":"{capability,target?:binding name,arguments?:map argument -> {kind:literal,value} | {kind:parameter,name}}","trigger":"{kind:always} | {kind:after,ticks:integer argument} | {kind:signal,name,source?:binding} | {kind:input,action,edge?:pressed|released|held,threshold?:0..1} | {kind:sequence_marker,source:binding,name}"}
+        "fields":{"initial":"existing state name","parameters":"map of names to {type:bool|integer|number|text,value}","bindings":"array {name,entity_id:UUID}","states":"array {name,enter?:[call],exit?:[call],transitions?:[{to,priority?:integer,trigger,conditions?:[call]}]}","call":"{capability,target?:binding name,arguments?:map argument -> {kind:literal,value} | {kind:parameter,name} | {kind:binding,name} (entity arguments only)}","trigger":"{kind:always} | {kind:after,ticks:integer argument} | {kind:signal,name,source?:binding} | {kind:input,action,edge?:pressed|released|held,threshold?:0..1} | {kind:sequence_marker,source:binding,name}"}
     }), validate_behavior)?;
     builder.register_component::<BehaviorState>(BEHAVIOR_STATE, json!({"scope":"runtime","requires":[BEHAVIOR],"description":"Source-bound active state, frozen timers, parameter values, input edges and ordered transition decisions."}), validate_behavior_state)?;
     builder.register_resource(

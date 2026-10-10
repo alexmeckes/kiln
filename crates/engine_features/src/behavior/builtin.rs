@@ -156,6 +156,8 @@ pub(super) fn registry() -> BehaviorRegistry {
     register_particle_commands(&mut registry);
     register_audio_commands(&mut registry);
     register_animation_commands(&mut registry);
+    crate::register_animation_behaviors(&mut registry)
+        .expect("Builtin animation behavior descriptors must be valid");
     register_signal_commands(&mut registry);
     register_scalar_conditions(&mut registry);
     register_sequence_conditions(&mut registry);

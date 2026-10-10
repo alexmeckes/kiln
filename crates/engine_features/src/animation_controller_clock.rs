@@ -130,6 +130,33 @@ pub(crate) fn interval_steps(
         .ok_or("Controller clock interval exceeds 16 forward ticks")?;
     Ok(steps as u32)
 }
+/// Event authority is explicit and uses sampled parameters, independently of
+/// visual graph weights. Behaviors and producer emission share this admission.
+pub(crate) fn event_leaves<'a>(
+    node: &'a AnimationControllerNode,
+    parameters: &AnimationParameters,
+) -> Result<Vec<&'a str>, String> {
+    match &node.events {
+        AnimationEventPolicy::None => Ok(Vec::new()),
+        AnimationEventPolicy::Leaf { leaf } => Ok(vec![leaf.as_str()]),
+        AnimationEventPolicy::Sources { sources, .. } => {
+            let mut leaves = Vec::new();
+            for source in sources {
+                if source
+                    .condition
+                    .as_ref()
+                    .map(|condition| crate::animation_machine::compare(condition, parameters))
+                    .transpose()?
+                    .unwrap_or(true)
+                {
+                    leaves.push(source.leaf.as_str());
+                }
+            }
+            Ok(leaves)
+        }
+    }
+}
+
 pub(super) fn events(
     node: &AnimationControllerNode,
     rig: &Rig,
@@ -141,28 +168,14 @@ pub(super) fn events(
     if !advanced {
         return Ok(Vec::new());
     }
-    let (leaves, deduplicate) = match &node.events {
-        AnimationEventPolicy::None => return Ok(Vec::new()),
-        AnimationEventPolicy::Leaf { leaf } => (vec![leaf.as_str()], false),
+    let leaves = event_leaves(node, parameters)?;
+    let deduplicate = matches!(
+        node.events,
         AnimationEventPolicy::Sources {
-            sources,
-            deduplicate_markers,
-        } => {
-            let mut leaves = Vec::new();
-            for source in sources {
-                if source
-                    .condition
-                    .as_ref()
-                    .map(|c| crate::animation_machine::compare(c, parameters))
-                    .transpose()?
-                    .unwrap_or(true)
-                {
-                    leaves.push(source.leaf.as_str());
-                }
-            }
-            (leaves, *deduplicate_markers)
+            deduplicate_markers: true,
+            ..
         }
-    };
+    );
     let mut result = Vec::new();
     let mut markers = BTreeSet::new();
     for leaf in leaves {

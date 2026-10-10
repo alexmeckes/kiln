@@ -13,9 +13,19 @@ pub struct Counter {
 
 pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
-    builder.add_plugin(engine_features::FeaturesPlugin)?;
+    // Build one discoverable capability registry before feature registration.
+    // Entity arguments use behavior bindings, so prefab/world remapping stays safe.
+    let mut behaviors = engine_features::BehaviorRegistry::builtin();
+    engine_physics::register_navigation_behaviors(&mut behaviors)?;
+    engine_physics::register_physics_behaviors(&mut behaviors)?;
+    engine_physics2d::register_physics2d_behaviors(&mut behaviors)?;
+    behaviors.install(&mut builder)?;
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
     builder.add_plugin(engine_physics2d::Physics2dPlugin)?;
+    builder.add_plugin(engine_features::FeaturesPlugin)?;
+    builder.add_plugin(engine_physics::PhysicsNavigationPlugin)?;
+    builder.add_plugin(engine_physics::PhysicsBehaviorPlugin)?;
+    builder.add_plugin(engine_physics2d::Physics2dBehaviorPlugin)?;
     builder.register_component::<Counter>(
         "my_game.counter@1",
         json!({"fields":{

@@ -130,7 +130,7 @@ Each guide documents the actual contract, bounds and verification route.
 
 | Area | Available engine features | Guides |
 | --- | --- | --- |
-| Gameplay | Typed Rust plugins, authored state machines, logical actions, timers, signals, snapshots and checkpoints | [Behaviors](docs/behaviors.md) · [Plugin example](#extend-the-engine-in-rust) |
+| Gameplay | Typed Rust plugins, authored state machines, navigation requests, contact/sensor conditions, animation controls/events, timers, signals and checkpoints | [Behaviors](docs/behaviors.md) · [Plugin example](#extend-the-engine-in-rust) |
 | 2D | Sprites and clips, semantic tilemaps, connected terrain, capsule motors, one-way platforms, joints, point lights and polygon shadows | [Sprites](docs/sprites.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Mechanisms](docs/mechanics2d.md) · [Lighting](docs/lighting2d.md) |
 | 3D | Rigid bodies, capsule movement, joints, convex/compound/mesh geometry, navigation, camera obstruction and filtered queries | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) |
 | Animation | GLB rigs/clips, controllers, blend spaces, override/additive layers, root motion, retargeting, two-bone IK, morphs and property sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Modifiers](docs/animation-modifiers.md) · [Sequences](docs/sequences.md) |

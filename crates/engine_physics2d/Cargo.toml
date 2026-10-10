@@ -6,6 +6,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+engine_features.workspace = true
 engine_core.workspace = true
 engine_model.workspace = true
 bevy_ecs.workspace = true
@@ -17,5 +18,4 @@ postcard = { version = "1.1", features = ["alloc"] }
 base64 = "0.22"
 
 [dev-dependencies]
-engine_features.workspace = true
 wasm-bindgen.workspace = true

@@ -1,6 +1,7 @@
 //! Controller decisions, interruption capture and exact reconstruction. Visual
 //! transitions never become root displacement or bake a previous IK correction.
 use super::*;
+use crate::behavior_animation::{self, AnimationOccurrence, AnimationProducer};
 use engine_core::TickContext;
 type Pose = BTreeMap<String, Transform>;
 fn progress(fade: Option<&AnimationControllerFade>) -> Option<AnimationFadeProgress> {
@@ -376,12 +377,14 @@ pub fn seek_animation_controller(
 pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     for id in world.query::<AnimationController>() {
         ensure(world, &id)?;
+        behavior_animation::ensure_stream(world, &id, AnimationProducer::Controller)?;
     }
     Ok(())
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     for id in world.query::<AnimationController>() {
         ensure(world, &id)?;
+        behavior_animation::begin_frame(world, &id, AnimationProducer::Controller)?;
         let mut blend = world.get::<AnimationBlendState>(&id).unwrap().clone();
         if !blend.playing {
             crate::root_motion::clear_output(world, &id)?;
@@ -456,6 +459,16 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             );
         }
         for event in events {
+            behavior_animation::record(
+                world,
+                &id,
+                AnimationProducer::Controller,
+                AnimationOccurrence {
+                    clip: event.clip.clone(),
+                    kind: event.kind.into(),
+                    marker: event.marker.clone(),
+                },
+            )?;
             let kind = match event.kind {
                 AnimationControllerEventKind::Marker => "animation.controller.marker",
                 AnimationControllerEventKind::Looped => "animation.controller.looped",

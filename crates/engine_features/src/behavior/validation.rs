@@ -81,7 +81,12 @@ fn validate_calls(source: &Behavior, calls: &[BehaviorCall]) -> Result<(), Strin
         }
         registry::resolve_target("owner", source, call.target.as_deref())?;
         for value in call.arguments.values() {
-            value.resolve(&source.parameters)?.validate()?;
+            match value {
+                BehaviorArgument::Binding { name } => {
+                    registry::resolve_target("owner", source, Some(name))?;
+                }
+                _ => value.resolve(&source.parameters)?.validate()?,
+            }
         }
     }
     Ok(())
