@@ -97,7 +97,7 @@ fn edits_schema() -> Value {
 fn candidate_schema() -> Value {
     json!({
         "type": "object",
-        "description": "Optional complete engine.level_map@1 replacement using its registered schema; source for subsequent edits. Tile definitions may add terrain while retaining their required manual frame, solid flag and tags.",
+        "description": "Optional complete engine.level_map@1 replacement using its registered schema; source for subsequent edits. Tile definitions may add terrain or collision overrides while retaining their required manual frame, solid flag and tags.",
         "properties": {
             "tileset": {
                 "type": "object",
@@ -106,12 +106,33 @@ fn candidate_schema() -> Value {
                         "type": "object",
                         "additionalProperties": {
                             "type": "object",
-                            "properties": {"terrain": {"oneOf": [{"type": "null"}, terrain_schema()]}}
+                            "properties": {
+                                "terrain": {"oneOf": [{"type": "null"}, terrain_schema()]},
+                                "collision": {"oneOf": [{"type":"null"}, collision_schema()]}
+                            }
                         }
                     }
                 }
             }
         }
+    })
+}
+
+fn collision_schema() -> Value {
+    json!({
+        "description":"Requires solid:true. Absent/null preserves the full cell. Polygon coordinates are normalized from the cell top-left; authored order must be strictly convex counterclockwise. One-way top affects only character movement; adjacent cells merge into horizontal support/drop runs. One-way maps must be world-upright.",
+        "oneOf":[
+            {"type":"object","additionalProperties":false,"required":["kind","vertices"],"properties":{
+                "kind":{"const":"polygon"},
+                "vertices":{"type":"array","minItems":3,"maxItems":8,"items":{
+                    "type":"array","minItems":2,"maxItems":2,"prefixItems":[
+                        {"type":"number","minimum":0,"maximum":1},
+                        {"type":"number","minimum":-1,"maximum":0}
+                    ],"items":false
+                }}
+            }},
+            {"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"one_way_top"}}}
+        ]
     })
 }
 
@@ -166,6 +187,7 @@ fn resolved_cell_schema() -> Value {
             "tile": {"type": ["string", "null"]},
             "frame": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
             "solid": {"type": "boolean"},
+            "collision": collision_schema(),
             "terrain": {
                 "type": "object", "required": ["group", "mode", "mask"],
                 "properties": {
@@ -211,7 +233,7 @@ fn cell_changes_schema() -> Value {
                         },
                         "solid_changed": {
                             "type": "boolean",
-                            "description": "Solid occupancy or solid-cell geometry changed"
+                            "description": "Solid occupancy, polygon/one-way override or solid-cell geometry changed"
                         },
                         "resolution_changed": {
                             "type": "boolean",

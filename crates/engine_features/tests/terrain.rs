@@ -28,6 +28,7 @@ fn definition(mode: TerrainMode) -> TileDefinition {
     TileDefinition {
         frame: 200,
         solid: false,
+        collision: None,
         tags: vec!["walkable".into()],
         terrain: Some(TerrainRule {
             group: "ground".into(),
@@ -53,6 +54,7 @@ fn map(mode: TerrainMode) -> LevelMap {
                     TileDefinition {
                         frame: 201,
                         solid: true,
+                        collision: None,
                         tags: vec!["obstacle".into()],
                         terrain: None,
                     },
@@ -188,6 +190,7 @@ fn groups_connect_across_names_and_modes_but_manual_empty_and_borders_disconnect
             tile: None,
             frame: None,
             solid: false,
+            collision: None,
             terrain: None
         }
     );

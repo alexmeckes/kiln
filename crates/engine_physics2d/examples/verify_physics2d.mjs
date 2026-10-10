@@ -62,6 +62,32 @@ const report = {
     })),
     exact_complete_state: true,
   },
+  mechanisms: {
+    workloads: native.result.mechanisms.workloads.map((workload) => ({
+      kind: workload.kind,
+      ticks: workload.samples.map((sample) => sample.snapshot.tick),
+      continuation_tick: workload.continuation.tick,
+    })),
+    checkpoint_roundtrip: native.result.mechanisms.checkpoint_roundtrip,
+    exact_complete_state: true,
+  },
+  tile_surfaces: {
+    assertions: native.result.tile_surfaces.assertions,
+    ticks: native.result.tile_surfaces.samples.map((sample) => sample.snapshot.tick),
+    restored_ticks: native.result.tile_surfaces.restored_ticks,
+    checkpoint_roundtrip: native.result.tile_surfaces.checkpoint_roundtrip,
+    exact_public_queries: true,
+    exact_complete_state: true,
+  },
+  geometry_queries: {
+    shape_casts: native.result.geometry_queries.casts.length,
+    initial_overlap: native.result.geometry_queries.initial_overlap.started_overlapping,
+    compound_gap_empty: native.result.geometry_queries.gap.total_matches === 0,
+    midpoint_tick: native.result.geometry_queries.midpoint_checkpoint.tick,
+    continuation_tick: native.result.geometry_queries.final_snapshot.tick,
+    exact_query_witnesses: true,
+    exact_complete_state: true,
+  },
 };
 writeFileSync(resolve(output, 'report.json'), JSON.stringify(report, null, 2) + '\n');
 console.log(JSON.stringify(report, null, 2));

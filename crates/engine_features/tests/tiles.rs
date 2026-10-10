@@ -218,3 +218,114 @@ fn projection_drift_is_rejected_even_without_collision_or_runtime_systems() {
             .any(|d| d.code == "tiles_projection_drift")
     );
 }
+
+fn shaped_source() -> LevelMap {
+    let mut map = source();
+    let mut slope = map.tileset.tiles["ground"].clone();
+    slope.collision = Some(TileCollisionShape::Polygon {
+        vertices: vec![[0., -1.], [1., -1.], [1., 0.]],
+    });
+    let mut ledge = map.tileset.tiles["ground"].clone();
+    ledge.collision = Some(TileCollisionShape::OneWayTop {});
+    map.tileset.tiles.insert("slope".into(), slope);
+    map.tileset.tiles.insert("ledge".into(), ledge);
+    map.cells.fill(None);
+    for (index, name) in ["ground", "slope", "ledge", "grass"]
+        .into_iter()
+        .enumerate()
+    {
+        map.cells[index] = Some(name.into());
+    }
+    map
+}
+
+#[test]
+fn collision_overrides_project_and_resolve_from_the_same_named_source() {
+    let map = shaped_source();
+    let components = level_map_components(&map).unwrap();
+    let collision = &components["engine.tile_collider2d@1"];
+    assert_eq!(
+        collision["cells"],
+        json!([
+            true, true, true, false, false, false, false, false, false, false, false, false
+        ])
+    );
+    assert!(collision["shapes"][0].is_null());
+    assert_eq!(
+        collision["shapes"][1],
+        json!({"kind":"polygon","vertices":[[0.,-1.],[1.,-1.],[1.,0.]]})
+    );
+    assert_eq!(collision["shapes"][2], json!({"kind":"one_way_top"}));
+    assert!(collision["shapes"][3].is_null());
+    let resolved = resolve_level_map(&map).unwrap();
+    assert_eq!(resolved[1].collision, map.tileset.tiles["slope"].collision);
+    assert_eq!(resolved[2].collision, map.tileset.tiles["ledge"].collision);
+    assert_eq!(level_map_summary(&map).unwrap().solid_cells, 3);
+
+    let full = prepare_level_map(
+        &map,
+        &[TileEdit::Rectangle {
+            origin: [0, 0],
+            size: map.size,
+            tile: Some("ground".into()),
+        }],
+    )
+    .unwrap();
+    let projection = level_map_components(&full).unwrap();
+    assert!(
+        projection["engine.tile_collider2d@1"]
+            .get("shapes")
+            .is_none(),
+        "Unused special definitions must not change legacy full-box projection"
+    );
+    let empty = prepare_level_map(
+        &full,
+        &[TileEdit::Rectangle {
+            origin: [0, 0],
+            size: map.size,
+            tile: None,
+        }],
+    )
+    .unwrap();
+    assert!(
+        !level_map_components(&empty)
+            .unwrap()
+            .contains_key("engine.tile_collider2d@1")
+    );
+}
+
+#[test]
+fn invalid_dormant_collision_definitions_are_rejected_before_any_edit() {
+    let original = shaped_source();
+    let mut invalid = original.clone();
+    invalid.cells.fill(None);
+    invalid.tileset.tiles.get_mut("ledge").unwrap().solid = false;
+    let error = validate_level_map(&invalid).unwrap_err();
+    assert_eq!(error.code, "tiles_collision");
+    assert_eq!(error.path, "/tileset/tiles/ledge/collision");
+    for vertices in [
+        vec![[0., 0.], [1., 0.], [1., -1.]],
+        vec![[0., -1.], [1., -1.], [1.1, 0.]],
+        vec![[0., -1.], [1., -1.], [0.5, -0.5], [1., 0.], [0., 0.]],
+    ] {
+        let mut invalid = original.clone();
+        invalid.cells.fill(None);
+        invalid.tileset.tiles.get_mut("slope").unwrap().collision =
+            Some(TileCollisionShape::Polygon { vertices });
+        let error = prepare_level_map(
+            &invalid,
+            &[TileEdit::Paint {
+                cell: [0, 0],
+                tile: Some("ground".into()),
+            }],
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "tiles_collision");
+        assert_eq!(error.path, "/tileset/tiles/slope/collision");
+        assert!(invalid.cells.iter().all(Option::is_none));
+    }
+    assert!(
+        serde_json::from_value::<TileCollisionShape>(json!({"kind":"one_way_top","vertices":[]}))
+            .is_err()
+    );
+}

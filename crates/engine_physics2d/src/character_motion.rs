@@ -1,161 +1,13 @@
 //! Three explicit frames: reconciled geometry, swept support carry, then player
 //! motion against the platforms' end-of-tick geometry. Rapier's implicit platform
 //! friction is disabled in scratch queries so only explicit carry moves riders.
-use super::{CharacterController2d, CharacterMotor2d, controller};
+use super::{
+    CharacterController2d, CharacterMotor2d, TileSupport2d, controller,
+    queries::{QueryScene, Support},
+};
 use crate::state::PhysicsState;
 use engine_core::{EngineWorld, TickContext};
-use rapier2d::{
-    parry::{
-        partitioning::{Bvh, BvhBuildStrategy},
-        query::{ShapeCastOptions, cast_shapes},
-    },
-    prelude::*,
-};
-use std::collections::BTreeSet;
-
-struct QueryScene {
-    bodies: RigidBodySet,
-    colliders: ColliderSet,
-    bvh: Bvh,
-}
-
-impl QueryScene {
-    fn new(physics: &PhysicsState, dt: Option<f32>) -> Self {
-        let mut bodies = physics.world.bodies.clone();
-        let mut colliders = physics.world.colliders.clone();
-        for link in physics.links.values() {
-            // All kinematic scratch bodies are obstacles. Otherwise Rapier can add
-            // implicit friction after a sweep hits even an unmarked support,
-            // bypassing the explicit carry receipt.
-            if bodies[link.body].is_kinematic() {
-                bodies[link.body].set_body_type(RigidBodyType::Fixed, false);
-            }
-            if link.platform.is_some()
-                && let Some(dt) = dt
-            {
-                let body = &physics.world.bodies[link.body];
-                let end = Pose::from_translation(body.linvel() * dt) * *body.position();
-                colliders[link.collider].set_position(end);
-            }
-        }
-        // Parry 0.31.1's bulk builder assumes leaf IDs 0/1 in its one- and
-        // two-leaf fast paths. Despawn leaves sparse collider slots, so use
-        // ordinary insertion for those cases instead of renumbering handles.
-        let bvh = if physics.links.len() <= 2 {
-            let mut bvh = Bvh::new();
-            for link in physics.links.values() {
-                bvh.insert(
-                    colliders[link.collider].compute_aabb(),
-                    link.collider.into_raw_parts().0,
-                );
-            }
-            bvh
-        } else {
-            Bvh::from_iter(
-                BvhBuildStrategy::Binned,
-                physics.links.values().map(|link| {
-                    (
-                        link.collider.into_raw_parts().0 as usize,
-                        colliders[link.collider].compute_aabb(),
-                    )
-                }),
-            )
-        };
-        Self {
-            bodies,
-            colliders,
-            bvh,
-        }
-    }
-
-    fn queries<'a>(
-        &'a self,
-        physics: &'a PhysicsState,
-        id: &str,
-        predicate: &'a impl Fn(ColliderHandle, &Collider) -> bool,
-    ) -> QueryPipeline<'a> {
-        let link = &physics.links[id];
-        QueryPipeline {
-            dispatcher: physics.world.narrow_phase.query_dispatcher(),
-            bvh: &self.bvh,
-            bodies: &self.bodies,
-            colliders: &self.colliders,
-            filter: QueryFilter::default()
-                .exclude_rigid_body(link.body)
-                .exclude_sensors()
-                .groups(crate::geometry::groups(&link.collider_config))
-                .predicate(predicate),
-        }
-    }
-
-    fn move_character(&mut self, handle: ColliderHandle, destination: Pose) {
-        self.colliders[handle].set_position(destination);
-        self.bvh.insert(
-            self.colliders[handle].compute_aabb(),
-            handle.into_raw_parts().0,
-        );
-    }
-}
-
-struct Support {
-    id: String,
-    normal: Vector,
-    distance: f32,
-}
-
-/// Ground casts use UUID order for equal-distance seams, independent of BVH
-/// insertion/handle order. Query filters still enforce sensors and mutual masks.
-fn support(
-    physics: &PhysicsState,
-    queries: &QueryPipeline<'_>,
-    shape: &dyn Shape,
-    pose: &Pose,
-    config: &CharacterController2d,
-) -> Option<Support> {
-    let cos = (glam::Quat::from_rotation_z(config.max_slope_angle) * glam::Vec3::Y).y;
-    let distance = config.skin_width + 0.05;
-    let area = shape.compute_aabb(pose).loosened(distance);
-    let mut nearest: Option<Support> = None;
-    for (id, link) in &physics.links {
-        let collider = &queries.colliders[link.collider];
-        if !queries.filter.test(queries.bodies, link.collider, collider)
-            || !area.intersects(&collider.compute_aabb())
-        {
-            continue;
-        }
-        let hit = cast_shapes(
-            collider.position(),
-            Vector::ZERO,
-            collider.shape(),
-            pose,
-            -Vector::Y,
-            shape,
-            ShapeCastOptions {
-                max_time_of_impact: distance,
-                target_distance: 0.,
-                stop_at_penetration: false,
-                compute_impact_geometry_on_penetration: true,
-            },
-        )
-        .ok()
-        .flatten();
-        if let Some(hit) = hit {
-            let normal = collider.position().rotation * hit.normal1;
-            if normal.y >= cos
-                && nearest
-                    .as_ref()
-                    .is_none_or(|old| hit.time_of_impact < old.distance)
-            {
-                nearest = Some(Support {
-                    id: id.clone(),
-                    normal,
-                    distance: hit.time_of_impact,
-                });
-            }
-        }
-    }
-    nearest
-}
+use rapier2d::prelude::*;
 
 fn retained_ignore(
     physics: &PhysicsState,
@@ -200,30 +52,6 @@ fn retained_blocked(
         .then(|| id.clone())
 }
 
-fn surface_exclusions(
-    physics: &PhysicsState,
-    shape: &dyn Shape,
-    start: &Pose,
-    config: &CharacterController2d,
-    motor: &CharacterMotor2d,
-) -> BTreeSet<(u32, u32)> {
-    let bottom = shape.compute_aabb(start).mins.y;
-    physics
-        .links
-        .iter()
-        .filter_map(|(id, link)| {
-            let platform = link.platform.as_ref()?;
-            let top = physics.world.colliders[link.collider].compute_aabb().maxs.y;
-            (motor.blocked_platform.as_ref() == Some(id)
-                || (platform.one_way
-                    && (motor.ignored_platform.as_ref() == Some(id)
-                        || motor.vertical_velocity > 0.
-                        || bottom < top - config.skin_width * 0.25)))
-                .then(|| link.collider.into_raw_parts())
-        })
-        .collect()
-}
-
 struct Movement {
     translation: Vector,
     support: Option<Support>,
@@ -245,6 +73,7 @@ fn move_character(
     let start = physics.world.bodies[link.body].position();
     let mut control = controller(config, link.world_template.scale[0]);
     motor.ignored_platform = retained_ignore(physics, &motor.ignored_platform, shape, start);
+    motor.ignored_tile = before.retained_tile_ignore(&motor.ignored_tile, shape, start);
     motor.blocked_platform = retained_blocked(
         physics,
         &motor.blocked_platform,
@@ -252,25 +81,29 @@ fn move_character(
         start,
         config.skin_width,
     );
-    let initial_excluded = surface_exclusions(physics, shape, start, config, motor);
+    let initial_excluded = before.exclusions(shape, start, config, motor);
     let initial_filter =
         |handle: ColliderHandle, _: &Collider| !initial_excluded.contains(&handle.into_raw_parts());
     let initial_queries = before.queries(physics, id, &initial_filter);
     let unpenetrated = control.move_shape(dt, &initial_queries, shape, start, Vector::ZERO, |_| {});
     let position = Pose::from_translation(unpenetrated.translation) * *start;
-    let initial_support = support(physics, &initial_queries, shape, &position, config);
+    let initial_support = before.support(&initial_queries, shape, &position, config);
     let dropped = motor.drop_through
-        && initial_support.as_ref().is_some_and(|ground| {
-            physics.links[&ground.id]
-                .platform
-                .as_ref()
-                .is_some_and(|platform| platform.one_way)
-        });
+        && initial_support
+            .as_ref()
+            .is_some_and(|ground| ground.one_way);
     let jumped =
         !dropped && motor.jump && initial_support.is_some() && motor.vertical_velocity <= 0.;
     if dropped {
         let ground = initial_support.as_ref().unwrap();
-        motor.ignored_platform = Some(ground.id.clone());
+        if let Some(cell) = ground.tile {
+            motor.ignored_tile = Some(TileSupport2d {
+                entity: ground.id.clone(),
+                cell,
+            });
+        } else {
+            motor.ignored_platform = Some(ground.id.clone());
+        }
     }
     if jumped {
         motor.vertical_velocity = config.jump_speed;
@@ -283,7 +116,7 @@ fn move_character(
 
     // Gravity may cross the jump apex this tick. Use the resolved velocity for
     // the sweep, otherwise a descending capsule can pass through a thin top.
-    let mut excluded = surface_exclusions(physics, shape, start, config, motor);
+    let mut excluded = before.exclusions(shape, start, config, motor);
 
     // Only explicit platform components participate in the carry contract.
     // Pre-step pose edits are teleports, never inferred platform displacement.
@@ -349,7 +182,7 @@ fn move_character(
     );
     let end = Pose::from_translation(moved.translation) * carried;
     let ground = if motor.vertical_velocity <= 0. {
-        support(physics, &motion_queries, shape, &end, config)
+        after.support(&motion_queries, shape, &end, config)
     } else {
         None
     };
@@ -384,8 +217,8 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
             .world
             .bodies
             .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
-        let mut before = QueryScene::new(physics, None);
-        let mut after = QueryScene::new(physics, Some(context.dt));
+        let mut before = QueryScene::new(physics, None)?;
+        let mut after = QueryScene::new(physics, Some(context.dt))?;
         for (id, config, mut motor) in inputs {
             let movement = move_character(
                 physics, &before, &after, &id, &config, &mut motor, context.dt,
@@ -398,6 +231,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                 .support
                 .as_ref()
                 .map_or([0.; 2], |support| support.normal.to_array());
+            motor.support_tile = movement.support.as_ref().and_then(|support| support.tile);
             motor.support = movement.support.map(|support| support.id);
             motor.applied_velocity = (movement.translation / context.dt).to_array();
             let link = &physics.links[&id];

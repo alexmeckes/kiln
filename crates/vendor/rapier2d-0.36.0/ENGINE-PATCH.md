@@ -14,7 +14,7 @@ Apache-2.0 license text is copied from the existing same-version Rapier3D vendor
 source (the upstream project has the same declared license). Upstream test targets/dev dependencies were removed from the normalized
 manifest; runtime source is formatted with the repository's pinned formatter.
 
-The sole runtime semantic patch is in
+The character slope patch is in
 `src/control/character_controller.rs`, `compute_hit_info`: use
 `self.up.angle_to(toi.normal1).abs()` for 2D floor inclination. Glam's
 `Vec2::angle_to` returns a signed angle; slope policy compares unsigned inclination
@@ -32,6 +32,24 @@ To reproduce: verify and extract the release archive; retain `src`, `Cargo.toml`
 `Cargo.toml.orig`, `.cargo_vcs_info.json`, and `README.md`; copy the upstream
 Apache-2.0 LICENSE as above; remove only
 normalized-manifest test targets/dev dependencies and its explicit resolver;
-apply the one-line absolute-angle change and explanatory comment; format using
+apply the absolute-angle and deterministic joint-limit changes with their explanatory comments; format using
 `cargo fmt --all`; run the crate tests and `verify_physics2d.mjs`. Reassess the patch
 against the upstream controller when updating the dependency.
+
+## Deterministic 2D joint limits
+
+`src/dynamics/solver/joint_constraint/joint_constraint_helper.rs`,
+`AngularLimitParams::new`, calls `simba::scalar::ComplexField::sin_cos` under
+`enhanced-determinism`, preserving the upstream formula. The inherent `f32`
+method under `std` bypasses Simba's pinned libm path. This is the same reviewed
+math-path correction as the 3D fork, with 2D's full center angle (not 3D's
+half-center angle). The mechanisms fixture uses asymmetric hinge limits
+`[0, 1.13564]`, starts outside the stop and drives against it, exercising an
+active row whose center is approximately `0.56782`.
+
+Single-body impulse joint angular motors use the generic SIMD/Simba angle path.
+The separate multibody generic builder's inherent sine calls are not admitted:
+this engine rejects multibody joint membership on restore and creates only
+impulse joints. Spring constraints use coupled linear axes and no angles.
+The 2D conformance fixture includes all admitted joint kinds and compares entire
+solver checkpoints plus continuation; no quantization or excluded fields.

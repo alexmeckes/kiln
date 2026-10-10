@@ -4,6 +4,8 @@
 extern crate self as engine_physics2d;
 mod character;
 mod geometry;
+mod joints;
+mod joints_backend;
 mod platform;
 mod queries;
 mod simulation;
@@ -13,9 +15,14 @@ mod types;
 mod validation;
 
 pub use character::*;
+pub use joints::*;
 pub use platform::*;
-pub use queries::{RayHit2d, RayQuery2d, ray_cast};
-pub use simulation::{apply_impulse, set_velocity};
+pub use queries::{
+    MAX_OVERLAP_RESULTS2D, MAX_QUERY_EXCLUSIONS2D, OverlapQuery2d, OverlapResult2d, QueryFilter2d,
+    RayHit2d, RayQuery2d, ShapeCastQuery2d, ShapeHit2d, ShapeQuery2d, overlap, ray_cast,
+    shape_cast,
+};
+pub use simulation::{apply_impulse, apply_impulse_at_point, set_velocity};
 pub use tiles::*;
 pub use types::*;
 
@@ -26,6 +33,7 @@ pub struct Physics2dTypesPlugin;
 impl Plugin for Physics2dTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         types::register(builder)?;
+        joints::register(builder)?;
         character::register(builder)?;
         tiles::register(builder)?;
         platform::register(builder)?;
@@ -52,6 +60,8 @@ impl Plugin for Physics2dPlugin {
         )?;
         builder.add_startup_system(
             SystemDescriptor::new("physics2d.initialize")
+                .reads(PHYSICS_JOINT2D)
+                .writes(JOINT_STATE2D)
                 .reads(COLLIDER2D)
                 .reads(TILE_COLLIDER2D)
                 .reads(CHARACTER_CONTROLLER2D)
@@ -65,6 +75,8 @@ impl Plugin for Physics2dPlugin {
         )?;
         builder.add_system(
             SystemDescriptor::new("physics2d.step")
+                .reads(PHYSICS_JOINT2D)
+                .writes(JOINT_STATE2D)
                 .reads(COLLIDER2D)
                 .reads(TILE_COLLIDER2D)
                 .reads(CHARACTER_CONTROLLER2D)

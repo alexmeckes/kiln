@@ -8,6 +8,7 @@ use rapier2d::prelude::*;
 use std::collections::BTreeSet;
 
 fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    crate::joints::validate_world(world)?;
     let body_ids = world.query::<RigidBody2d>();
     let characters = world.query::<CharacterController2d>();
     let tile_ids = world.query::<TileCollider2d>();
@@ -133,7 +134,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 .locked_axes(state::locked_axes(&config))
                 .gravity_scale(config.gravity_scale)
                 .ccd_enabled(true);
-            let shape = geometry::collision_shape(&collider, &transform, tiles.as_ref())
+            let shape = geometry::collision_shape(&collider, &transform, tiles.as_ref())?
                 .mass(config.mass)
                 .friction(collider.friction)
                 .restitution(collider.restitution)
@@ -223,14 +224,17 @@ fn validated_gravity(world: &EngineWorld) -> Result<[f32; 2], String> {
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     let gravity = validated_gravity(world)?;
     reconcile(world)?;
+    crate::joints_backend::reconcile(world)?;
     world.resource_mut::<PhysicsState>().unwrap().world.gravity = Vector::from_array(gravity);
-    publish(world)
+    publish(world)?;
+    crate::joints_backend::publish_status(world)
 }
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     // Trusted systems may use resource_mut/get_mut. Revalidate inputs before any
     // solver mutation, not only during the completed-world consistency check.
     let gravity = validated_gravity(world)?;
     reconcile(world)?;
+    crate::joints_backend::reconcile(world)?;
     crate::character::step(world, context)?;
     let mut events = Vec::new();
     {
@@ -255,6 +259,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         state.sensors = sensors;
     }
     publish(world)?;
+    crate::joints_backend::publish_status(world)?;
     for (kind, (a, b)) in events {
         world.emit(kind, &a, Some(&b), kind);
     }
@@ -294,6 +299,76 @@ pub fn apply_impulse(world: &mut EngineWorld, id: &str, impulse: [f32; 2]) -> Re
         .clone();
     if body.kind != BodyKind2d::Dynamic {
         return Err("2D impulses require a dynamic body".into());
+    }
+    for (velocity, impulse) in body.velocity.iter_mut().zip(impulse) {
+        *velocity += impulse / body.mass;
+    }
+    world.insert(id, body)
+}
+
+/// Apply a world-space impulse at a world-space point before `physics2d.step`.
+/// Uses the current authored mass, collider geometry and pose, including edits
+/// made earlier in this tick. A locked rotation retains zero angular velocity.
+/// Both velocities are committed together through ordinary component validation;
+/// there is no hidden command queue or partially applied invalid impulse.
+pub fn apply_impulse_at_point(
+    world: &mut EngineWorld,
+    id: &str,
+    impulse: [f32; 2],
+    point: [f32; 2],
+) -> Result<(), String> {
+    if !impulse
+        .iter()
+        .chain(&point)
+        .all(|value| crate::types::bounded(*value, -100000., 100000.))
+    {
+        return Err("2D impulse and world point must be finite within +/-100000".into());
+    }
+    let mut body = world
+        .get::<RigidBody2d>(id)
+        .ok_or("Unknown 2D body")?
+        .clone();
+    crate::types::validate_body(&body)?;
+    if body.kind != BodyKind2d::Dynamic {
+        return Err("2D impulses require a dynamic body".into());
+    }
+    let collider = world
+        .get::<Collider2d>(id)
+        .ok_or("2D body requires collider")?;
+    crate::types::validate_collider(collider)?;
+    let local = world
+        .get::<Transform>(id)
+        .ok_or("2D body requires transform")?;
+    let parent = geometry::parent(world, id)?;
+    let previous = world
+        .resource::<PhysicsState>()
+        .and_then(|state| state.links.get(id));
+    let unchanged_pose =
+        previous.filter(|link| link.last_local == *local && link.parent_matrix == parent);
+    let transform = if let Some(link) = unchanged_pose {
+        link.world_template.clone()
+    } else {
+        geometry::world_transform(local, parent)?
+    };
+    geometry::validate_shape(collider, &transform)?;
+    let mass = geometry::collision_shape(collider, &transform, None)?
+        .mass(body.mass)
+        .build()
+        .mass_properties();
+    let pose = unchanged_pose
+        .and_then(|link| {
+            world
+                .resource::<PhysicsState>()?
+                .world
+                .bodies
+                .get(link.body)
+        })
+        .map(|backend| *backend.position())
+        .unwrap_or_else(|| geometry::pose(&transform));
+    let lever = Vector::from_array(point) - pose * mass.local_com;
+    if !body.lock_rotation {
+        body.angular_velocity +=
+            (lever.x * impulse[1] - lever.y * impulse[0]) * mass.inv_principal_inertia;
     }
     for (velocity, impulse) in body.velocity.iter_mut().zip(impulse) {
         *velocity += impulse / body.mass;

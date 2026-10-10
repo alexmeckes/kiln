@@ -1,6 +1,7 @@
 //! Named tiles and guarded level preparation share one authored source. Generated
 //! render/physics components are an exact projection, never a second editable map.
 use engine_core::{Component, EngineBuilder, Tilemap};
+pub use engine_model::TileCollisionShape;
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,6 +31,8 @@ pub struct TileDefinition {
     pub frame: u32,
     #[serde(default)]
     pub solid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision: Option<TileCollisionShape>,
     #[serde(default)]
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -176,6 +179,24 @@ pub fn validate_level_map(map: &LevelMap) -> Result<(), TileDiagnostic> {
                 &format!("{path}/terrain"),
             )?;
         }
+        if let Some(collision) = &tile.collision {
+            if !tile.solid {
+                return Err(error(
+                    "tiles_collision",
+                    format!("{path}/collision"),
+                    "A collision override requires solid:true",
+                    None,
+                ));
+            }
+            engine_model::validate_tile_collision_shape(collision).map_err(|message| {
+                error(
+                    "tiles_collision",
+                    format!("{path}/collision"),
+                    &message,
+                    None,
+                )
+            })?;
+        }
     }
     if !map
         .cell_size
@@ -294,10 +315,21 @@ pub fn level_map_components(map: &LevelMap) -> Result<BTreeMap<String, Value>, T
         })
         .collect();
     if cells.iter().any(|solid| *solid) {
-        out.insert(
-            "engine.tile_collider2d@1".into(),
-            json!({"size":map.size,"cell_size":map.cell_size,"cells":cells}),
-        );
+        let shapes: Vec<_> = map
+            .cells
+            .iter()
+            .map(|name| {
+                name.as_ref()
+                    .and_then(|name| map.tileset.tiles[name].collision.clone())
+            })
+            .collect();
+        let mut collision = json!({"size":map.size,"cell_size":map.cell_size,"cells":cells});
+        // Preserve legacy projection bytes when every occupied cell is a full
+        // box, including maps with unused special definitions in their tileset.
+        if shapes.iter().any(Option::is_some) {
+            collision["shapes"] = encode(serde_json::to_value(shapes))?;
+        }
+        out.insert("engine.tile_collider2d@1".into(), collision);
         out.insert("engine.rigid_body2d@1".into(), json!({"kind":"fixed","mass":1.,"velocity":[0.,0.],"angular_velocity":0.,"gravity_scale":1.,"lock_rotation":false}));
         out.insert("engine.collider2d@1".into(), json!({"shape":"box","sensor":false,"friction":0.6_f32,"restitution":0.,"memberships":u32::MAX,"filter":u32::MAX}));
     }
@@ -308,7 +340,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "requires":["engine.transform3d@1","engine.tilemap@1"],
         "description":"Named reusable tileset, row-major map and room stamps. Top-left local origin; +X right, -Y down. Owns tilemap and optional fixed 2D collision components; edits must regenerate the complete projection with engine tiles prepare.",
         "fields":{
-            "tileset":{"texture":"texture asset SHA-256","atlas_columns":"1..256","atlas_rows":"1..256","tiles":"1..256 identifier keys -> {frame: atlas index, solid: boolean, tags: up to 16 unique identifiers, terrain?: {group: identifier, mode: cardinal|blob, frames: complete canonical decimal mask -> atlas frame}}"},
+            "tileset":{"texture":"texture asset SHA-256","atlas_columns":"1..256","atlas_rows":"1..256","tiles":"1..256 identifier keys -> {frame: atlas index, solid: boolean, collision?: {kind:polygon,vertices:3..8 strictly convex counterclockwise points X0..1,Y-1..0}|{kind:one_way_top}, tags: up to16 unique identifiers, terrain?: {group: identifier, mode: cardinal|blob, frames: complete canonical decimal mask -> atlas frame}}. Collision override requires solid:true; absent means full cell. One-way maps must remain world-upright; ordinary physics/rays still see full occupied cells."},
             "size":{"type":"integer_array","length":2,"minimum":1,"maximum":128},
             "cell_size":{"type":"number_array","length":2,"minimum":0.01,"maximum":100},
             "cells":{"type":"array","max_length":MAX_LEVEL_CELLS,"items":"named tile or null, complete row-major rectangle"},

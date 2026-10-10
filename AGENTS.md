@@ -45,8 +45,12 @@ Keep the base pose separate from solved poses when changing playback or crossfad
 `docs/physics2d.md` defines swept capsule motors and fixed tile collision. Motor
 inputs belong before `physics2d.step`; button edges belong in the game plugin.
 `docs/platforms2d.md` defines translating support carry and one-way character
-platforms. One-way filtering affects motor sweeps, not dynamic bodies, rays or
-geometric collision events; inspect motor support and movement receipts.
+platforms and per-run tile support/drop identity. `docs/joints2d.md` defines stable
+2D joint endpoints, local frames, motors and complete solver restoration.
+`docs/mechanics2d.md` connects polygons, compound colliders, shape queries and tile
+surfaces to a playable game example. One-way filtering affects motor sweeps, not
+dynamic bodies, rays or geometric collision events; inspect motor support and
+movement receipts.
 `docs/animation-blending.md` defines explicit 1D/2D blend spaces and override/additive pose layers;
 `docs/root-motion.md` defines translation and optional Y-axis turn extraction. Root-motion deltas are
 read-only intent: one scheduled consumer converts/applies them to its movement

@@ -1,0 +1,2770 @@
+{
+  "entities": {
+    "8c000000-0000-4000-8000-000000000001": {
+      "components": {
+        "engine.collider2d@1": {
+          "filter": 4294967295,
+          "friction": 0.6000000238418579,
+          "memberships": 4294967295,
+          "restitution": 0.0,
+          "sensor": false,
+          "shape": "box"
+        },
+        "engine.level_map@1": {
+          "cell_size": [
+            1.0,
+            1.0
+          ],
+          "cells": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "ledge",
+            "ledge",
+            "ledge",
+            "ledge",
+            "ledge",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "slope_right",
+            "slope_left",
+            null,
+            null,
+            null,
+            "ledge",
+            "ledge",
+            "ledge",
+            "ledge",
+            "ledge",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "slope_right",
+            "ground",
+            "ground",
+            "slope_left",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground",
+            "ground"
+          ],
+          "filter": "nearest",
+          "layer": 0,
+          "size": [
+            32,
+            10
+          ],
+          "stamps": {},
+          "tileset": {
+            "atlas_columns": 4,
+            "atlas_rows": 1,
+            "texture": "9598ef62e39b8347df47ed354ff9a5b383809c2be62fd2faa5226a3f8c5317e7",
+            "tiles": {
+              "ground": {
+                "frame": 0,
+                "solid": true,
+                "tags": []
+              },
+              "ledge": {
+                "collision": {
+                  "kind": "one_way_top"
+                },
+                "frame": 3,
+                "solid": true,
+                "tags": []
+              },
+              "slope_left": {
+                "collision": {
+                  "kind": "polygon",
+                  "vertices": [
+                    [
+                      0.0,
+                      -1.0
+                    ],
+                    [
+                      1.0,
+                      -1.0
+                    ],
+                    [
+                      0.0,
+                      0.0
+                    ]
+                  ]
+                },
+                "frame": 2,
+                "solid": true,
+                "tags": []
+              },
+              "slope_right": {
+                "collision": {
+                  "kind": "polygon",
+                  "vertices": [
+                    [
+                      0.0,
+                      -1.0
+                    ],
+                    [
+                      1.0,
+                      -1.0
+                    ],
+                    [
+                      1.0,
+                      0.0
+                    ]
+                  ]
+                },
+                "frame": 1,
+                "solid": true,
+                "tags": []
+              }
+            }
+          },
+          "tint": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "engine.rigid_body2d@1": {
+          "angular_velocity": 0.0,
+          "gravity_scale": 1.0,
+          "kind": "fixed",
+          "lock_rotation": false,
+          "mass": 1.0,
+          "velocity": [
+            0.0,
+            0.0
+          ]
+        },
+        "engine.tile_collider2d@1": {
+          "cell_size": [
+            1.0,
+            1.0
+          ],
+          "cells": [
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true,
+            true
+          ],
+          "shapes": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            {
+              "kind": "one_way_top"
+            },
+            {
+              "kind": "one_way_top"
+            },
+            {
+              "kind": "one_way_top"
+            },
+            {
+              "kind": "one_way_top"
+            },
+            {
+              "kind": "one_way_top"
+            },
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            {
+              "kind": "polygon",
+              "vertices": [
+                [
+                  0.0,
+                  -1.0
+                ],
+                [
+                  1.0,
+                  -1.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ]
+              ]
+            },
+            {
+              "kind": "polygon",
+              "vertices": [
+                [
+                  0.0,
+                  -1.0
+                ],
+                [
+                  1.0,
+                  -1.0
+                ],
+                [
+                  0.0,
+                  0.0
+                ]
+              ]
+            },
+            null,
+            null,
+            null,
+            {
+              "kind": "one_way_top"
+            },
+            {
+              "kind": "one_way_top"
+            },
+            {
+              "kind": "one_way_top"
+            },
+            {
+              "kind": "one_way_top"
+            },
+            {
+              "kind": "one_way_top"
+            },
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            {
+              "kind": "polygon",
+              "vertices": [
+                [
+                  0.0,
+                  -1.0
+                ],
+                [
+                  1.0,
+                  -1.0
+                ],
+                [
+                  1.0,
+                  0.0
+                ]
+              ]
+            },
+            null,
+            null,
+            {
+              "kind": "polygon",
+              "vertices": [
+                [
+                  0.0,
+                  -1.0
+                ],
+                [
+                  1.0,
+                  -1.0
+                ],
+                [
+                  0.0,
+                  0.0
+                ]
+              ]
+            },
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null
+          ],
+          "size": [
+            32,
+            10
+          ]
+        },
+        "engine.tilemap@1": {
+          "atlas_columns": 4,
+          "atlas_rows": 1,
+          "columns": 32,
+          "filter": "nearest",
+          "layer": 0,
+          "texture": "9598ef62e39b8347df47ed354ff9a5b383809c2be62fd2faa5226a3f8c5317e7",
+          "tile_size": [
+            1.0,
+            1.0
+          ],
+          "tiles": [
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            3,
+            3,
+            3,
+            3,
+            3,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            1,
+            2,
+            null,
+            null,
+            null,
+            3,
+            3,
+            3,
+            3,
+            3,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            1,
+            0,
+            0,
+            2,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0
+          ],
+          "tint": [
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -16,
+            8,
+            -1
+          ]
+        }
+      },
+      "label": "Slopes, stacked one-way runs and safety floor",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000002": {
+      "components": {
+        "engine.character_controller2d@1": {
+          "gravity": 22,
+          "jump_speed": 10.5,
+          "max_slope_angle": 0.9,
+          "max_speed": 5.5,
+          "step_height": 0
+        },
+        "engine.character_motor2d@1": {},
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "shape": "capsule"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "kinematic",
+          "lock_rotation": true
+        },
+        "engine.sprite@1": {
+          "texture": "9725284e2143436e252d1833b0afbd2c2a19965c0ae74a36df4704c9954cfa4f",
+          "tint": [
+            1,
+            0.48,
+            0.19,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.7,
+            1.5,
+            1
+          ],
+          "translation": [
+            -13,
+            0.78,
+            2
+          ]
+        },
+        "lab.platform_rider@1": {
+          "spawn": [
+            -13,
+            0.78
+          ]
+        }
+      },
+      "label": "Rider / swept capsule",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000010": {
+      "components": {
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "parts": [
+            {
+              "shape": {
+                "kind": "box",
+                "size": [
+                  1.5,
+                  0.25
+                ]
+              },
+              "translation": [
+                0,
+                -0.6
+              ]
+            },
+            {
+              "shape": {
+                "kind": "box",
+                "size": [
+                  0.25,
+                  1.2
+                ]
+              },
+              "translation": [
+                -0.625,
+                0.125
+              ]
+            },
+            {
+              "shape": {
+                "kind": "box",
+                "size": [
+                  0.25,
+                  1.2
+                ]
+              },
+              "translation": [
+                0.625,
+                0.125
+              ]
+            }
+          ],
+          "shape": "compound"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic",
+          "mass": 2
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            1,
+            1,
+            1,
+            0
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            -9,
+            1.5,
+            1
+          ]
+        }
+      },
+      "label": "Compound U / dynamic crate",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000011": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.2,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1.5,
+            0.25,
+            1
+          ],
+          "translation": [
+            0,
+            -0.6,
+            0.1
+          ]
+        }
+      },
+      "label": "Compound visual part",
+      "parent": "8c000000-0000-4000-8000-000000000010"
+    },
+    "8c000000-0000-4000-8000-000000000012": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.2,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            1.2,
+            1
+          ],
+          "translation": [
+            -0.625,
+            0.125,
+            0.1
+          ]
+        }
+      },
+      "label": "Compound visual part",
+      "parent": "8c000000-0000-4000-8000-000000000010"
+    },
+    "8c000000-0000-4000-8000-000000000013": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.2,
+            0.65,
+            0.9,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.25,
+            1.2,
+            1
+          ],
+          "translation": [
+            0.625,
+            0.125,
+            0.1
+          ]
+        }
+      },
+      "label": "Compound visual part",
+      "parent": "8c000000-0000-4000-8000-000000000010"
+    },
+    "8c000000-0000-4000-8000-000000000020": {
+      "components": {
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            1,
+            0.75,
+            0.3,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.3,
+            0.3,
+            1
+          ],
+          "translation": [
+            5,
+            1.5,
+            0
+          ]
+        }
+      },
+      "label": "Hinge pin",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000021": {
+      "components": {
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic",
+          "mass": 2
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            1,
+            0.65,
+            0.2,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            3,
+            0.25,
+            1
+          ],
+          "translation": [
+            6.5,
+            1.5,
+            0
+          ]
+        }
+      },
+      "label": "Hinged bridge",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000022": {
+      "components": {
+        "engine.physics_joint2d@1": {
+          "body_a": "8c000000-0000-4000-8000-000000000020",
+          "body_b": "8c000000-0000-4000-8000-000000000021",
+          "kind": "revolute",
+          "limits": [
+            -0.5,
+            0.25
+          ],
+          "local_frame_b": {
+            "rotation": 0,
+            "translation": [
+              -1.5,
+              0
+            ]
+          },
+          "motor": {
+            "damping": 6,
+            "max_force": 80,
+            "stiffness": 22,
+            "target_position": 0,
+            "target_velocity": 0
+          }
+        }
+      },
+      "label": "Bridge hinge / limited spring return",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000030": {
+      "components": {
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.24,
+            0.82,
+            0.72,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.3,
+            0.3,
+            1
+          ],
+          "translation": [
+            10,
+            3,
+            0
+          ]
+        }
+      },
+      "label": "Gate rail anchor",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000031": {
+      "components": {
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic",
+          "mass": 2
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.24,
+            0.82,
+            0.72,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.35,
+            2.5,
+            1
+          ],
+          "translation": [
+            10,
+            1.5,
+            0
+          ]
+        }
+      },
+      "label": "Motor slider gate",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000032": {
+      "components": {
+        "engine.physics_joint2d@1": {
+          "body_a": "8c000000-0000-4000-8000-000000000030",
+          "body_b": "8c000000-0000-4000-8000-000000000031",
+          "kind": "prismatic",
+          "limits": [
+            0,
+            2
+          ],
+          "local_frame_a": {
+            "rotation": 1.5707963267948966,
+            "translation": [
+              0,
+              -1.5
+            ]
+          },
+          "local_frame_b": {
+            "rotation": 1.5707963267948966,
+            "translation": [
+              0,
+              0
+            ]
+          },
+          "motor": {
+            "damping": 18,
+            "max_force": 200,
+            "stiffness": 80,
+            "target_position": 2,
+            "target_velocity": 0
+          }
+        }
+      },
+      "label": "Vertical prismatic gate",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000033": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.12,
+            0.32,
+            0.3,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.06,
+            4,
+            1
+          ],
+          "translation": [
+            10,
+            3,
+            -1
+          ]
+        }
+      },
+      "label": "Gate travel rail",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000040": {
+      "components": {
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.85,
+            0.4,
+            0.68,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.3,
+            0.3,
+            1
+          ],
+          "translation": [
+            13,
+            5,
+            0
+          ]
+        }
+      },
+      "label": "Spring anchor",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000041": {
+      "components": {
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic",
+          "mass": 1,
+          "velocity": [
+            1.5,
+            0
+          ]
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.85,
+            0.4,
+            0.68,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.8,
+            0.8,
+            1
+          ],
+          "translation": [
+            13,
+            2.3,
+            0
+          ]
+        }
+      },
+      "label": "Spring bob",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000042": {
+      "components": {
+        "engine.physics_joint2d@1": {
+          "body_a": "8c000000-0000-4000-8000-000000000040",
+          "body_b": "8c000000-0000-4000-8000-000000000041",
+          "kind": "spring",
+          "spring": {
+            "damping": 2,
+            "max_force": 100,
+            "rest_length": 2,
+            "stiffness": 25
+          }
+        }
+      },
+      "label": "Soft distance spring",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000050": {
+      "components": {
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.42,
+            0.53,
+            0.75,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.3,
+            0.3,
+            1
+          ],
+          "translation": [
+            7,
+            5,
+            0
+          ]
+        }
+      },
+      "label": "Bracket anchor",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000051": {
+      "components": {
+        "engine.collider2d@1": {
+          "memberships": 1,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "dynamic"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.42,
+            0.53,
+            0.75,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            2,
+            0.2,
+            1
+          ],
+          "translation": [
+            8,
+            5,
+            0
+          ]
+        }
+      },
+      "label": "Fixed bracket",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000052": {
+      "components": {
+        "engine.physics_joint2d@1": {
+          "body_a": "8c000000-0000-4000-8000-000000000050",
+          "body_b": "8c000000-0000-4000-8000-000000000051",
+          "kind": "fixed",
+          "local_frame_b": {
+            "rotation": 0,
+            "translation": [
+              -1,
+              0
+            ]
+          }
+        }
+      },
+      "label": "Fixed bracket joint",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000070": {
+      "components": {
+        "engine.collider2d@1": {
+          "filter": 8,
+          "memberships": 2,
+          "sensor": true,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            1,
+            0.8,
+            0.3,
+            1
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.03,
+            1.4,
+            1
+          ],
+          "translation": [
+            -12.2,
+            0.78,
+            3
+          ]
+        },
+        "lab.mechanics_target@1": {
+          "hits": 0,
+          "kind": "projectile"
+        }
+      },
+      "label": "Projectile target / sensor",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000071": {
+      "components": {
+        "engine.collider2d@1": {
+          "filter": 8,
+          "memberships": 4,
+          "sensor": true,
+          "shape": "box"
+        },
+        "engine.rigid_body2d@1": {
+          "kind": "fixed"
+        },
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            0.9,
+            0.3,
+            0.45,
+            0.7
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.3,
+            1.4,
+            1
+          ],
+          "translation": [
+            -12,
+            0.78,
+            3
+          ]
+        },
+        "lab.mechanics_target@1": {
+          "hits": 0,
+          "kind": "melee"
+        }
+      },
+      "label": "Melee target / sensor",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000072": {
+      "components": {
+        "engine.sprite@1": {
+          "texture": "62c0427f7d57063a367052730c50cfa33e9c9001d38fa7146a708640b656d05c",
+          "tint": [
+            1,
+            0.9,
+            0.5,
+            0
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            0.14,
+            0.14,
+            1
+          ],
+          "translation": [
+            -13,
+            0.78,
+            4
+          ]
+        },
+        "lab.mechanics_bolt@1": {}
+      },
+      "label": "Swept bolt",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000090": {
+      "components": {
+        "engine.camera2d@1": {
+          "height": 13,
+          "minimum_width": 34,
+          "viewport_insets": [
+            115,
+            0,
+            110,
+            0
+          ]
+        },
+        "engine.input_map@1": {
+          "bindings": [
+            {
+              "action": "lab.platform_move",
+              "code": "KeyA",
+              "kind": "keyboard",
+              "value": -1
+            },
+            {
+              "action": "lab.platform_move",
+              "code": "ArrowLeft",
+              "kind": "keyboard",
+              "value": -1
+            },
+            {
+              "action": "lab.platform_move",
+              "code": "KeyD",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_move",
+              "code": "ArrowRight",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_jump",
+              "code": "Space",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_jump",
+              "code": "KeyW",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_jump",
+              "code": "ArrowUp",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_drop",
+              "code": "KeyS",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_drop",
+              "code": "ArrowDown",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.platform_restart",
+              "code": "KeyR",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.mechanics_fire",
+              "code": "KeyE",
+              "kind": "keyboard",
+              "value": 1
+            },
+            {
+              "action": "lab.mechanics_melee",
+              "code": "KeyF",
+              "kind": "keyboard",
+              "value": 1
+            }
+          ]
+        },
+        "engine.transform3d@1": {
+          "rotation": [
+            0,
+            0,
+            0,
+            1
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ],
+          "translation": [
+            0,
+            3,
+            0
+          ]
+        }
+      },
+      "label": "Course camera and controls",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000200": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.88
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 23,
+          "rect": [
+            18,
+            16,
+            820,
+            34
+          ],
+          "text": "2D / MECHANISMS COURSE"
+        }
+      },
+      "label": "Title",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000201": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.88
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            18,
+            54,
+            820,
+            28
+          ],
+          "text": "A/D move   Space jump   S drop   E fire   F melee   R restart rider"
+        }
+      },
+      "label": "Instructions",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000202": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "top_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.88
+          ],
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            18,
+            86,
+            900,
+            26
+          ],
+          "text": "Targets → compound crate → slopes → one-way ledges → hinge / slider / spring"
+        }
+      },
+      "label": "Course stations",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000203": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.025,
+            0.04,
+            0.075,
+            0.88
+          ],
+          "binding": {
+            "format": "{value}",
+            "pointer": "/readout",
+            "resource": "lab.mechanics_course@1"
+          },
+          "color": [
+            0.9,
+            0.95,
+            1,
+            1
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "rect": [
+            18,
+            68,
+            950,
+            28
+          ],
+          "text": ""
+        }
+      },
+      "label": "Query hit receipt",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000210": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            18,
+            12,
+            70,
+            42
+          ],
+          "text": "LEFT"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.platform_move",
+          "kind": "hold",
+          "value": -1
+        }
+      },
+      "label": "LEFT",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000211": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            96,
+            12,
+            70,
+            42
+          ],
+          "text": "RIGHT"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.platform_move",
+          "kind": "hold",
+          "value": 1
+        }
+      },
+      "label": "RIGHT",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000212": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            174,
+            12,
+            70,
+            42
+          ],
+          "text": "JUMP"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.platform_jump",
+          "kind": "hold",
+          "value": 1
+        }
+      },
+      "label": "JUMP",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000213": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_left",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            252,
+            12,
+            70,
+            42
+          ],
+          "text": "DROP"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.platform_drop",
+          "kind": "hold",
+          "value": 1
+        }
+      },
+      "label": "DROP",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000214": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_right",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            18,
+            12,
+            70,
+            42
+          ],
+          "text": "FIRE"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.mechanics_fire",
+          "kind": "hold",
+          "value": 1
+        }
+      },
+      "label": "FIRE",
+      "parent": null
+    },
+    "8c000000-0000-4000-8000-000000000215": {
+      "components": {
+        "engine.ui@1": {
+          "anchor": "bottom_right",
+          "background": [
+            0.1,
+            0.19,
+            0.29,
+            0.95
+          ],
+          "fit_viewport": true,
+          "font_size": 14,
+          "kind": "button",
+          "rect": [
+            96,
+            12,
+            70,
+            42
+          ],
+          "text": "MELEE"
+        },
+        "engine.ui_control@1": {
+          "action": "lab.mechanics_melee",
+          "kind": "hold",
+          "value": 1
+        }
+      },
+      "label": "MELEE",
+      "parent": null
+    }
+  },
+  "id": "8c000000-0000-4000-8000-000000000999",
+  "label": "14 · Slopes, query combat and jointed mechanisms",
+  "schema_version": 1
+}

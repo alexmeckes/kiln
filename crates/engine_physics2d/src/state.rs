@@ -5,7 +5,7 @@ use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-character-platforms-tiles-v3";
+pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-v4";
 type Pair = (String, String);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -31,6 +31,7 @@ pub(crate) struct PhysicsState {
     #[serde(with = "world_bytes")]
     pub world: PhysicsWorld,
     pub links: BTreeMap<String, BodyLink>,
+    pub joints: BTreeMap<String, crate::joints_backend::JointLink>,
     pub contacts: BTreeSet<Pair>,
     pub sensors: BTreeSet<Pair>,
 }
@@ -40,6 +41,7 @@ impl Default for PhysicsState {
             backend: BACKEND.into(),
             world: PhysicsWorld::default(),
             links: BTreeMap::new(),
+            joints: BTreeMap::new(),
             contacts: BTreeSet::new(),
             sensors: BTreeSet::new(),
         }
@@ -52,6 +54,7 @@ impl Clone for PhysicsState {
             backend: self.backend.clone(),
             world: postcard::from_bytes(&bytes).expect("valid internal Rapier2d state"),
             links: self.links.clone(),
+            joints: self.joints.clone(),
             contacts: self.contacts.clone(),
             sensors: self.sensors.clone(),
         }
@@ -109,12 +112,12 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         || state.links.len() > MAX_BODIES2D
         || state.world.bodies.len() != state.links.len()
         || state.world.colliders.len() != state.links.len()
-        || !state.world.impulse_joints.is_empty()
         || state.world.multibody_joints.iter().next().is_some()
         || !state.world.soft_bodies.is_empty()
     {
         return Err("2D physics checkpoint backend/membership mismatch".into());
     }
+    crate::joints_backend::validate_backend(state)?;
     let mut bodies = BTreeSet::new();
     let mut colliders = BTreeSet::new();
     for (id, link) in &state.links {
@@ -187,6 +190,28 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                     "2D character support must name a distinct existing physics body that is neither ignored nor blocked".into(),
                 );
             }
+            if let Some(cell) = motor.support_tile {
+                let support = motor
+                    .support
+                    .as_ref()
+                    .ok_or("2D tile support requires a map UUID")?;
+                if !one_way_tile_exists(state, support, cell) {
+                    return Err(
+                        "2D tile support must name the first cell of an existing one-way run"
+                            .into(),
+                    );
+                }
+            }
+            if let Some(ignored) = &motor.ignored_tile
+                && (ignored.entity == *id
+                    || !one_way_tile_exists(state, &ignored.entity, ignored.cell)
+                    // Ignoring one run must still allow support on a different
+                    // run or a solid cell of the same map.
+                    || (motor.support.as_ref() == Some(&ignored.entity)
+                        && motor.support_tile == Some(ignored.cell)))
+            {
+                return Err("2D ignored tile must name a distinct map and the first cell of an existing one-way run that is not also the current support".into());
+            }
             if let Some(ignored) = &motor.ignored_platform
                 && (ignored == id
                     || !state.links.get(ignored).is_some_and(|link| {
@@ -215,7 +240,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             &link.collider_config,
             &link.world_template,
             link.tiles.as_ref(),
-        )
+        )?
         .mass(link.config.mass)
         .build();
         let same_shape = postcard::to_allocvec(expected.shared_shape())
@@ -282,7 +307,17 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
     }
     Ok(())
 }
+fn one_way_tile_exists(state: &PhysicsState, entity: &str, cell: [u32; 2]) -> bool {
+    state
+        .links
+        .get(entity)
+        .and_then(|link| link.tiles.as_ref())
+        .and_then(|tiles| tiles.one_way_run(cell))
+        .is_some()
+}
+
 pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
+    crate::joints_backend::validate_restored(world)?;
     let state = world
         .resource::<PhysicsState>()
         .ok_or("Missing 2D physics state")?;

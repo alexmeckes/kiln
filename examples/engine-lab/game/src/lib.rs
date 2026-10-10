@@ -1,5 +1,6 @@
 //! Example controls for the development lab. Engine behavior lives in plugins.
 pub mod audio;
+pub mod mechanics_course;
 pub mod platform_course;
 pub mod sprite_course;
 use engine_core::{
@@ -63,6 +64,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     builder.add_plugin(engine_physics::PhysicsRootMotionPlugin)?;
     sprite_course::register(&mut builder)?;
     platform_course::register(&mut builder)?;
+    mechanics_course::register(&mut builder)?;
     audio::register(&mut builder)?;
     builder.register_component::<ControlledBody>(
         "lab.controlled_body@1",

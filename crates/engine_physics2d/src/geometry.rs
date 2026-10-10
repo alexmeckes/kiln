@@ -1,5 +1,8 @@
 //! Planar hierarchy conversion. Rendering depth never enters the 2D solver.
-use crate::{Collider2d, ColliderShape2d};
+use crate::{
+    Collider2d, ColliderShape2d, ConvexShape2d, MAX_COLLIDER_PARTS2D, MAX_POLYGON_VERTICES2D,
+    types::bounded,
+};
 use engine_core::{EngineWorld, Transform};
 use glam::{Mat4, Quat, Vec3};
 use rapier2d::prelude::*;
@@ -122,8 +125,115 @@ pub(crate) fn local_from_pose(
         ],
     }
 }
+/// Geometry admission is shared by authored validation and trusted runtime edits.
+pub(crate) fn validate_collider_geometry(config: &Collider2d) -> Result<(), String> {
+    match config.shape {
+        ColliderShape2d::Polygon => {
+            if !config.parts.is_empty() {
+                return Err("Polygon colliders cannot contain compound parts".into());
+            }
+            engine_model::validate_convex_polygon2d(&config.vertices, MAX_POLYGON_VERTICES2D)
+        }
+        ColliderShape2d::Compound => {
+            if !config.vertices.is_empty()
+                || !(1..=MAX_COLLIDER_PARTS2D).contains(&config.parts.len())
+            {
+                return Err(
+                    "Compound colliders require 1..16 parts and no top-level vertices".into(),
+                );
+            }
+            for part in &config.parts {
+                if !part.translation.iter().all(|v| bounded(*v, -1000., 1000.))
+                    || !bounded(part.rotation, -std::f32::consts::TAU, std::f32::consts::TAU)
+                {
+                    return Err("Compound part translation must be within +/-1000 and rotation within +/-TAU".into());
+                }
+                validate_convex_shape(&part.shape)?;
+            }
+            Ok(())
+        }
+        _ if !config.vertices.is_empty() || !config.parts.is_empty() => {
+            Err("Primitive colliders cannot contain polygon vertices or compound parts".into())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn validate_convex_shape(shape: &ConvexShape2d) -> Result<(), String> {
+    match shape {
+        ConvexShape2d::Box { size } | ConvexShape2d::Capsule { size } => {
+            if !size.iter().all(|v| bounded(*v, 0.001, 1000.)) {
+                return Err("Convex shape full size must be finite within 0.001..1000".into());
+            }
+            if matches!(shape, ConvexShape2d::Capsule { .. }) && size[1] < size[0] {
+                return Err("Vertical capsule total height must be at least its width".into());
+            }
+            Ok(())
+        }
+        ConvexShape2d::Circle { diameter } => {
+            if !bounded(*diameter, 0.001, 1000.) {
+                return Err("Circle diameter must be finite within 0.001..1000".into());
+            }
+            Ok(())
+        }
+        ConvexShape2d::Polygon { vertices } => {
+            engine_model::validate_convex_polygon2d(vertices, MAX_POLYGON_VERTICES2D)
+        }
+    }
+}
+
+/// Uses the unmodified constructor: author-supplied winding and child order are
+/// part of checkpoint identity, so a hull or automatic simplification is wrong.
+fn polygon_shape(vertices: &[[f32; 2]], scale: [f32; 2]) -> Result<SharedShape, String> {
+    let points: Vec<_> = vertices
+        .iter()
+        .map(|point| [point[0] * scale[0], point[1] * scale[1]])
+        .collect();
+    engine_model::validate_convex_polygon2d(&points, MAX_POLYGON_VERTICES2D)?;
+    let polygon = rapier2d::parry::shape::ConvexPolygon::from_convex_polyline_unmodified(
+        points.into_iter().map(Vector::from_array).collect(),
+    )
+    .ok_or("Convex polygon could not be represented without changing its vertices")?;
+    Ok(SharedShape::new(polygon))
+}
+
+pub(crate) fn convex_shape(shape: &ConvexShape2d, scale: f32) -> Result<SharedShape, String> {
+    validate_convex_shape(shape)?;
+    let scaled = match shape {
+        ConvexShape2d::Box { size } => ConvexShape2d::Box {
+            size: size.map(|v| v * scale),
+        },
+        ConvexShape2d::Circle { diameter } => ConvexShape2d::Circle {
+            diameter: diameter * scale,
+        },
+        ConvexShape2d::Capsule { size } => ConvexShape2d::Capsule {
+            size: size.map(|v| v * scale),
+        },
+        ConvexShape2d::Polygon { vertices } => return polygon_shape(vertices, [scale; 2]),
+    };
+    validate_convex_shape(&scaled)?;
+    Ok(match scaled {
+        ConvexShape2d::Box { size } => SharedShape::cuboid(size[0] * 0.5, size[1] * 0.5),
+        ConvexShape2d::Circle { diameter } => SharedShape::ball(diameter * 0.5),
+        ConvexShape2d::Capsule { size } => {
+            SharedShape::capsule_y((size[1] - size[0]) * 0.5, size[0] * 0.5)
+        }
+        ConvexShape2d::Polygon { .. } => unreachable!("polygon returned before primitive sizing"),
+    })
+}
+
+pub(crate) fn planar_pose(position: [f32; 2], angle: f32) -> Pose {
+    // Use the same pinned scalar/libm rotation path as authored transforms.
+    let q = Quat::from_rotation_z(angle);
+    Pose::from_parts(
+        Vector::from_array(position),
+        Rotation::from_cos_sin_unchecked(1. - 2. * q.z * q.z, 2. * q.z * q.w).normalize(),
+    )
+}
+
 pub(crate) fn validate_shape(config: &Collider2d, transform: &Transform) -> Result<(), String> {
     validate_transform(transform)?;
+    validate_collider_geometry(config)?;
     match config.shape {
         ColliderShape2d::Circle if transform.scale[0] != transform.scale[1] => {
             Err("2D circle requires equal XY scale".into())
@@ -131,16 +241,52 @@ pub(crate) fn validate_shape(config: &Collider2d, transform: &Transform) -> Resu
         ColliderShape2d::Capsule if transform.scale[1] < transform.scale[0] => {
             Err("Vertical capsule total height must be at least its width".into())
         }
+        ColliderShape2d::Compound if transform.scale[0] != transform.scale[1] => Err(
+            "2D compound requires equal XY scale; child rotations must never introduce shear"
+                .into(),
+        ),
+        ColliderShape2d::Polygon | ColliderShape2d::Compound => {
+            shape(config, transform).map(|_| ())
+        }
         _ => Ok(()),
     }
 }
-pub(crate) fn shape(config: &Collider2d, transform: &Transform) -> ColliderBuilder {
+pub(crate) fn shape(config: &Collider2d, transform: &Transform) -> Result<ColliderBuilder, String> {
     let [width, height, _] = transform.scale;
-    match config.shape {
+    Ok(match config.shape {
         ColliderShape2d::Box => ColliderBuilder::cuboid(width * 0.5, height * 0.5),
         ColliderShape2d::Circle => ColliderBuilder::ball(width * 0.5),
         ColliderShape2d::Capsule => ColliderBuilder::capsule_y((height - width) * 0.5, width * 0.5),
-    }
+        ColliderShape2d::Polygon => {
+            ColliderBuilder::new(polygon_shape(&config.vertices, [width, height])?)
+        }
+        ColliderShape2d::Compound => {
+            let mut parts = Vec::with_capacity(config.parts.len());
+            for part in &config.parts {
+                let shape = convex_shape(&part.shape, width)?;
+                let pose = planar_pose(part.translation.map(|v| v * width), part.rotation);
+                let bounds = shape.compute_aabb(&pose);
+                if bounds.mins.abs().max_element() > 1000.
+                    || bounds.maxs.abs().max_element() > 1000.
+                {
+                    return Err("Compound child world extents must remain within +/-1000 of its body origin".into());
+                }
+                parts.push((pose, shape));
+            }
+            ColliderBuilder::compound(parts)
+        }
+    })
+}
+
+pub(crate) fn convex_shape_schema() -> serde_json::Value {
+    serde_json::json!({
+        "type":"tagged_union", "tag":"kind", "variants":{
+            "box":{"fields":{"size":{"type":"number_array","length":2,"minimum":0.001,"maximum":1000}}},
+            "circle":{"fields":{"diameter":{"type":"number","minimum":0.001,"maximum":1000}}},
+            "capsule":{"fields":{"size":{"type":"number_array","length":2,"minimum":0.001,"maximum":1000}},"description":"Vertical, full width/height including caps; height >= width."},
+            "polygon":{"fields":{"vertices":{"type":"array","min_items":3,"max_items":MAX_POLYGON_VERTICES2D,"items":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000}}},"description":"Strictly convex CCW, no repeated or collinear vertices. Edges >=0.001. No hull repair."}
+        }
+    })
 }
 pub(crate) fn groups(config: &Collider2d) -> InteractionGroups {
     InteractionGroups::new(
@@ -154,7 +300,7 @@ pub(crate) fn collision_shape(
     config: &Collider2d,
     transform: &Transform,
     tile: Option<&crate::TileCollider2d>,
-) -> ColliderBuilder {
+) -> Result<ColliderBuilder, String> {
     match tile {
         Some(tile) => crate::tiles::shape(tile, transform),
         None => shape(config, transform),

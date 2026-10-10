@@ -1,0 +1,84 @@
+{
+  "path": "scenes/mechanics.scene.json",
+  "seed": 17,
+  "ticks": 120,
+  "actions": [
+    {
+      "actions": {
+        "lab.mechanics_fire": 1,
+        "lab.mechanics_melee": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.mechanics_fire": 1,
+        "lab.mechanics_melee": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.mechanics_fire": 1,
+        "lab.mechanics_melee": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.mechanics_fire": 1,
+        "lab.mechanics_melee": 1
+      }
+    },
+    {
+      "actions": {
+        "lab.mechanics_fire": 1,
+        "lab.mechanics_melee": 1
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "path": "/tick",
+      "op": "eq",
+      "value": 120
+    },
+    {
+      "path": "/resources/lab.mechanics_course@1/shots",
+      "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/resources/lab.mechanics_course@1/projectile_hits",
+      "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/resources/lab.mechanics_course@1/melee_hits",
+      "op": "eq",
+      "value": 1
+    },
+    {
+      "path": "/resources/lab.mechanics_course@1/bolt_ticks",
+      "op": "eq",
+      "value": 0
+    },
+    {
+      "path": "/scene/entities/8c000000-0000-4000-8000-000000000002/components/engine.character_motor2d@1/grounded",
+      "op": "eq",
+      "value": true
+    },
+    {
+      "path": "/scene/entities/8c000000-0000-4000-8000-000000000022/components/engine.physics_joint_state2d@1/anchor_error",
+      "op": "lt",
+      "value": 0.03
+    },
+    {
+      "path": "/scene/entities/8c000000-0000-4000-8000-000000000032/components/engine.physics_joint_state2d@1/position",
+      "op": "gt",
+      "value": 1
+    },
+    {
+      "path": "/scene/entities/8c000000-0000-4000-8000-000000000052/components/engine.physics_joint_state2d@1/anchor_error",
+      "op": "lt",
+      "value": 0.03
+    }
+  ]
+}

@@ -15,9 +15,11 @@ operations. Scripts are callers of those operations, not alternate engine APIs.
 | Verify an independent project | `target/debug/engine test --project examples/engine-lab` | Requires that project's current build; runs its declared scenarios and Rust tests. |
 | Verify terrain preparation and gameplay | `node scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY` | Requires a current Engine Lab; retains detached previews, native/Wasm snapshots and save continuations without publishing scene edits. |
 | Verify platforms and drop-through saves | `node scripts/check-platform-course.mjs NEW_OUTPUT_DIRECTORY` | Requires a current Engine Lab; compares existing authored scenarios and native/Wasm state. |
+| Verify 2D shapes, joints and query gameplay | `node crates/engine_physics2d/examples/verify_physics2d.mjs`, then `node scripts/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY` | Shared release native/Wasm proof, followed by the current compiled Engine Lab course and saved continuation. Neither establishes browser rendering. See [mechanisms](../docs/mechanics2d.md). |
 | Draft or regenerate the terrain example | `python3 scripts/prepare-terrain-course.py --replace` | Prepares an existing destination without publishing; imports its atlas and retains the draft/requests. Add `--publish` to write the scene through a guarded transaction. |
 | Draft or regenerate the platform example | `python3 scripts/prepare-platform-course.py` | Writes a scratch draft. `--publish` enables a guarded scene write; an existing destination also requires `--replace`. |
-| Generate source artwork | `content2d_assets.py`, `terrain_assets.py`, `audio_assets.py` | Imported helper modules produce original atlas/audio bytes. Authoring scripts import assets and publish references through public operations. |
+| Draft or regenerate the mechanisms example | `python3 scripts/prepare-mechanics-course.py --replace` | Requires a current Engine Lab; imports the procedural atlas, obtains Rust tile projection and retains a scratch scene/request. Add `--publish` for complete guarded scene validation/publication. |
+| Generate source artwork | `content2d_assets.py`, `terrain_assets.py`, `mechanics_assets.py`, `audio_assets.py` | Imported helper modules produce original atlas/audio bytes. Authoring scripts import assets and publish references through public operations. |
 | Check host/editor behavior | `npm run test:host` | Runs the selected Node harnesses listed in `package.json`; mock-device checks do not establish real browser rendering or audio output. |
 
 The `check-*` prefix means verification, not universally read-only behavior:
@@ -51,7 +53,7 @@ recording and guarded publication in named functions. Keep new scripts similarly
 direct: orchestration belongs here, while reusable validation, simulation and
 authoring decisions belong in Rust.
 
-Draft terrain artwork is staged in a temporary visible project directory because
+Draft terrain/mechanisms artwork is staged in a temporary visible project directory because
 public asset imports reject hidden paths. The script removes that directory
 before observing query guards; the imported asset and scratch evidence remain.
 Draft mode never replaces the authored source artwork or publishes a scene.

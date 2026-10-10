@@ -73,13 +73,15 @@ pub struct ResolvedTerrainCell {
     pub mask: u8,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ResolvedTileCell {
     pub cell: [u32; 2],
     pub tile: Option<String>,
     pub frame: Option<u32>,
     pub solid: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collision: Option<super::TileCollisionShape>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terrain: Option<ResolvedTerrainCell>,
 }
@@ -248,6 +250,7 @@ fn resolve_validated(map: &LevelMap) -> Vec<ResolvedTileCell> {
                     tile: None,
                     frame: None,
                     solid: false,
+                    collision: None,
                     terrain: None,
                 };
             };
@@ -266,6 +269,7 @@ fn resolve_validated(map: &LevelMap) -> Vec<ResolvedTileCell> {
                 tile: Some(name.clone()),
                 frame: Some(resolved.frame),
                 solid: tile.solid,
+                collision: tile.collision.clone(),
                 terrain,
             }
         })

@@ -76,6 +76,12 @@ against the stop, so it exercises an active solver constraint.
 Remove the patch when an upstream release routes this call through deterministic
 math and passes the complete joint checkpoint regression.
 
+The Rapier2D fork now applies the same correction for its admitted impulse joints.
+The 2D row uses the full center angle, so its asymmetric regression uses limits
+`[0, 1.13564]` to exercise the same approximately `0.56782` trigonometric input.
+See the [2D provenance note](rapier2d-0.36.0/ENGINE-PATCH.md) and the shared
+`engine_physics2d/examples/support/mechanisms.rs` checkpoint workload.
+
 ## Package checksums
 
 - `rapier3d-0.36.0.crate`: SHA-256 `c2e2b20538584bb3ba5bfe6a66c2d9a242ee17d15e5398be0fa35279c7d73739`

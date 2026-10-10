@@ -38,6 +38,101 @@ fn prepare(project: &Project, candidate: Option<Value>, edits: Value) -> Value {
     let observed = project.inspect("scene.json").unwrap();
     json!({"action":"prepare","scene":"scene.json","map":MAP,"document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"],"candidate":candidate,"edits":edits})
 }
+
+#[test]
+fn shaped_map_preparation_reports_collision_changes_and_preserves_guarded_ownership() {
+    let (directory, project, candidate) = fixture();
+    let initial = project
+        .tiles(serde_json::from_value(prepare(&project, Some(candidate), json!([]))).unwrap())
+        .unwrap();
+    apply(
+        &project,
+        &initial,
+        initial["operations"].clone(),
+        "plain-collision-map",
+    )
+    .unwrap();
+    let observed = project.inspect("scene.json").unwrap();
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    let mut shaped = observed["scene"]["entities"][MAP]["components"][LEVEL_MAP].clone();
+    shaped["tileset"]["tiles"]["wall"]["collision"] =
+        json!({"kind":"polygon","vertices":[[0.,-1.],[1.,-1.],[1.,0.]]});
+    let request = prepare(&project, Some(shaped), json!([]));
+    let prepared = project
+        .tiles(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(prepared["changes"]["solid_cells"], 4);
+    assert_eq!(prepared["changes"]["visual_cells"], 0);
+    assert_eq!(
+        prepared["resolved_cells"][8]["collision"]["kind"],
+        "polygon"
+    );
+    assert_eq!(http(directory.path(), &request)["result"], prepared);
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+    let only_source: Vec<_> = prepared["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op["component"] == LEVEL_MAP)
+        .cloned()
+        .collect();
+    assert!(
+        apply(
+            &project,
+            &prepared,
+            json!(only_source),
+            "partial-shaped-map"
+        )
+        .is_err()
+    );
+    let receipt = apply(
+        &project,
+        &prepared,
+        prepared["operations"].clone(),
+        "shape-map",
+    )
+    .unwrap();
+    assert_eq!(
+        apply(
+            &project,
+            &prepared,
+            prepared["operations"].clone(),
+            "shape-map"
+        )
+        .unwrap(),
+        receipt
+    );
+    assert_eq!(
+        project
+            .tiles(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "tiles_conflict"
+    );
+    let current = project.inspect("scene.json").unwrap();
+    assert_eq!(
+        current["scene"]["entities"][MAP]["components"]["engine.tile_collider2d@1"]["shapes"][8]["kind"],
+        "polygon"
+    );
+    let noop = project
+        .tiles(serde_json::from_value(prepare(&project, None, json!([]))).unwrap())
+        .unwrap();
+    assert_eq!(noop["operations"], json!([]));
+    project
+        .undo(
+            "scene.json",
+            receipt["transaction_id"].as_str().unwrap(),
+            "undo-shape-map".into(),
+        )
+        .unwrap();
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+}
 fn http(directory: &std::path::Path, request: &Value) -> Value {
     let server = ProjectService::bind(directory, directory, 0).unwrap();
     let address = server.address();

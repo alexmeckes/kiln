@@ -26,8 +26,9 @@ selection and swept motion; game code owns lift paths, input edges and goals.
 
 The marker requires a fixed or velocity-driven kinematic body, locked rotation,
 zero angular velocity and a nonsensor box. The composed world frame must stay
-upright. Tile compounds, character colliders, dynamic bodies and rotating
-platforms are rejected. Nonphysical parents follow the existing planar hierarchy
+upright. This marker rejects tile compounds, character colliders, dynamic bodies
+and rotating platforms. Tile maps use their separate per-cell collision contract
+below. Nonphysical parents follow the existing planar hierarchy
 rules. Marked platform velocity is bounded to ±100 m/s on each axis; ordinary
 bodies retain their separate ±1,000 m/s bound. `one_way` defaults to `false`.
 
@@ -46,15 +47,18 @@ A character uses the existing upright capsule controller described in
 consumed requests; translate button edges in the game plugin for one drop per
 press. An admitted drop wins over a simultaneous jump on one-way support. A drop
 on ordinary solid ground is consumed without suppressing a valid jump. Each
-admitted drop excludes only its current platform; continuously requesting drop
-can admit another drop after a lower platform becomes support.
+admitted drop excludes only its current platform or contiguous one-way tile run;
+continuously requesting drop can admit another drop after a lower surface becomes
+support.
 
 The completed motor exposes these fields in snapshots and checkpoints:
 
 | Field | Meaning |
 | --- | --- |
 | `support` | Stable collider UUID supporting the completed pose, including ordinary ground; `null` while unsupported |
+| `support_tile` | First `[column,row]` of the supporting one-way tile run; `null` for ordinary geometry or a marked box platform |
 | `ignored_platform` | One-way support currently excluded by an admitted drop, until the capsule clears its bottom or side |
+| `ignored_tile` | `{entity,cell}` identifying the one-way tile run excluded by a drop until the capsule's head clears its top plane or leaves its horizontal span; other runs and solid cells remain active |
 | `blocked_platform` | Carrier excluded after its upward carry is blocked, until the capsule clears its expanded volume |
 | `requested_carry` | This tick's support motion requested in world meters |
 | `applied_carry` | Carry actually admitted by collision sweeps, in world meters |
@@ -64,15 +68,16 @@ These outputs describe completed simulation, not extra movement inputs. Walking,
 jumping, dropping, support loss and collision filtering can detach a rider.
 Support selection is geometric; a stored UUID never grants motion authority to a
 missing or unrelated collider. Checkpoint restoration preserves support, ignored
-platforms and the solver history for exact continuation.
+platforms, tile-run identities and the solver history for exact continuation.
 
 `applied_velocity` includes carry and the character's own completed movement.
 Jumping detaches without inheriting platform velocity. An unmarked kinematic
 body remains an ordinary obstacle for character sweeps and supplies no opt-in
 carry; mark translating supports explicitly.
 
-One-way filtering applies **only to character movement queries**. The Rapier box
-remains solid for dynamic bodies and ordinary raycasts. Collision and sensor
+One-way filtering applies **only to character movement queries**. Rapier boxes
+and tile geometry remain solid for dynamic bodies, raycasts, shape casts and
+overlap queries. Collision and sensor
 events retain their geometric overlap contract, so a
 `physics2d.collision.started` event can occur while a capsule passes through a
 one-way platform. Use the motor's grounded/support evidence and character events
@@ -88,6 +93,30 @@ that character's queries so the moving solid box cannot depenetrate the rider
 through the ceiling. `blocked_platform` checkpoints this condition separately
 from a requested one-way drop. The game must decide whether that situation causes
 damage, changes the lift path or moves the character to safety.
+
+## One-way tile runs
+
+A named [tile definition](tilesets.md#slopes-and-one-way-tile-surfaces) can use
+`solid:true` with `collision:{"kind":"one_way_top"}`. The guarded tile operation
+projects the source into an ordinary fixed tile compound. Do not add
+`engine.character_platform2d@1` to that map: it neither moves nor supplies carry.
+Maps containing one-way tops require an upright composed world frame; separate
+maps containing only solid boxes or convex slopes may rotate in the XY plane.
+
+Adjacent one-way cells in one row merge into a contiguous run. Its stable address
+is the map UUID plus its first `[column,row]`; an interior cell is not another
+support identity. A gap, a solid cell, a polygon or another row ends a run. A
+drop excludes exactly that run, so a character can pass through an upper ledge
+and land on a lower one in the same map. The persistent collider stays intact;
+character-only query geometry supplies the independent exclusions.
+
+Checkpoint validation checks that saved tile supports/exclusions still name
+existing run starts and agree with the authored map and completed motor state.
+Game code should set `drop_through`, not write these receipt fields. The
+[mechanisms course](mechanics2d.md) combines stacked runs, slopes, shape-query
+combat and jointed mechanisms; its proof helper is
+`node scripts/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY` after a current
+Engine Lab build and published scene.
 
 ## Play and inspect the course
 

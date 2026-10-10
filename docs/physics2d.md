@@ -52,6 +52,38 @@ Collider dimensions come from positive world XY scale, in meters:
 - `circle`: diameter; X and Y must be equal.
 - `capsule`: vertical capsule, full width and total height including both caps.
   Height must be at least width. A zero-length central segment is allowed.
+- `polygon`: `vertices` contains 3–32 counter-clockwise, strictly convex local XY
+  points. Transform scale multiplies the original points without replacing their
+  order or computing a convex hull. Both local and scaled vertices are bounded
+  to ±1,000 and each edge must be at least 0.001 units long. Repeated, collinear,
+  concave and crossing edges are rejected.
+- `compound`: `parts` contains 1–16 convex children in authored order. The owner
+  requires equal XY scale so rotated children never introduce shear. Each child
+  has `shape`, optional `translation: [0,0]` and `rotation: 0` radians. Local
+  translations are bounded to ±1,000, rotations to ±TAU, and final child extents
+  to ±1,000 world meters relative to the body origin. Nested compounds are rejected.
+
+Primitive colliders require empty `vertices` and `parts`; polygons require empty
+`parts`, and compounds require empty top-level `vertices`. Empty arrays are omitted
+from serialization so old primitive JSON retains its existing fields. Convex child
+geometry uses an explicit `kind` tag: `box` with full `size: [width,height]`,
+`circle` with `diameter`, `capsule` with full `size` including caps, or `polygon`
+with `vertices`. Primitive child sizes are 0.001–1,000 before and after scaling.
+Parts share their owning collider's sensor, material and masks. Concave objects
+must be explicitly assembled from convex parts; overlapping parts count their
+mass independently.
+
+```json
+{
+  "engine.collider2d@1": {
+    "shape": "compound",
+    "parts": [
+      {"shape": {"kind": "box", "size": [2, 0.5]}, "translation": [0, -0.5]},
+      {"shape": {"kind": "circle", "diameter": 0.5}, "translation": [0.75, 0]}
+    ]
+  }
+}
+```
 
 Masks are unsigned 32-bit integers. A pair interacts only when both
 `a.memberships & b.filter` and `b.memberships & a.filter` are nonzero. Zero disables
@@ -84,8 +116,8 @@ apply_impulse(world, dynamic_crate_id, [0.0, 3.0])?;
 `apply_impulse` changes center-of-mass linear velocity by impulse/mass, accepts
 only dynamic bodies, and rejects results outside the component limits. It has no
 hidden command queue. Angular velocity can be set directly. Characters use the motor described below
-instead of `set_velocity`. Off-center impulses, joints and arbitrary polygon
-colliders are not implemented in this subsystem.
+instead of `set_velocity`. Off-center impulses and joints use the explicit
+contracts in [2D mechanisms](joints2d.md).
 
 An authored pose change teleports the body. A kinematic body's velocity is then
 integrated by Rapier and can push dynamic bodies. Shape, mass, material, filtering
@@ -197,15 +229,34 @@ nonphysical parents remain available. Adjacent solids in each row merge into one
 horizontal box; row/run order is stable. The entire grid has one body/collider and
 one entity UUID for ray hits and contact/sensor events, not a UUID per cell.
 
+An optional `shapes` array has the same row-major length as `cells`; `null` keeps
+the full/empty legacy cell. A nonnull entry requires that cell to be solid and
+selects either `{"kind":"polygon","vertices":[...]}` or
+`{"kind":"one_way_top"}`. Tile polygons contain 3–8 strictly convex CCW points
+in normalized cell coordinates: X from 0 to 1, Y from -1 to 0. They retain their
+authored order and must also pass polygon bounds after cell and transform scaling.
+A rising-right triangular slope is `[[0,-1],[1,-1],[1,0]]`.
+
+One-way tops merge with adjacent one-way tops in the same row. They keep full
+rectangular geometry for dynamic bodies, events, rays and public shape queries;
+only character motor sweeps apply one-way/drop-through policy. Maps containing
+one-way tops must remain world-upright. Character support records the tile entity
+and stable first-cell/run coordinates, so dropping through one surface does not
+disable other floors on the same map. See [character platforms](platforms2d.md).
+The tile ignore clears once the capsule's head passes below that run's top plane
+or the capsule leaves its horizontal span. It does not wait for the bottom of the
+full tile volume: ordinary one-way filtering already admits characters below the
+top, allowing jumps back onto upper surfaces from closely spaced lower tiers.
+
 Each axis is 1–128 cells; a grid has at most 4,096 cells, with exact array length
 and at least one solid. Total declared cells across a scene are capped at 16,384.
 Cell dimensions are 0.01–100 local meters; each resulting grid extent must be
 0.001–100,000 world meters. Empty grids should remove their physical entity rather
-than allocate an empty collider. Slopes can use rotated primitive boxes; solid
-tiles themselves are rectangular. Tile/config edits rebuild collision before the
+than allocate an empty collider. Tile/config edits rebuild collision before the
 next solver step. Changes after that step fail consistency validation, including
-checkpoint restore. No streaming, terrain meshing or arbitrary polygon tile
-shapes are implied by this component.
+checkpoint restore. No streaming, concave tile decomposition or terrain meshing
+is implied by this component. [Named level maps](tilesets.md) project these exact
+shapes through guarded preparation rather than separate collision authoring.
 
 ## Hierarchy and competing authority
 
@@ -235,6 +286,43 @@ result of controls made during that tick.
 default; exclusions must name existing entities. Origin/distance are bounded to
 100,000 meters and zero/nonfinite/overflowing direction magnitudes are rejected.
 
+`shape_cast(world, &ShapeCastQuery2d)` sweeps a fixed-orientation convex shape and
+returns `Option<ShapeHit2d>`. `query: ShapeQuery2d` contains explicit `shape`
+(the same tagged convex contract used by compound children), world `position`,
+Z `rotation` radians and `filter: QueryFilter2d`. The cast adds `direction` and
+`max_distance`; direction is normalized and distance is in world meters. Results
+include the hit entity, `distance`, world `point` on the collider, `query_point`
+on the cast shape, outward collider `normal` and `started_overlapping`. Touching
+or penetrating at the start returns distance zero, including when moving away or
+casting zero distance. Equal-distance ties use UUID order. Unsupported geometry
+or a nonconvergent cast returns an error instead of an unreliable hit.
+
+`overlap(world, &OverlapQuery2d)` accepts the same `query` plus `limit: 1..256`
+(default 64). Its `OverlapResult2d` contains sorted `entity_ids`, `total_matches`
+and `truncated`. A compound contributes one entity even when multiple parts touch.
+Both functions exclude sensors by default and apply the same mutual membership/
+filter masks and 64-existing-entity exclusion bound as rays. World positions are
+bounded to ±100,000, rotations to ±TAU, and geometry uses the explicit convex
+dimension/vertex limits above. Queries never rebuild a pipeline, run a solver
+step or change the complete checkpoint. One-way policy is specific to characters
+and does not remove physical geometry from these queries.
+
+```rust,ignore
+let hit = shape_cast(world, &ShapeCastQuery2d {
+    query: ShapeQuery2d {
+        shape: ConvexShape2d::Circle { diameter: 0.2 },
+        position: muzzle,
+        filter: QueryFilter2d {
+            excluded_entities: vec![player_id.into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    },
+    direction: aim,
+    max_distance: 12.0,
+})?;
+```
+
 The private registered `engine.physics2d.state@1` resource serializes Rapier's
 bodies, colliders, islands, broad/narrow phase, contact solver data and handles using
 Postcard in a versioned base64 envelope. Rapier marks only reconstructible pipeline
@@ -244,8 +332,9 @@ body/collider membership, unique handles, centered collider poses, shapes,
 materials/filtering, velocities, hierarchy correspondence, settings and contact
 pair caches before replacing the live world. Character/controller/motor and tile
 configuration are also matched to backend correspondence; shape tampering, wrong
-kinematic authority or mismatched observed motor state is rejected. Unsupported backend joints and soft
-bodies are rejected. Corrupt or inconsistent state leaves the current engine intact.
+kinematic authority or mismatched observed motor state is rejected. Registered
+[2D joints](joints2d.md) retain complete solver state; unsupported joint membership
+and soft bodies are rejected. Corrupt or inconsistent state leaves the current engine intact.
 
 ## Verification and dependency scope
 
@@ -258,9 +347,10 @@ pinned scalar/libm glam. `Rot2` construction and angle extraction call Simba's
 The 2D controller has a narrowly patched unsigned slope inclination; see
 [`ENGINE-PATCH.md`](../crates/vendor/rapier2d-0.36.0/ENGINE-PATCH.md) for archive
 checksum, source provenance and the failing/passing mirrored-slope regression.
-The vendored 3D mesh-normal/joint-limit patches are not silently reused here:
-this 2D subsystem admits neither triangle meshes nor joints. Extending its shape
-or joint set requires a fresh math-path audit and exact cross-target evidence.
+The 2D joint angular-error path is also pinned to the deterministic scalar math
+path, with its own native/Wasm mechanism evidence. The subsystem does not admit
+triangle meshes. Extending its shape or joint set requires a fresh math-path audit
+and exact cross-target evidence.
 
 ```sh
 cargo test -p engine_physics2d --locked
@@ -274,6 +364,9 @@ entire parsed catalogs, snapshots and backend checkpoints at ticks 0, 1, 30, 83,
 box, circle, capsule, moving platform and sensor exercise nontrivial contact state.
 A second full-state workload covers a character, authored tile compound, non-axis
 steep slope, jump/movement inputs, walls and exact restored continuation to tick480.
+Additional workloads compare convex polygon/compound collisions, all four cast
+shape kinds, exact hit witnesses, initial overlap and unchanged checkpoints after
+queries. They include explicit tile surfaces and complete joint continuation.
 It retains both full outputs and a compact report in `target/physics2d-conformance`.
 This is concrete same-build evidence, not a universal determinism guarantee.
 

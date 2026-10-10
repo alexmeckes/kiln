@@ -3,7 +3,9 @@
 A separate Rust application exercising reusable 2D physics, character movement,
 directional animation blending/root motion, retargeting/two-bone IK and 3D material/light plugins. Its game code maps
 logical actions to engine controls, detects jump button edges and consumes root
-motion. The reusable algorithms remain in engine plugins.
+motion. Its mechanisms course adds game-owned projectile/melee decisions over
+engine shape queries and joint observations. The reusable algorithms remain in
+engine plugins.
 
 From the SDK root:
 
@@ -67,11 +69,23 @@ Select scenes in Studio, then enter Play:
   (add `--replace` only after reviewing an existing course). Verify with
   `node scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY`. See
   [terrain rules](../../docs/tilesets.md) for the explicit mask convention.
+- **14 · Slopes, query combat and jointed mechanisms** — A/D or arrows move,
+  Space jumps, S/Down drops through one contiguous tile ledge, E fires a swept
+  bolt, and F checks a melee volume. Traverse the compound crate and tile slopes,
+  and inspect the hinge, motor slider, soft spring and fixed bracket. R resets
+  the rider and attack counters while mechanisms retain their current state.
+  The HUD and typed `lab.mechanics_course@1` resource expose attack results;
+  `engine.physics_joint_state2d@1` exposes each joint's completed observations.
+  See [the mechanisms guide](../../docs/mechanics2d.md) for bounds and controls.
+  Author through `python3 scripts/prepare-mechanics-course.py --publish`
+  (an existing scene requires `--replace`), then verify with
+  `node scripts/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY` after a current
+  project build.
 
 The checked-in scenes and assets are ready to use. To deliberately regenerate them,
 run `python3 examples/engine-lab/tools/author.py` after the native build. It imports
-original procedural textures/GLB through public operations and publishes all seven
-scenes in one revision-guarded transaction. Conflicts are returned without retrying
+original procedural textures/GLB through public operations and publishes its seven
+base scenes in one revision-guarded transaction. Conflicts are returned without retrying
 with newer guards. Scene UUIDs remain stable when regenerated.
 
 Scenarios use the compiled game factory and assert observable simulation state.

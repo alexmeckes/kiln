@@ -93,7 +93,10 @@ pub(super) fn cell_changes(
             || ((old_frame.is_some() || new_frame.is_some()) && !same_presentation);
         let old_solid = old.is_some_and(|cell| cell.solid);
         let new_solid = new.is_some_and(|cell| cell.solid);
-        let solid_changed = old_solid != new_solid || ((old_solid || new_solid) && !same_geometry);
+        let solid_changed = old_solid != new_solid
+            || old.and_then(|cell| cell.collision.as_ref())
+                != new.and_then(|cell| cell.collision.as_ref())
+            || ((old_solid || new_solid) && !same_geometry);
         let resolution_changed = old.and_then(|cell| cell.terrain.as_ref())
             != new.and_then(|cell| cell.terrain.as_ref());
         if !(source_changed || visual_changed || solid_changed || resolution_changed) {

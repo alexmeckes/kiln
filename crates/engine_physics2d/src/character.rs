@@ -7,6 +7,8 @@ use rapier2d::{
 };
 #[path = "character_motion.rs"]
 mod motion;
+#[path = "character_queries.rs"]
+mod queries;
 pub(crate) use motion::step;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,6 +16,15 @@ use serde_json::json;
 pub const CHARACTER_CONTROLLER2D: &str = "engine.character_controller2d@1";
 pub const CHARACTER_MOTOR2D: &str = "engine.character_motor2d@1";
 pub const MAX_CHARACTERS2D: usize = 64;
+
+/// A contiguous horizontal one-way tile surface, identified by its first cell.
+/// The map UUID and row-major cell stay meaningful across backend reconstruction.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TileSupport2d {
+    pub entity: String,
+    pub cell: [u32; 2],
+}
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -57,6 +68,10 @@ pub struct CharacterMotor2d {
     pub applied_velocity: [f32; 2],
     /// Stable collider entity at the completed pose, including ordinary ground.
     pub support: Option<String>,
+    /// First cell of a one-way tile run on `support`; absent for ordinary ground.
+    pub support_tile: Option<[u32; 2]>,
+    /// Only this tile run is ignored while dropping, not its entire map.
+    pub ignored_tile: Option<TileSupport2d>,
     /// One-way platform ignored until the capsule clears its bottom or side.
     pub ignored_platform: Option<String>,
     /// An obstructed upward carrier passes through this rider until they separate.
@@ -91,6 +106,17 @@ pub(crate) fn validate_motor(m: &CharacterMotor2d) -> Result<(), String> {
                 }
             })
     };
+    let valid_cell = |cell: [u32; 2]| cell.iter().all(|coordinate| *coordinate < 128);
+    if m.support_tile
+        .is_some_and(|cell| !valid_cell(cell) || m.support.is_none() || !m.grounded)
+        || m.ignored_tile.as_ref().is_some_and(|tile| {
+            !valid_id(&tile.entity)
+                || !valid_cell(tile.cell)
+                || (m.support.as_ref() == Some(&tile.entity) && m.support_tile == Some(tile.cell))
+        })
+    {
+        return Err("2D tile motor receipts require canonical map IDs and cell coordinates 0..127; tile support requires grounded support and cannot identify the ignored run".into());
+    }
     if !m
         .support
         .iter()
@@ -184,13 +210,15 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }), validate_config)?;
     builder.register_component::<CharacterMotor2d>(CHARACTER_MOTOR2D, json!({
         "requires":[CHARACTER_CONTROLLER2D],
-        "entity_references":["/support","/ignored_platform","/blocked_platform"],
-        "description":"Write desired_velocity world-X, jump and drop_through before physics2d.step. Requests consumed once; drop from a one-way support wins over jump. Game owns input edges. Other fields are checkpointed outputs: support UUID, ignored one-way platform, obstructed upward carrier, requested/applied carry in world meters and carry_blocked. Applied velocity includes carry. Jump detaches without inherited platform velocity.",
+        "entity_references":["/support","/ignored_platform","/blocked_platform","/ignored_tile/entity"],
+        "description":"Write desired_velocity world-X, jump and drop_through before physics2d.step. Requests consumed once; drop from a one-way support wins over jump. Game owns input edges. Other fields are checkpointed outputs: support UUID, ignored one-way platform or contiguous tile run, support_tile first-cell identity, obstructed upward carrier, requested/applied carry in world meters and carry_blocked. Applied velocity includes carry. Jump detaches without inherited platform velocity.",
         "fields":{
             "desired_velocity":{"type":"number","minimum":-1000,"maximum":1000,"default":0},
             "jump":{"type":"boolean","default":false},
             "drop_through":{"type":"boolean","default":false},
             "support":{"type":["string","null"],"default":null},
+            "support_tile":{"type":["integer_array","null"],"length":2,"minimum":0,"maximum":127,"default":null},
+            "ignored_tile":{"type":["object","null"],"fields":{"entity":{"type":"string"},"cell":{"type":"integer_array","length":2,"minimum":0,"maximum":127}},"default":null},
             "ignored_platform":{"type":["string","null"],"default":null},
             "blocked_platform":{"type":["string","null"],"default":null},
             "requested_carry":{"type":"number_array","length":2,"minimum":-100,"maximum":100,"default":[0,0]},

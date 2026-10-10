@@ -10,12 +10,16 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 mod asset_references;
+mod convex2d;
+mod tile_collision;
 pub use asset_references::{
     AssetKind, AssetPathSegment, AssetReferenceDeclaration, MAX_ASSET_REFERENCE_COLLECTION,
     MAX_ASSET_REFERENCE_DECLARATIONS, MAX_ASSET_REFERENCE_DEPTH, MAX_ASSET_REFERENCE_POINTER_BYTES,
     MAX_ASSET_REFERENCE_VISITS, MAX_RESOLVED_ASSET_REFERENCES, ResolvedAssetReference,
     asset_reference_limits,
 };
+pub use convex2d::validate_convex_polygon2d;
+pub use tile_collision::{TileCollisionShape, validate_tile_collision_shape};
 mod material;
 mod presentation2d;
 pub use material::{AlphaMode, LightDefinition, LightKind, MaterialFeatures};

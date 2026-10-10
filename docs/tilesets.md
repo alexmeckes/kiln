@@ -52,8 +52,9 @@ The source and generated components live on the same stable entity UUID:
   `engine.collider2d@1`: present only when the map contains a solid cell.
 
 The physics projection is a fixed body, nonsensor box material (friction 0.6,
-restitution 0, all membership/filter bits), and solid-cell compound. Existing
-Rapier2D code merges horizontal solid runs. Physics transform authority and
+restitution 0, all membership/filter bits), and occupied-cell compound. Full
+rectangles merge into horizontal solid runs; optional cell shapes are described
+below. Physics transform authority and
 planar hierarchy restrictions still apply. A selected application needs the 2D
 physics types/plugin to admit and simulate solid maps. A decorative map without
 solids needs only the feature types and core rendering.
@@ -72,6 +73,64 @@ implicit cross-scene propagation or separate tileset asset loader. Copying a
 source under one read set does not guarantee another source remains unchanged;
 use a guarded project transaction when that relationship must remain atomic.
 The atlas texture is an explicit asset reference even for an empty map.
+
+## Slopes and one-way tile surfaces
+
+A solid definition may add `collision` to replace its full cell with a convex
+polygon or to make its top surface one-way for characters:
+
+```json
+{
+  "ground": {"frame": 0, "solid": true},
+  "slope_right": {
+    "frame": 1,
+    "solid": true,
+    "collision": {
+      "kind": "polygon",
+      "vertices": [[0, -1], [1, -1], [1, 0]]
+    }
+  },
+  "ledge": {
+    "frame": 2,
+    "solid": true,
+    "collision": {"kind": "one_way_top"}
+  }
+}
+```
+
+Polygon coordinates start at the cell's top-left, with X in `0..1` and Y in
+`-1..0`. Supply 3–8 strictly convex counterclockwise vertices. Duplicate,
+collinear, concave and crossing edges are rejected; the engine never repairs a
+polygon or substitutes its convex hull. Edges must be at least 0.001 units both
+before and after cell/world scaling, and scaled coordinates must stay within
+±1,000 of the cell origin. Positive XY scale and planar rotation place solid
+slopes through the normal hierarchy. Definition-level checks include unused
+definitions; world-scaled geometry is checked when it appears in the projected
+collider.
+
+`collision` requires `solid:true`; absence or null keeps the existing full-cell
+behavior. Solid counts continue to count occupied collision cells, including
+slopes and one-way cells. Tags and terrain-selected frames remain independent
+of collision geometry. Inspection returns each cell's optional `collision`,
+and preparation reports changes to an override as `solid_changed` even when
+the occupied boolean and visual frame remain unchanged.
+
+One-way cells retain full rectangular geometry for rigid bodies, raycasts and
+geometric events. Only the character motor filters their top surfaces. Adjacent
+one-way cells in one row merge into one contiguous support/drop surface,
+identified by its first `[column,row]` cell. Dropping through that surface does
+not disable other rows, separate runs or solid geometry in the same map. A map
+containing one-way cells must remain world-upright; separate solid maps can still
+rotate. Character support/drop receipts and checkpoint state preserve the map
+UUID and run start, as described in [2D platforms](platforms2d.md).
+
+The generated `engine.tile_collider2d@1` preserves its boolean `cells` array and
+adds `shapes` only when an occupied cell needs an override. When present,
+`shapes` is a complete row-major array of the same length; null means the legacy
+full/empty geometry selected by `cells`, and each nonnull entry requires `true`
+at that position. Pure full-box maps retain their previous projection. Never
+edit `shapes` independently of the named source; use the same guarded prepare
+and publication workflow for all geometry changes.
 
 ## Terrain rules and automatic frames
 
@@ -169,8 +228,9 @@ The result includes `document_id`, `document_revision`, `validation_catalog`,
 `maps` with source components, and summaries. A summary reports size, occupied
 and solid counts, and each tag's complete row-major list of cell coordinates.
 Each map also includes complete row-major `resolved_cells`. Each row contains
-`cell`, source `tile`, selected `frame`, `solid`, and, for terrain cells,
-`terrain: {group, mode, mask}`. An empty cell has `tile: null` and `frame: null`.
+`cell`, source `tile`, selected `frame`, `solid`, optional `collision` override,
+and, for terrain cells, `terrain: {group, mode, mask}`. An empty cell has
+`tile: null` and `frame: null`.
 These rows explain the projection; they are not a separate source to edit.
 An empty inspection is valid for a scene without maps.
 
@@ -237,7 +297,8 @@ the map still has a row.
 Source comparison includes the semantic tile name and its complete definition,
 including tags and terrain rules. Visual comparison includes the selected frame
 and occupied-cell presentation settings, such as texture, atlas dimensions and
-cell size. Solid comparison includes collision occupancy and solid-cell size.
+cell size. Solid comparison includes collision occupancy, collision override and
+solid-cell size.
 Resolution comparison includes terrain group, mode and mask. A changed mask
 therefore appears even when two rules deliberately share a frame. Definition
 changes can mark source cells without changing their selected image or collision.
@@ -269,22 +330,27 @@ stamp subject to the same rectangular 4,096-cell limit. Preparation allows
 256 edits. Flood fill visits each matching cell at most once.
 
 This contract covers static rectangular tiles, explicit deterministic terrain
-autotiling, full-cell solid collision, and named room placement. It does not add
+autotiling, full-cell solids, convex slope collision, character-only one-way tops
+and named room placement. It does not add
 inferred terrain rules, automatic atlas slicing, weighted random variants,
 cross-map connectivity, tile animation, per-cell
-transforms, rotated stamps, one-way/platform collision, arbitrary polygons,
+transforms, rotated stamps, one-way rigid-body contacts, concave tile polygons,
 moving tile bodies, automatic grid-navigation generation, or background chunks.
 
 ```sh
 cargo test -p engine_features --test tiles --test terrain --locked
 cargo test -p engine_cli --test tiles --locked
 node scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY
+node scripts/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY
 ```
 
 Tests exercise paint/fill/stamp composition, exact visual/collision mapping,
 semantic queries, empty collision removal, drift rejection, bounds diagnostics,
 read-only asset failures and recovery refusal, transport parity, stale guards,
-atomic public apply/retry/undo, and runtime checkpoint restoration.
+atomic public apply/retry/undo, shape-only projection changes and runtime
+checkpoint restoration. Physics tests cover rotated slopes, row-major geometry,
+independent one-way runs, dropping and complete solver continuation; see the
+[mechanisms course](mechanics2d.md) for its current-build proof route.
 Terrain tests independently enumerate all 256 neighbor arrangements, all 47 legal
 blob masks, mixed semantic names, manual cells, boundaries and complete rule
 validation. The [terrain acceptance record](terrain-acceptance.json) retains

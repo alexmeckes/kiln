@@ -32,6 +32,7 @@ pub fn scene() -> Scene {
     tiles.components.insert(
         TILE_COLLIDER2D.into(),
         json!(TileCollider2d {
+            shapes: None,
             size: [40, 1],
             cell_size: [1., 1.],
             cells: vec![true; 40]

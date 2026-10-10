@@ -459,6 +459,7 @@ fn malformed_platform_authority_is_rejected_before_solver_startup() {
                 entity.components.insert(
                     TILE_COLLIDER2D.into(),
                     json!(TileCollider2d {
+                        shapes: None,
                         size: [1, 1],
                         cell_size: [1., 1.],
                         cells: vec![true]
