@@ -1,0 +1,93 @@
+use engine_core::{EngineBuilder, RenderPipeline, Surface};
+use engine_model::{EntityDef, Scene};
+use serde_json::json;
+use std::collections::BTreeMap;
+
+fn scene() -> Scene {
+    Scene {
+        schema_version: 1,
+        id: "e1000000-0000-4000-8000-000000000000".into(),
+        label: "Authored renderer contract".into(),
+        entities: BTreeMap::from([(
+            "e1000000-0000-4000-8000-000000000001".into(),
+            EntityDef {
+                label: "Surface".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (
+                        "engine.transform3d@1".into(),
+                        json!({
+                            "translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]
+                        }),
+                    ),
+                    (
+                        "engine.shape@1".into(),
+                        json!({"kind":"box","color":[1,1,1]}),
+                    ),
+                    (
+                        "engine.surface@1".into(),
+                        json!({
+                            "program":"a".repeat(64), "parameters":{"tint":[0.2,0.5,0.8]}
+                        }),
+                    ),
+                    ("engine.render_pipeline@1".into(), json!({})),
+                ]),
+            },
+        )]),
+    }
+}
+
+#[test]
+fn renderer_declarations_round_trip_without_device_state() {
+    let engine = EngineBuilder::new().build(scene(), 17).unwrap();
+    let before = engine.checkpoint().unwrap();
+    let presentation = engine.presentation();
+    let entity = &presentation[0];
+    assert_eq!(entity.surface.as_ref().unwrap().program, "a".repeat(64));
+    assert_eq!(
+        entity.surface.as_ref().unwrap().parameters["tint"],
+        json!([0.2, 0.5, 0.8])
+    );
+    assert!(entity.render_pipeline.is_some());
+    assert_eq!(engine.checkpoint().unwrap(), before);
+
+    let restored = engine.restored_candidate(before).unwrap();
+    assert_eq!(restored.presentation(), presentation);
+    assert_eq!(
+        restored.world().get::<Surface>(&entity.id),
+        engine.world().get::<Surface>(&entity.id)
+    );
+    assert_eq!(
+        restored.world().get::<RenderPipeline>(&entity.id),
+        engine.world().get::<RenderPipeline>(&entity.id)
+    );
+}
+
+#[test]
+fn duplicate_pipeline_owners_and_geometryless_surfaces_are_rejected() {
+    let mut source = scene();
+    let mut duplicate = source.entities.values().next().unwrap().clone();
+    duplicate.components.remove("engine.shape@1");
+    source
+        .entities
+        .insert("e1000000-0000-4000-8000-000000000002".into(), duplicate);
+    let diagnostics = source.validate_with_registry(&engine_model::builtin_registry());
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code == "render_pipeline_owner")
+    );
+    assert!(diagnostics.iter().any(|d| d.code == "surface_geometry"));
+}
+
+#[test]
+fn surface_assets_are_discoverable_with_concrete_typed_addresses() {
+    let source = scene();
+    let references = engine_model::builtin_registry()
+        .entity_asset_references(source.entities.values().next().unwrap())
+        .unwrap();
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0].component, "engine.surface@1");
+    assert_eq!(references[0].field, "/program");
+    assert_eq!(references[0].kind, engine_model::AssetKind::MaterialProgram);
+}

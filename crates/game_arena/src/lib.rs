@@ -301,6 +301,8 @@ impl ArenaSimulation {
                     material_override: false,
                     color_texture: None,
                     material_features: None,
+                    surface: None,
+                    render_pipeline: None,
                     light: None,
                     world_matrix: None,
                 },

@@ -273,6 +273,8 @@ function renderScenes() {
 async function loadAssets(scene, options = {}) {
   const ids = new Map();
   for (const entity of Object.values(scene.entities)) {
+    if (entity.components['engine.surface@1']?.program)
+      ids.set(entity.components['engine.surface@1'].program, 'material_program');
     if (entity.components['engine.mesh@1']?.asset)
       ids.set(entity.components['engine.mesh@1'].asset, 'mesh');
     for (const name of ['engine.sprite@1', 'engine.tilemap@1'])
@@ -291,16 +293,24 @@ async function loadAssets(scene, options = {}) {
     }
   }
   for (const [id, kind] of ids) {
-    if (state.loadedAssets.has(id)) continue;
+    if (state.loadedAssets.has(id)) {
+      for (const texture of state.assets.get(id)?.metadata?.texture_ids || [])
+        ids.set(texture, 'texture');
+      continue;
+    }
     const url = state.connected ? `/assets/${id}` : `./assets/${id}`;
     const bytes = new Uint8Array(await loadAssetBytes(id, url, options.signal));
     if (options.isCurrent && !options.isCurrent())
       throw new DOMException('Superseded asset load', 'AbortError');
-    const metadata = JSON.parse(
-      kind === 'mesh'
-        ? state.renderer.import_glb(id, bytes)
-        : state.renderer.import_texture(id, bytes),
-    );
+    const method = {
+      mesh: 'import_glb',
+      texture: 'import_texture',
+      material_program: 'import_material_program',
+    }[kind];
+    const metadata = JSON.parse(await state.renderer[method](id, bytes));
+    if (options.isCurrent && !options.isCurrent())
+      throw new DOMException('Superseded asset load', 'AbortError');
+    for (const texture of metadata.texture_ids || []) ids.set(texture, 'texture');
     state.loadedAssets.add(id);
     state.assets.set(id, {
       ...state.assets.get(id),
@@ -320,11 +330,14 @@ async function activateScene(scene, revision = '', preserveHistory = false) {
   try {
     await loadAssets(scene, token);
     await prepareMeasuredUiFonts(candidate, token);
+    await state.renderer.prepare_scene_render_pipeline?.(candidate);
     if (!token.isCurrent()) throw new DOMException('Superseded scene load', 'AbortError');
     profiler.span('editor.first_draw_submission', () => drawSubmitted(candidate));
   } catch (error) {
     candidate.free();
-    pruneStudioAssets();
+    // A newer candidate owns admission after superseding this token. Its
+    // programs may still be compiling and must not be pruned by old cleanup.
+    if (token.isCurrent()) pruneStudioAssets();
     throw error;
   }
   stopGame(false, [candidate]);
@@ -574,6 +587,8 @@ async function reconcilePending() {
         'asset_not_found',
         'asset_hash_mismatch',
         'asset_kind_mismatch',
+        'material_program_invalid',
+        'material_parameters_invalid',
         'character_invalid',
         'character_import_failed',
         'invalid_asset_id',
@@ -1075,7 +1090,11 @@ function renderAssets() {
   $('asset-count').textContent = state.assets.size;
   if (!state.assets.size) {
     container.append(
-      node('p', 'empty-note', 'Import a mesh, texture or WAV sound to reuse it in this project.'),
+      node(
+        'p',
+        'empty-note',
+        'Import a mesh, texture, WAV sound or material program to reuse it in this project.',
+      ),
     );
     return;
   }
@@ -1087,7 +1106,13 @@ function renderAssets() {
       node('span', 'asset-name', asset.name || id.slice(0, 12)),
       node('small', '', `${kind.toUpperCase()} · ${Math.round((asset.bytes || 0) / 1024)} KB`),
     );
-    button.title = `${id} · ${kind === 'mesh' ? 'Instantiate mesh' : kind === 'texture' ? 'Apply texture to selected entity' : 'Attach audio to selected entity'}`;
+    const actions = {
+      mesh: 'Instantiate mesh',
+      texture: 'Apply texture to selected entity',
+      audio: 'Attach audio to selected entity',
+      material_program: 'Apply material program to selected entity',
+    };
+    button.title = `${id} · ${actions[kind] || 'Unsupported asset kind'}`;
     button.disabled = state.playing;
     button.addEventListener('click', () => useAsset(id, kind).catch(fail));
     container.append(button);
@@ -1095,6 +1120,8 @@ function renderAssets() {
 }
 async function useAsset(id, kind) {
   if (kind === 'mesh') return spawnMesh(id);
+  if (kind === 'material_program') return applyMaterialProgram(id);
+  if (!['texture', 'audio'].includes(kind)) throw new Error(`Unsupported asset kind: ${kind}`);
   ensureEditable();
   if (!state.selected) throw new Error('Select an entity first.');
   const entity = state.scene.entities[state.selected],
@@ -1120,6 +1147,51 @@ async function useAsset(id, kind) {
     });
   operations.push({ op: 'component.add', entity_id: state.selected, component: key, value });
   await commit(operations, `Apply ${kind} asset`);
+}
+async function applyMaterialProgram(assetId) {
+  ensureEditable();
+  if (!state.connected) throw new Error('Material preparation requires a connected project.');
+  if (!state.selected) throw new Error('Select an entity first.');
+  const observed = {
+    path: state.path,
+    revision: state.revision,
+    catalog: state.catalog,
+    scene: state.scene,
+    projectId: state.project?.project_id,
+    entityId: state.selected,
+  };
+  let prepared;
+  busy(true, 'Preparing material…');
+  try {
+    prepared = await api('/api/material', {
+      action: 'prepare',
+      scene: observed.path,
+      entity_id: observed.entityId,
+      source: { kind: 'asset', asset_id: assetId },
+      parameters: {},
+      document_revision: observed.revision,
+      validation_catalog: observed.catalog,
+    });
+  } finally {
+    busy(false);
+  }
+  // Preparation never grants authority over a newer observation. Keep the
+  // original guards even if external edits arrived while the request ran.
+  if (
+    state.path !== observed.path ||
+    state.revision !== observed.revision ||
+    state.catalog !== observed.catalog ||
+    state.scene !== observed.scene ||
+    state.project?.project_id !== observed.projectId ||
+    state.selected !== observed.entityId ||
+    prepared.document_revision !== observed.revision ||
+    prepared.validation_catalog !== observed.catalog
+  ) {
+    throw new Error(
+      'The project, scene or selection changed. Inspect it before applying the material.',
+    );
+  }
+  await commit(prepared.operations, 'Apply material program');
 }
 function transform(position = [0, 0.5, 0], scale = [1, 1, 1]) {
   return { translation: position, rotation: [0, 0, 0, 1], scale };
@@ -1259,8 +1331,11 @@ async function importAsset(file) {
           ? 'texture'
           : extension === 'wav'
             ? 'audio'
-            : null;
-  if (!kind) throw new Error('Import GLB meshes, PNG/JPEG textures or WAV audio.');
+            : extension === 'material'
+              ? 'material_program'
+              : null;
+  if (!kind)
+    throw new Error('Import GLB meshes, PNG/JPEG textures, WAV audio or .material programs.');
   busy(true, `Importing ${kind}…`);
   try {
     const bytes = new Uint8Array(await file.arrayBuffer()),
@@ -1272,7 +1347,9 @@ async function importAsset(file) {
         ? JSON.parse(state.renderer.import_glb(hash, bytes))
         : kind === 'texture'
           ? JSON.parse(state.renderer.import_texture(hash, bytes))
-          : {};
+          : kind === 'material_program'
+            ? JSON.parse(await state.renderer.import_material_program(hash, bytes))
+            : {};
     let asset = { asset_id: hash, name: file.name, kind, bytes: bytes.length, metadata };
     if (state.connected) {
       const response = await fetch('/api/assets/import', {
@@ -1281,11 +1358,13 @@ async function importAsset(file) {
           'Content-Type':
             kind === 'mesh'
               ? 'model/gltf-binary'
-              : kind === 'audio'
-                ? 'audio/wav'
-                : extension === 'png'
-                  ? 'image/png'
-                  : 'image/jpeg',
+              : kind === 'material_program'
+                ? 'application/json'
+                : kind === 'audio'
+                  ? 'audio/wav'
+                  : extension === 'png'
+                    ? 'image/png'
+                    : 'image/jpeg',
         },
         body: bytes,
       });
@@ -1381,7 +1460,7 @@ function pruneStudioAssets(additional = []) {
   const retained = new Set(
     simulations.flatMap((simulation) => {
       const ids = JSON.parse(state.renderer.render_asset_ids(simulation));
-      return [...ids.meshes, ...ids.textures];
+      return [...ids.meshes, ...ids.textures, ...(ids.programs || [])];
     }),
   );
   for (const id of state.loadedAssets) if (!retained.has(id)) state.loadedAssets.delete(id);
@@ -2389,7 +2468,9 @@ function animate(now) {
       ) {
         const missing =
           JSON.parse(state.renderer.missing_assets(live())).length +
-          JSON.parse(state.renderer.missing_textures(live())).length;
+          JSON.parse(state.renderer.missing_textures(live())).length +
+          JSON.parse(state.renderer.missing_material_programs?.(live()) || '[]').length +
+          Number(state.renderer.render_pipeline_ready?.(live()) === false);
         if (missing) {
           const owner = live(),
             token = runtimeGeneration.begin(owner);
@@ -2467,7 +2548,9 @@ function animate(now) {
         // Gameplay can introduce another asset on this tick; preload before its first draw.
         if (
           !JSON.parse(state.renderer.missing_assets(live())).length &&
-          !JSON.parse(state.renderer.missing_textures(live())).length
+          !JSON.parse(state.renderer.missing_textures(live())).length &&
+          !JSON.parse(state.renderer.missing_material_programs?.(live()) || '[]').length &&
+          state.renderer.render_pipeline_ready?.(live()) !== false
         ) {
           const alpha = presentationClock.sample(
             live(),

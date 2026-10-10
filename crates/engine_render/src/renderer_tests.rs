@@ -25,6 +25,8 @@ mod morph;
 mod particles;
 #[path = "renderer_primitives.rs"]
 mod primitives;
+#[path = "renderer_program_shader.rs"]
+mod program_shader;
 #[path = "renderer_skin.rs"]
 mod skin;
 #[path = "renderer_sprites.rs"]
@@ -64,20 +66,97 @@ fn fixture() -> Vec<u8> {
 }
 #[test]
 fn shader_validates_and_translates_every_entrypoint_to_webgl() {
+    let default = program_shader::default_program();
     for source in [
-        include_str!("arena.wgsl"),
-        include_str!("sprites.wgsl"),
+        program_shader::mesh(&default).as_str(),
+        program_shader::sprite(&default).as_str(),
         include_str!("present.wgsl"),
+        include_str!("post.wgsl"),
     ] {
         validate_shader(source);
     }
 }
+
+#[test]
+fn programmable_shader_assembles_all_typed_resources_for_mesh_shadow_and_sprite() {
+    use serde_json::json;
+    let document = json!({
+        "format":"engine-material-program","version":1,
+        "parameters":{
+            "amount":{"type":"float","default":0.5},
+            "offset":{"type":"vec2","default":[0.1,0.2]},
+            "tint":{"type":"vec3","default":[1,0.5,0.25]},
+            "color":{"type":"vec4","default":[1,1,1,1]}
+        },
+        "textures":{
+            "first":{"asset":"a".repeat(64),"role":"color"},
+            "second":{"asset":"b".repeat(64),"role":"data"},
+            "third":{"asset":"c".repeat(64),"role":"color"},
+            "fourth":{"asset":"d".repeat(64),"role":"data"}
+        },
+        "source":r#"
+            fn material_effect(input: MaterialInput) -> MaterialOutput {
+                var output = material_default(input);
+                output.uv = input.uv + param_offset();
+                output.base_color = param_color() * vec4<f32>(param_tint(), param_amount());
+                if input.uv.x > 0.5 {
+                    output.base_color *= sample_first(output.uv) * sample_second(output.uv);
+                } else {
+                    output.base_color *= sample_third(output.uv) * sample_fourth(output.uv);
+                }
+                output.emission = abs(sin(input.world_position + vec3<f32>(input.time_seconds)));
+                output.normal = normalize(input.normal + vec3<f32>(0.0,0.1,0.0));
+                return output;
+            }
+        "#
+    });
+    let program =
+        engine_assets::MaterialProgram::parse(&serde_json::to_vec(&document).unwrap()).unwrap();
+    let compiled = program.compile().unwrap();
+    for source in [
+        program_shader::mesh(&compiled.wgsl),
+        program_shader::sprite(&compiled.wgsl),
+    ] {
+        validate_shader(&source);
+    }
+}
+
+#[test]
+fn authored_helpers_cannot_collide_with_renderer_owned_declarations() {
+    // Every one of these names was an engine declaration before namespacing.
+    // They are valid public helper identifiers, independent of renderer changes.
+    let source = r#"
+        fn aces(value:f32)->f32 { return value; }
+        fn camera()->f32 { return 0.1; }
+        fn Camera()->f32 { return 0.2; }
+        fn engine_material()->f32 { return 0.3; }
+        fn vertex_main()->f32 { return 0.4; }
+        fn fragment_shadow()->f32 { return 0.5; }
+        fn sprite_vertex()->f32 { return 0.6; }
+        fn SpriteInput()->f32 { return 0.7; }
+        fn material_effect(input:MaterialInput)->MaterialOutput {
+            var output=material_default(input);
+            output.emission=vec3<f32>(aces(camera()+Camera()+engine_material()+vertex_main()+fragment_shadow()+sprite_vertex()+SpriteInput()));
+            return output;
+        }
+    "#;
+    let value = serde_json::json!({"format":"engine-material-program","version":1,"source":source});
+    let program =
+        engine_assets::MaterialProgram::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    for source in [
+        program_shader::mesh(&program.compile().unwrap().wgsl),
+        program_shader::sprite(&program.compile().unwrap().wgsl),
+    ] {
+        validate_shader(&source);
+    }
+}
+
 fn validate_shader(source: &str) {
     let module = naga::front::wgsl::parse_str(source)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::all(),
+        naga::valid::Capabilities::empty(),
     )
     .validate(&module)
     .unwrap();
@@ -1073,6 +1152,85 @@ fn xy_particles_share_sprite_painter_order_and_do_not_group_across_layers() {
     assert!(!batches[0].additive);
     assert!(batches[1].additive);
     assert_eq!(batches[1].texture, None);
+}
+
+#[test]
+fn programmable_sprite_batches_preserve_order_and_complete_surface_identity() {
+    let surface = engine_model::SurfaceDefinition {
+        program: "a".repeat(64),
+        parameters: std::collections::BTreeMap::from([("amount".into(), serde_json::json!(0.5))]),
+    };
+    let mut entities: Vec<_> = (0..6)
+        .map(|i| sprite_entity(&format!("sprite{i}"), i, 0.))
+        .collect();
+    for entity in &mut entities {
+        entity.surface = Some(surface.clone());
+    }
+    entities[2]
+        .surface
+        .as_mut()
+        .unwrap()
+        .parameters
+        .insert("amount".into(), serde_json::json!(0.75));
+    entities[3].surface.as_mut().unwrap().program = "b".repeat(64);
+    entities[4].surface = None;
+    let quads = sprites::quads(&entities).unwrap();
+    let batches = sprites::batches(&quads);
+    assert_eq!(
+        batches
+            .iter()
+            .map(|batch| (batch.start, batch.end))
+            .collect::<Vec<_>>(),
+        [(0, 2), (2, 3), (3, 4), (4, 5), (5, 6)]
+    );
+    assert_eq!(batches[0].surface, Some(&surface));
+    assert_eq!(
+        batches[4].surface,
+        Some(&surface),
+        "A compatible later sprite must retain its painter position"
+    );
+    assert_eq!(
+        quads.iter().map(|quad| quad.entity).collect::<Vec<_>>(),
+        [
+            "sprite0", "sprite1", "sprite2", "sprite3", "sprite4", "sprite5"
+        ]
+    );
+}
+
+#[test]
+fn authored_surface_can_replace_zero_tint_alpha_on_sprites_and_tiles() {
+    let mut sprite = sprite_entity("sprite", 0, 0.);
+    sprite.sprite.as_mut().unwrap().tint[3] = 0.;
+    let mut tilemap = sprite_entity("tiles", 1, 0.);
+    tilemap.sprite = None;
+    tilemap.tilemap = Some(
+        serde_json::from_value(serde_json::json!({
+            "texture":"a".repeat(64),"columns":2,"atlas_columns":1,"atlas_rows":1,"tile_size":[1,1],
+            "tiles":[0,null],"tint":[1,1,1,0]
+        }))
+        .unwrap(),
+    );
+    let mut entities = [sprite, tilemap];
+    assert!(
+        sprites::quads(&entities).unwrap().is_empty(),
+        "Default transparent quads retain their existing optimization"
+    );
+    for entity in &mut entities {
+        entity.surface = Some(engine_model::SurfaceDefinition {
+            program: "a".repeat(64),
+            parameters: Default::default(),
+        });
+    }
+    let quads = sprites::quads(&entities).unwrap();
+    assert_eq!(
+        quads.iter().map(|quad| quad.entity).collect::<Vec<_>>(),
+        ["sprite", "tiles"],
+        "A programmable alpha may make either geometry visible"
+    );
+    assert!(
+        quads.iter().all(|quad| quad.instance.tint[3] == 0.),
+        "Keep the authored input for the shader to interpret"
+    );
 }
 
 #[test]

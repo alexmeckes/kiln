@@ -12,6 +12,7 @@ pub mod debug;
 pub mod discovery;
 pub mod effects;
 pub mod export;
+pub mod material;
 pub mod mcp;
 pub mod navigation;
 pub mod profile;
@@ -109,6 +110,13 @@ pub enum Command {
     },
     /// Inspect or preview one isolated particle effect without running game startup.
     Effects {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Inspect, prepare or preview a guarded surface material without game startup.
+    Material {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -478,6 +486,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "sprites.preview",
                 "effects.inspect",
                 "effects.preview",
+                "material.inspect",
+                "material.prepare",
+                "material.preview",
                 "collider.inspect",
                 "collider.prepare",
                 "navigation.inspect",
@@ -571,6 +582,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .map_err(serialization_error)?,
         ),
         Command::Effects { project, request } => project::Project::open(&project)?.effects(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
+        Command::Material { project, request } => project::Project::open(&project)?.material(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,
         ),

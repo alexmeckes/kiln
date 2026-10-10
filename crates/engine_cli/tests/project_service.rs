@@ -938,6 +938,82 @@ impl Drop for HttpServer {
 }
 
 #[test]
+fn real_http_material_import_accepts_json_and_revalidates_source_and_dependencies() {
+    let fixture = Fixture::new();
+    let texture = fixture
+        .project
+        .import_asset(include_bytes!("../../../test-assets/particles/atlas.png"))
+        .unwrap();
+    let source = json!({
+        "format":"engine-material-program",
+        "version":1,
+        "textures":{"albedo":{"asset":texture["asset_id"],"role":"color"}},
+        "source":"fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }"
+    })
+    .to_string();
+    let expected_id = engine_cli::store::digest(source.as_bytes());
+    let server = HttpServer::new(&fixture);
+    let before = fixture.inspected();
+    for content_type in ["application/json", "application/json; charset=utf-8"] {
+        let (status, response) = server.request(
+            "POST",
+            "/api/assets/import",
+            content_type,
+            source.as_bytes(),
+            "",
+        );
+        let response: Value = serde_json::from_slice(&response).unwrap();
+        assert_eq!(status, 200, "{response}");
+        assert_eq!(response["result"]["asset_id"], expected_id);
+        assert_eq!(response["result"]["kind"], "material_program");
+        assert_eq!(response["result"]["mime"], "application/json");
+    }
+    let (status, fetched) = server.request(
+        "GET",
+        &format!("/assets/{expected_id}"),
+        "application/octet-stream",
+        b"",
+        "",
+    );
+    assert_eq!(status, 200);
+    assert_eq!(fetched, source.as_bytes());
+
+    let published = fixture.project.assets().unwrap();
+    for invalid in [
+        r#"{"arbitrary":"JSON is not a material asset"}"#,
+        r#"{"format":"engine-material-program","version":1,"version":1}"#,
+    ] {
+        let (status, response) = server.request(
+            "POST",
+            "/api/assets/import",
+            "application/json",
+            invalid.as_bytes(),
+            "",
+        );
+        let response: Value = serde_json::from_slice(&response).unwrap();
+        assert!(status >= 400, "{response}");
+        assert_eq!(response["error"]["code"], "material_program_invalid");
+    }
+    assert_eq!(fixture.project.assets().unwrap(), published);
+    fs::remove_file(fixture.root.join(texture["path"].as_str().unwrap())).unwrap();
+    let (status, response) = server.request(
+        "POST",
+        "/api/assets/import",
+        "application/json",
+        source.as_bytes(),
+        "",
+    );
+    let response: Value = serde_json::from_slice(&response).unwrap();
+    assert!(status >= 400, "{response}");
+    assert_eq!(response["error"]["code"], "asset_not_found");
+    assert_eq!(
+        fixture.inspected(),
+        before,
+        "Asset import never edits a scene"
+    );
+}
+
+#[test]
 fn real_http_loopback_supports_persistent_edits_undo_assets_and_confinement() {
     let fixture = Fixture::new();
     let server = HttpServer::new(&fixture);

@@ -4,7 +4,9 @@ use bytemuck::{Pod, Zeroable};
 use engine_core::RenderEntity;
 use glam::{Mat4, Vec2, Vec3};
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
+    rc::Rc,
     sync::{Arc, Mutex},
 };
 use wasm_bindgen::prelude::*;
@@ -25,8 +27,14 @@ mod material_gpu;
 mod morph;
 #[path = "renderer_particles.rs"]
 mod particles;
+#[path = "renderer_post.rs"]
+mod post;
 #[path = "renderer_primitives.rs"]
 mod primitives;
+#[path = "renderer_program_gpu.rs"]
+mod program_gpu;
+#[path = "renderer_program_shader.rs"]
+mod program_shader;
 #[path = "renderer_sprites.rs"]
 mod sprites;
 #[path = "renderer_sprites_gpu.rs"]
@@ -158,6 +166,22 @@ struct GpuTexture {
 struct MaterialKey {
     textures: [TextureKey; 5],
     parameters: [u32; 52],
+    program: Option<String>,
+    program_parameters: [u32; 64],
+    program_textures: [TextureKey; 4],
+    program_data: [bool; 4],
+}
+impl MaterialKey {
+    fn new(textures: [TextureKey; 5], parameters: [u32; 52]) -> Self {
+        Self {
+            textures,
+            parameters,
+            program: None,
+            program_parameters: [0; 64],
+            program_textures: std::array::from_fn(|_| TextureKey::White),
+            program_data: [false; 4],
+        }
+    }
 }
 struct TextureAsset {
     maps: GpuTexture,
@@ -183,21 +207,26 @@ enum TransparentDraw<'a> {
     Particles(sprites::QuadBatch<'a>),
 }
 
+struct ScenePipelines {
+    opaque: wgpu::RenderPipeline,
+    blend: wgpu::RenderPipeline,
+    grid: wgpu::RenderPipeline,
+    particles: wgpu::RenderPipeline,
+    additive_particles: wgpu::RenderPipeline,
+    sprites: wgpu::RenderPipeline,
+    additive_sprites: wgpu::RenderPipeline,
+}
+
 pub struct SceneRenderer {
     canvas: web_sys::HtmlCanvasElement,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    pipeline: wgpu::RenderPipeline,
-    blend_pipeline: wgpu::RenderPipeline,
+    scene_ldr: ScenePipelines,
+    scene_hdr: Option<ScenePipelines>,
     shadow_pipeline: wgpu::RenderPipeline,
-    line_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
-    sprite_pipeline: wgpu::RenderPipeline,
-    sprite_additive_pipeline: wgpu::RenderPipeline,
-    particle_pipeline: wgpu::RenderPipeline,
-    particle_additive_pipeline: wgpu::RenderPipeline,
     particle_buffer: wgpu::Buffer,
     particle_capacity: usize,
     particle_count: usize,
@@ -209,10 +238,14 @@ pub struct SceneRenderer {
     sprite_capacity: usize,
     sprite_count: u32,
     sprite_batch_count: u32,
-    present_pipeline: wgpu::RenderPipeline,
-    present_layout: wgpu::BindGroupLayout,
-    scene_color: wgpu::TextureView,
-    scene_color_group: wgpu::BindGroup,
+    post_passes: post::Passes,
+    render_cache: Rc<RefCell<post::Cache>>,
+    hdr_supported: bool,
+    active_hdr: bool,
+    active_view_size: [u32; 2],
+    post_pass_count: usize,
+    view_receipts: Vec<serde_json::Value>,
+    presentation_time: f32,
     camera_buffer: wgpu::Buffer,
     camera_layout: wgpu::BindGroupLayout,
     camera_group: wgpu::BindGroup,
@@ -230,6 +263,8 @@ pub struct SceneRenderer {
     texture_layout: wgpu::BindGroupLayout,
     white_texture: GpuTexture,
     material_layout: wgpu::BindGroupLayout,
+    shadow_layout: wgpu::BindGroupLayout,
+    programs: Rc<RefCell<program_gpu::Cache>>,
     materials: BTreeMap<MaterialKey, wgpu::BindGroup>,
     textures: BTreeMap<String, TextureAsset>,
     instance_buffer: wgpu::Buffer,
@@ -240,7 +275,6 @@ pub struct SceneRenderer {
     assets: BTreeMap<String, Asset>,
     morph_buffers: BTreeMap<Geometry, wgpu::Buffer>,
     morph_vertices: usize,
-    depth: wgpu::TextureView,
     camera: Camera,
     view_projection: Mat4,
     capabilities: serde_json::Value,
@@ -302,6 +336,12 @@ impl SceneRenderer {
             .await
             .map_err(error)?;
         let info = adapter.get_info();
+        let hdr_features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
+        let hdr_supported = hdr_features.allowed_usages.contains(
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        ) && hdr_features
+            .flags
+            .contains(wgpu::TextureFormatFeatureFlags::BLENDABLE);
         let limits = wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits());
         let max_dimension = limits.max_texture_dimension_2d;
         let (device, queue) = adapter
@@ -467,9 +507,10 @@ impl SceneRenderer {
             sampler: texture_gpu::create_sampler(&device, texture::Sampler::default()),
         };
         let material_layout = material_gpu::layout(&device);
+        let default_program = program_shader::default_program();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Scene PBR and editor overlays"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("arena.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&default_program).into()),
         });
         let material_pipeline_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -498,23 +539,83 @@ impl SceneRenderer {
                 ],
                 immediate_size: 0,
             });
-        let scene_format = sprites_gpu::SCENE_FORMAT;
-        let pipeline = geometry_pipeline(
-            &device,
-            &shader,
-            &material_pipeline_layout,
-            scene_format,
-            false,
-            false,
-        );
-        let blend_pipeline = geometry_pipeline(
-            &device,
-            &shader,
-            &material_pipeline_layout,
-            scene_format,
-            false,
-            true,
-        );
+        let make_scene = |format| ScenePipelines {
+            sprites: sprites_gpu::pipeline(
+                &device,
+                sprites_gpu::Layouts {
+                    camera: &camera_layout,
+                    texture: &texture_layout,
+                    material: &material_layout,
+                },
+                sprites_gpu::Configuration {
+                    depth_test: false,
+                    additive: false,
+                    format,
+                    program: &default_program,
+                },
+            ),
+            additive_sprites: sprites_gpu::pipeline(
+                &device,
+                sprites_gpu::Layouts {
+                    camera: &camera_layout,
+                    texture: &texture_layout,
+                    material: &material_layout,
+                },
+                sprites_gpu::Configuration {
+                    depth_test: false,
+                    additive: true,
+                    format,
+                    program: &default_program,
+                },
+            ),
+            opaque: geometry_pipeline(
+                &device,
+                &shader,
+                &material_pipeline_layout,
+                format,
+                false,
+                false,
+            ),
+            blend: geometry_pipeline(
+                &device,
+                &shader,
+                &material_pipeline_layout,
+                format,
+                false,
+                true,
+            ),
+            grid: line_pipeline(&device, &shader, &simple_layout, format, false),
+            particles: sprites_gpu::pipeline(
+                &device,
+                sprites_gpu::Layouts {
+                    camera: &camera_layout,
+                    texture: &texture_layout,
+                    material: &material_layout,
+                },
+                sprites_gpu::Configuration {
+                    depth_test: true,
+                    additive: false,
+                    format,
+                    program: &default_program,
+                },
+            ),
+            additive_particles: sprites_gpu::pipeline(
+                &device,
+                sprites_gpu::Layouts {
+                    camera: &camera_layout,
+                    texture: &texture_layout,
+                    material: &material_layout,
+                },
+                sprites_gpu::Configuration {
+                    depth_test: true,
+                    additive: true,
+                    format,
+                    program: &default_program,
+                },
+            ),
+        };
+        let scene_ldr = make_scene(wgpu::TextureFormat::Rgba8Unorm);
+        let scene_hdr = hdr_supported.then(|| make_scene(wgpu::TextureFormat::Rgba16Float));
         let shadow_pipeline = geometry_pipeline(
             &device,
             &shader,
@@ -523,17 +624,8 @@ impl SceneRenderer {
             true,
             false,
         );
-        let line_pipeline = line_pipeline(&device, &shader, &simple_layout, scene_format, false);
         let overlay_pipeline =
-            line_pipeline_fn(&device, &shader, &simple_layout, scene_format, true);
-        let sprite_pipeline =
-            sprites_gpu::pipeline(&device, &camera_layout, &texture_layout, false, false);
-        let sprite_additive_pipeline =
-            sprites_gpu::pipeline(&device, &camera_layout, &texture_layout, false, true);
-        let particle_pipeline =
-            sprites_gpu::pipeline(&device, &camera_layout, &texture_layout, true, false);
-        let particle_additive_pipeline =
-            sprites_gpu::pipeline(&device, &camera_layout, &texture_layout, true, true);
+            line_pipeline(&device, &shader, &simple_layout, post::DISPLAY_FORMAT, true);
         let particle_capacity = 256;
         let particle_buffer = sprites_gpu::instance_buffer(&device, particle_capacity);
         let white_sprite = texture_gpu::bind(
@@ -544,11 +636,23 @@ impl SceneRenderer {
         );
         let sprite_capacity = 256;
         let sprite_buffer = sprites_gpu::instance_buffer(&device, sprite_capacity);
-        let present_layout = sprites_gpu::present_layout(&device);
-        let present_pipeline =
-            sprites_gpu::present_pipeline(&device, &present_layout, config.format);
-        let (scene_color, scene_color_group) =
-            sprites_gpu::scene_target(&device, &present_layout, width, height);
+        let post_passes = post::Passes::new(&device, config.format, hdr_supported);
+        let default_pipeline = engine_model::RenderPipeline::default();
+        let prepared = post::prepare(
+            &device,
+            default_pipeline.clone(),
+            [width, height],
+            hdr_supported,
+            max_dimension,
+        )
+        .map_err(error)?;
+        let render_cache = Rc::new(RefCell::new(post::Cache {
+            manual: default_pipeline,
+            active_key: prepared.key.clone(),
+            prepared: vec![prepared],
+            generation: 0,
+            pending_bytes: 0,
+        }));
         let cube_geometry = primitives::cube_geometry();
         let sphere_geometry = primitives::sphere_geometry();
         let cube = mesh(
@@ -575,14 +679,6 @@ impl SceneRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let depth = texture_view(
-            &device,
-            width,
-            height,
-            wgpu::TextureFormat::Depth24Plus,
-            false,
-            "Scene depth",
-        );
         let capabilities = serde_json::json!({
             "backend":format!("{:?}",info.backend), "adapter":info.name, "requested_backend":backend,
             "renderer":"Rust / wgpu 30.0.1", "profile":"scene renderer",
@@ -609,15 +705,10 @@ impl SceneRenderer {
             device,
             queue,
             config,
-            pipeline,
-            blend_pipeline,
+            scene_ldr,
+            scene_hdr,
             shadow_pipeline,
-            line_pipeline,
             overlay_pipeline,
-            sprite_pipeline,
-            sprite_additive_pipeline,
-            particle_pipeline,
-            particle_additive_pipeline,
             particle_buffer,
             particle_capacity,
             particle_count: 0,
@@ -629,10 +720,14 @@ impl SceneRenderer {
             sprite_capacity,
             sprite_count: 0,
             sprite_batch_count: 0,
-            present_pipeline,
-            present_layout,
-            scene_color,
-            scene_color_group,
+            post_passes,
+            render_cache,
+            hdr_supported,
+            active_hdr: hdr_supported,
+            active_view_size: [width, height],
+            post_pass_count: 0,
+            view_receipts: Vec::new(),
+            presentation_time: 0.,
             camera_buffer,
             camera_layout,
             camera_group,
@@ -650,6 +745,8 @@ impl SceneRenderer {
             texture_layout,
             white_texture,
             material_layout,
+            shadow_layout,
+            programs: Rc::new(RefCell::new(program_gpu::Cache::default())),
             materials: BTreeMap::new(),
             textures: BTreeMap::new(),
             instance_buffer,
@@ -660,7 +757,6 @@ impl SceneRenderer {
             assets: BTreeMap::new(),
             morph_buffers: BTreeMap::new(),
             morph_vertices: 0,
-            depth,
             camera: Camera::default(),
             view_projection: Mat4::IDENTITY,
             capabilities,
@@ -730,9 +826,65 @@ impl SceneRenderer {
             "depth":"billboards test opaque depth and never write depth; XY shares 2D overlay composition",
             "limits":"center sorting does not solve intersecting transparency; no particle shadows or picking"
         });
-        value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS + engine_features::MAX_WORLD_PARTICLES as usize,"maximum_sprite_tile_quads":engine_model::MAX_2D_QUADS,"maximum_particle_quads":engine_features::MAX_WORLD_PARTICLES,"blend":"straight alpha in linear-light sRGB render target","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"rectangle or occupied tile, no alpha mask","compositing":"2D overlays after opaque3D"});
-        value["scene_color_bytes"] =
-            (u64::from(self.config.width) * u64::from(self.config.height) * 4).into();
+        value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS + engine_features::MAX_WORLD_PARTICLES as usize,"maximum_sprite_tile_quads":engine_model::MAX_2D_QUADS,"maximum_particle_quads":engine_features::MAX_WORLD_PARTICLES,"blend":"straight alpha in linear scene accumulation before shared post","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"rectangle or occupied tile, no alpha mask","compositing":"2D layer after 3D transparent content, before bloom/tone/FXAA"});
+        let cache = self.render_cache.borrow();
+        if let Some(active) = cache
+            .prepared
+            .iter()
+            .find(|entry| entry.key == cache.active_key)
+        {
+            let hdr_fallback =
+                matches!(active.config.hdr, engine_model::HdrMode::Auto) && !active.hdr;
+            value["render_pipeline"] = serde_json::json!({
+                "hdr_requested": active.config.hdr,
+                "hdr_selected": if active.hdr { "rgba16float" } else { "rgba8unorm" },
+                "hdr_supported": self.hdr_supported,
+                "hdr_active": active.hdr,
+                "fallback": if hdr_fallback {
+                    Some("RGBA16Float render/blend unavailable; linear LDR clamps scene radiance before tone mapping, bloom disabled")
+                } else {
+                    None
+                },
+                "active_target_bytes": active.bytes,
+                "retained_target_bytes": cache.prepared.iter().map(|entry| entry.bytes).sum::<u64>(),
+                "pending_target_bytes": cache.pending_bytes,
+                "max_active_target_bytes": post::MAX_TARGET_BYTES,
+                "max_resident_target_bytes": post::MAX_TARGET_BYTES * 2,
+                "max_secondary_views": 4,
+                "views": self.view_receipts,
+                "post": active.config.post,
+                "bloom_active": active.config.post.bloom.enabled && active.hdr,
+                "post_pass_count": self.post_pass_count,
+                "composition_pass_count": 2,
+                "scene_pass_count": (active.views.len() + 1) * 4,
+                "total_pass_count": self.post_pass_count + (active.views.len() + 1) * 4 + 2,
+                "scene_passes": [
+                    "directional_shadow", "local_shadow_atlas",
+                    "linear_scene_3d_and_2d", "editor_overlay"
+                ],
+                "presentation_time_seconds": self.presentation_time,
+                "picking": "primary view geometry; fragment effects do not change picking",
+                "view_sampling": "read-only same entities and presentation time; each view submission precedes the next camera upload",
+            });
+            value["scene_color_bytes"] = (u64::from(self.config.width)
+                * u64::from(self.config.height)
+                * if active.hdr { 8 } else { 4 })
+            .into();
+        }
+        let programs = self.programs.borrow();
+        value["material_programs"] = serde_json::json!({
+            "accepted_count": programs.programs.len(),
+            "accepted_source_bytes": programs.programs.values().map(|program| program.bytes).sum::<usize>(),
+            "pending_count": programs.tickets.len(),
+            "pending_source_bytes": programs.tickets.values().map(|pending| pending.bytes).sum::<usize>(),
+            "max_programs": program_gpu::MAX_PROGRAMS,
+            "max_source_bytes": program_gpu::MAX_PROGRAM_BYTES,
+            "parameters": 16,
+            "textures": 4,
+            "stages": ["mesh", "shadow", "sprite", "tilemap"],
+            "vertex_deformation": false,
+            "immutable_source_sha256": true,
+        });
         value["camera_modes"] = serde_json::json!(["perspective", "orthographic", "2d"]);
         value.to_string()
     }
@@ -1271,7 +1423,24 @@ impl SceneRenderer {
             .cloned()
             .collect();
         textures.extend(particle_textures);
-        serde_json::json!({"meshes":meshes,"textures":textures}).to_string()
+        let programs: BTreeSet<_> = entities
+            .iter()
+            .filter_map(|entity| entity.surface.as_ref())
+            .map(|surface| surface.program.clone())
+            .collect();
+        let cache = self.programs.borrow();
+        for id in &programs {
+            if let Some(program) = cache.programs.get(id) {
+                textures.extend(
+                    program
+                        .compiled
+                        .texture_bindings
+                        .iter()
+                        .map(|texture| texture.asset.clone()),
+                );
+            }
+        }
+        serde_json::json!({"meshes":meshes,"textures":textures,"programs":programs}).to_string()
     }
 
     pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), JsValue> {
@@ -1280,6 +1449,8 @@ impl SceneRenderer {
         struct References {
             meshes: BTreeSet<String>,
             textures: BTreeSet<String>,
+            #[serde(default)]
+            programs: BTreeSet<String>,
         }
         if references_json.len() > 1024 * 1024 {
             return Err(error("Asset references exceed 1 MiB"));
@@ -1289,6 +1460,7 @@ impl SceneRenderer {
             .meshes
             .iter()
             .chain(&references.textures)
+            .chain(&references.programs)
             .any(|id| {
                 id.len() != 64
                     || !id
@@ -1299,6 +1471,13 @@ impl SceneRenderer {
             return Err(error("Invalid content-addressed asset reference"));
         }
         self.materials.clear();
+        let mut programs = self.programs.borrow_mut();
+        programs.epoch = programs.epoch.wrapping_add(1);
+        // Pending reservations remain until their owned futures settle, even after cancellation.
+        programs
+            .programs
+            .retain(|id, _| references.programs.contains(id));
+        drop(programs);
         self.assets.retain(|id, _| references.meshes.contains(id));
         self.textures
             .retain(|id, _| references.textures.contains(id));
@@ -1344,6 +1523,19 @@ impl SceneRenderer {
                 .into_iter()
                 .filter(|id| !self.textures.contains_key(id)),
         );
+        let programs = self.programs.borrow();
+        for surface in entities.iter().filter_map(|entity| entity.surface.as_ref()) {
+            if let Some(program) = programs.programs.get(&surface.program) {
+                missing.extend(
+                    program
+                        .compiled
+                        .texture_bindings
+                        .iter()
+                        .filter(|texture| !self.textures.contains_key(&texture.asset))
+                        .map(|texture| texture.asset.clone()),
+                );
+            }
+        }
         serde_json::json!(missing).to_string()
     }
     pub fn remove_mesh(&mut self, asset_id: &str) {
@@ -1370,19 +1562,52 @@ impl SceneRenderer {
             )));
         }
         if self.config.width != width || self.config.height != height {
+            // Rebuild only previously admitted descriptors. Stage every target
+            // before replacing the current dimensions or invalidating preparation.
+            let mut cache = self.render_cache.borrow_mut();
+            let retained: u64 = cache.prepared.iter().map(|entry| entry.bytes).sum();
+            let requested = cache
+                .prepared
+                .iter()
+                .try_fold(0u64, |sum, previous| {
+                    post::validate_allocation(
+                        &previous.config,
+                        [width, height],
+                        previous.hdr,
+                        self.max_dimension,
+                    )
+                    .map(|bytes| sum + bytes)
+                })
+                .map_err(error)?;
+            if retained + cache.pending_bytes + requested > post::MAX_TARGET_BYTES * 2 {
+                return Err(error(
+                    "Resizing staged and retained targets would exceed 512 MiB",
+                ));
+            }
+            let mut prepared = Vec::new();
+            let mut active_key = String::new();
+            for previous in &cache.prepared {
+                let candidate = post::prepare(
+                    &self.device,
+                    previous.config.clone(),
+                    [width, height],
+                    previous.hdr,
+                    self.max_dimension,
+                )
+                .map_err(error)?;
+                if previous.key == cache.active_key {
+                    active_key = candidate.key.clone();
+                }
+                prepared.push(candidate);
+            }
+            cache.prepared = prepared;
+            cache.active_key = active_key;
+            cache.generation = cache.generation.wrapping_add(1);
+            drop(cache);
             self.config.width = width;
             self.config.height = height;
+            self.active_view_size = [width, height];
             self.surface.configure(&self.device, &self.config);
-            self.depth = texture_view(
-                &self.device,
-                width,
-                height,
-                wgpu::TextureFormat::Depth24Plus,
-                false,
-                "Scene depth",
-            );
-            (self.scene_color, self.scene_color_group) =
-                sprites_gpu::scene_target(&self.device, &self.present_layout, width, height);
             self.update_camera();
         }
         Ok(())
@@ -1564,13 +1789,27 @@ impl SceneRenderer {
         skin_bindings: &[SkinBinding],
     ) {
         pass.set_pipeline(if batch.blended {
-            &self.blend_pipeline
+            &self.scene_pipelines().blend
         } else {
-            &self.pipeline
+            &self.scene_pipelines().opaque
         });
+        if let Some(id) = &batch.material.program {
+            let programs = self.programs.borrow();
+            let program = &programs.programs[id];
+            let pipelines = if self.active_hdr {
+                program.hdr.as_ref().unwrap_or(&program.ldr)
+            } else {
+                &program.ldr
+            };
+            pass.set_pipeline(if batch.blended {
+                &pipelines.blend
+            } else {
+                &pipelines.opaque
+            });
+        }
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, &self.shadow_group, &[]);
-        self.draw_geometry_batch(pass, batch, skin_bindings);
+        self.draw_geometry_batch(pass, batch, skin_bindings, false);
     }
 
     /// Color and all shadow passes bind the same immutable vertex sample,
@@ -1580,7 +1819,15 @@ impl SceneRenderer {
         pass: &mut wgpu::RenderPass<'_>,
         batch: &Batch,
         skin_bindings: &[SkinBinding],
+        shadow: bool,
     ) {
+        if shadow {
+            if let Some(id) = &batch.material.program {
+                pass.set_pipeline(&self.programs.borrow().programs[id].shadow);
+            } else {
+                pass.set_pipeline(&self.shadow_pipeline);
+            }
+        }
         pass.set_bind_group(2, &self.materials[&batch.material], &[]);
         pass.set_bind_group(
             3,
@@ -1636,8 +1883,7 @@ impl SceneRenderer {
             TextureKey::Embedded(id, index) => &self.assets[id].textures[index],
         }
     }
-    fn admit_materials(&mut self, batches: &[Batch]) -> Result<(), JsValue> {
-        let used: BTreeSet<_> = batches.iter().map(|b| b.material.clone()).collect();
+    fn admit_materials(&mut self, used: BTreeSet<MaterialKey>) -> Result<(), JsValue> {
         if used.len() > 2048 {
             return Err(error("Draw exceeds 2,048 distinct material bindings"));
         }
@@ -1658,6 +1904,17 @@ impl SceneRenderer {
                 )
             });
             let values = key.parameters.map(f32::from_bits);
+            let program_maps = std::array::from_fn(|index| {
+                let map = self.texture_maps(&key.program_textures[index]);
+                (
+                    if key.program_data[index] {
+                        &map.linear
+                    } else {
+                        &map.srgb
+                    },
+                    &map.sampler,
+                )
+            });
             let binding = material_gpu::bind(
                 &self.device,
                 &self.material_layout,
@@ -1670,10 +1927,183 @@ impl SceneRenderer {
                         values[12 + i * 8..20 + i * 8].try_into().unwrap()
                     }),
                 },
+                program_maps,
+                std::array::from_fn(|slot| {
+                    std::array::from_fn(|channel| {
+                        f32::from_bits(key.program_parameters[slot * 4 + channel])
+                    })
+                }),
             );
             self.materials.insert(key, binding);
         }
         Ok(())
+    }
+    fn attach_surface(
+        &self,
+        mut key: MaterialKey,
+        surface: Option<&engine_model::SurfaceDefinition>,
+    ) -> Result<MaterialKey, JsValue> {
+        let Some(surface) = surface else {
+            return Ok(key);
+        };
+        surface.validate().map_err(error)?;
+        let programs = self.programs.borrow();
+        let program = programs.programs.get(&surface.program).ok_or_else(|| {
+            error(format!(
+                "Material program {} is not loaded",
+                surface.program
+            ))
+        })?;
+        let values = program
+            .source
+            .resolve_parameters(&surface.parameters)
+            .map_err(|diagnostics| {
+                error(serde_json::to_string(&diagnostics).unwrap_or_default())
+            })?;
+        key.program = Some(surface.program.clone());
+        // A programmable UV mapping requires derivative-based normal-map tangents.
+        key.parameters[7] = 0f32.to_bits();
+        key.program_parameters =
+            std::array::from_fn(|index| values[index / 4][index % 4].to_bits());
+        for texture in &program.compiled.texture_bindings {
+            let slot = texture.slot as usize;
+            key.program_textures[slot] = self.external_texture(Some(&texture.asset))?;
+            key.program_data[slot] = texture.role == engine_assets::ProgramTextureRole::Data;
+        }
+        Ok(key)
+    }
+    fn sprite_material(
+        &self,
+        surface: Option<&engine_model::SurfaceDefinition>,
+    ) -> Result<MaterialKey, JsValue> {
+        self.attach_surface(
+            MaterialKey::new(
+                std::array::from_fn(|_| TextureKey::White),
+                material::Values::default().parameters(false),
+            ),
+            surface,
+        )
+    }
+    pub fn import_material_program(
+        &mut self,
+        id: &str,
+        bytes: &[u8],
+    ) -> Result<js_sys::Promise, JsValue> {
+        use sha2::{Digest, Sha256};
+        if id.len() != 64 || format!("{:x}", Sha256::digest(bytes)) != id {
+            return Err(error(
+                "Material program ID must match the immutable source SHA256",
+            ));
+        }
+        let source = engine_assets::MaterialProgram::parse(bytes).map_err(|diagnostics| {
+            error(serde_json::to_string(&diagnostics).unwrap_or_default())
+        })?;
+        let compiled = source.compile().map_err(|diagnostics| {
+            error(serde_json::to_string(&diagnostics).unwrap_or_default())
+        })?;
+        let mut cache = self.programs.borrow_mut();
+        if let Some(program) = cache.programs.get(id) {
+            return Ok(js_sys::Promise::resolve(&JsValue::from_str(
+                &program.metadata,
+            )));
+        }
+        if let Some(pending) = cache
+            .tickets
+            .values()
+            .find(|pending| pending.id == id && pending.epoch == cache.epoch)
+        {
+            return Ok(pending
+                .promise
+                .as_ref()
+                .expect("staged promise is installed synchronously")
+                .clone());
+        }
+        if cache.programs.len() + cache.tickets.len() >= program_gpu::MAX_PROGRAMS
+            || cache
+                .programs
+                .values()
+                .map(|program| program.bytes)
+                .sum::<usize>()
+                + cache
+                    .tickets
+                    .values()
+                    .map(|pending| pending.bytes)
+                    .sum::<usize>()
+                + bytes.len()
+                > program_gpu::MAX_PROGRAM_BYTES
+        {
+            return Err(error(
+                "Material program cache exceeds 32 programs or 512 KiB source bytes",
+            ));
+        }
+        cache.generation = cache.generation.wrapping_add(1);
+        let generation = cache.generation;
+        let epoch = cache.epoch;
+        cache.tickets.insert(
+            generation,
+            program_gpu::Pending {
+                id: id.into(),
+                epoch,
+                bytes: bytes.len(),
+                promise: None,
+            },
+        );
+        drop(cache);
+        let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let candidate = program_gpu::prepare(
+            &self.device,
+            source,
+            compiled,
+            program_gpu::Layouts {
+                camera: &self.camera_layout,
+                shadows: &self.shadow_layout,
+                material: &self.material_layout,
+                skin: &self.skin_layout,
+                texture: &self.texture_layout,
+            },
+            self.hdr_supported,
+            bytes.len(),
+            id,
+        );
+        let checked = scope.pop();
+        let allocated = allocation.pop();
+        let state = self.programs.clone();
+        let id = id.to_owned();
+        let promise = wasm_bindgen_futures::future_to_promise(async move {
+            let failure = checked.await;
+            let allocation_failure = allocated.await;
+            let mut cache = state.borrow_mut();
+            let owns_ticket = cache.tickets.remove(&generation).is_some();
+            if let Some(failure) = failure.or(allocation_failure) {
+                return Err(error(format!(
+                    "Material program failed real mesh/shadow/sprite GPU validation: {failure}"
+                )));
+            }
+            if cache.epoch != epoch || !owns_ticket {
+                return Err(error("Material program admission was superseded"));
+            }
+            let result = JsValue::from_str(&candidate.metadata);
+            cache.programs.insert(id, candidate);
+            Ok(result)
+        });
+        self.programs
+            .borrow_mut()
+            .tickets
+            .get_mut(&generation)
+            .expect("reserved admission exists")
+            .promise = Some(promise.clone());
+        Ok(promise)
+    }
+    pub fn missing_material_programs(&self, entities: &[RenderEntity]) -> String {
+        let cache = self.programs.borrow();
+        let missing: BTreeSet<_> = entities
+            .iter()
+            .filter_map(|entity| entity.surface.as_ref())
+            .map(|surface| &surface.program)
+            .filter(|id| !cache.programs.contains_key(*id))
+            .collect();
+        serde_json::json!(missing).to_string()
     }
     fn authored_material(
         &self,
@@ -1691,15 +2121,219 @@ impl SceneRenderer {
         let parameters = values.parameters(textures[1] != TextureKey::White);
         Ok((
             values,
-            MaterialKey {
-                textures,
-                parameters,
-            },
+            self.attach_surface(MaterialKey::new(textures, parameters), e.surface.as_ref())?,
         ))
     }
 
     fn aspect(&self) -> f32 {
-        self.config.width as f32 / self.config.height as f32
+        self.active_view_size[0] as f32 / self.active_view_size[1] as f32
+    }
+    fn scene_pipelines(&self) -> &ScenePipelines {
+        if self.active_hdr {
+            self.scene_hdr.as_ref().unwrap_or(&self.scene_ldr)
+        } else {
+            &self.scene_ldr
+        }
+    }
+    pub fn set_presentation_time(&mut self, seconds: f32) -> Result<(), JsValue> {
+        if !seconds.is_finite() || !(0. ..=1_000_000.).contains(&seconds) {
+            return Err(error(
+                "Presentation time must be finite within 0..1000000 seconds",
+            ));
+        }
+        self.presentation_time = seconds;
+        Ok(())
+    }
+    fn selected_render_config(
+        &self,
+        entities: &[RenderEntity],
+    ) -> Result<engine_model::RenderPipeline, JsValue> {
+        let mut authored = entities
+            .iter()
+            .filter(|entity| entity.active)
+            .filter_map(|entity| entity.render_pipeline.as_ref());
+        let selected = authored.next().cloned();
+        if authored.next().is_some() {
+            return Err(error("At most one active render pipeline is allowed"));
+        }
+        Ok(selected.unwrap_or_else(|| self.render_cache.borrow().manual.clone()))
+    }
+    pub fn render_pipeline_ready(&self, entities: &[RenderEntity]) -> bool {
+        self.selected_render_config(entities).is_ok_and(|config| {
+            let key = post::key(&config, [self.config.width, self.config.height]);
+            self.render_cache
+                .borrow()
+                .prepared
+                .iter()
+                .any(|prepared| prepared.key == key)
+        })
+    }
+    pub fn prepare_scene_render_pipeline(
+        &mut self,
+        entities: &[RenderEntity],
+    ) -> Result<js_sys::Promise, JsValue> {
+        self.stage_render_pipeline(self.selected_render_config(entities)?, false)
+    }
+    pub fn configure_render_pipeline(&mut self, json: &str) -> Result<js_sys::Promise, JsValue> {
+        if json.len() > 64 * 1024 {
+            return Err(error("Render configuration exceeds 64 KiB"));
+        }
+        let config =
+            engine_model::RenderPipeline::parse_value(serde_json::from_str(json).map_err(error)?)
+                .map_err(error)?;
+        self.stage_render_pipeline(config, true)
+    }
+    fn stage_render_pipeline(
+        &mut self,
+        config: engine_model::RenderPipeline,
+        manual: bool,
+    ) -> Result<js_sys::Promise, JsValue> {
+        config.validate().map_err(error)?;
+        let hdr = post::hdr_enabled(&config, self.hdr_supported).map_err(error)?;
+        let size = [self.config.width, self.config.height];
+        let key = post::key(&config, size);
+        let mut cache = self.render_cache.borrow_mut();
+        cache.generation = cache.generation.wrapping_add(1);
+        let generation = cache.generation;
+        if cache.prepared.iter().any(|prepared| prepared.key == key) {
+            if manual {
+                cache.manual = config;
+            }
+            return Ok(js_sys::Promise::resolve(&JsValue::UNDEFINED));
+        }
+        let bytes =
+            post::validate_allocation(&config, size, hdr, self.max_dimension).map_err(error)?;
+        let retained: u64 = cache.prepared.iter().map(|entry| entry.bytes).sum();
+        if retained + cache.pending_bytes + bytes > post::MAX_TARGET_BYTES * 2 {
+            return Err(error("Staged and retained render targets exceed 512 MiB"));
+        }
+        cache.pending_bytes += bytes;
+        drop(cache);
+        let allocation = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let candidate = post::prepare(&self.device, config.clone(), size, hdr, self.max_dimension)
+            .expect("allocation descriptor was validated before reservation");
+        let checked = scope.pop();
+        let allocated = allocation.pop();
+        let state = self.render_cache.clone();
+        Ok(wasm_bindgen_futures::future_to_promise(async move {
+            let failure = checked.await;
+            let allocation_failure = allocated.await;
+            let mut cache = state.borrow_mut();
+            cache.pending_bytes -= bytes;
+            if let Some(failure) = failure.or(allocation_failure) {
+                return Err(error(format!(
+                    "Render configuration GPU admission failed: {failure}"
+                )));
+            }
+            if cache.generation != generation {
+                return Err(error("Render configuration preparation was superseded"));
+            }
+            if manual {
+                cache.manual = config;
+            }
+            cache.commit(candidate);
+            Ok(JsValue::UNDEFINED)
+        }))
+    }
+    pub fn draw_entities(
+        &mut self,
+        entities: &[RenderEntity],
+        particles: &[engine_features::ParticleRenderInstance],
+    ) -> Result<(), JsValue> {
+        let config = self.selected_render_config(entities)?;
+        let key = post::key(&config, [self.config.width, self.config.height]);
+        let prepared = self
+            .render_cache
+            .borrow()
+            .prepared
+            .iter()
+            .find(|value| value.key == key)
+            .cloned()
+            .ok_or_else(|| {
+                error("Render configuration is not prepared; await prepare_scene_render_pipeline before candidate admission")
+            })?;
+        let primary_camera = self.camera.clone();
+        let primary_flags = (self.grid, self.gizmos);
+        self.active_hdr = prepared.hdr;
+        self.post_pass_count = 0;
+        self.view_receipts.clear();
+        let result: Result<(), JsValue> = (|| {
+            // draw_view submits before the next view writes shared camera,
+            // light and instance buffers. Encoding all views and submitting
+            // only once would let earlier views observe the final camera.
+            for (view, target) in prepared.config.views.iter().zip(&prepared.views) {
+                self.camera = Camera::parse(&serde_json::to_string(&view.camera).map_err(error)?)
+                    .map_err(error)?;
+                self.active_view_size = target.size;
+                self.grid = false;
+                self.gizmos = false;
+                self.update_camera();
+                let before = self.post_pass_count;
+                self.draw_view(entities, particles, target, &prepared.config.post)?;
+                self.view_receipts.push(serde_json::json!({
+                    "id": view.id,
+                    "size": view.size,
+                    "instances": self.mesh_instance_count,
+                    "mesh_batches": self.mesh_batch_count,
+                    "lod_culled": self.lod_culled,
+                    "post_passes": self.post_pass_count - before,
+                }));
+            }
+            self.camera = primary_camera.clone();
+            self.grid = primary_flags.0;
+            self.gizmos = primary_flags.1;
+            self.active_view_size = prepared.primary.size;
+            self.update_camera();
+            self.draw_view(
+                entities,
+                particles,
+                &prepared.primary,
+                &prepared.config.post,
+            )?;
+            Ok(())
+        })();
+        self.camera = primary_camera;
+        self.grid = primary_flags.0;
+        self.gizmos = primary_flags.1;
+        self.active_view_size = [self.config.width, self.config.height];
+        self.update_camera();
+        result?;
+        let frame = match self.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(frame)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            wgpu::CurrentSurfaceTexture::Outdated => {
+                self.surface.configure(&self.device, &self.config);
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                return Ok(());
+            }
+            wgpu::CurrentSurfaceTexture::Lost => {
+                return Err(error("GPU surface lost; reload the renderer"));
+            }
+            wgpu::CurrentSurfaceTexture::Validation => {
+                return Err(error("GPU surface validation failed"));
+            }
+        };
+        let view = frame.texture.create_view(&Default::default());
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Compose named views"),
+            });
+        self.post_passes.compose(
+            &self.device,
+            &mut encoder,
+            &prepared,
+            &view,
+            [self.config.width, self.config.height],
+        );
+        self.queue.submit([encoder.finish()]);
+        self.queue.present(frame);
+        self.render_cache.borrow_mut().active_key = key;
+        self.frame_count = self.frame_count.wrapping_add(1);
+        Ok(())
     }
     fn update_camera(&mut self) {
         self.view_projection = self.camera.matrix(self.aspect());
@@ -1873,10 +2507,12 @@ impl SceneRenderer {
             }
         }
     }
-    pub fn draw_entities(
+    fn draw_view(
         &mut self,
         entities: &[RenderEntity],
         particle_instances: &[engine_features::ParticleRenderInstance],
+        target: &post::Target,
+        settings: &engine_model::PostProcessSettings,
     ) -> Result<(), JsValue> {
         if let Ok(slot) = self.fault.lock()
             && let Some(message) = slot.as_ref()
@@ -2017,10 +2653,10 @@ impl SceneRenderer {
                         let parameters = part.features.parameters(textures[1] != TextureKey::White);
                         (
                             part.features,
-                            MaterialKey {
-                                textures,
-                                parameters,
-                            },
+                            self.attach_surface(
+                                MaterialKey::new(textures, parameters),
+                                e.surface.as_ref(),
+                            )?,
                         )
                     };
                     for (map, transform) in material.textures.iter().zip(features.transforms) {
@@ -2172,6 +2808,7 @@ impl SceneRenderer {
                         last.end = start + 1;
                     } else {
                         transparent_draws.push(TransparentDraw::Particles(sprites::QuadBatch {
+                            surface: None,
                             texture: quad.texture,
                             linear: true,
                             additive: quad.additive,
@@ -2198,7 +2835,16 @@ impl SceneRenderer {
                 bytemuck::cast_slice(&billboard_instances),
             );
         }
-        self.admit_materials(&batches)?;
+        let sprite_materials: Vec<_> = sprite_batches
+            .iter()
+            .map(|batch| self.sprite_material(batch.surface))
+            .collect::<Result<_, _>>()?;
+        let particle_material = self.sprite_material(None)?;
+        let mut material_keys: BTreeSet<_> =
+            batches.iter().map(|batch| batch.material.clone()).collect();
+        material_keys.extend(sprite_materials.iter().cloned());
+        material_keys.insert(particle_material.clone());
+        self.admit_materials(material_keys)?;
         if instances.len() > 50_000 {
             return Err(error(
                 "Renderer exceeds the 50,000 primitive-instance budget",
@@ -2231,7 +2877,7 @@ impl SceneRenderer {
         self.local_shadow_faces = if self.shadows { local_plan.faces } else { 0 };
         self.light_count = light_count;
         let uniforms = Uniforms {
-            lights_info: [light_count as f32, 0., 0., 0.],
+            lights_info: [light_count as f32, 0., self.presentation_time, 0.],
             lights,
             local_projections: local_plan.projections,
             view_projection: self.view_projection.to_cols_array_2d(),
@@ -2258,24 +2904,6 @@ impl SceneRenderer {
             self.queue
                 .write_buffer(&self.line_buffer, 0, bytemuck::cast_slice(&lines));
         }
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(error("GPU surface lost. Save scene changes and reload."));
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(error("GPU surface validation failed; see browser console"));
-            }
-        };
-        let view = frame.texture.create_view(&Default::default());
         // The scene target decodes/encodes sRGB around blending on both browser backends.
         let clear_channel = |value: f64| {
             if value <= 0.04045 {
@@ -2308,7 +2936,7 @@ impl SceneRenderer {
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
                 for batch in batches.iter().filter(|batch| !batch.blended) {
-                    self.draw_geometry_batch(&mut pass, batch, &skin_bindings);
+                    self.draw_geometry_batch(&mut pass, batch, &skin_bindings, true);
                 }
             }
         }
@@ -2367,7 +2995,7 @@ impl SceneRenderer {
                     );
                     pass.set_bind_group(0, group, &[]);
                     for batch in batches.iter().filter(|batch| !batch.blended) {
-                        self.draw_geometry_batch(&mut pass, batch, &skin_bindings);
+                        self.draw_geometry_batch(&mut pass, batch, &skin_bindings, true);
                     }
                 }
             }
@@ -2376,7 +3004,7 @@ impl SceneRenderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Lit scene and editor overlays"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.scene_color,
+                    view: &target.scene,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -2390,7 +3018,7 @@ impl SceneRenderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &self.depth,
+                    view: &target.depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.),
                         store: wgpu::StoreOp::Store,
@@ -2402,12 +3030,12 @@ impl SceneRenderer {
             // The editor grid is a background reference. Draw it first without depth writes so
             // opaque geometry covers it consistently, including low-precision WebGL depth paths.
             if grid_count > 0 {
-                pass.set_pipeline(&self.line_pipeline);
+                pass.set_pipeline(&self.scene_pipelines().grid);
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_vertex_buffer(0, self.line_buffer.slice(..));
                 pass.draw(0..grid_count, 0..1);
             }
-            pass.set_pipeline(&self.pipeline);
+            pass.set_pipeline(&self.scene_pipelines().opaque);
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_bind_group(1, &self.shadow_group, &[]);
             pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
@@ -2421,28 +3049,75 @@ impl SceneRenderer {
                     }
                     TransparentDraw::Particles(batch) => {
                         pass.set_pipeline(if batch.additive {
-                            &self.particle_additive_pipeline
+                            &self.scene_pipelines().additive_particles
                         } else {
-                            &self.particle_pipeline
+                            &self.scene_pipelines().particles
                         });
                         pass.set_bind_group(0, &self.camera_group, &[]);
                         pass.set_bind_group(1, self.quad_texture(&batch), &[]);
+                        pass.set_bind_group(2, &self.materials[&particle_material], &[]);
                         pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
                         pass.draw(0..6, batch.start..batch.end);
                     }
                 }
             }
-            for batch in sprite_batches {
+            for (batch, material) in sprite_batches.iter().zip(&sprite_materials) {
                 pass.set_pipeline(if batch.additive {
-                    &self.sprite_additive_pipeline
+                    &self.scene_pipelines().additive_sprites
                 } else {
-                    &self.sprite_pipeline
+                    &self.scene_pipelines().sprites
                 });
                 pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.set_bind_group(1, self.quad_texture(&batch), &[]);
+                pass.set_bind_group(1, self.quad_texture(batch), &[]);
+                pass.set_bind_group(2, &self.materials[material], &[]);
+                if let Some(id) = &material.program {
+                    let programs = self.programs.borrow();
+                    let program = &programs.programs[id];
+                    let color = if self.active_hdr {
+                        program.hdr.as_ref().unwrap_or(&program.ldr)
+                    } else {
+                        &program.ldr
+                    };
+                    pass.set_pipeline(if batch.additive {
+                        &color.sprite_additive
+                    } else {
+                        &color.sprite
+                    });
+                }
                 pass.set_vertex_buffer(0, self.sprite_buffer.slice(..));
                 pass.draw(0..6, batch.start..batch.end);
             }
+        }
+        self.post_pass_count += self.post_passes.process(
+            &self.device,
+            &mut encoder,
+            target,
+            settings,
+            self.exposure,
+            self.active_hdr,
+        );
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Editor overlays after tone mapping"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.output(settings.fxaa),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
             if lines.len() as u32 > grid_count {
                 pass.set_vertex_buffer(0, self.line_buffer.slice(..));
                 pass.set_pipeline(&self.overlay_pipeline);
@@ -2450,27 +3125,7 @@ impl SceneRenderer {
                 pass.draw(grid_count..lines.len() as u32, 0..1);
             }
         }
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Present linear-blended scene"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.present_pipeline);
-            pass.set_bind_group(0, &self.scene_color_group, &[]);
-            pass.draw(0..3, 0..1);
-        }
         self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
-        self.frame_count = self.frame_count.wrapping_add(1);
         Ok(())
     }
     fn editor_lines(&self, entities: &[RenderEntity]) -> (Vec<LineVertex>, u32) {
@@ -2783,9 +3438,9 @@ fn geometry_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some(if shadow {
-                "vertex_shadow"
+                "_engine_vertex_shadow"
             } else {
-                "vertex_main"
+                "_engine_vertex_main"
             }),
             compilation_options: Default::default(),
             buffers: &[
@@ -2804,9 +3459,9 @@ fn geometry_pipeline(
         fragment: Some(wgpu::FragmentState {
             module: shader,
             entry_point: Some(if shadow {
-                "fragment_shadow"
+                "_engine_fragment_shadow"
             } else {
-                "fragment_main"
+                "_engine_fragment_main"
             }),
             compilation_options: Default::default(),
             targets: if shadow { &[] } else { &targets },
@@ -2865,7 +3520,7 @@ fn line_pipeline_fn(
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vertex_line"),
+            entry_point: Some("_engine_vertex_line"),
             compilation_options: Default::default(),
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: std::mem::size_of::<LineVertex>() as u64,
@@ -2875,7 +3530,7 @@ fn line_pipeline_fn(
         },
         fragment: Some(wgpu::FragmentState {
             module: shader,
-            entry_point: Some("fragment_line"),
+            entry_point: Some("_engine_fragment_line"),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,

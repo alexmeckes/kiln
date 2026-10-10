@@ -87,8 +87,10 @@ before 2D overlays.
 
 This is primitive sorting, not order-independent transparency: intersecting,
 concave or mutually overlapping transparent triangles can have ordering artifacts.
-The existing exposure, fog and ACES approximation operate per surface before its
-linear-target blend; this is not an HDR accumulation pipeline. Picking remains
+Fog remains a surface operation. Lighting, emission and transparency now accumulate
+in the selected linear scene target before final exposure and ACES tone mapping.
+See [renderer extensibility](renderer-extensibility.md) for HDR capability fallback,
+bloom, color adjustment, FXAA and authored fragment programs. Picking remains
 geometric, including through visually transparent or masked pixels. It does not
 sample texture alpha.
 

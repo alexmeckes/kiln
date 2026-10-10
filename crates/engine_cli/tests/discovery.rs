@@ -268,6 +268,7 @@ fn all_transports_share_focused_pages_exact_details_and_discovery_contract() {
         ("profile", "profile_schema"),
         ("debug", "debug_schema"),
         ("character", "character_schema"),
+        ("material", "material_schema"),
         ("navigation", "navigation_schema"),
         ("effects", "effects_schema"),
         ("tiles", "tiles_schema"),

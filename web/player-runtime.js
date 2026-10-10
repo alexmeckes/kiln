@@ -15,24 +15,33 @@ export async function loadRenderAssets(
   checkCurrent();
   await prepareMeasuredUiFonts(simulation, options);
   checkCurrent();
+  // Programs declare texture dependencies. Resolve textures only after program
+  // admission so an exported material never relies on an unrelated cache entry.
   const groups = [
-    [JSON.parse(renderer.missing_assets(simulation)), 'import_glb'],
-    [JSON.parse(renderer.missing_textures(simulation)), 'import_texture'],
+    ['missing_assets', 'import_glb', 'mesh'],
+    ['missing_material_programs', 'import_material_program', 'material_program'],
+    ['missing_textures', 'import_texture', 'texture'],
   ];
-  for (const [ids, method] of groups) {
-    for (const id of ids) {
+  for (const [missing, method, kind] of groups) {
+    if (!renderer[missing]) continue;
+    for (const id of JSON.parse(renderer[missing](simulation))) {
       if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('Invalid content-addressed render asset');
       checkCurrent();
       const bytes = await loadAssetBytes(id, assetUrl(id), options.signal);
       checkCurrent();
-      const metadata = JSON.parse(renderer[method](id, new Uint8Array(bytes)) || '{}');
+      const metadata = JSON.parse((await renderer[method](id, new Uint8Array(bytes))) || '{}');
+      checkCurrent();
       options.onImport?.({
         id,
-        kind: method === 'import_glb' ? 'mesh' : 'texture',
+        kind,
         metadata,
         bytes: bytes.byteLength,
       });
     }
+  }
+  if (renderer.prepare_scene_render_pipeline) {
+    await renderer.prepare_scene_render_pipeline(simulation);
+    checkCurrent();
   }
 }
 
@@ -121,13 +130,17 @@ export function recoverableTransition(status) {
 export function retainRenderAssets(renderer, simulations) {
   if (!renderer?.render_asset_ids || !renderer?.retain_render_assets) return;
   const meshes = new Set(),
-    textures = new Set();
+    textures = new Set(),
+    programs = new Set();
   for (const simulation of simulations.filter(Boolean)) {
     const references = JSON.parse(renderer.render_asset_ids(simulation));
     references.meshes.forEach((id) => meshes.add(id));
     references.textures.forEach((id) => textures.add(id));
+    (references.programs || []).forEach((id) => programs.add(id));
   }
-  renderer.retain_render_assets(JSON.stringify({ meshes: [...meshes], textures: [...textures] }));
+  renderer.retain_render_assets(
+    JSON.stringify({ meshes: [...meshes], textures: [...textures], programs: [...programs] }),
+  );
 }
 
 // Admission is synchronous once bytes are available. draw() validates bindings

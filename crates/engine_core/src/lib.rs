@@ -27,7 +27,9 @@ mod material;
 mod morph;
 pub use morph::{MAX_MORPH_TARGETS, MORPH_WEIGHTS, MorphWeights};
 mod presentation2d;
+mod render_extensions;
 pub use material::{AlphaMode, Light, LightKind, Material, RenderLight, RenderMaterialFeatures};
+pub use render_extensions::{RenderPipeline, Surface};
 pub mod profiling;
 pub mod progress;
 mod skin;
@@ -124,6 +126,10 @@ pub struct RenderEntity {
     pub color_texture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material_features: Option<RenderMaterialFeatures>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<engine_model::SurfaceDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_pipeline: Option<engine_model::RenderPipeline>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<RenderLight>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -324,6 +330,9 @@ impl EngineBuilder {
         morph::register(&mut out).expect("builtin morph registration");
         out.bind_component::<Material>("engine.material@1").unwrap();
         out.bind_component::<Light>("engine.light@1").unwrap();
+        out.bind_component::<Surface>("engine.surface@1").unwrap();
+        out.bind_component::<RenderPipeline>("engine.render_pipeline@1")
+            .unwrap();
         out.bind_component::<Lod>("engine.lod@1").unwrap();
         out.bind_component::<Sprite>("engine.sprite@1").unwrap();
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
@@ -1282,6 +1291,10 @@ impl EngineWorld {
                     material_override: material.is_some(),
                     color_texture: material.and_then(|m| m.color_texture.clone()),
                     material_features: material.and_then(Material::features),
+                    surface: self.get::<Surface>(id).map(|surface| surface.0.clone()),
+                    render_pipeline: self
+                        .get::<RenderPipeline>(id)
+                        .map(|pipeline| pipeline.0.clone()),
                     light: self.get::<Light>(id).map(|light| light.0.clone()),
                     lod: self.get::<Lod>(id).map(|lod| lod.0.clone()),
                     world_matrix: Some(self.world_matrix(id)?.to_cols_array_2d()),

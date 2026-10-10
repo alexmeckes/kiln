@@ -1,0 +1,206 @@
+{
+  "format": "engine-renderer-extensibility-acceptance-v1",
+  "date": "2026-10-09",
+  "status": "passed",
+  "base_commit": "1975b759ea51d06cf3f1ae8ebfa52b6b91fc386b",
+  "scope": "Reusable named camera targets and composition, HDR postprocessing, portable 2D/3D fragment programs, and guarded material authoring. Generic engine fixtures; no example-game rules.",
+  "artifacts": {
+    "target/debug/engine": "c5315bd3f094ffa7213cb428dc16ab88e5aec581722f9c1ad8096f48ed77b385",
+    "web/pkg/engine_web_bg.wasm": "18a90aea687f69085ec71ba054714ac2c051020607f8ba1c0645b6f3fb651b64",
+    "web/pkg/engine_web.js": "142ed7cb0089c0b55bd0a7f9b1da0e0b6c61e2f1786990ece12665f958c5c37e"
+  },
+  "quality": {
+    "workspace": {
+      "command": "cargo test --workspace --locked -- --test-threads=1",
+      "passed": 1016,
+      "failed": 0,
+      "ignored": 4,
+      "completed_groups": 127
+    },
+    "late_http_regression": {
+      "command": "cargo test -p engine_cli --test project_service real_http_material_import_accepts_json_and_revalidates_source_and_dependencies --locked -j 3",
+      "passed": 1,
+      "note": "Added after the workspace run compiled its test binaries; verifies the final HTTP MIME change, dependency integrity and exact immutable imports."
+    },
+    "renderer_tests": 46,
+    "strict_clippy": [
+      "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings"
+    ],
+    "formatting": "npm run format:check, scoped fixture Prettier and git diff --check passed",
+    "browser_host": {
+      "command": "npm run test:host",
+      "harnesses": 21,
+      "passed": true,
+      "scope": "Actual host functions with controlled device/DOM mocks; real browser evidence is separate"
+    },
+    "notes": "Existing vendored tiny_http warnings remain. Four existing fault-worker tests are ignored by the normal workspace suite. Some macOS processes paused in _dyld_start before test execution; the complete run exited successfully."
+  },
+  "native_wasm": {
+    "material_compiler": {
+      "command": "node crates/engine_assets/examples/verify_material_program.mjs",
+      "passed": true,
+      "cases": [
+        "duplicate_error",
+        "fanout_error",
+        "identity",
+        "loop_error",
+        "textured",
+        "unicode_error"
+      ],
+      "comparison": "Exact complete generated WGSL, bindings, cost stats, typed parameter packing, dependencies and source-relative diagnostics; CPU WGSL/GLSL ES300 compilation, no GPU device evidence"
+    },
+    "public_package_checks": [
+      "scripts/check-conformance.mjs",
+      "scripts/check-physics-conformance.mjs",
+      "scripts/check-game-host-view.mjs",
+      "scripts/check-player.mjs",
+      "scripts/check-character-assets.mjs",
+      "scripts/check-world-bindings.mjs"
+    ],
+    "legacy_replay": {
+      "ticks": 10000,
+      "state_hash": "8e9c0c28e3d3380a5e12471937ea4f50f120607d1437212f2376fd9193561153"
+    }
+  },
+  "browser": {
+    "method": "CUA controls and DOM readouts on task-owned port 4192 after reloading final web/pkg build",
+    "backends": [
+      "BrowserWebGpu",
+      "Gl"
+    ],
+    "canvas": [
+      800,
+      500
+    ],
+    "passed": true,
+    "complete_simulation_state_unchanged": true,
+    "same_device_backend_hashes_match": true,
+    "cases": [
+      {
+        "name": "3D baseline",
+        "pixel_sha256": "223a5cd12666371b36cf8aba450413809efc55b05a7f67d9af8a8a286cb399d2",
+        "mean_rgb": 23.534156666666668
+      },
+      {
+        "name": "3D authored tint",
+        "pixel_sha256": "72dc77f14675956deb30711494c29a4fb1feda6d9a6d59e5a321b8bdb6d8e59c",
+        "mean_rgb": 13.02865
+      },
+      {
+        "name": "3D dissolve",
+        "pixel_sha256": "8ed92f7afacf4a8a42fa8a86764d9e8275310f68150a6b8c85e024e6f1b69d52",
+        "mean_rgb": 10.988928333333334
+      },
+      {
+        "name": "2D baseline",
+        "pixel_sha256": "d6e3d074be94396de1edfcea3959292fb44090e16ecd73a80f78889ae7322b60",
+        "mean_rgb": 52.753616666666666
+      },
+      {
+        "name": "2D authored tint",
+        "pixel_sha256": "44921b69cd07bff18653a9cbadf3263c6976783e859516de7cd4d5d09e38644a",
+        "mean_rgb": 29.64866
+      },
+      {
+        "name": "2D dissolve",
+        "pixel_sha256": "859b53a5efa1d55e6df76d2e3a67ab988cbafbec9d515745200ff35779ff19d3",
+        "mean_rgb": 21.835335833333332
+      },
+      {
+        "name": "HDR emission",
+        "pixel_sha256": "2d662eebe3c54465f6cfca186acb5b08cb66a210d5a0c8ce5af5e88cbaa9d6ce",
+        "mean_rgb": 30.595484166666665
+      },
+      {
+        "name": "HDR bloom",
+        "pixel_sha256": "c314ff97e55c93c9f7bf8662b79743285a59ce4a7df34ab6861556f11aab8f73",
+        "mean_rgb": 51.38397166666667
+      },
+      {
+        "name": "Color adjustment",
+        "pixel_sha256": "6beb64e4372af18e64b047570cc3ceab14c349d5fd96438968ca391770b905c0",
+        "mean_rgb": 18.610851666666665
+      },
+      {
+        "name": "FXAA",
+        "pixel_sha256": "849586a20b9f5a5f26d0d9628096a10677de869af136f50b425548d6f2142111",
+        "mean_rgb": 23.5775175
+      },
+      {
+        "name": "Secondary camera",
+        "pixel_sha256": "6d968ed6deb0d5cfba234e3495123b523d399eba5ef5601e6b55f7b3b0d07280",
+        "mean_rgb": 25.276060833333332
+      },
+      {
+        "name": "LDR explicit",
+        "pixel_sha256": "e10d5071e662f17753a2f9510a56411a593ae1b65f3b917a6df17f68408d8f43",
+        "mean_rgb": 23.833493333333333
+      },
+      {
+        "name": "Extreme HDR light",
+        "pixel_sha256": "6960ee5eea86458084824c0ccb49d9fc1d817250780b939ac9145b6ac3c593ba",
+        "mean_rgb": 27.4851275
+      },
+      {
+        "name": "2D HDR emission",
+        "pixel_sha256": "0059c9779b30a2c70d15fb7b4a596f1205c67a7d155d58154abbeebe405aff8a",
+        "mean_rgb": 68.13508666666667
+      },
+      {
+        "name": "2D HDR bloom",
+        "pixel_sha256": "5dc63aca2d895904f3e9cba149132dcad5caa13def68d2f6a6f451827c2c11c7",
+        "mean_rgb": 100.853205
+      }
+    ],
+    "admission_checks": {
+      "failed_shader_retained": true,
+      "shader_source_rejected": true,
+      "invalid_pipeline_rejected": true,
+      "cached_configuration_supersedes_pending": true,
+      "concurrent_program_imports_shared": true,
+      "manual_configuration_survives_candidate": true
+    },
+    "regression": "Manual selection retention failed on previous build and passed on final WebGPU and WebGL builds",
+    "observations": {
+      "default_target_bytes": 11200000,
+      "secondary_target_bytes": 13043200,
+      "ldr_target_bytes": 8800000,
+      "default_passes": 7,
+      "bloom_passes": 10,
+      "fxaa_passes": 8,
+      "secondary_view_passes": 12,
+      "selected_hdr": "rgba16float",
+      "explicit_ldr": "rgba8unorm",
+      "pending_programs_after_admission": 0
+    },
+    "visual_review": [
+      "WebGPU secondary camera composition",
+      "WebGPU HDR bloom",
+      "WebGL sprite dissolve",
+      "Studio imported material on a primitive"
+    ],
+    "studio": {
+      "port": 4193,
+      "passed": true,
+      "flow": "Upload .material through file chooser; select asset; prepare with original guards; persist engine.surface@1; render material",
+      "program_asset": "755772edaf83500f59df99c5e9c14cd6b31750461bed1e6c2a8ff3bc0ef48896",
+      "console_errors": 0,
+      "audio_enabled": false
+    },
+    "limits": "Same-device pixel agreement is evidence only, not a cross-device golden guarantee or performance measurement. Both devices supported HDR, so unsupported-HDR device fallback was not exercised; explicit LDR was rendered."
+  },
+  "review_fixes": [
+    "Concurrent immutable program imports share admission; pending GPU/source reservations survive cancellation until settlement.",
+    "Cached configuration selection supersedes pending work; accepted manual configuration remains prepared while an authored candidate is staged.",
+    "Shader namespaces cannot collide with engine helpers; finite HDR sanitization covers additive overflow before postprocessing.",
+    "Superseded Studio loads cannot prune newer candidates; player transition cancellation retires pending render resources.",
+    "HTTP accepts validated material JSON assets; Studio prepares surface operations instead of routing materials through audio authoring."
+  ],
+  "limits": [
+    "Fragment programs only: no custom vertex deformation, arbitrary render-pass graphs or recursive render-target sampling.",
+    "Four additional camera views; primary-camera geometric picking only.",
+    "Material preview is an isolated descriptor and reports gpu_verified:false. Device execution is established separately by browser evidence.",
+    "GPU allocation/pass counters are observable bounds, not driver residency or frame-time measurements."
+  ]
+}

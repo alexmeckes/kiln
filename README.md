@@ -24,6 +24,11 @@ atlas animation, curves, complete saves, and shared agent/Studio previews.
 See [the particle guide](docs/particles.md), the `Effects` tab, and the two
 `examples/particles*.scene.json` galleries.
 
+The [renderer extension contracts](docs/renderer-extensibility.md) add named
+offscreen camera views, HDR/post-processing and portable authored fragment
+programs for 2D and 3D surfaces. Agents compile and preview unpublished programs
+through `engine material`, then publish with the original scene guards.
+
 The [2D content pipeline](docs/tilesets.md) gives agents and Studio shared named
 tilesets, collision generation, paint/fill/rectangle edits, and room stamps.
 Explicit terrain groups add 16 cardinal or 47 corner-aware variants, with

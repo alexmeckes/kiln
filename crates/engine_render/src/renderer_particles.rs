@@ -103,6 +103,7 @@ pub(super) fn frame<'a>(
             continue;
         }
         let quad = sprites::Quad {
+            surface: None,
             entity: &particle.emitter,
             texture: particle.texture.as_deref(),
             additive: particle.blend == ParticleBlend::Additive,

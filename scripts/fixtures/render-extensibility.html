@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Engine renderer extensibility</title>
+<style>
+  body {
+    margin: 0;
+    background: #101923;
+    color: #dae7ef;
+    font: 14px system-ui;
+  }
+  header {
+    padding: 14px 20px;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-size: 20px;
+  }
+  button {
+    margin: 3px;
+    padding: 7px 10px;
+  }
+  canvas {
+    display: block;
+    width: 800px;
+    height: 500px;
+    max-width: 100%;
+  }
+  pre {
+    white-space: pre-wrap;
+    padding: 10px 20px;
+    margin: 0;
+  }
+</style>
+<header>
+  <h1>Renderer extensibility — isolated public API fixtures</h1>
+  <div id="controls"></div>
+</header>
+<canvas id="canvas" width="800" height="500"></canvas>
+<pre id="result">Initializing…</pre>
+<script type="module" src="/render-extensibility.mjs"></script>

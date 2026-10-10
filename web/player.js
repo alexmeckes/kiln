@@ -139,7 +139,10 @@ async function playerOperation(operation) {
     const status = sessionStatus(simulation);
     simulation.cancel_transition(status.epoch);
     transitionLoading = false;
+    // Cancellation also revokes pending GPU candidates. A save can take this
+    // path without installing another scene that would otherwise prune them.
     loadingAssets = false;
+    retainRenderAssets(renderer, [simulation]);
   }
   const wasRunning = running;
   resetClock('load', true);
@@ -429,7 +432,9 @@ function draw(now) {
     frame.host_update_ms = performance.now() - hostStart;
     const missing =
       JSON.parse(renderer.missing_assets(simulation)).length +
-      JSON.parse(renderer.missing_textures(simulation)).length;
+      JSON.parse(renderer.missing_textures(simulation)).length +
+      JSON.parse(renderer.missing_material_programs?.(simulation) || '[]').length +
+      Number(renderer.render_pipeline_ready?.(simulation) === false);
     if (missing && !loadingAssets) {
       const owner = simulation;
       const token = runtimeGeneration.begin(owner);

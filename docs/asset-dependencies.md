@@ -16,7 +16,8 @@ recipe binding separately grants reimport ownership of that field.
 
 The public types live in `engine_model` and are reexported by `engine_core`:
 
-- `AssetKind::{Mesh, Texture, Audio}` describes GLB, PNG/JPEG and WAV content.
+- `AssetKind::{Mesh, Texture, Audio, MaterialProgram}` describes GLB, PNG/JPEG, WAV
+  and validated material-program JSON content.
 - `AssetPathSegment::field(name)` selects one required object field.
 - `AssetPathSegment::optional_field(name)` skips an absent or null field and its
   remaining subtree. A present non-null value must satisfy the declared shape.
@@ -107,7 +108,12 @@ the existing ownership restrictions. Export uses the same declarations for the
 selected scene or reachable world's asset union. This is closure over the authored
 declarations, not discovery of arbitrary assets requested later by game code.
 
-Built-in declarations cover mesh assets; optional material color, normal,
+Material programs add an explicit immutable texture closure during project
+admission and export. Their `/program` scene field remains the guarded reimport
+binding; textures inside program JSON are inspected through `engine material` and
+are never presented as mutable scene fields. See [material programs](material-programs.md).
+
+Built-in declarations cover material programs; mesh assets; optional material color, normal,
 metallic/roughness and emissive maps; sprite and tilemap textures; level-map
 tileset textures; audio sources; optional particle atlas textures; and every
 audio-mixer cue variant. Lumen Tactics declares its campaign `texture` and `sound`

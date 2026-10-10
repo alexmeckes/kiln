@@ -111,6 +111,43 @@ impl ArenaRenderer {
         self.renderer.import_texture(asset_id, bytes)
     }
 
+    /// Compile and stage an immutable authored fragment program. The returned
+    /// Promise owns its GPU error scope; it never borrows this renderer across
+    /// an await. A rejected candidate leaves the previous program available.
+    pub fn import_material_program(
+        &mut self,
+        asset_id: &str,
+        bytes: &[u8],
+    ) -> Result<js_sys::Promise, JsValue> {
+        self.renderer.import_material_program(asset_id, bytes)
+    }
+
+    pub fn missing_material_programs(&self, simulation: &WasmSimulation) -> String {
+        self.renderer
+            .missing_material_programs(simulation.simulation().engine().presentation_ref())
+    }
+
+    /// Configure a detached renderer preview. Authored scene declarations take
+    /// precedence while present; this operation never changes a scene or tick.
+    pub fn configure_render_pipeline(&mut self, json: &str) -> Result<js_sys::Promise, JsValue> {
+        self.renderer.configure_render_pipeline(json)
+    }
+
+    /// Asset admission prepares the complete target set before a candidate can
+    /// draw. Selecting an already prepared scene remains synchronous.
+    pub fn prepare_scene_render_pipeline(
+        &mut self,
+        simulation: &WasmSimulation,
+    ) -> Result<js_sys::Promise, JsValue> {
+        self.renderer
+            .prepare_scene_render_pipeline(simulation.simulation().engine().presentation_ref())
+    }
+
+    pub fn render_pipeline_ready(&self, simulation: &WasmSimulation) -> bool {
+        self.renderer
+            .render_pipeline_ready(simulation.simulation().engine().presentation_ref())
+    }
+
     pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), JsValue> {
         self.renderer.retain_render_assets(references_json)
     }
@@ -272,6 +309,10 @@ impl ArenaRenderer {
 
     pub fn draw(&mut self, simulation: &WasmSimulation) -> Result<(), JsValue> {
         let engine = simulation.simulation().engine();
+        // A bounded, reproducible shader clock. Draw frequency and background
+        // browser time never advance it; wrapping avoids unbounded f32 inputs.
+        self.renderer
+            .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         let particles = engine_features::extract_particles(engine.world()).map_err(error)?;
         self.renderer
             .draw_entities(engine.presentation_ref(), &particles)?;
@@ -287,6 +328,8 @@ impl ArenaRenderer {
     ) -> Result<(), JsValue> {
         let alpha = crate::presentation::checked_alpha(alpha).map_err(error)?;
         let engine = simulation.simulation().engine();
+        self.renderer
+            .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         let entities = simulation
             .presentation
             .entities(engine, alpha)

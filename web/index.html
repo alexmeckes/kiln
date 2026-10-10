@@ -53,7 +53,7 @@
           <input
             id="asset-file"
             type="file"
-            accept=".glb,.png,.jpg,.jpeg,.wav,model/gltf-binary,image/png,image/jpeg,audio/wav"
+            accept=".glb,.png,.jpg,.jpeg,.wav,.material,application/json,model/gltf-binary,image/png,image/jpeg,audio/wav"
             hidden
           />
         </section>
@@ -161,10 +161,12 @@
           </div>
           <section id="assets-panel" class="bottom-content active">
             <div id="asset-list" class="asset-list">
-              <p class="empty-note">Import GLB meshes, PNG/JPEG textures or WAV sounds.</p>
+              <p class="empty-note">
+                Import GLB meshes, PNG/JPEG textures, WAV sounds or .material programs.
+              </p>
             </div>
             <div class="asset-hint">
-              Meshes instantiate · Textures and audio attach to the selected entity ·
+              Meshes instantiate · Textures, audio and materials attach to the selected entity ·
               Content-addressed assets
             </div>
           </section>

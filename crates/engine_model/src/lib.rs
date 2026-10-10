@@ -27,7 +27,14 @@ pub use material::{
     TextureTransform,
 };
 mod render_detail;
+mod render_extension_validation;
 pub use render_detail::LodDefinition;
+mod render_pipeline;
+pub use render_pipeline::{
+    BloomSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS, MAX_SURFACE_PARAMETERS,
+    PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera, SurfaceDefinition,
+    ViewProjection,
+};
 mod validation;
 pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap};
 pub use validation::ValidationContext;
@@ -924,9 +931,12 @@ pub fn builtin_registry() -> ComponentRegistry {
         .unwrap();
     material::register(&mut registry);
     render_detail::register(&mut registry);
+    render_pipeline::register(&mut registry);
+    render_extension_validation::register(&mut registry);
     presentation2d::register(&mut registry);
     for (component, kind, field) in [
         ("engine.mesh@1", AssetKind::Mesh, "asset"),
+        ("engine.surface@1", AssetKind::MaterialProgram, "program"),
         ("engine.sprite@1", AssetKind::Texture, "texture"),
         ("engine.tilemap@1", AssetKind::Texture, "texture"),
     ] {

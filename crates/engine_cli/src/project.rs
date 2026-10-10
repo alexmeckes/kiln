@@ -14,6 +14,7 @@ use uuid::Uuid;
 pub const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_PROJECT_FILES: usize = 10_000;
 pub const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
+const ASSET_EXTENSIONS: [&str; 5] = ["glb", "png", "jpg", "wav", "material"];
 
 #[derive(Clone)]
 pub struct Project {
@@ -264,6 +265,10 @@ impl Project {
     pub fn import_asset(&self, bytes: &[u8]) -> Result<Value, CliError> {
         let _guard = self.authored_guard()?;
         let (extension, mime) = asset_format(bytes)?;
+        if extension == "material" {
+            let program = crate::material::parse_program(bytes)?;
+            crate::material::texture_dependencies(&program, |id| self.asset_bytes(id))?;
+        }
         let asset_id = digest(bytes);
         let relative = format!("assets/{asset_id}.{extension}");
         let path = confined_path(&self.root, &relative, true)?;
@@ -301,9 +306,10 @@ impl Project {
         for entry in fs::read_dir(&path).map_err(|e| CliError::io(&path, e))? {
             let entry = entry.map_err(|e| CliError::io(&path, e))?;
             let name = entry.file_name().to_string_lossy().into_owned();
-            if let Some((id, extension)) = name.rsplit_once('.').filter(|(id, extension)| {
-                is_asset_id(id) && ["glb", "png", "jpg", "wav"].contains(extension)
-            }) {
+            if let Some((id, extension)) = name
+                .rsplit_once('.')
+                .filter(|(id, extension)| is_asset_id(id) && ASSET_EXTENSIONS.contains(extension))
+            {
                 let metadata = fs::symlink_metadata(entry.path())
                     .map_err(|e| CliError::io(&entry.path(), e))?;
                 if !metadata.is_file() {
@@ -332,7 +338,7 @@ impl Project {
                 json!({}),
             ));
         }
-        let relative = ["glb", "png", "jpg", "wav"]
+        let relative = ASSET_EXTENSIONS
             .into_iter()
             .map(|extension| format!("assets/{id}.{extension}"))
             .find(|path| self.root.join(path).exists())
@@ -384,6 +390,16 @@ impl Project {
                         "reference":crate::asset_references::reference_details(resolved)});
                     error
                 })?;
+                if format == "material" {
+                    let program = crate::material::parse_program(&bytes)?;
+                    crate::material::texture_dependencies(&program, &read_asset).map_err(
+                        |mut error| {
+                            error.details = json!({"cause":error.details,
+                            "reference":crate::asset_references::reference_details(resolved)});
+                            error
+                        },
+                    )?;
+                }
                 kinds.insert(reference.asset_id.clone(), asset_kind(format));
             }
             if kinds[&reference.asset_id] != reference.kind.as_str() {
@@ -397,6 +413,7 @@ impl Project {
             }
         }
         crate::character::validate_bindings_with(scene, &read_asset)?;
+        crate::material::validate_bindings_with(scene, &read_asset)?;
         Ok(())
     }
 
@@ -485,7 +502,10 @@ impl Project {
         let mut ids = BTreeSet::new();
         for scene in &scenes {
             self.validate_assets(scene)?;
-            ids.extend(referenced_assets(scene)?);
+            ids.extend(crate::material::dependency_closure(
+                referenced_assets(scene)?,
+                |id| self.asset_bytes(id),
+            )?);
         }
         let world_bytes = world
             .as_ref()
@@ -744,6 +764,7 @@ pub fn asset_kind(extension: &str) -> &'static str {
         "glb" => "mesh",
         "png" | "jpg" => "texture",
         "wav" => "audio",
+        "material" => "material_program",
         _ => "unknown",
     }
 }
@@ -754,6 +775,7 @@ pub fn asset_mime(extension: &str) -> &'static str {
         "png" => "image/png",
         "jpg" => "image/jpeg",
         "wav" => "audio/wav",
+        "material" => "application/json",
         _ => "application/octet-stream",
     }
 }
@@ -764,6 +786,15 @@ pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliErr
             "Assets are limited to 32 MiB",
             json!({}),
         ));
+    }
+    if bytes
+        .iter()
+        .copied()
+        .find(|byte| !byte.is_ascii_whitespace())
+        == Some(b'{')
+    {
+        crate::material::parse_program(bytes)?;
+        return Ok(("material", asset_mime("material")));
     }
     if bytes.starts_with(b"glTF") {
         validate_glb(bytes)?;
@@ -839,7 +870,7 @@ pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliErr
     }
     Err(CliError::new(
         "invalid_asset",
-        "Supported assets are embedded GLB 2.0, PNG/JPEG up to 4096 pixels per dimension, and PCM/float WAV",
+        "Supported assets are embedded GLB 2.0, PNG/JPEG up to 4096 pixels per dimension, PCM/float WAV, and validated engine-material-program JSON",
         json!({}),
     ))
 }

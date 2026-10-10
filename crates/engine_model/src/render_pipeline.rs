@@ -1,0 +1,348 @@
+//! Portable render configuration. These authored values describe presentation;
+//! they never select a simulation camera or change entity activity/physics.
+use crate::{ComponentRegistry, Diagnostic};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const MAX_RENDER_VIEWS: usize = 4;
+pub const MAX_RENDER_VIEW_PIXELS: u64 = 4_194_304;
+pub const MAX_SURFACE_PARAMETERS: usize = 16;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SurfaceDefinition {
+    pub program: String,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, Value>,
+}
+impl SurfaceDefinition {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.program.len() != 64
+            || !self
+                .program
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(
+                "Surface program requires a lowercase SHA256 material-program asset ID".into(),
+            );
+        }
+        if self.parameters.len() > MAX_SURFACE_PARAMETERS {
+            return Err("A surface allows at most 16 parameter overrides".into());
+        }
+        for (name, value) in &self.parameters {
+            if !parameter_name(name) || !parameter_value(value) {
+                return Err(format!(
+                    "Parameter {name} requires an ASCII identifier and finite scalar or vec2/3/4 within +/-10000"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+fn parameter_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name.as_bytes()[0].is_ascii_alphabetic()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+fn parameter_value(value: &Value) -> bool {
+    let scalar = |v: &Value| {
+        v.as_f64()
+            .is_some_and(|f| f.is_finite() && f.abs() <= 10000.)
+    };
+    scalar(value)
+        || value
+            .as_array()
+            .is_some_and(|a| (2..=4).contains(&a.len()) && a.iter().all(scalar))
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HdrMode {
+    Off,
+    #[default]
+    Auto,
+    Required,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RenderPipeline {
+    pub hdr: HdrMode,
+    pub post: PostProcessSettings,
+    /// Additional fixed-resolution targets, composited over the primary view.
+    pub views: Vec<RenderView>,
+}
+impl RenderPipeline {
+    /// Validate authored numeric bounds before narrowing JSON numbers to f32.
+    /// Renderer configuration and scene admission share this decoder.
+    pub fn parse_value(value: Value) -> Result<Self, String> {
+        validate_authored_numbers(&value)?;
+        let config: Self = serde_json::from_value(value).map_err(|error| error.to_string())?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        self.post.validate()?;
+        if self.hdr == HdrMode::Off && self.post.bloom.enabled {
+            return Err("Bloom requires hdr auto or required; auto fallback must be reported by the renderer".into());
+        }
+        if self.views.len() > MAX_RENDER_VIEWS {
+            return Err("At most four additional render views are supported".into());
+        }
+        let mut names = BTreeSet::new();
+        let mut pixels = 0u64;
+        for view in &self.views {
+            view.validate()?;
+            if !names.insert(&view.id) {
+                return Err(format!("Duplicate render view {}", view.id));
+            }
+            pixels += u64::from(view.size[0]) * u64::from(view.size[1]);
+        }
+        if pixels > MAX_RENDER_VIEW_PIXELS {
+            return Err("Additional render targets exceed 4194304 total pixels".into());
+        }
+        Ok(())
+    }
+}
+
+fn validate_authored_numbers(value: &Value) -> Result<(), String> {
+    for (path, low, high) in [
+        ("/post/exposure", 0., 16.),
+        ("/post/saturation", 0., 4.),
+        ("/post/contrast", 0., 4.),
+        ("/post/bloom/strength", 0., 4.),
+        ("/post/bloom/threshold", 0., 64.),
+        ("/post/bloom/radius", 0.5, 8.),
+    ] {
+        authored_number(value.pointer(path), low, high, path)?;
+    }
+    if let Some(tint) = value.pointer("/post/tint").and_then(Value::as_array) {
+        for number in tint {
+            authored_number(Some(number), 0., 4., "/post/tint")?;
+        }
+    }
+    if let Some(views) = value.get("views").and_then(Value::as_array) {
+        for (index, view) in views.iter().enumerate() {
+            let path = format!("/views/{index}");
+            authored_number(view.get("opacity"), 0., 1., &format!("{path}/opacity"))?;
+            if let Some(rect) = view.get("rect").and_then(Value::as_array) {
+                for number in rect {
+                    authored_number(Some(number), 0., 1., &format!("{path}/rect"))?;
+                }
+                if rect.len() == 4
+                    && (rect[0].as_f64().unwrap() + rect[2].as_f64().unwrap() > 1.
+                        || rect[1].as_f64().unwrap() + rect[3].as_f64().unwrap() > 1.)
+                {
+                    return Err(format!("{path}/rect exceeds the normalized view bounds"));
+                }
+            }
+            for (field, low, high) in [
+                ("yaw", -100000., 100000.),
+                ("pitch", -1.54, 1.54),
+                ("distance", 0.1, 1800.),
+                ("ortho_height", 0.1, 4000.),
+                ("fov_y", 0.1, 2.5),
+                ("near", 0.001, 10.),
+                ("far", 0.001, 100000.),
+            ] {
+                authored_number(
+                    view.pointer(&format!("/camera/{field}")),
+                    low,
+                    high,
+                    &format!("{path}/camera/{field}"),
+                )?;
+            }
+            if let Some(target) = view.pointer("/camera/target").and_then(Value::as_array) {
+                for number in target {
+                    authored_number(
+                        Some(number),
+                        -100000.,
+                        100000.,
+                        &format!("{path}/camera/target"),
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn authored_number(value: Option<&Value>, low: f64, high: f64, path: &str) -> Result<(), String> {
+    if value.is_some_and(|value| {
+        !value
+            .as_f64()
+            .is_some_and(|number| number.is_finite() && (low..=high).contains(&number))
+    }) {
+        return Err(format!(
+            "{path} requires a finite authored number within {low}..{high}"
+        ));
+    }
+    Ok(())
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct BloomSettings {
+    pub enabled: bool,
+    pub strength: f32,
+    pub threshold: f32,
+    /// Screen-space kernel radius; the number of shader samples stays bounded.
+    pub radius: f32,
+}
+impl Default for BloomSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            strength: 0.25,
+            threshold: 1.,
+            radius: 2.,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct PostProcessSettings {
+    /// Multiplier of the scene environment exposure, applied during presentation.
+    pub exposure: f32,
+    pub bloom: BloomSettings,
+    pub saturation: f32,
+    pub contrast: f32,
+    pub tint: [f32; 3],
+    pub fxaa: bool,
+}
+impl Default for PostProcessSettings {
+    fn default() -> Self {
+        Self {
+            exposure: 1.,
+            bloom: BloomSettings::default(),
+            saturation: 1.,
+            contrast: 1.,
+            tint: [1.; 3],
+            fxaa: false,
+        }
+    }
+}
+impl PostProcessSettings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !bounded(self.exposure, 0., 16.)
+            || !bounded(self.saturation, 0., 4.)
+            || !bounded(self.contrast, 0., 4.)
+            || self.tint.iter().any(|v| !bounded(*v, 0., 4.))
+            || !bounded(self.bloom.strength, 0., 4.)
+            || !bounded(self.bloom.threshold, 0., 64.)
+            || !bounded(self.bloom.radius, 0.5, 8.)
+        {
+            return Err("Invalid postprocessing bounds: exposure 0..16; saturation/contrast/tint/bloom strength 0..4; threshold 0..64; radius 0.5..8".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum ViewProjection {
+    #[default]
+    #[serde(rename = "perspective")]
+    Perspective,
+    #[serde(rename = "orthographic")]
+    Orthographic,
+    #[serde(rename = "2d")]
+    Flat2d,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct RenderViewCamera {
+    pub target: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub distance: f32,
+    pub ortho_height: f32,
+    pub projection: ViewProjection,
+    pub fov_y: f32,
+    pub near: f32,
+    pub far: f32,
+}
+impl Default for RenderViewCamera {
+    fn default() -> Self {
+        Self {
+            target: [0.; 3],
+            yaw: 0.62,
+            pitch: 0.65,
+            distance: 28.,
+            ortho_height: 22.,
+            projection: ViewProjection::Perspective,
+            fov_y: std::f32::consts::FRAC_PI_4,
+            near: 0.05,
+            far: 4000.,
+        }
+    }
+}
+impl RenderViewCamera {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.target.iter().any(|v| !bounded(*v, -100000., 100000.))
+            || !bounded(self.yaw, -100000., 100000.)
+            || !bounded(self.pitch, -1.54, 1.54)
+            || !bounded(self.distance, 0.1, 1800.)
+            || !bounded(self.ortho_height, 0.1, 4000.)
+            || !bounded(self.fov_y, 0.1, 2.5)
+            || !bounded(self.near, 0.001, 10.)
+            || !bounded(self.far, 0.001, 100000.)
+            || self.far <= self.near
+        {
+            return Err("Secondary camera values exceed portable camera bounds".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RenderView {
+    pub id: String,
+    pub size: [u32; 2],
+    #[serde(default)]
+    pub camera: RenderViewCamera,
+    /// Top-left normalized composition rectangle [x,y,width,height].
+    pub rect: [f32; 4],
+    #[serde(default)]
+    pub order: i32,
+    #[serde(default = "one")]
+    pub opacity: f32,
+}
+fn one() -> f32 {
+    1.
+}
+fn bounded(value: f32, min: f32, max: f32) -> bool {
+    value.is_finite() && (min..=max).contains(&value)
+}
+impl RenderView {
+    pub fn validate(&self) -> Result<(), String> {
+        if !parameter_name(&self.id)
+            || self.id == "primary"
+            || self.size.iter().any(|n| !(16..=2048).contains(n))
+            || self.rect.iter().any(|v| !bounded(*v, 0., 1.))
+            || self.rect[2] <= 0.
+            || self.rect[3] <= 0.
+            || self.rect[0] + self.rect[2] > 1.
+            || self.rect[1] + self.rect[3] > 1.
+            || !(-1024..=1024).contains(&self.order)
+            || !bounded(self.opacity, 0., 1.)
+        {
+            return Err("View needs a unique ASCII name other than primary, dimensions 16..2048, an in-bounds normalized xywh rectangle, order +/-1024 and opacity 0..1".into());
+        }
+        self.camera.validate()
+    }
+}
+
+pub(crate) fn register(registry: &mut ComponentRegistry) {
+    registry.register::<SurfaceDefinition>("engine.surface@1", json!({
+        "description":"Portable authored fragment material asset with typed scalar/vec2/vec3/vec4 overrides. Program-specific names and types validate with the immutable asset. Meshes, primitives, sprites and tilemaps consume the effect; simulation and vertex geometry stay unchanged.",
+        "fields":{"program":{"type":"string","format":"sha256","asset_kind":"material_program"},"parameters":{"type":"object","default":{},"max_properties":16,"values":"finite scalar or vec2/vec3/vec4 within +/-10000; names 1..32 ASCII identifiers"}}
+    }), SurfaceDefinition::validate).expect("unique surface contract");
+    registry.register_raw("engine.render_pipeline@1", json!({
+        "description":"Read-only rendering configuration: primary scene plus up to four explicit offscreen camera views. Targets compose by (order,id), never feed shaders or each other. Adapter HDR fallback is observable, never a simulation change.",
+        "fields":{"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse"},"views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh,order:+/-1024 default0,opacity:0..1 default1}"},
+        "limits":{"additional_view_pixels":MAX_RENDER_VIEW_PIXELS,"additional_views":MAX_RENDER_VIEWS,"feedback":false}
+    }), |value, path| {
+        RenderPipeline::parse_value(value.clone()).err().map(|message| Diagnostic::new("invalid_render_pipeline",path,message)).into_iter().collect()
+    }).expect("unique render pipeline contract");
+}

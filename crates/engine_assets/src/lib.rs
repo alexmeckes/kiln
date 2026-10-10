@@ -5,6 +5,8 @@
 //! Skinning uses `inverse(mesh_world) * joint_world * inverse_bind` in that order.
 //! No root normalization or coordinate-system conversion is performed.
 mod animation;
+pub mod material_program;
+pub use material_program::*;
 mod morph;
 pub use morph::morph_vertices;
 mod geometry;

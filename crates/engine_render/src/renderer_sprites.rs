@@ -14,6 +14,7 @@ pub(super) struct Instance {
 pub(super) struct Quad<'a> {
     pub entity: &'a str,
     pub texture: Option<&'a str>,
+    pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub additive: bool,
     pub linear: bool,
     pub layer: i32,
@@ -60,6 +61,7 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
     Quad {
         entity: &entity.id,
         texture: Some(&sprite.texture),
+        surface: entity.surface.as_ref(),
         additive: false,
         linear: sprite.filter == "linear",
         layer: sprite.layer,
@@ -97,6 +99,7 @@ fn tile_quad<'a>(
     Quad {
         entity: &entity.id,
         texture: Some(&map.texture),
+        surface: entity.surface.as_ref(),
         additive: false,
         linear: map.filter == "linear",
         layer: map.layer,
@@ -131,14 +134,14 @@ pub(super) fn quads(entities: &[RenderEntity]) -> Result<Vec<Quad<'_>>, String> 
     for entity in entities.iter().filter(|e| e.active) {
         let world = super::transform::entity_matrix(entity);
         if let Some(sprite) = &entity.sprite {
-            if sprite.tint[3] > 0. {
+            if sprite.tint[3] > 0. || entity.surface.is_some() {
                 result.push(sprite_quad(entity, sprite, world));
             }
         } else if let Some(map) = &entity.tilemap {
             if map.columns == 0 || map.atlas_columns == 0 || map.atlas_rows == 0 {
                 return Err("Tilemap dimensions must be positive".into());
             }
-            if map.tint[3] > 0. {
+            if map.tint[3] > 0. || entity.surface.is_some() {
                 result.extend(map.tiles.iter().enumerate().filter_map(|(i, tile)| {
                     tile.map(|tile| tile_quad(entity, map, world, i, tile))
                 }));
@@ -163,6 +166,7 @@ pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct QuadBatch<'a> {
     pub texture: Option<&'a str>,
+    pub surface: Option<&'a engine_model::SurfaceDefinition>,
     pub linear: bool,
     pub additive: bool,
     pub start: u32,
@@ -177,12 +181,14 @@ pub(super) fn batches<'a>(quads: &[Quad<'a>]) -> Vec<QuadBatch<'a>> {
             && last.texture == quad.texture
             && last.linear == quad.linear
             && last.additive == quad.additive
+            && last.surface == quad.surface
         {
             last.end = index as u32 + 1;
             continue;
         }
         result.push(QuadBatch {
             texture: quad.texture,
+            surface: quad.surface,
             linear: quad.linear,
             additive: quad.additive,
             start: index as u32,

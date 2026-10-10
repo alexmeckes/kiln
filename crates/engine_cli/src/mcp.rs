@@ -224,6 +224,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_material" => self.project.material(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_collider" => self.project.collider(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -470,6 +474,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_effects",
             "Inspect authored particle emitters or run a bounded isolated preview. Returns original scene/catalog guards and deterministic state, render instances and saturation counters. Requires a current application; never starts gameplay, builds or writes. Persist candidate components with guarded apply/transact.",
             json!({"request":crate::effects::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_material",
+            "Inspect an immutable material program, prepare a guarded surface binding or describe an isolated preview. Pure WGSL validation returns source-located diagnostics; preview descriptors are not GPU execution evidence. Requires a current application, never builds, writes or runs game startup. Publish assets through import and scene changes through guarded apply/transact.",
+            json!({"request":crate::material::request_schema()}),
             vec!["request"],
             true,
         ),

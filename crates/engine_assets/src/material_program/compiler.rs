@@ -1,0 +1,300 @@
+//! The standalone validator and renderer share this exact generated prelude.
+//! GLSL translation is a portability gate, not a claim of device execution.
+use super::*;
+use naga::{Expression, Handle, Statement};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CompiledMaterialProgram {
+    /// Generated structs, uniform bindings, accessors and authored functions.
+    /// No entry point; concatenate with the engine's mesh/sprite shader.
+    pub wgsl: String,
+    pub parameter_bindings: Vec<ProgramParameterBinding>,
+    pub texture_bindings: Vec<ProgramTextureBinding>,
+    pub stats: ProgramStats,
+}
+const TYPES: &str = r#"
+struct MaterialInput {
+    base_color: vec4<f32>,
+    emission: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+    world_position: vec3<f32>,
+    time_seconds: f32,
+};
+struct MaterialOutput {
+    base_color: vec4<f32>,
+    emission: vec3<f32>,
+    normal: vec3<f32>,
+    uv: vec2<f32>,
+};
+struct _engine_program_Parameters { values: array<vec4<f32>, 16> };
+@group(2) @binding(11) var<uniform> _engine_program_parameters: _engine_program_Parameters;
+fn material_default(input: MaterialInput) -> MaterialOutput {
+    return MaterialOutput(input.base_color, input.emission, input.normal, input.uv);
+}
+"#;
+const WRAPPER: &str = r#"
+@fragment fn _engine_program_validate(@location(0) uv: vec2<f32>, @builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let input = MaterialInput(vec4<f32>(1.0), vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), uv, position.xyz, position.w);
+    let output = material_effect(input);
+    return output.base_color + vec4<f32>(output.emission + output.normal * 0.001, 0.0) + vec4<f32>(output.uv, 0.0, 0.0) * 0.001;
+}
+"#;
+
+pub(super) fn compile(
+    program: &MaterialProgram,
+) -> Result<CompiledMaterialProgram, MaterialProgramDiagnostic> {
+    let functions = source::validate(&program.source)?;
+    if functions.len() > MAX_PROGRAM_FUNCTIONS
+        || !functions.iter().any(|(name, _)| name == "material_effect")
+    {
+        return Err(at_source(
+            program,
+            "material_function_contract",
+            "Source must define material_effect(input: MaterialInput) -> MaterialOutput and at most 16 functions",
+            0,
+        ));
+    }
+    let parameter_bindings: Vec<_> = program
+        .parameters
+        .iter()
+        .enumerate()
+        .map(|(slot, (name, value))| ProgramParameterBinding {
+            name: name.clone(),
+            slot: slot as u32,
+            kind: value.kind,
+        })
+        .collect();
+    let texture_bindings: Vec<_> = program
+        .textures
+        .iter()
+        .enumerate()
+        .map(|(slot, (name, value))| ProgramTextureBinding {
+            name: name.clone(),
+            slot: slot as u32,
+            asset: value.asset.clone(),
+            role: value.role,
+        })
+        .collect();
+    let mut prelude = TYPES.to_string();
+    for binding in &parameter_bindings {
+        let swizzle = ["x", "xy", "xyz", "xyzw"][binding.kind.width() - 1];
+        prelude.push_str(&format!(
+            "fn param_{}() -> {} {{ return _engine_program_parameters.values[{}u].{}; }}\n",
+            binding.name,
+            binding.kind.wgsl(),
+            binding.slot,
+            swizzle
+        ));
+    }
+    for binding in &texture_bindings {
+        let slot = binding.slot;
+        let texture_binding = 12 + slot * 2;
+        prelude.push_str(&format!(
+            "@group(2) @binding({texture_binding}) var _engine_program_texture_{slot}: texture_2d<f32>;\n@group(2) @binding({}) var _engine_program_sampler_{slot}: sampler;\nfn sample_{}(uv: vec2<f32>) -> vec4<f32> {{ return textureSampleLevel(_engine_program_texture_{slot}, _engine_program_sampler_{slot}, uv, 0.0); }}\n",
+            texture_binding + 1, binding.name
+        ));
+    }
+    let source_start = prelude.len();
+    let wgsl = format!("{prelude}{}\n", program.source);
+    let complete = format!("{wgsl}{WRAPPER}");
+    let source_location = |location: Option<naga::SourceLocation>| -> usize {
+        location
+            .and_then(|l| (l.offset as usize).checked_sub(source_start))
+            .filter(|offset| *offset < program.source.len())
+            .unwrap_or_else(|| {
+                functions
+                    .iter()
+                    .find(|(name, _)| name == "material_effect")
+                    .unwrap()
+                    .1
+            })
+    };
+    let module = naga::front::wgsl::parse_str(&complete).map_err(|e| {
+        at_source(
+            program,
+            "material_wgsl_parse",
+            e.message(),
+            source_location(e.location(&complete)),
+        )
+    })?;
+    if module.global_variables.len() != 1 + 2 * texture_bindings.len()
+        || module.entry_points.len() != 1
+        || module.constants.len() > 64
+    {
+        return Err(at_source(
+            program,
+            "material_global_contract",
+            "Authored globals/resources/entry points are prohibited; at most 64 constants are allowed",
+            0,
+        ));
+    }
+    let info = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    )
+    .validate(&module)
+    .map_err(|e| {
+        at_source(
+            program,
+            "material_wgsl_validate",
+            e.to_string(),
+            source_location(e.location(&complete)),
+        )
+    })?;
+    let expressions = module
+        .functions
+        .iter()
+        .map(|(_, f)| f.expressions.len())
+        .sum::<usize>()
+        + module.global_expressions.len();
+    if expressions > MAX_PROGRAM_EXPRESSIONS {
+        return Err(at_source(
+            program,
+            "material_expression_budget",
+            "Material program exceeds 4096 IR expressions",
+            0,
+        ));
+    }
+    let mut costs = BTreeMap::new();
+    let entry = module
+        .functions
+        .iter()
+        .find(|(_, f)| f.name.as_deref() == Some("material_effect"))
+        .unwrap()
+        .0;
+    let mut visiting = Vec::new();
+    let cost = expanded_cost(&module, entry, &mut costs, &mut visiting)
+        .map_err(|e| at_source(program, "material_program_cost", e, 0))?;
+    // Also inspect unreachable helpers. A future small source edit must not
+    // activate a hidden unbounded loop or resource operation.
+    for (handle, _) in module.functions.iter() {
+        expanded_cost(&module, handle, &mut costs, &mut visiting)
+            .map_err(|e| at_source(program, "material_program_cost", e, 0))?;
+    }
+    let mut glsl = String::new();
+    let options = naga::back::glsl::Options {
+        version: naga::back::glsl::Version::Embedded {
+            version: 300,
+            is_webgl: true,
+        },
+        writer_flags: naga::back::glsl::WriterFlags::ADJUST_COORDINATE_SPACE,
+        binding_map: Default::default(),
+        zero_initialize_workgroup_memory: true,
+    };
+    let pipeline = naga::back::glsl::PipelineOptions {
+        shader_stage: naga::ShaderStage::Fragment,
+        entry_point: "_engine_program_validate".into(),
+        multiview: None,
+    };
+    let mut writer = naga::back::glsl::Writer::new(
+        &mut glsl,
+        &module,
+        &info,
+        &options,
+        &pipeline,
+        naga::proc::BoundsCheckPolicies::default(),
+    )
+    .map_err(|e| at_source(program, "material_glsl_portability", e.to_string(), 0))?;
+    writer
+        .write()
+        .map_err(|e| at_source(program, "material_glsl_portability", e.to_string(), 0))?;
+    Ok(CompiledMaterialProgram {
+        wgsl,
+        parameter_bindings,
+        texture_bindings,
+        stats: ProgramStats {
+            source_bytes: program.source.len(),
+            functions: functions.len(),
+            expressions,
+            expanded_cost: cost.0,
+            texture_samples: cost.1,
+        },
+    })
+}
+
+type Cost = (usize, usize);
+fn expanded_cost(
+    module: &naga::Module,
+    handle: Handle<naga::Function>,
+    cache: &mut BTreeMap<usize, Cost>,
+    visiting: &mut Vec<usize>,
+) -> Result<Cost, String> {
+    if let Some(cost) = cache.get(&handle.index()) {
+        return Ok(*cost);
+    }
+    if visiting.contains(&handle.index()) {
+        return Err("Recursive calls are prohibited".into());
+    }
+    visiting.push(handle.index());
+    let function = &module.functions[handle];
+    let mut cost = (
+        function.expressions.len() + function.local_variables.len(),
+        function
+            .expressions
+            .iter()
+            .filter(|(_, e)| matches!(e, Expression::ImageSample { .. }))
+            .count(),
+    );
+    let mut calls = Vec::new();
+    visit_block(&function.body, &mut cost.0, &mut calls)?;
+    for callee in calls {
+        let child = expanded_cost(module, callee, cache, visiting)?;
+        cost.0 = cost.0.saturating_add(child.0);
+        cost.1 = cost.1.saturating_add(child.1);
+        if cost.0 > MAX_PROGRAM_EXPANDED_COST || cost.1 > MAX_PROGRAM_TEXTURE_SAMPLES {
+            return Err(
+                "Expanded material cost exceeds 8192 operations or 32 texture samples".into(),
+            );
+        }
+    }
+    if cost.0 > MAX_PROGRAM_EXPANDED_COST || cost.1 > MAX_PROGRAM_TEXTURE_SAMPLES {
+        return Err("Expanded material cost exceeds 8192 operations or 32 texture samples".into());
+    }
+    visiting.pop();
+    cache.insert(handle.index(), cost);
+    Ok(cost)
+}
+fn visit_block(
+    block: &naga::Block,
+    cost: &mut usize,
+    calls: &mut Vec<Handle<naga::Function>>,
+) -> Result<(), String> {
+    for statement in block {
+        *cost += 1;
+        match statement {
+            Statement::Block(block) => visit_block(block, cost, calls)?,
+            Statement::If { accept, reject, .. } => {
+                visit_block(accept, cost, calls)?;
+                visit_block(reject, cost, calls)?;
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    visit_block(&case.body, cost, calls)?;
+                }
+            }
+            Statement::Call { function, .. } => calls.push(*function),
+            Statement::Loop { .. }
+            | Statement::Kill
+            | Statement::Atomic { .. }
+            | Statement::ImageStore { .. }
+            | Statement::WorkGroupUniformLoad { .. } => {
+                return Err(
+                    "Loops, discard, atomics, image writes and workgroup operations are prohibited"
+                        .into(),
+                );
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+fn at_source(
+    program: &MaterialProgram,
+    code: &str,
+    message: impl Into<String>,
+    offset: usize,
+) -> MaterialProgramDiagnostic {
+    MaterialProgramDiagnostic::source(code, message, &program.source, offset, 1)
+}

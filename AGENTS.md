@@ -10,7 +10,7 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 
 ## Architecture
 
-- `engine_assets`: bounded shared GLB decoding, skeleton/clip/material inspection and deterministic animation resampling. No gameplay dependencies or source-asset-specific branches.
+- `engine_assets`: bounded shared GLB decoding, skeleton/clip/material inspection, deterministic animation resampling and portable material-program validation. No gameplay dependencies or source-asset-specific branches.
 - `engine_model`: authored scenes, UUIDs, schemas, validation and source revisions.
 - `engine_core`: generic typed components/resources, plugins, logical actions, serial systems, hierarchy, snapshots and checkpoints. No `game.*` dependencies.
 - `engine_physics`: reusable Rapier plugin. Physical bodies may descend from nonphysical anchors with positive uniform composed scale and no shear; nested rigid-body authority is rejected.
@@ -107,6 +107,8 @@ are checkpoint state. Device completion never drives gameplay. Isolated audio
 previews retain original guards and never run game startup; dormant cue assets
 remain export dependencies. Game event readers must filter the current tick,
 because the engine retains a bounded history rather than clearing events each tick.
+
+`docs/renderer-extensibility.md` defines named camera targets, HDR/post-processing and portable fragment programs. Programs are immutable assets with explicit texture dependencies; component parameter overrides must validate against the program. GPU candidates retain prior resources until successful admission. Prepare target configurations before drawing; never hold a mutable Wasm renderer borrow across an asynchronous device check. Material clocks follow fixed ticks, and shader output cannot change geometry, picking or simulation. `docs/material-programs.md` defines the shared inspect/prepare/preview operations and original publication guards.
 
 ## Build and run
 

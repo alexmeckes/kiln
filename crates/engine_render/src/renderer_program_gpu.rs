@@ -1,0 +1,136 @@
+//! Candidate programs compile against real mesh, shadow and sprite interfaces.
+//! Only the owned promise commits them; a failed candidate leaves prior handles live.
+use super::{geometry_pipeline, program_shader, sprites_gpu};
+use engine_assets::{CompiledMaterialProgram, MaterialProgram};
+use std::collections::BTreeMap;
+pub(super) const MAX_PROGRAMS: usize = 32;
+pub(super) const MAX_PROGRAM_BYTES: usize = 512 * 1024;
+#[derive(Clone)]
+pub(super) struct ColorPipelines {
+    pub opaque: wgpu::RenderPipeline,
+    pub blend: wgpu::RenderPipeline,
+    pub sprite: wgpu::RenderPipeline,
+    pub sprite_additive: wgpu::RenderPipeline,
+}
+#[derive(Clone)]
+pub(super) struct Program {
+    pub source: MaterialProgram,
+    pub compiled: CompiledMaterialProgram,
+    pub ldr: ColorPipelines,
+    pub hdr: Option<ColorPipelines>,
+    pub shadow: wgpu::RenderPipeline,
+    pub bytes: usize,
+    pub metadata: String,
+}
+pub(super) struct Pending {
+    pub id: String,
+    pub epoch: u64,
+    pub bytes: usize,
+    pub promise: Option<js_sys::Promise>,
+}
+#[derive(Default)]
+pub(super) struct Cache {
+    pub programs: BTreeMap<String, Program>,
+    pub tickets: BTreeMap<u64, Pending>,
+    pub generation: u64,
+    pub epoch: u64,
+}
+pub(super) struct Layouts<'a> {
+    pub camera: &'a wgpu::BindGroupLayout,
+    pub shadows: &'a wgpu::BindGroupLayout,
+    pub material: &'a wgpu::BindGroupLayout,
+    pub skin: &'a wgpu::BindGroupLayout,
+    pub texture: &'a wgpu::BindGroupLayout,
+}
+pub(super) fn prepare(
+    device: &wgpu::Device,
+    source: MaterialProgram,
+    compiled: CompiledMaterialProgram,
+    layouts: Layouts<'_>,
+    hdr: bool,
+    bytes: usize,
+    asset_id: &str,
+) -> Program {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("Candidate authored mesh/shadow material"),
+        source: wgpu::ShaderSource::Wgsl(program_shader::mesh(&compiled.wgsl).into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Authored mesh material layout"),
+        bind_group_layouts: &[
+            Some(layouts.camera),
+            Some(layouts.shadows),
+            Some(layouts.material),
+            Some(layouts.skin),
+        ],
+        immediate_size: 0,
+    });
+    let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Authored shadow material layout"),
+        bind_group_layouts: &[
+            Some(layouts.camera),
+            None,
+            Some(layouts.material),
+            Some(layouts.skin),
+        ],
+        immediate_size: 0,
+    });
+    let color = |format| ColorPipelines {
+        opaque: geometry_pipeline(device, &shader, &layout, format, false, false),
+        blend: geometry_pipeline(device, &shader, &layout, format, false, true),
+        sprite: sprites_gpu::pipeline(
+            device,
+            sprites_gpu::Layouts {
+                camera: layouts.camera,
+                texture: layouts.texture,
+                material: layouts.material,
+            },
+            sprites_gpu::Configuration {
+                depth_test: false,
+                additive: false,
+                format,
+                program: &compiled.wgsl,
+            },
+        ),
+        sprite_additive: sprites_gpu::pipeline(
+            device,
+            sprites_gpu::Layouts {
+                camera: layouts.camera,
+                texture: layouts.texture,
+                material: layouts.material,
+            },
+            sprites_gpu::Configuration {
+                depth_test: false,
+                additive: true,
+                format,
+                program: &compiled.wgsl,
+            },
+        ),
+    };
+    let metadata = serde_json::json!({
+        "asset": asset_id,
+        "kind": "material_program",
+        "texture_ids": compiled.texture_bindings.iter().map(|binding| &binding.asset).collect::<Vec<_>>(),
+        "parameter_bindings": compiled.parameter_bindings,
+        "texture_bindings": compiled.texture_bindings,
+        "stats": compiled.stats,
+        "shader_stages": ["mesh", "shadow", "sprite"],
+        "vertex_deformation": false,
+    }).to_string();
+    Program {
+        ldr: color(wgpu::TextureFormat::Rgba8Unorm),
+        hdr: hdr.then(|| color(wgpu::TextureFormat::Rgba16Float)),
+        shadow: geometry_pipeline(
+            device,
+            &shader,
+            &shadow_layout,
+            wgpu::TextureFormat::Rgba8Unorm,
+            true,
+            false,
+        ),
+        source,
+        compiled,
+        bytes,
+        metadata,
+    }
+}

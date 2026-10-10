@@ -275,6 +275,9 @@ impl ProjectService {
             ("POST", "/api/audio") => Ok(Reply::Json(self.project.audio(read_json(request)?)?)),
             ("POST", "/api/sprites") => Ok(Reply::Json(self.project.sprites(read_json(request)?)?)),
             ("POST", "/api/effects") => Ok(Reply::Json(self.project.effects(read_json(request)?)?)),
+            ("POST", "/api/material") => {
+                Ok(Reply::Json(self.project.material(read_json(request)?)?))
+            }
             ("POST", "/api/collider") => {
                 Ok(Reply::Json(self.project.collider(read_json(request)?)?))
             }
@@ -375,10 +378,11 @@ impl ProjectService {
                         | "image/jpeg"
                         | "audio/wav"
                         | "audio/x-wav"
+                        | "application/json"
                 ) {
                     return Err(CliError::new(
                         "invalid_content_type",
-                        "Asset import requires a supported GLB, image, WAV, or octet-stream content type",
+                        "Asset import requires a supported GLB, image, WAV, material JSON, or octet-stream content type",
                         json!({}),
                     ));
                 }

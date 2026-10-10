@@ -14,8 +14,9 @@ struct OperationContract {
 
 fn contracts() -> Vec<OperationContract> {
     use crate::{
-        asset_pipeline, audio, changes, character, collider, debug, discovery, effects, navigation,
-        profile, progress, query, scenario, sprites, store, tiles, transaction, ui, world,
+        asset_pipeline, audio, changes, character, collider, debug, discovery, effects, material,
+        navigation, profile, progress, query, scenario, sprites, store, tiles, transaction, ui,
+        world,
     };
     let legacy = [
         (
@@ -27,6 +28,7 @@ fn contracts() -> Vec<OperationContract> {
         ("profile", "profile_schema", profile::request_schema),
         ("debug", "debug_schema", debug::schema::request_schema),
         ("character", "character_schema", character::request_schema),
+        ("material", "material_schema", material::request_schema),
         ("collider", "collider_schema", collider::request_schema),
         (
             "navigation",
@@ -87,6 +89,9 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
         "profile" => "Measure a pinned scenario using a current compiled application.",
         "debug" => "Control isolated runtime experiments, queries, traces, replay and evidence.",
         "character" => "Inspect imported GLB characters, prepare rigs or retarget animation clips.",
+        "material" => {
+            "Inspect validated material programs, prepare guarded surface bindings or describe isolated previews."
+        }
         "collider" => {
             "Inspect static imported assets and prepare guarded convex, compound or triangle collision."
         }

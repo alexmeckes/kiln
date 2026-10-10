@@ -1,0 +1,331 @@
+//! Immutable, bounded fragment programs shared by project validation and GPU
+//! admission. Authored code cannot declare resources, entry points or loops.
+mod compiler;
+mod source;
+
+pub use compiler::CompiledMaterialProgram;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const MATERIAL_PROGRAM_FORMAT: &str = "engine-material-program";
+pub const MAX_MATERIAL_PROGRAM_BYTES: usize = 64 * 1024;
+pub const MAX_MATERIAL_SOURCE_BYTES: usize = 16 * 1024;
+pub const MAX_PROGRAM_PARAMETERS: usize = 16;
+pub const MAX_PROGRAM_TEXTURES: usize = 4;
+pub const MAX_PROGRAM_FUNCTIONS: usize = 16;
+pub const MAX_PROGRAM_EXPRESSIONS: usize = 4096;
+pub const MAX_PROGRAM_EXPANDED_COST: usize = 8192;
+pub const MAX_PROGRAM_TEXTURE_SAMPLES: usize = 32;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramSourceLocation {
+    /// One-based line and UTF-8 byte column in the authored `source` field.
+    pub line: u32,
+    pub column: u32,
+    pub offset: usize,
+    pub length: usize,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialProgramDiagnostic {
+    pub code: String,
+    pub path: String,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub location: Option<ProgramSourceLocation>,
+}
+impl MaterialProgramDiagnostic {
+    fn new(code: &str, path: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            path: path.into(),
+            message: message.into(),
+            location: None,
+        }
+    }
+    fn source(
+        code: &str,
+        message: impl Into<String>,
+        text: &str,
+        offset: usize,
+        length: usize,
+    ) -> Self {
+        // Compiler spans are byte offsets. Clamp defensively so diagnostics for
+        // malformed Unicode never panic while slicing the original source.
+        let mut offset = offset.min(text.len());
+        while !text.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        let mut end = offset.saturating_add(length).min(text.len());
+        while !text.is_char_boundary(end) {
+            end += 1;
+        }
+        let prefix = &text[..offset];
+        Self {
+            code: code.into(),
+            path: "/source".into(),
+            message: message.into(),
+            location: Some(ProgramSourceLocation {
+                line: prefix.bytes().filter(|b| *b == b'\n').count() as u32 + 1,
+                column: (offset - prefix.rfind('\n').map_or(0, |i| i + 1)) as u32 + 1,
+                offset,
+                length: end - offset,
+            }),
+        }
+    }
+}
+pub type MaterialProgramResult<T> = Result<T, Vec<MaterialProgramDiagnostic>>;
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramParameterKind {
+    Float,
+    Vec2,
+    Vec3,
+    Vec4,
+}
+impl ProgramParameterKind {
+    pub fn width(self) -> usize {
+        match self {
+            Self::Float => 1,
+            Self::Vec2 => 2,
+            Self::Vec3 => 3,
+            Self::Vec4 => 4,
+        }
+    }
+    fn wgsl(self) -> &'static str {
+        match self {
+            Self::Float => "f32",
+            Self::Vec2 => "vec2<f32>",
+            Self::Vec3 => "vec3<f32>",
+            Self::Vec4 => "vec4<f32>",
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramParameter {
+    #[serde(rename = "type")]
+    pub kind: ProgramParameterKind,
+    pub default: Value,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgramTextureRole {
+    #[default]
+    Color,
+    Data,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramTexture {
+    pub asset: String,
+    #[serde(default)]
+    pub role: ProgramTextureRole,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialProgram {
+    pub format: String,
+    pub version: u32,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub parameters: BTreeMap<String, ProgramParameter>,
+    #[serde(default)]
+    pub textures: BTreeMap<String, ProgramTexture>,
+    pub source: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProgramParameterBinding {
+    pub name: String,
+    pub slot: u32,
+    pub kind: ProgramParameterKind,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProgramTextureBinding {
+    pub name: String,
+    pub slot: u32,
+    pub asset: String,
+    pub role: ProgramTextureRole,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProgramStats {
+    pub source_bytes: usize,
+    pub functions: usize,
+    pub expressions: usize,
+    pub expanded_cost: usize,
+    pub texture_samples: usize,
+}
+impl MaterialProgram {
+    pub fn parse(bytes: &[u8]) -> MaterialProgramResult<Self> {
+        if bytes.len() > MAX_MATERIAL_PROGRAM_BYTES {
+            return Err(vec![MaterialProgramDiagnostic::new(
+                "material_program_bytes",
+                "",
+                "Material program JSON exceeds 64 KiB",
+            )]);
+        }
+        let unique: source::UniqueJson = serde_json::from_slice(bytes).map_err(|e| {
+            vec![MaterialProgramDiagnostic::new(
+                "material_program_json",
+                "",
+                e.to_string(),
+            )]
+        })?;
+        let program: Self = serde_json::from_value(unique.0).map_err(|e| {
+            vec![MaterialProgramDiagnostic::new(
+                "material_program_contract",
+                "",
+                e.to_string(),
+            )]
+        })?;
+        program.compile()?;
+        Ok(program)
+    }
+    /// Validate authored source and generate the exact resource/accessor prelude
+    /// used by renderer pipelines. The result deliberately has no entry point.
+    pub fn compile(&self) -> MaterialProgramResult<CompiledMaterialProgram> {
+        self.validate_contract()?;
+        compiler::compile(self).map_err(|e| vec![e])
+    }
+    pub fn validate_parameters(
+        &self,
+        overrides: &BTreeMap<String, Value>,
+    ) -> MaterialProgramResult<()> {
+        self.resolve_parameters(overrides).map(|_| ())
+    }
+    /// Slot order is lexicographic parameter-name order. Every slot occupies a
+    /// vec4 to keep uniform alignment identical on WebGPU and WebGL2.
+    pub fn resolve_parameters(
+        &self,
+        overrides: &BTreeMap<String, Value>,
+    ) -> MaterialProgramResult<[[f32; 4]; 16]> {
+        self.validate_contract()?;
+        let mut errors = Vec::new();
+        if overrides.len() > MAX_PROGRAM_PARAMETERS {
+            errors.push(MaterialProgramDiagnostic::new(
+                "material_parameter_budget",
+                "/parameters",
+                "At most 16 overrides are permitted",
+            ));
+        }
+        for name in overrides.keys() {
+            if !self.parameters.contains_key(name) {
+                errors.push(MaterialProgramDiagnostic::new(
+                    "material_parameter_unknown",
+                    format!("/parameters/{name}"),
+                    "Parameter is not declared by this material program",
+                ));
+            }
+        }
+        let mut packed = [[0.; 4]; 16];
+        for (index, (name, parameter)) in self.parameters.iter().enumerate() {
+            match parameter_values(
+                parameter.kind,
+                overrides.get(name).unwrap_or(&parameter.default),
+            ) {
+                Some(value) => packed[index] = value,
+                None => errors.push(MaterialProgramDiagnostic::new(
+                    "material_parameter_type",
+                    format!("/parameters/{name}"),
+                    format!("Expected {:?}, finite within +/-10000", parameter.kind),
+                )),
+            }
+        }
+        if errors.is_empty() {
+            Ok(packed)
+        } else {
+            Err(errors)
+        }
+    }
+    pub fn texture_dependencies(&self) -> Vec<String> {
+        self.textures
+            .values()
+            .map(|t| t.asset.clone())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+    fn validate_contract(&self) -> MaterialProgramResult<()> {
+        let mut errors = Vec::new();
+        if self.format != MATERIAL_PROGRAM_FORMAT || self.version != 1 {
+            errors.push(MaterialProgramDiagnostic::new(
+                "material_program_format",
+                "/format",
+                "Expected engine-material-program version 1",
+            ));
+        }
+        if self.label.len() > 96 || self.label.chars().any(char::is_control) {
+            errors.push(MaterialProgramDiagnostic::new(
+                "material_program_label",
+                "/label",
+                "Label allows at most 96 bytes without controls",
+            ));
+        }
+        if self.source.is_empty() || self.source.len() > MAX_MATERIAL_SOURCE_BYTES {
+            errors.push(MaterialProgramDiagnostic::new(
+                "material_source_bytes",
+                "/source",
+                "WGSL source requires 1..16384 bytes",
+            ));
+        }
+        if self.parameters.len() > MAX_PROGRAM_PARAMETERS
+            || self.textures.len() > MAX_PROGRAM_TEXTURES
+        {
+            errors.push(MaterialProgramDiagnostic::new(
+                "material_program_budget",
+                "",
+                "Programs allow at most 16 parameters and four textures",
+            ));
+        }
+        for (name, parameter) in &self.parameters {
+            if !identifier(name) || parameter_values(parameter.kind, &parameter.default).is_none() {
+                errors.push(MaterialProgramDiagnostic::new("material_parameter", format!("/parameters/{name}"), "Parameters need 1..32 ASCII identifier names and a matching finite scalar/vector default within +/-10000"));
+            }
+        }
+        for (name, texture) in &self.textures {
+            if !identifier(name)
+                || texture.asset.len() != 64
+                || !texture
+                    .asset
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            {
+                errors.push(MaterialProgramDiagnostic::new("material_texture", format!("/textures/{name}"), "Textures need 1..32 ASCII identifier names and lowercase SHA256 image asset IDs"));
+            }
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
+    }
+}
+fn identifier(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name.as_bytes()[0].is_ascii_alphabetic()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+fn parameter_values(kind: ProgramParameterKind, value: &Value) -> Option<[f32; 4]> {
+    let values: Vec<_> = if kind == ProgramParameterKind::Float {
+        vec![value]
+    } else {
+        value.as_array()?.iter().collect()
+    };
+    if values.len() != kind.width() {
+        return None;
+    }
+    let mut result = [0.; 4];
+    for (i, value) in values.into_iter().enumerate() {
+        let number = value.as_f64()?;
+        if !number.is_finite() || number.abs() > 10000. {
+            return None;
+        }
+        result[i] = number as f32;
+    }
+    Some(result)
+}
