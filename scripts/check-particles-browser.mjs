@@ -546,7 +546,11 @@ try {
       );
       check(
         'billboard GPU instance buffer is bounded',
-        measured.renderer.particles.billboard_instance_buffer_bytes === 8192 * 96,
+        // Shared sprite instances include model (64), UV (16), tint (16)
+        // and the 2D lighting receiver fields (16), even for unlit particles.
+        measured.renderer.particles.billboard_instance_capacity === 8192 &&
+          measured.renderer.particles.billboard_instance_buffer_bytes === 8192 * 112,
+        measured.renderer.particles,
       );
       assert.deepEqual(run.errors, []);
       assert.deepEqual(run.request_failures, []);
