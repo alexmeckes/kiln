@@ -609,9 +609,7 @@ fn commit_sample(
             return Err("Blend joint has no Transform".into());
         }
     }
-    for (modifier, output) in modifiers {
-        world.insert(&modifier, output)?;
-    }
+    modifiers.commit(world)?;
     world.insert(id, state)?;
     if let Some(output) = root_motion {
         world.insert(id, output)?;

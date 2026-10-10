@@ -224,6 +224,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_collider" => self.project.collider(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_navigation" => self.project.navigation(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -466,6 +470,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_effects",
             "Inspect authored particle emitters or run a bounded isolated preview. Returns original scene/catalog guards and deterministic state, render instances and saturation counters. Requires a current application; never starts gameplay, builds or writes. Persist candidate components with guarded apply/transact.",
             json!({"request":crate::effects::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_collider",
+            "Inspect imported static GLB geometry or prepare bounded convex/compound/triangle collision. Read-only, current application required; original destination guards are mandatory for preparation. Publish returned exact operations through guarded apply/transact.",
+            json!({"request":crate::collider::request_schema()}),
             vec!["request"],
             true,
         ),

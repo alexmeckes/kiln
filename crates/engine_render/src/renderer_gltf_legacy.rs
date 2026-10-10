@@ -71,6 +71,9 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
         );
     }
     for extension in document.extensions_used() {
+        if extension == "KHR_texture_transform" {
+            return Err("Legacy reflected/sheared static imports cannot discard KHR_texture_transform; use a decomposable source transform".into());
+        }
         result.warnings.push(format!(
             "Optional extension {extension} is not imported; glTF core fallback values are used."
         ));
@@ -358,6 +361,7 @@ fn visit(
                     weights: [1., 0., 0., 0.],
                     tangent: [0., 0., 0., 1.],
                     position: position.to_array(),
+                    uv1: [0.; 2],
                     normal: if normal.length_squared() > 0.0 {
                         normal.to_array()
                     } else {

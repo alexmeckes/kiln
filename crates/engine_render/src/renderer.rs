@@ -15,10 +15,14 @@ mod camera;
 mod glb;
 #[path = "renderer_lighting.rs"]
 mod lighting;
+#[path = "renderer_local_shadows.rs"]
+mod local_shadows;
 #[path = "renderer_material.rs"]
 mod material;
 #[path = "renderer_material_gpu.rs"]
 mod material_gpu;
+#[path = "renderer_morph.rs"]
+mod morph;
 #[path = "renderer_particles.rs"]
 mod particles;
 #[path = "renderer_primitives.rs"]
@@ -47,6 +51,7 @@ struct Vertex {
     joints: [u16; 4],
     weights: [f32; 4],
     tangent: [f32; 4],
+    uv1: [f32; 2],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -88,6 +93,7 @@ struct Uniforms {
     settings: [f32; 4],
     lights_info: [f32; 4],
     lights: [lighting::LightUniform; lighting::MAX_LIGHTS],
+    local_projections: [[[f32; 4]; 4]; local_shadows::MAX_FACES],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -100,6 +106,8 @@ struct Mesh {
     indices: wgpu::Buffer,
     count: u32,
     cpu_vertices: Vec<Vertex>,
+    morph_targets: Vec<engine_assets::MorphTarget>,
+    morph_weights: Vec<f32>,
     node: Option<usize>,
     source_world: Mat4,
     local_bounds: (Vec3, Vec3),
@@ -112,8 +120,10 @@ struct Mesh {
     normal_texture: Option<usize>,
     metallic_roughness_texture: Option<usize>,
     emissive_texture: Option<usize>,
+    occlusion_texture: Option<usize>,
     features: material::Values,
     has_uv: bool,
+    has_uv1: bool,
 }
 struct Asset {
     nodes: Vec<engine_assets::AssetNode>,
@@ -131,6 +141,7 @@ enum Geometry {
     Cube,
     Sphere,
     Asset(String, usize),
+    Morphed(String, usize, String),
 }
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum TextureKey {
@@ -145,8 +156,8 @@ struct GpuTexture {
 }
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct MaterialKey {
-    textures: [TextureKey; 4],
-    parameters: [u32; 8],
+    textures: [TextureKey; 5],
+    parameters: [u32; 52],
 }
 struct TextureAsset {
     maps: GpuTexture,
@@ -203,9 +214,15 @@ pub struct SceneRenderer {
     scene_color: wgpu::TextureView,
     scene_color_group: wgpu::BindGroup,
     camera_buffer: wgpu::Buffer,
+    camera_layout: wgpu::BindGroupLayout,
     camera_group: wgpu::BindGroup,
     shadow_group: wgpu::BindGroup,
     shadow_depth: wgpu::TextureView,
+    local_shadow_depth: wgpu::TextureView,
+    local_shadow_faces: usize,
+    mesh_instance_count: usize,
+    mesh_batch_count: usize,
+    lod_culled: usize,
     skin_layout: wgpu::BindGroupLayout,
     identity_skin: SkinBinding,
     skin_draws: usize,
@@ -221,6 +238,8 @@ pub struct SceneRenderer {
     cube: Mesh,
     sphere: Mesh,
     assets: BTreeMap<String, Asset>,
+    morph_buffers: BTreeMap<Geometry, wgpu::Buffer>,
+    morph_vertices: usize,
     depth: wgpu::TextureView,
     camera: Camera,
     view_projection: Mat4,
@@ -360,6 +379,14 @@ impl SceneRenderer {
             true,
             "Directional shadow map",
         );
+        let local_shadow_depth = texture_view(
+            &device,
+            shadow_size,
+            shadow_size,
+            wgpu::TextureFormat::Depth32Float,
+            true,
+            "Local point/spot shadow atlas",
+        );
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("PCF shadow comparison"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -388,6 +415,16 @@ impl SceneRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let shadow_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -401,6 +438,10 @@ impl SceneRenderer {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&local_shadow_depth),
                 },
             ],
         });
@@ -552,7 +593,7 @@ impl SceneRenderer {
             "tone_mapping":"ACES approximation", "fog":"exponential squared",
             "camera":["perspective","orthographic","orbit","pan","zoom"],
             "selection":"deformed ray/triangle mesh picking + world bounds and axis gizmo",
-            "mesh_limitations":["UV0 PNG/JPEG maps only; no occlusion/extensions/morphs","sorted primitive transparency, no intersecting-triangle OIT","point/spot lights unshadowed; blend surfaces do not cast shadows","geometric picking ignores alpha pixels","skinned singular blends rejected"],
+            "mesh_limitations":["UV0/UV1 PNG/JPEG maps and KHR_texture_transform; no general material extensions","sorted primitive transparency, no intersecting-triangle OIT","point/spot shadows bounded to twelve atlas faces; blend surfaces do not cast shadows","geometric picking ignores alpha pixels","skinned singular blends rejected"],
             "textures":{
                 "formats":["PNG 8-bit","JPEG 8-bit"],
                 "color_space":"sRGB color/emissive and linear normal/metallic-roughness",
@@ -593,9 +634,15 @@ impl SceneRenderer {
             scene_color,
             scene_color_group,
             camera_buffer,
+            camera_layout,
             camera_group,
             shadow_group,
             shadow_depth,
+            local_shadow_depth,
+            local_shadow_faces: 0,
+            mesh_instance_count: 0,
+            mesh_batch_count: 0,
+            lod_culled: 0,
             skin_layout,
             identity_skin,
             skin_draws: 0,
@@ -611,6 +658,8 @@ impl SceneRenderer {
             cube,
             sphere,
             assets: BTreeMap::new(),
+            morph_buffers: BTreeMap::new(),
+            morph_vertices: 0,
             depth,
             camera: Camera::default(),
             view_projection: Mat4::IDENTITY,
@@ -642,6 +691,7 @@ impl SceneRenderer {
             "minimum_absolute_blend_determinant":1e-12,"max_palette_bindings":skin::MAX_SKIN_BINDINGS,
             "max_deformed_vertices":skin::MAX_DEFORMED_VERTICES,"last_draws":self.skin_draws,
             "last_vertices":self.skin_vertices,"picking":"CPU deformed triangles","bounds":"CPU deformed vertices"});
+        value["morphs"] = serde_json::json!({"max_targets":32,"last_vertices":self.morph_vertices,"last_uploads":self.morph_buffers.len(),"last_upload_bytes":self.morph_vertices * std::mem::size_of::<Vertex>(),"max_deformed_vertices":skin::MAX_DEFORMED_VERTICES,"order":"mesh-local morph before skinning","passes":["color","directional_shadow","local_shadow","bounds","picking"],"upload":"immutable per-actor CPU-deformed vertices"});
         value["cached_meshes"] = self.assets.len().into();
         value["cached_textures"] = self.textures.len().into();
         value["texture_resident_bytes"] = (self
@@ -662,7 +712,9 @@ impl SceneRenderer {
             .sum::<usize>()
             .into();
         value["shadow_enabled"] = self.shadows.into();
-        value["materials"] = serde_json::json!({"maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb"],"alpha":["opaque","mask","blend"],"transparent_order":"far-to-near primitive center in view space, stable ties","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
+        value["local_shadows"] = serde_json::json!({"supported":true,"max_faces":local_shadows::MAX_FACES,"active_faces":self.local_shadow_faces,"point_faces":6,"spot_faces":1,"atlas_size":self.shadow_size,"face_size":self.shadow_size / local_shadows::ATLAS_COLUMNS,"filter":"four-tap comparison PCF; clamped per-face","caster_alpha":"opaque and mask only"});
+        value["mesh_batches"] = serde_json::json!({"instances":self.mesh_instance_count,"draw_batches":self.mesh_batch_count,"lod_culled_entities":self.lod_culled,"sharing":"opaque/masked geometry + material + skin palette; transforms and colors instanced","transparent":"stable depth-sorted primitive draws","picking":"stable entity UUID, same selected LOD"});
+        value["materials"] = serde_json::json!({"maps":["base_color_srgb","normal_linear","metallic_roughness_linear_gb","emissive_srgb","occlusion_linear_r"],"uv_sets":[0,1],"uv_transforms":"per-map offset + rotation * (UV * scale)","alpha":["opaque","mask","blend"],"transparent_order":"far-to-near primitive center in view space, stable ties","normal_basis":"authored tangent or world/UV derivatives","active_bindings":self.materials.len(),"max_bindings":2048,"active_punctual_lights":self.light_count,"max_punctual_lights":lighting::MAX_LIGHTS});
         value["particles"] = serde_json::json!({
             "active_count":self.particle_count, "culled_count":self.particle_culled, "hidden_count":self.particle_hidden,
             "billboard_batch_count":self.particle_batch_count, "maximum_particles":engine_features::MAX_WORLD_PARTICLES,
@@ -1017,8 +1069,29 @@ impl SceneRenderer {
                             * std::mem::size_of::<[[f32; 4]; 4]>()
                 })
                 .sum::<usize>();
-        let resident_bytes =
-            vertices * std::mem::size_of::<Vertex>() * 2 + indices * 8 + metadata_bytes;
+        let morph_bytes: usize = parsed
+            .primitives
+            .iter()
+            .map(|part| {
+                part.morph_weights.capacity() * std::mem::size_of::<f32>()
+                    + part.morph_targets.capacity()
+                        * std::mem::size_of::<engine_assets::MorphTarget>()
+                    + part
+                        .morph_targets
+                        .iter()
+                        .map(|target| {
+                            (target.positions.capacity()
+                                + target.normals.capacity()
+                                + target.tangents.capacity())
+                                * std::mem::size_of::<[f32; 3]>()
+                        })
+                        .sum::<usize>()
+            })
+            .sum();
+        let resident_bytes = vertices * std::mem::size_of::<Vertex>() * 2
+            + indices * 8
+            + metadata_bytes
+            + morph_bytes;
         let prior_resident: usize = self.assets.values().map(|a| a.resident_bytes).sum();
         if resident_bytes + prior_resident > 128 * 1024 * 1024 {
             return Err(error(
@@ -1080,12 +1153,16 @@ impl SceneRenderer {
                     p.metallic,
                 );
                 part.node = Some(p.node);
+                part.morph_targets = p.morph_targets;
+                part.morph_weights = p.morph_weights;
                 part.source_world = p.source_world;
                 part.double_sided = p.double_sided;
                 part.color_texture = p.color_texture;
                 part.normal_texture = p.normal_texture;
                 part.metallic_roughness_texture = p.metallic_roughness_texture;
                 part.emissive_texture = p.emissive_texture;
+                part.occlusion_texture = p.occlusion_texture;
+                part.has_uv1 = p.has_uv1;
                 part.features = p.features;
                 part.has_uv = p.has_uv;
                 part
@@ -1183,6 +1260,9 @@ impl SceneRenderer {
                     e.material_features
                         .as_ref()
                         .and_then(|m| m.emissive_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.occlusion_texture.as_ref()),
                     e.sprite.as_ref().map(|s| &s.texture),
                     e.tilemap.as_ref().map(|m| &m.texture),
                 ]
@@ -1247,6 +1327,9 @@ impl SceneRenderer {
                     e.material_features
                         .as_ref()
                         .and_then(|m| m.emissive_texture.as_ref()),
+                    e.material_features
+                        .as_ref()
+                        .and_then(|m| m.occlusion_texture.as_ref()),
                     e.sprite.as_ref().map(|s| &s.texture),
                     e.tilemap.as_ref().map(|m| &m.texture),
                 ]
@@ -1317,7 +1400,7 @@ impl SceneRenderer {
         }
         let mut best = (f32::INFINITY, String::new());
         for entity in entities {
-            if !entity.active {
+            if !entity.active || !self.geometry_visible(entity) {
                 continue;
             }
             let inverse = entity_matrix(entity).inverse();
@@ -1336,9 +1419,18 @@ impl SceneRenderer {
                         })
                         .filter_map(|part| {
                             let model = self.part_model(entity, part);
-                            let points =
-                                skin::positions(&part.cpu_vertices, palette.as_ref(), model)
-                                    .ok()?;
+                            let points = skin::positions(
+                                &morph::vertices(
+                                    &part.cpu_vertices,
+                                    &part.morph_targets,
+                                    &part.morph_weights,
+                                    entity.morph_weights.as_ref(),
+                                )
+                                .ok()?,
+                                palette.as_ref(),
+                                model,
+                            )
+                            .ok()?;
                             let (min, max) = skin::bounds(points.iter().copied())?;
                             ray_bounds(origin, direction, min, max)?;
                             part.triangles
@@ -1478,6 +1570,17 @@ impl SceneRenderer {
         });
         pass.set_bind_group(0, &self.camera_group, &[]);
         pass.set_bind_group(1, &self.shadow_group, &[]);
+        self.draw_geometry_batch(pass, batch, skin_bindings);
+    }
+
+    /// Color and all shadow passes bind the same immutable vertex sample,
+    /// material and palette. A caller selects only its pipeline and camera.
+    fn draw_geometry_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batch: &Batch,
+        skin_bindings: &[SkinBinding],
+    ) {
         pass.set_bind_group(2, &self.materials[&batch.material], &[]);
         pass.set_bind_group(
             3,
@@ -1490,7 +1593,7 @@ impl SceneRenderer {
         );
         pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
         let mesh = self.geometry(&batch.geometry);
-        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.set_vertex_buffer(0, self.vertex_buffer(&batch.geometry).slice(..));
         pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..mesh.count, 0, batch.start..batch.end);
     }
@@ -1546,7 +1649,7 @@ impl SceneRenderer {
             let maps = std::array::from_fn(|index| {
                 let map = self.texture_maps(&key.textures[index]);
                 (
-                    if index == 1 || index == 2 {
+                    if index == 1 || index == 2 || index == 4 {
                         &map.linear
                     } else {
                         &map.srgb
@@ -1561,7 +1664,11 @@ impl SceneRenderer {
                 maps,
                 material_gpu::Parameters {
                     emissive_normal: values[..4].try_into().unwrap(),
-                    alpha: values[4..].try_into().unwrap(),
+                    alpha: values[4..8].try_into().unwrap(),
+                    occlusion: values[8..12].try_into().unwrap(),
+                    transforms: std::array::from_fn(|i| {
+                        values[12 + i * 8..20 + i * 8].try_into().unwrap()
+                    }),
                 },
             );
             self.materials.insert(key, binding);
@@ -1579,6 +1686,7 @@ impl SceneRenderer {
             self.external_texture(features.and_then(|f| f.normal_texture.as_deref()))?,
             self.external_texture(features.and_then(|f| f.metallic_roughness_texture.as_deref()))?,
             self.external_texture(features.and_then(|f| f.emissive_texture.as_deref()))?,
+            self.external_texture(features.and_then(|f| f.occlusion_texture.as_deref()))?,
         ];
         let parameters = values.parameters(textures[1] != TextureKey::White);
         Ok((
@@ -1617,7 +1725,13 @@ impl SceneRenderer {
         }
         if let Some(id) = &entity.mesh_id {
             let asset = self.assets.get(id)?;
-            if entity.skin.is_some() {
+            if entity.skin.is_some()
+                || entity.morph_weights.is_some()
+                || asset
+                    .parts
+                    .iter()
+                    .any(|part| !part.morph_targets.is_empty())
+            {
                 let inverse = entity_matrix(entity).inverse();
                 skin::bounds(
                     self.mesh_points(entity)
@@ -1676,6 +1790,15 @@ impl SceneRenderer {
         self.update_camera();
         true
     }
+    fn geometry_visible(&self, entity: &RenderEntity) -> bool {
+        entity.lod.as_ref().is_none_or(|lod| {
+            lod.visible_at(
+                self.camera
+                    .eye()
+                    .distance(entity_matrix(entity).transform_point3(Vec3::ZERO)),
+            )
+        })
+    }
     fn part_model(&self, entity: &RenderEntity, part: &Mesh) -> Mat4 {
         if entity.mesh_node.is_some() {
             entity_matrix(entity)
@@ -1699,7 +1822,12 @@ impl SceneRenderer {
                 return Err("Deformed vertex budget exceeded".into());
             }
             result.extend(skin::positions(
-                &part.cpu_vertices,
+                &morph::vertices(
+                    &part.cpu_vertices,
+                    &part.morph_targets,
+                    &part.morph_weights,
+                    entity.morph_weights.as_ref(),
+                )?,
                 palette.as_ref(),
                 self.part_model(entity, part),
             )?);
@@ -1731,11 +1859,18 @@ impl SceneRenderer {
             (min, max)
         }
     }
+    fn vertex_buffer(&self, geometry: &Geometry) -> &wgpu::Buffer {
+        self.morph_buffers
+            .get(geometry)
+            .unwrap_or(&self.geometry(geometry).vertices)
+    }
     fn geometry(&self, key: &Geometry) -> &Mesh {
         match key {
             Geometry::Cube => &self.cube,
             Geometry::Sphere => &self.sphere,
-            Geometry::Asset(id, index) => &self.assets[id].parts[*index],
+            Geometry::Asset(id, index) | Geometry::Morphed(id, index, _) => {
+                &self.assets[id].parts[*index]
+            }
         }
     }
     pub fn draw_entities(
@@ -1796,7 +1931,14 @@ impl SceneRenderer {
         let mut skin_bindings = Vec::new();
         self.skin_draws = 0;
         self.skin_vertices = 0;
+        self.morph_vertices = 0;
+        let mut morph_buffers = BTreeMap::new();
+        self.lod_culled = 0;
         for e in entities.iter().filter(|e| e.active) {
+            if !self.geometry_visible(e) {
+                self.lod_culled += 1;
+                continue;
+            }
             if let Some(id) = &e.mesh_id {
                 let asset = self.assets.get(id).ok_or_else(|| {
                     error(format!(
@@ -1821,17 +1963,31 @@ impl SceneRenderer {
                 {
                     admitted_instances =
                         material::admit_instances(admitted_instances, 1).map_err(error)?;
+                    let sampled_vertices = morph::vertices(
+                        &part.cpu_vertices,
+                        &part.morph_targets,
+                        &part.morph_weights,
+                        e.morph_weights.as_ref(),
+                    )
+                    .map_err(error)?;
+                    let morphed = matches!(sampled_vertices, std::borrow::Cow::Owned(_));
+                    if morphed {
+                        self.morph_vertices += sampled_vertices.len();
+                        if self.morph_vertices > skin::MAX_DEFORMED_VERTICES {
+                            return Err(error("Morphed vertex budget exceeds 2,000,000 per frame"));
+                        }
+                    }
                     let model = self.part_model(e, part);
                     let mut draw_center =
                         model.transform_point3((part.local_bounds.0 + part.local_bounds.1) * 0.5);
-                    if palette.is_some() {
+                    if palette.is_some() || morphed {
                         self.skin_vertices += part.cpu_vertices.len();
                         if self.skin_vertices > skin::MAX_DEFORMED_VERTICES {
                             return Err(error(
                                 "Skinned CPU bounds/picking exceeds 2,000,000 vertices per frame",
                             ));
                         }
-                        let deformed = skin::positions(&part.cpu_vertices, palette.as_ref(), model)
+                        let deformed = skin::positions(&sampled_vertices, palette.as_ref(), model)
                             .map_err(error)?;
                         if let Some((min, max)) = skin::bounds(deformed) {
                             draw_center = (min + max) * 0.5;
@@ -1851,6 +2007,7 @@ impl SceneRenderer {
                             part.normal_texture,
                             part.metallic_roughness_texture,
                             part.emissive_texture,
+                            part.occlusion_texture,
                         ]
                         .map(|texture| {
                             texture
@@ -1866,21 +2023,39 @@ impl SceneRenderer {
                             },
                         )
                     };
-                    if material
-                        .textures
-                        .iter()
-                        .any(|key| *key != TextureKey::White)
-                        && !part.has_uv
-                    {
-                        return Err(error(format!(
-                            "Mesh {id} primitive {index} has no UV0 coordinates for its material maps"
-                        )));
+                    for (map, transform) in material.textures.iter().zip(features.transforms) {
+                        if *map != TextureKey::White
+                            && !(if transform.tex_coord == 0 {
+                                part.has_uv
+                            } else {
+                                part.has_uv1
+                            })
+                        {
+                            return Err(error(format!(
+                                "Mesh {id} primitive {index} is missing UV{} for a mapped material",
+                                transform.tex_coord
+                            )));
+                        }
                     }
                     let mut instance = Instance::with_model(model, color, roughness, metallic);
                     instance.color[3] = features.opacity;
                     instance.material[2] = if palette.is_some() { 1. } else { 0. };
                     instance.material[3] += if features.double_sided { 1. } else { 0. };
-                    let geometry = Geometry::Asset(id.clone(), index);
+                    let geometry = if morphed {
+                        let key = Geometry::Morphed(id.clone(), index, e.id.clone());
+                        morph_buffers.insert(
+                            key.clone(),
+                            self.device
+                                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                                    label: Some("Immutable actor morph vertices"),
+                                    contents: bytemuck::cast_slice(sampled_vertices.as_ref()),
+                                    usage: wgpu::BufferUsages::VERTEX,
+                                }),
+                        );
+                        key
+                    } else {
+                        Geometry::Asset(id.clone(), index)
+                    };
                     if features.blended() {
                         transparent.push((
                             (draw_center - self.camera.eye()).dot(view_direction),
@@ -1909,6 +2084,16 @@ impl SceneRenderer {
                 admitted_instances =
                     material::admit_instances(admitted_instances, 1).map_err(error)?;
                 let (features, material) = self.authored_material(e)?;
+                if material
+                    .textures
+                    .iter()
+                    .zip(features.transforms)
+                    .any(|(map, transform)| *map != TextureKey::White && transform.tex_coord == 1)
+                {
+                    return Err(error(
+                        "Generated box/sphere geometry has UV0 only; authored maps cannot select UV1",
+                    ));
+                }
                 let mut instance = Instance::new(e, e.color, e.roughness, e.metallic);
                 instance.color[3] = features.opacity;
                 instance.material[3] += if features.double_sided { 1. } else { 0. };
@@ -1926,6 +2111,7 @@ impl SceneRenderer {
                 }
             }
         }
+        self.morph_buffers = morph_buffers;
         let mut instances = Vec::new();
         let mut batches = Vec::new();
         for ((geometry, material, skin), group) in groups {
@@ -2018,6 +2204,8 @@ impl SceneRenderer {
                 "Renderer exceeds the 50,000 primitive-instance budget",
             ));
         }
+        self.mesh_instance_count = instances.len();
+        self.mesh_batch_count = batches.len();
         if instances.len() > self.instance_capacity {
             self.instance_capacity = instances.len().next_power_of_two();
             self.instance_buffer = instance_buffer(&self.device, self.instance_capacity);
@@ -2038,11 +2226,14 @@ impl SceneRenderer {
         let light_projection =
             Mat4::orthographic_rh(-radius, radius, -radius, radius, 0.1, radius * 4. + 20.)
                 * Mat4::look_at_rh(light_eye, center, light_up);
-        let (lights, light_count) = lighting::extract(entities).map_err(error)?;
+        let (mut lights, light_count) = lighting::extract(entities).map_err(error)?;
+        let local_plan = local_shadows::plan(entities, &mut lights).map_err(error)?;
+        self.local_shadow_faces = if self.shadows { local_plan.faces } else { 0 };
         self.light_count = light_count;
         let uniforms = Uniforms {
             lights_info: [light_count as f32, 0., 0., 0.],
             lights,
+            local_projections: local_plan.projections,
             view_projection: self.view_projection.to_cols_array_2d(),
             light_projection: light_projection.to_cols_array_2d(),
             eye: self.camera.eye().extend(1.).to_array(),
@@ -2054,7 +2245,7 @@ impl SceneRenderer {
                 1. / self.shadow_size as f32,
                 0., // All scene blending happens in the sRGB offscreen target's linear space.
                 if self.shadows { 1. } else { 0. },
-                0.,
+                1. / self.shadow_size as f32,
             ],
         };
         self.queue
@@ -2117,20 +2308,67 @@ impl SceneRenderer {
                 pass.set_bind_group(0, &self.camera_group, &[]);
                 pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
                 for batch in batches.iter().filter(|batch| !batch.blended) {
-                    pass.set_bind_group(2, &self.materials[&batch.material], &[]);
-                    pass.set_bind_group(
-                        3,
-                        &batch
-                            .skin
-                            .map(|i| &skin_bindings[i])
-                            .unwrap_or(&self.identity_skin)
-                            .group,
-                        &[],
+                    self.draw_geometry_batch(&mut pass, batch, &skin_bindings);
+                }
+            }
+        }
+        // Each face gets immutable uniforms. Queue writes to one shared buffer
+        // would make all encoded passes observe the last face's projection.
+        let local_groups: Vec<_> = local_plan
+            .projections
+            .iter()
+            .take(self.local_shadow_faces)
+            .map(|projection| {
+                let mut face_uniforms = uniforms;
+                face_uniforms.light_projection = *projection;
+                let buffer = self
+                    .device
+                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Local shadow face camera"),
+                        contents: bytemuck::bytes_of(&face_uniforms),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("Local shadow face binding"),
+                    layout: &self.camera_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                })
+            })
+            .collect();
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Point and spot shadow atlas"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.local_shadow_depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            if self.shadows {
+                pass.set_pipeline(&self.shadow_pipeline);
+                pass.set_vertex_buffer(1, self.instance_buffer.slice(..));
+                let size = (self.shadow_size / local_shadows::ATLAS_COLUMNS) as f32;
+                for (index, group) in local_groups.iter().enumerate() {
+                    pass.set_viewport(
+                        (index as u32 % 4) as f32 * size,
+                        (index as u32 / 4) as f32 * size,
+                        size,
+                        size,
+                        0.,
+                        1.,
                     );
-                    let mesh = self.geometry(&batch.geometry);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.count, 0, batch.start..batch.end);
+                    pass.set_bind_group(0, group, &[]);
+                    for batch in batches.iter().filter(|batch| !batch.blended) {
+                        self.draw_geometry_batch(&mut pass, batch, &skin_bindings);
+                    }
                 }
             }
         }
@@ -2475,6 +2713,8 @@ fn mesh(
         count: indices.len() as u32,
         local_bounds: skin::bounds(vertices.iter().map(|v| Vec3::from_array(v.position))).unwrap(),
         cpu_vertices: vertices,
+        morph_targets: Vec::new(),
+        morph_weights: Vec::new(),
         node: None,
         source_world: Mat4::IDENTITY,
         double_sided: false,
@@ -2486,6 +2726,8 @@ fn mesh(
         normal_texture: None,
         metallic_roughness_texture: None,
         emissive_texture: None,
+        occlusion_texture: None,
+        has_uv1: false,
         features: material::Values::default(),
         has_uv: true,
     }
@@ -2529,7 +2771,7 @@ fn geometry_pipeline(
         blend: blended.then_some(wgpu::BlendState::ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
     })];
-    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x2,12=>Uint16x4,13=>Float32x4,14=>Float32x4];
+    let vertex_attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,11=>Float32x2,12=>Uint16x4,13=>Float32x4,14=>Float32x4,15=>Float32x2];
     let instance_attributes = wgpu::vertex_attr_array![2=>Float32x4,3=>Float32x4,4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4,8=>Float32x4,9=>Float32x4,10=>Float32x4];
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(if shadow {

@@ -1,0 +1,124 @@
+# 3D collision geometry and spatial queries
+
+`PhysicsPlugin` supports box, sphere, capsule, fixed triangle mesh, convex hull and
+compound collision. All geometry belongs to the engine. Renderer mesh selection
+never silently changes a body's collision shape.
+
+## Authored geometry
+
+`engine.collider@1` retains its existing `{shape, sensor}` format. Set `shape` to
+`convex_hull` and add `engine.convex_collider@1` with `vertices`, or set it to
+`compound` and add `engine.compound_collider@1` with `parts`. Exactly the selected
+geometry component must be present. Existing triangle meshes retain their fixed
+body restriction; hulls and compounds support fixed, kinematic and dynamic bodies.
+
+A hull takes 4–64 unique finite local points within ±1000 meters and must have
+nonzero 3D volume. Interior points are accepted; concavities become solid. There is
+no implicit decomposition. Body scale is baked into its hull. A compound takes
+1–16 convex parts, each with `translation`, a unit XYZW `rotation`, and `shape`:
+
+```json
+{
+  "parts": [
+    {
+      "translation": [0, 1, 0],
+      "rotation": [0, 0, 0, 1],
+      "shape": {"kind": "box", "size": [2, 0.5, 1]}
+    }
+  ]
+}
+```
+
+Part/query shape variants are `box` (`size`), `sphere` (`radius`), `capsule`
+(`radius`, total `height`), and `hull` (`vertices`). Primitive dimensions are
+0.001–1000 meters; capsule height must be at least twice its radius. Compounds
+require positive uniform world scale to prevent rotated parts from shearing.
+Each compound remains one physical body with one material, sensor and group
+policy; gaps remain empty and overlapping parts contribute to mass properties.
+At most 32,768 authored hull points exist in one physics world, alongside the
+existing body and triangle budgets.
+
+Optional `engine.collision_groups@1` contains unsigned 32-bit `memberships` and
+`filter`. Both directions must match for collision: `(A.memberships & B.filter)`
+and `(B.memberships & A.filter)` must be nonzero. Omission preserves all-enabled
+legacy behavior. Changing shape, geometry or groups rebuilds that body's collider
+and rebinds joints; compatible dynamic replacement preserves angular velocity.
+
+## Read-only runtime queries
+
+The public Rust API exports `shape_cast`, `overlap`, and `filtered_ray_cast` with
+named serializable request/result types:
+
+- `ShapeQuery3d`: explicit `ConvexShape3d`, world `position`, fixed unit XYZW
+  `rotation`, and `QueryFilter3d`.
+- `ShapeCastQuery3d`: that query, nonzero `direction`, and `max_distance`.
+- `OverlapQuery3d`: the query and result `limit` (1–256).
+- `RayQuery3d`: origin, direction, distance and equivalent filter fields.
+
+Queries inspect completed physics geometry, including tick zero. They do not
+step, mutate caches, or change checkpoints. Directions normalize; distances are
+world meters. Filters explicitly include sensors, membership/filter masks and at
+most 64 existing entity UUID exclusions. Unknown exclusions fail in the new
+APIs. Exclusions name individual entities, not descendants.
+
+A shape hit reports the owning UUID, distance, world-space collider `point`,
+world-space `query_point`, outward collider normal and `started_overlapping`.
+Touching counts as overlap; initial overlap returns distance zero even when
+moving away. Nearest equal-distance hits resolve by UUID. Overlaps return one
+UUID per body, sorted by UUID, with `total_matches` and explicit `truncated`.
+There is no rotational sweep; the supplied orientation stays fixed. Bounds and
+unsupported/nonconvergent geometry fail explicitly. Legacy `sphere_cast` remains
+a compatible camera wrapper; legacy `ray_cast` retains its existing signature.
+
+## Imported collider preparation
+
+`engine collider --project ROOT --request request.json`, MCP `engine_collider`
+and `POST /api/collider` share `Project::collider`. A current selected application
+is required for manifest projects. Neither operation compiles, runs startup,
+recovers writes nor modifies scenes.
+
+First inspect `{action:"inspect", scene, asset_id}`. The response returns source
+node/primitive identities, eligibility, source matrices, bounds, and the original
+destination document revision/catalog. Then prepare:
+
+```json
+{
+  "action": "prepare",
+  "scene": "scenes/main.scene.json",
+  "asset_id": "CONTENT_HASH_FROM_IMPORT",
+  "entity_id": "EXISTING_BODY_UUID",
+  "kind": "convex_hull",
+  "primitives": [{"node": 0, "primitive": 0}],
+  "document_revision": "ORIGINAL_DOCUMENT_REVISION",
+  "validation_catalog": "ORIGINAL_VALIDATION_CATALOG"
+}
+```
+
+Kinds are `convex_hull`, `compound` and `tri_mesh`. Select 1–16 distinct active,
+unskinned, unmorphed and unanimated source primitives, at most 4096 vertices and
+8192 triangles. Morph-bearing primitives are rejected even with zero weights. Cooking
+bakes source node world matrices into collider-local points without normalization.
+The destination entity's transform applies afterward. Hull cooking removes exact
+duplicates and interior points; it never simplifies the hull beyond the 64-point
+limit. Compound cooking makes one hull per selected source primitive. Triangle
+cooking concatenates indexed triangles and requires a fixed destination body.
+Degenerate triangles and unsupported selections fail; skinned/animated collision
+requires explicitly prepared static source geometry.
+
+The response includes `candidate_components` and exact `operations`. Submit those
+operations using the returned original document/catalog guards through ordinary
+`engine apply` or a project transaction. Preparation never silently refreshes
+stale guards. Old incompatible geometry components are explicitly removed. The
+candidate validates against the complete observed destination scene and selected
+registry. Source content hashes are verified and immutable; cooked runtime
+geometry is self-contained and has no hidden renderer or asset dependency.
+
+## Verification
+
+Run `cargo test -p engine_physics --test geometry_queries --locked`,
+`cargo test -p engine_cli --test collider --locked`, then
+`node crates/engine_physics/examples/verify_geometry_queries.mjs` for exact
+native/Wasm geometry, snapshots and solver-checkpoint continuation. The fixture
+is engine-only and contains no game rules. Retained evidence lives under
+`target/geometry3d-conformance`; it does not establish GPU behavior, decomposition,
+rotational casts or unlimited cooking capacity.

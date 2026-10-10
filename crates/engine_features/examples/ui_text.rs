@@ -1,0 +1,82 @@
+//! Engine-only exact font/layout observation fixture; no game behavior.
+use engine_core::EngineBuilder;
+use engine_features::{
+    FeaturesPlugin, UI, UI_LAYOUT, UI_TEXT, UiLayoutRequest, UiText, UiTextSpan, UiTextWrap,
+    measure_ui_text, resolve_world_ui_layout,
+};
+use engine_model::Scene;
+use serde_json::json;
+use std::collections::BTreeMap;
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
+pub fn run_ui_text() -> String {
+    let run = || -> Result<serde_json::Value, String> {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin)?;
+        let root = "81000000-0000-4000-9000-000000000001";
+        let a = "81000000-0000-4000-9000-000000000002";
+        let b = "81000000-0000-4000-9000-000000000003";
+        let source = json!({"schema_version":1,"id":"81000000-0000-4000-9000-000000000999","label":"Measured UI engine fixture","entities":{
+            root:{"label":"Grid","parent":null,"components":{
+                UI:{"rect":[4,4,400,240]},UI_LAYOUT:{"direction":"grid","columns":[1,2],"gap":8,"padding":[4,4,4,4],"align":"stretch","overflow":"scroll","width":{"kind":"percent","value":95}}
+            }},
+            a:{"label":"Text","parent":null,"components":{
+                UI:{"text":"Measured Unicode: café, WWW, iii, Москва.\nRepeated words wrap with stable metrics.","rect":[0,0,100,20]},UI_LAYOUT:{"parent":root,"height":{"kind":"auto","value":0}},UI_TEXT:{"line_height":1.25,"letter_spacing":0.375}
+            }},
+            b:{"label":"Rich","parent":null,"components":{
+                UI:{"rect":[0,0,100,20]},UI_LAYOUT:{"parent":root,"height":{"kind":"auto","value":0}},UI_TEXT:{"spans":[{"text":"Bold text ","bold":true},{"text":"italic underline wraps across lines","italic":true,"underline":true,"font_size":24,"color":[0.8,0.2,0.4,1]}]}
+            }}
+        }});
+        let scene = Scene::from_json_with_registry(&source.to_string(), builder.model_registry())
+            .map_err(|e| format!("{e:?}"))?;
+        let engine = builder.build(scene, 17)?;
+        let checkpoint = engine.checkpoint()?;
+        let mut layouts = Vec::new();
+        for viewport in [[320., 568.], [740., 390.], [375.5, 667.25], [1280., 800.]] {
+            for scroll in [0., 83.5, 100000.] {
+                layouts.push(resolve_world_ui_layout(
+                    engine.world(),
+                    &UiLayoutRequest {
+                        viewport,
+                        scroll: BTreeMap::from([(root.into(), [0., scroll])]),
+                    },
+                )?);
+            }
+        }
+        let mut measured = Vec::new();
+        for width in [0., 43.25, 100., 400.] {
+            for wrap in [UiTextWrap::None, UiTextWrap::Word, UiTextWrap::Character] {
+                measured.push(measure_ui_text(
+                    &UiText {
+                        wrap,
+                        line_height: 1.,
+                        max_lines: 4,
+                        spans: vec![UiTextSpan {
+                            text: "AV fi\tΩ café e\u{301} \u{10ffff}\n\n".into(),
+                            bold: true,
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    },
+                    "",
+                    19.5,
+                    [1.; 4],
+                    width,
+                )?);
+            }
+        }
+        if engine.checkpoint()? != checkpoint {
+            return Err("Read-only text/layout mutated engine state".into());
+        }
+        Ok(
+            json!({"layouts":layouts,"measurements":measured,"checkpoint":checkpoint,"unchanged":true,"font":engine_features::ui_font_family()}),
+        )
+    };
+    match run() {
+        Ok(value) => json!({"ok":true,"result":value}).to_string(),
+        Err(error) => json!({"ok":false,"error":error}).to_string(),
+    }
+}
+fn main() {
+    println!("{}", run_ui_text());
+}

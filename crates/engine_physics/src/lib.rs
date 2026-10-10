@@ -13,7 +13,18 @@ use std::collections::{BTreeMap, BTreeSet};
 mod camera;
 mod character;
 mod character_motion;
+mod collision_prepare;
 mod geometry;
+pub use collision_prepare::{
+    CollisionMeshSource, CollisionPreparationKind, MAX_COLLISION_SOURCE_TRIANGLES,
+    MAX_COLLISION_SOURCE_VERTICES, PreparedCollision, prepare_collision,
+};
+mod convex;
+pub use convex::{
+    COLLISION_GROUPS, COMPOUND_COLLIDER, CONVEX_COLLIDER, ColliderPart3d, CollisionGroups,
+    CompoundCollider, ConvexCollider, ConvexShape3d, MAX_COLLISION_POINTS, MAX_COMPOUND_PARTS,
+    MAX_CONVEX_VERTICES,
+};
 mod joints;
 mod joints_backend;
 mod navigation;
@@ -31,11 +42,17 @@ pub use joints::{
     PhysicsJoint,
 };
 pub use navigation::{
-    MAX_NAVIGATION_AGENTS, NAV_AGENT, NAVIGATION_AGENT_STATE, NavigationAgent,
-    NavigationAgentState, NavigationSample, NavigationStatus, PhysicsNavigationPlugin,
+    MAX_NAVIGATION_AGENTS, MAX_NAVIGATION_OBSTACLES, NAV_AGENT, NAVIGATION_AGENT_STATE,
+    NAVIGATION_OBSTACLE, NavigationAgent, NavigationAgentState, NavigationAvoidance,
+    NavigationNeighbor, NavigationObstacle, NavigationObstacleSample, NavigationSample,
+    NavigationStatus, NavigationSteeringSample, NavigationTraversalState, PhysicsNavigationPlugin,
     navigation_agent_foot,
 };
-pub use queries::{SphereHit, sphere_cast};
+pub use queries::{
+    MAX_OVERLAP_RESULTS3D, MAX_QUERY_EXCLUSIONS3D, OverlapQuery3d, OverlapResult3d, QueryFilter3d,
+    RayHit3d, RayQuery3d, ShapeCastQuery3d, ShapeHit3d, ShapeQuery3d, SphereHit, filtered_ray_cast,
+    overlap, shape_cast, sphere_cast,
+};
 pub use root_motion::{
     CHARACTER_ROOT_MOTION, CHARACTER_ROOT_MOTION_STATE, CharacterRootMotion,
     CharacterRootMotionSample, CharacterRootMotionState, PhysicsRootMotionPlugin,
@@ -46,7 +63,7 @@ pub const COLLIDER: &str = "engine.collider@1";
 pub const PHYSICS_STATE: &str = "engine.physics.state@1";
 pub const PHYSICS_SETTINGS: &str = "engine.physics.settings@1";
 const MAX_BODIES: usize = 2048;
-const BACKEND: &str = "rapier3d-0.36.0-f32-enhanced-determinism-postcard6-impulse-joints";
+const BACKEND: &str = "rapier3d-0.36.0-f32-enhanced-determinism-postcard7-convex-compound-groups";
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -96,6 +113,9 @@ struct BodyLink {
     config: RigidBody,
     collider_config: Collider,
     mesh_config: Option<TriMeshCollider>,
+    convex_config: Option<ConvexCollider>,
+    compound_config: Option<CompoundCollider>,
+    groups_config: Option<CollisionGroups>,
     character: bool,
     last_transform: Transform,
     last_local: Transform,
@@ -180,10 +200,19 @@ fn validate_body(value: &RigidBody) -> Result<(), String> {
     Ok(())
 }
 fn validate_collider(value: &Collider) -> Result<(), String> {
-    if ["box", "sphere", "capsule", "trimesh"].contains(&value.shape.as_str()) {
+    if [
+        "box",
+        "sphere",
+        "capsule",
+        "trimesh",
+        "convex_hull",
+        "compound",
+    ]
+    .contains(&value.shape.as_str())
+    {
         Ok(())
     } else {
-        Err("Collider shape must be box, sphere, capsule, or trimesh".into())
+        Err("Collider shape must be box, sphere, capsule, trimesh, convex_hull, or compound".into())
     }
 }
 fn validate_settings(value: &PhysicsSettings) -> Result<(), String> {
@@ -261,6 +290,8 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             &link.collider_config,
             &link.last_transform,
             link.mesh_config.as_ref(),
+            link.convex_config.as_ref(),
+            link.compound_config.as_ref(),
         )?;
         let expected_kind = match link.config.kind.as_str() {
             "fixed" => RigidBodyType::Fixed,
@@ -269,6 +300,8 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
         };
         if body.body_type() != expected_kind
             || collider.is_sensor() != link.collider_config.sensor
+            || collider.collision_groups()
+                != link.groups_config.clone().unwrap_or_default().backend()
             || !geometry::shape_matches(link, collider.shape())
         {
             return Err(
@@ -335,7 +368,7 @@ impl Plugin for PhysicsTypesPlugin {
                 "fields": {
                     "shape": {
                         "type": "string",
-                        "enum": ["box", "sphere", "capsule", "trimesh"]
+                        "enum": ["box", "sphere", "capsule", "trimesh", "convex_hull", "compound"]
                     },
                     "sensor": {
                         "type": "boolean"
@@ -392,6 +425,9 @@ impl Plugin for PhysicsPlugin {
                 .reads(RIGID_BODY)
                 .reads(COLLIDER)
                 .reads(TRIMESH_COLLIDER)
+                .reads(CONVEX_COLLIDER)
+                .reads(COMPOUND_COLLIDER)
+                .reads(COLLISION_GROUPS)
                 .reads(CHARACTER_CONTROLLER)
                 .reads(CHARACTER_MOTOR)
                 .reads(CHARACTER_MOTION)
@@ -405,6 +441,9 @@ impl Plugin for PhysicsPlugin {
                 .reads(PHYSICS_SETTINGS)
                 .reads(COLLIDER)
                 .reads(TRIMESH_COLLIDER)
+                .reads(CONVEX_COLLIDER)
+                .reads(COMPOUND_COLLIDER)
+                .reads(COLLISION_GROUPS)
                 .reads(CHARACTER_CONTROLLER)
                 .reads(PHYSICS_JOINT)
                 .writes(JOINT_STATE)
@@ -414,6 +453,19 @@ impl Plugin for PhysicsPlugin {
                 .writes("engine.transform3d@1")
                 .writes(PHYSICS_STATE),
             step,
+        )?;
+        builder.add_reconcile_system(
+            SystemDescriptor::new("physics.reconcile")
+                .reads(RIGID_BODY)
+                .reads(COLLIDER)
+                .reads(TRIMESH_COLLIDER)
+                .reads(CONVEX_COLLIDER)
+                .reads(COMPOUND_COLLIDER)
+                .reads(COLLISION_GROUPS)
+                .reads(PHYSICS_JOINT)
+                .writes(JOINT_STATE)
+                .writes(PHYSICS_STATE),
+            reconcile_layers,
         )?;
         builder.add_restore_validator(validate_restored_world);
         Ok(())
@@ -455,6 +507,9 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
             || body != &link.config
             || collider != &link.collider_config
             || world.get::<TriMeshCollider>(&id) != link.mesh_config.as_ref()
+            || world.get::<ConvexCollider>(&id) != link.convex_config.as_ref()
+            || world.get::<CompoundCollider>(&id) != link.compound_config.as_ref()
+            || world.get::<CollisionGroups>(&id) != link.groups_config.as_ref()
             || world.get::<CharacterController>(&id).is_some() != link.character
         {
             return Err("Physics checkpoint components disagree with backend state".into());
@@ -601,6 +656,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 .ok_or("Rigid body missing collider")?
                 .clone(),
             world.get::<TriMeshCollider>(&id).cloned(),
+            world.get::<ConvexCollider>(&id).cloned(),
+            world.get::<CompoundCollider>(&id).cloned(),
+            world.get::<CollisionGroups>(&id).cloned(),
             world.get::<CharacterController>(&id).is_some(),
         ));
     }
@@ -619,7 +677,20 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             physics.world.remove_body(link.body);
         }
     }
-    for (id, transform, local, parent, config, collider, mesh, character) in desired {
+    for (
+        id,
+        transform,
+        local,
+        parent,
+        config,
+        collider,
+        mesh,
+        convex,
+        compound,
+        groups,
+        character,
+    ) in desired
+    {
         let rebuild = physics.links.get(&id).is_none_or(|link| {
             link.last_transform.scale != transform.scale
                 || link.config.kind != config.kind
@@ -629,6 +700,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || link.config.gravity_scale != config.gravity_scale
                 || link.collider_config != collider
                 || link.mesh_config != mesh
+                || link.convex_config != convex
+                || link.compound_config != compound
+                || link.groups_config != groups
                 || link.character != character
         });
         if rebuild {
@@ -657,7 +731,13 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             .angvel(angular_velocity)
             .gravity_scale(config.gravity_scale)
             .ccd_enabled(true);
-            let mut shape = geometry::build_shape(&collider, &transform, mesh.as_ref())?;
+            let mut shape = geometry::build_shape(
+                &collider,
+                &transform,
+                mesh.as_ref(),
+                convex.as_ref(),
+                compound.as_ref(),
+            )?;
             if character {
                 // Position-based characters must still produce fixed sensor events.
                 shape = shape.active_collision_types(
@@ -672,7 +752,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     .mass(config.mass)
                     .restitution(config.restitution)
                     .friction(config.friction)
-                    .sensor(collider.sensor),
+                    .sensor(collider.sensor)
+                    .collision_groups(groups.clone().unwrap_or_default().backend()),
             );
             physics.links.insert(
                 id,
@@ -682,6 +763,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     config,
                     collider_config: collider,
                     mesh_config: mesh,
+                    convex_config: convex,
+                    compound_config: compound,
+                    groups_config: groups,
                     character,
                     last_transform: transform,
                     last_local: local,
@@ -710,6 +794,26 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     }
     joints_backend::reconcile(world)
 }
+/// Synchronize an atomic scene-layer edit without running startup or a physics
+/// tick. Persistent solver clocks, surviving contacts and motion receipts remain.
+fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    reconcile(world)?;
+    let physics = world
+        .resource_mut::<PhysicsState>()
+        .ok_or("Missing physics state")?;
+    physics
+        .contacts
+        .retain(|(a, b)| physics.links.contains_key(a) && physics.links.contains_key(b));
+    physics
+        .sensors
+        .retain(|(a, b)| physics.links.contains_key(a) && physics.links.contains_key(b));
+    physics
+        .world
+        .bodies
+        .propagate_modified_body_positions_to_colliders(&mut physics.world.colliders);
+    joints_backend::publish_status(world)
+}
+
 fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     reconcile(world)?;
     joints_backend::publish_status(world)

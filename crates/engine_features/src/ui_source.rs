@@ -1,7 +1,7 @@
 //! Transient adapters for the shared UI algorithms. Authored JSON is decoded on
 //! demand; live components are borrowed for one immutable world observation.
 //! There is no retained cache or lifecycle/invalidation state here.
-use crate::{UI, UI_CONTROL, UI_LAYOUT, UiControl, UiElement, UiLayout, UiState};
+use crate::{UI, UI_CONTROL, UI_LAYOUT, UI_TEXT, UiControl, UiElement, UiLayout, UiState, UiText};
 use engine_core::{Component, EngineWorld};
 use engine_model::Scene;
 use serde::{Serialize, de::DeserializeOwned};
@@ -47,9 +47,12 @@ impl<'a> UiSource<'a> {
             Self::Scene(scene) => scene.entities.get(id).is_some_and(|entity| {
                 entity.components.contains_key(UI_LAYOUT)
                     || entity.components.contains_key(UI_CONTROL)
+                    || entity.components.contains_key(UI_TEXT)
             }),
             Self::World(world) => {
-                world.get::<UiLayout>(id).is_some() || world.get::<UiControl>(id).is_some()
+                world.get::<UiLayout>(id).is_some()
+                    || world.get::<UiControl>(id).is_some()
+                    || world.get::<UiText>(id).is_some()
             }
         }
     }
@@ -123,6 +126,7 @@ impl UiComponent for UiLayout {
             .chain(&self.padding)
             .all(|value| value.is_finite())
             && self.gap.is_finite()
+            && self.columns.iter().all(|v| v.is_finite())
             && [self.width, self.height]
                 .into_iter()
                 .flatten()
@@ -147,5 +151,16 @@ impl UiComponent for UiControl {
                 .iter()
                 .all(|value| value.is_finite()),
         }
+    }
+}
+
+impl UiComponent for UiText {
+    fn numbers_are_finite(&self) -> bool {
+        self.line_height.is_finite()
+            && self.letter_spacing.is_finite()
+            && self.spans.iter().all(|span| {
+                span.font_size.is_none_or(f32::is_finite)
+                    && span.color.is_none_or(|c| c.iter().all(|v| v.is_finite()))
+            })
     }
 }

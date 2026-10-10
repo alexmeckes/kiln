@@ -1,4 +1,4 @@
-# Static 3D navigation
+# 3D navigation, traversal and local avoidance
 
 Navigation separates **declared walkable space**, deterministic route queries and
 physical movement. `engine.navigation_mesh@1` contains convex floor regions and
@@ -22,15 +22,16 @@ from imported meshes, render bounds or arbitrary physical colliders.
 A `NavigationPortal` contains `from`, `to`, two `endpoints`, and optional
 `bidirectional` (default true). Both endpoints must lie on one boundary edge of
 each incident region. The incident regions must be on opposite sides of that edge
-in XZ. This admits adjoining slopes and partial shared edges, but no disconnected
-jumps, stairs without connecting surfaces, elevators, teleports or gap links.
+in XZ. This admits adjoining slopes and partial shared edges, with continuous walking only. Directed `links` separately connect disconnected
+surfaces by explicit jumps and drops. Elevators and teleport links remain unsupported.
 
-Geometry admission uses a `0.0001` metre distance tolerance. Every route segment
-lies within one declared convex region under that tolerance. This is not a
+Geometry admission uses a `0.0001` metre distance tolerance. Every walking segment
+lies within one declared convex region under that tolerance; explicit jump/drop
+segments identified by `route.traversals` may leave those regions. This is not a
 physical collision margin. Authored clearance claims can still be wrong; the
 physics consumer must not bypass collision checks because a path was found.
 
-Bounds are 512 regions, 1,024 portals and 16 vertices per region. Coordinates are
+Bounds are 512 regions, 1,024 portals, 256 directed links and 16 vertices per region. Coordinates are
 finite within ±100,000 metres. Declared radius is `0.001..1000`; total height is
 `2*radius..2000`. Source hashes use canonical semantic JSON, including signed-zero
 normalization. A `NavigationBake` contains the exact source hash and derived
@@ -61,8 +62,8 @@ at the same height are rejected; stacked floors require explicit headroom blocke
 
 Only the declared recipe is checked. Supply collision envelopes for walls,
 overhangs and ceilings explicitly; a floor patch is not implicitly an overhead
-solid. This is not general triangle-soup/Recast baking or automatic synchronization
-with arbitrary game collision data. Reprepare and guardedly replace the component
+solid. The separate bounded triangle-floor preparation below handles indexed floor meshes;
+this is not Recast baking or automatic synchronization with arbitrary game collision data. Reprepare and guardedly replace the component
 when the recipe changes.
 
 ## Projection and routes
@@ -84,7 +85,7 @@ equal costs, and no hash iteration order influences the result. This is the mini
 route **within the portal-midpoint graph**, not a globally shortest continuous
 geodesic through arbitrary portal positions.
 
-A request must supply `max_visited` between 1 and 2,049. Budget exhaustion returns
+A request must supply `max_visited` between 1 and 2,561. Budget exhaustion returns
 `budget_exceeded`, even if an unproven candidate has been encountered. It does not
 return a partial path as a successful answer. Other outcomes are `found`,
 `start_not_found`, `goal_not_found` and `disconnected`.
@@ -92,8 +93,9 @@ return a partial path as a successful answer. Other outcomes are `found`,
 The returned `NavigationRoute` records the original request, source hash, status,
 reason, both projection reports, distance and visited count. A successful route
 contains projected start, portal midpoints and projected goal in `waypoints`.
-`regions` names the convex region for every successive segment;
-`portals` names each crossing. Failed routes contain no waypoints.
+`regions` names the walking corridor; `portals` names each shared-boundary
+crossing and `traversals` identifies explicit jump/drop segments. Failed routes
+contain no waypoints.
 
 ## Agent operations
 
@@ -118,7 +120,7 @@ project-relative `scene`. Inspect and route also require the mesh entity UUID:
     "goal": [9, 0, 9],
     "profile": { "radius": 0.4, "height": 1.8, "max_slope_degrees": 45 },
     "max_projection_distance": 0.2,
-    "max_visited": 2049,
+    "max_visited": 2561,
     "excluded_regions": []
   }
 }
@@ -172,8 +174,9 @@ use the existing physical hierarchy rules. Mesh geometry itself remains world-sp
 
 Game policy sets destinations before `navigation.follow`; the follower submits one
 planar displacement before `physics.step`. `navigation.complete` copies the actual
-physics receipt afterward. The follower never writes transforms, jumps, or the
-motor's velocity mode. Character root motion and navigation cannot own the same
+physics receipt afterward. The follower never writes transforms or the motor's
+velocity mode. Walking leaves jump control alone; explicit traversal launches
+write `CharacterMotor.jump`. Character root motion and navigation cannot own the same
 capsule. A game can use animation visually while navigation owns physical travel.
 
 The agent's `speed` is bounded by its controller, `arrival_radius` applies only at
@@ -220,8 +223,101 @@ destination, run pathfinding, advance simulation or mutate checkpoints.
 course outside the three-scene campaign graph. Keys **1**, **2**, **3** request a wall
 detour, a disconnected island and return home; **B** toggles a physical-only corridor
 barrier. Migrated campaign sentinels use game-owned patrol/pursuit/return decisions
-and the same engine follower. Campaign jump gaps remain disconnected for navigation.
+and the same engine follower. Campaign jump gaps remain disconnected unless explicitly authored with links.
 
-This milestone does not provide triangle-mesh baking, dynamic obstacle carving,
-crowd avoidance, moving platforms, jump links, 2D surface following or continuous
-funnel optimization. The existing bounded grid navigation remains a separate API.
+The original static milestone evidence above does not cover the extensions below.
+Moving-platform traversal, dynamic mesh carving, 2D surface following and continuous
+funnel optimization remain outside the contract. Bounded grid navigation remains
+a separate API.
+
+
+## Directed traversal links
+
+`NavigationMesh.links` is an optional UUID map. Each `NavigationLink` has distinct
+`from`/`to` region IDs, floor `entry`/`exit` points on those regions, `kind` (`jump`
+or `drop`), capsule `clearance`, `enabled`, and nonnegative `extra_cost`. Links
+are directed; author a second link for reverse travel. Drop exits must be lower.
+Link length is at most 1000 meters. Physical clearance along a flight remains an
+explicit author claim and is checked by actual capsule sweeps during execution.
+
+Route requests opt in using `traversal: {speed,jump_speed,gravity,max_drop}` and
+optional `excluded_links`. Walking-only requests never use links. Ballistic
+capability checks reject insufficient launch speed, horizontal reach or drop
+allowance. Search remains deterministic over portal/link arrival states. Link
+cost is approach distance plus anchor distance plus `extra_cost`; the result's
+`distance` is that graph cost. `route.traversals` maps segment-start waypoint
+indices to link UUIDs; these are the only route segments outside a walkable region.
+An explicit query budget of 1–2561 covers the expanded graph. Serialized bakes and
+saved routes revalidate complete source links and capabilities.
+
+Capsule followers opt in with `NavigationAgent.traversal = true` and `max_drop`.
+Capabilities derive from the registered controller and agent speed. The follower
+approaches the entry, requests one grounded jump when needed, and submits only
+planar `CharacterMotion` during flight. Existing physics owns gravity, contact,
+ceiling response and transforms. `NavigationAgentState.traversal` exposes link,
+start tick, timeout and airborne observation. Landing must match the declared exit;
+incorrect landing or timeout produces a blocked diagnostic. Changing destination
+or link availability requests a new route. Midair checkpoints preserve complete
+phase, sampled launch intent and solver continuation; loading never teleports.
+
+## Mesh-derived preparation
+
+`prepare_triangle_navigation` accepts `NavigationTriangleRecipe`: up to 4096
+world-space `vertices`, 512 indexed `triangles`, a capsule/slope `profile`, and at
+most 128 explicit AABB `blockers`. Only upward floor triangles within the slope
+limit become regions. Outer floor edges shrink by the capsule radius; shared
+interior edges retain connectivity through overlap portals. Blockers expand by
+capsule radius/height and conservatively remove intersecting regions. They do not
+recarve triangles, so large triangles around a small obstacle may need subdivision.
+Bounds, degenerate triangles, ambiguous connectivity and final region/portal limits
+fail explicitly. This is a bounded floor-mesh baker, not a full volumetric or Recast
+navigation bake; declare ceilings and other physical obstructions as blockers.
+
+The public operation adds `action: "prepare_triangles"` with that recipe, and
+`action: "prepare_asset"` with `asset_id`, explicit source `primitives` (`node`,
+`primitive`), a `world_transform` (identity by default), `profile`, and `blockers`.
+Asset preparation shares collision-source selection and bounded GLB decoding:
+only active, static, unskinned and unmorphed primitives are eligible. Source node
+matrices bake first; `world_transform` maps those asset coordinates into navigation
+world coordinates. The stricter 512-triangle navigation budget applies afterward.
+All variants return original destination guards and a candidate component without
+startup or persistence. Apply with those guards through ordinary public operations.
+
+## Dynamic obstacles and crowd steering
+
+`engine.navigation_obstacle@1` on a transformed entity names `mesh`, local
+`half_extents` and `enabled`. At most 128 explicit obstacles exist in a world.
+The follower samples their transformed world AABBs before movement and closes
+intersecting navigation regions for its capsule profile. Authored region closures
+are unioned with this derived set; changes trigger replanning without editing the
+mesh. This is conservative whole-region closure, not runtime mesh carving. Physical
+colliders alone do not silently become navigation obstacles.
+
+Optional `NavigationAgent.avoidance` supplies `neighbor_distance` (0.1–100 meters),
+`horizon_seconds` (0.05–5), and `margin` (0–2 meters). The engine captures all agent
+positions, capsule envelopes and previous physical velocities before iterating any
+agent. Fixed candidate velocities minimize departure from preferred motion and
+predicted capsule conflict. Candidate endpoints must remain in the current convex
+walking corridor. The choice, neighbor samples and corridor are inspectable and
+checkpointed; exact restoration recomputes submitted motion. Avoidance is disabled
+while traversing. Physics remains final collision authority. This bounded local
+sampler is not ORCA, does not guarantee deadlock-free dense crowds, and supports
+the existing maximum of 64 agents.
+
+Scene-layer reconciliation initializes newly admitted follower state without
+planning, consuming input, rerunning startup or advancing physics. Its admission
+tick distinguishes a pending new follower from incomplete saved history.
+
+Additional verification:
+
+```sh
+cargo test -p engine_features --test navigation_mesh_prepare --locked
+cargo test -p engine_physics --test navigation_advanced --locked
+cargo test -p engine_cli --test collider --test navigation --locked
+node crates/engine_physics/examples/verify_navigation_advanced.mjs
+```
+
+These are engine-only fixtures: physical jump/drop and head-on avoidance, dynamic
+obstacle closure/reopening, rejected capability/availability, source-frame asset
+preparation and exact midair/crowd checkpoint continuation. They exercise no game
+rules and do not establish general crowd throughput or arbitrary mesh bake quality.

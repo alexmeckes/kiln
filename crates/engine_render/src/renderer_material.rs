@@ -9,6 +9,8 @@ pub(super) struct Values {
     pub alpha_mode: f32,
     pub alpha_cutoff: f32,
     pub double_sided: bool,
+    pub occlusion_strength: f32,
+    pub transforms: [engine_model::TextureTransform; 5],
 }
 impl Default for Values {
     fn default() -> Self {
@@ -19,6 +21,8 @@ impl Default for Values {
             alpha_mode: 0.,
             alpha_cutoff: 0.5,
             double_sided: false,
+            occlusion_strength: 1.,
+            transforms: [engine_model::TextureTransform::default(); 5],
         }
     }
 }
@@ -35,6 +39,8 @@ impl Values {
             },
             alpha_cutoff: value.alpha_cutoff,
             double_sided: value.double_sided,
+            occlusion_strength: value.occlusion_strength,
+            transforms: value.texture_transforms.maps(),
         }
     }
     pub fn imported(value: &engine_assets::Material) -> Self {
@@ -49,10 +55,20 @@ impl Values {
             },
             alpha_cutoff: value.alpha_cutoff,
             double_sided: value.double_sided,
+            occlusion_strength: value.occlusion_strength,
+            transforms: value
+                .texture_transforms
+                .map(|map| engine_model::TextureTransform {
+                    offset: map.offset,
+                    scale: map.scale,
+                    rotation: map.rotation,
+                    tex_coord: map.tex_coord,
+                }),
         }
     }
-    pub fn parameters(self, normal_map: bool) -> [u32; 8] {
-        [
+    pub fn parameters(self, normal_map: bool) -> [u32; 52] {
+        let mut values = [0.; 52];
+        values[..12].copy_from_slice(&[
             self.emissive[0],
             self.emissive[1],
             self.emissive[2],
@@ -60,9 +76,32 @@ impl Values {
             self.alpha_mode,
             self.alpha_cutoff,
             if normal_map { 1. } else { 0. },
+            // Existing tangents belong to UV0. A transformed/UV1 normal map
+            // derives its tangent frame from the selected transformed UV instead.
+            if self.transforms[1] == engine_model::TextureTransform::default() {
+                1.
+            } else {
+                0.
+            },
+            self.occlusion_strength,
             0.,
-        ]
-        .map(f32::to_bits)
+            0.,
+            0.,
+        ]);
+        for (index, map) in self.transforms.iter().enumerate() {
+            let start = 12 + index * 8;
+            values[start..start + 8].copy_from_slice(&[
+                map.offset[0],
+                map.offset[1],
+                map.scale[0],
+                map.scale[1],
+                map.rotation.cos(),
+                map.rotation.sin(),
+                map.tex_coord as f32,
+                0.,
+            ]);
+        }
+        values.map(f32::to_bits)
     }
     pub fn blended(self) -> bool {
         self.alpha_mode == 2.

@@ -312,3 +312,82 @@ fn builder_restore_skips_startup_and_keeps_complete_checkpoint_admission() {
     assert!(builder.restore_checkpoint(scene(2), checkpoint).is_err());
     assert_eq!(STARTUPS.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn candidate_reconciliation_is_ordered_clock_preserving_and_atomic_on_failure() {
+    let mut b = builder(true);
+    b.add_reconcile_system(
+        SystemDescriptor::new("fixture.reconcile.first"),
+        |world, tick| {
+            assert_eq!(tick.dt, 0.);
+            assert_eq!(tick.tick, world.tick());
+            world.resource_mut::<Progress>().unwrap().points += 1;
+            Ok(())
+        },
+    )
+    .unwrap();
+    b.add_reconcile_system(
+        SystemDescriptor::new("fixture.reconcile.check").after("fixture.reconcile.first"),
+        |world, _| {
+            if world.resource::<Progress>().unwrap().points > 9 {
+                return Err("candidate rejected".into());
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let source = b.build(scene(1), 7).unwrap();
+    let before = source.checkpoint().unwrap();
+    let candidate = source
+        .edited_candidate(|world| {
+            world.resource_mut::<Progress>().unwrap().points = 7;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(candidate.world().resource::<Progress>().unwrap().points, 8);
+    assert_eq!(candidate.tick(), source.tick());
+    assert_eq!(candidate.world().resource::<Visit>().unwrap().startups, 1);
+    assert!(
+        source
+            .edited_candidate(|world| {
+                world.resource_mut::<Progress>().unwrap().points = 9;
+                Ok(())
+            })
+            .is_err()
+    );
+    assert_eq!(source.checkpoint().unwrap(), before);
+}
+
+#[test]
+fn composed_construction_keeps_original_source_identity_and_explicit_clock() {
+    let authored = scene(3);
+    let mut b = builder(true);
+    b.add_startup_system(SystemDescriptor::new("fixture.clock"), |world, context| {
+        assert_eq!(context.tick, world.tick());
+        Ok(())
+    })
+    .unwrap();
+    let composed = b
+        .clone()
+        .build_composed(authored.clone(), 7, 42, BTreeMap::new(), BTreeMap::new())
+        .unwrap();
+    assert_eq!(composed.tick(), 42);
+    let restored = b
+        .clone()
+        .restore_checkpoint(authored.clone(), composed.checkpoint().unwrap())
+        .unwrap();
+    assert_eq!(
+        restored.checkpoint().unwrap(),
+        composed.checkpoint().unwrap()
+    );
+    assert!(
+        b.build_composed(
+            authored,
+            7,
+            engine_core::MAX_TICK + 1,
+            BTreeMap::new(),
+            BTreeMap::new()
+        )
+        .is_err()
+    );
+}

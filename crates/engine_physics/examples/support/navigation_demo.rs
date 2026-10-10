@@ -33,6 +33,7 @@ fn region_id(n: u32) -> String {
 }
 pub fn mesh() -> NavigationMesh {
     NavigationMesh {
+        links: Default::default(),
         regions: BTreeMap::from([
             (region_id(100), region(-5., -1., -4., 4.)),
             (region_id(101), region(-1., 1., -4., -3.)),

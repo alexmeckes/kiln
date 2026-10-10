@@ -49,6 +49,8 @@ pub(super) fn validate_shape(
     collider: &Collider,
     transform: &Transform,
     mesh: Option<&TriMeshCollider>,
+    convex: Option<&ConvexCollider>,
+    compound: Option<&CompoundCollider>,
 ) -> Result<(), String> {
     if !transform
         .scale
@@ -65,6 +67,27 @@ pub(super) fn validate_shape(
             );
         }
     }
+    match (collider.shape.as_str(), convex, compound) {
+        ("convex_hull", Some(value), None) => {
+            convex::convex_shape(
+                &ConvexShape3d::Hull {
+                    vertices: value.vertices.clone(),
+                },
+                transform.scale,
+            )?;
+        }
+        ("compound", None, Some(value)) => {
+            convex::compound_shape(value, transform.scale)?;
+        }
+        ("convex_hull" | "compound", _, _) => {
+            return Err(
+                "Convex/compound collider requires exactly its corresponding geometry component"
+                    .into(),
+            );
+        }
+        (_, None, None) => {}
+        _ => return Err("Convex/compound geometry must match Collider.shape".into()),
+    }
     match (collider.shape.as_str(), mesh) {
         ("trimesh", Some(mesh)) if body.kind == "fixed" => validate_mesh(mesh),
         ("trimesh", _) => Err("Triangle mesh colliders require a fixed rigid body and engine.trimesh_collider@1 geometry".into()),
@@ -77,12 +100,24 @@ pub(super) fn build_shape(
     collider: &Collider,
     transform: &Transform,
     mesh: Option<&TriMeshCollider>,
+    convex: Option<&ConvexCollider>,
+    compound: Option<&CompoundCollider>,
 ) -> Result<ColliderBuilder, String> {
     let [x, y, z] = transform.scale;
     match collider.shape.as_str() {
         "sphere" => Ok(ColliderBuilder::ball(x.max(y).max(z) * 0.5)),
         "capsule" => Ok(ColliderBuilder::capsule_y((y - x) * 0.5, x * 0.5)),
         "box" => Ok(ColliderBuilder::cuboid(x * 0.5, y * 0.5, z * 0.5)),
+        "convex_hull" => Ok(ColliderBuilder::new(convex::convex_shape(
+            &ConvexShape3d::Hull {
+                vertices: convex.ok_or("Missing convex geometry")?.vertices.clone(),
+            },
+            transform.scale,
+        )?)),
+        "compound" => Ok(ColliderBuilder::new(convex::compound_shape(
+            compound.ok_or("Missing compound geometry")?,
+            transform.scale,
+        )?)),
         "trimesh" => {
             let mesh = mesh.ok_or("Missing triangle mesh geometry")?;
             let vertices = mesh
@@ -142,6 +177,19 @@ pub(super) fn shape_matches(link: &BodyLink, shape: &dyn Shape) -> bool {
             }
             _ => false,
         },
+        "convex_hull" | "compound" => build_shape(
+            &link.collider_config,
+            &link.last_transform,
+            link.mesh_config.as_ref(),
+            link.convex_config.as_ref(),
+            link.compound_config.as_ref(),
+        )
+        .is_ok_and(|expected| {
+            // Shapes include derived hull topology/BVH data. Rebuilding and comparing
+            // complete serialized geometry rejects tampered derived checkpoint fields.
+            let actual = SharedShape(std::sync::Arc::from(shape.clone_dyn()));
+            postcard::to_allocvec(&expected.shape).ok() == postcard::to_allocvec(&actual).ok()
+        }),
         _ => false,
     }
 }
@@ -150,7 +198,7 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if world.query::<RigidBody>().len() > MAX_BODIES {
         return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
     }
-    let (mut vertices, mut triangles) = (0, 0);
+    let (mut vertices, mut triangles, mut points) = (0, 0, 0);
     for id in world.query::<RigidBody>() {
         let local = world
             .get::<Transform>(&id)
@@ -161,7 +209,10 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .get::<Collider>(&id)
             .ok_or("Rigid body missing collider")?;
         let mesh = world.get::<TriMeshCollider>(&id);
-        validate_shape(body, collider, &transform, mesh)?;
+        let convex = world.get::<ConvexCollider>(&id);
+        let compound = world.get::<CompoundCollider>(&id);
+        validate_shape(body, collider, &transform, mesh, convex, compound)?;
+        points += convex::point_count(convex, compound);
         if let Some(mesh) = mesh {
             vertices += mesh.vertices.len();
             triangles += mesh.triangles.len();
@@ -174,13 +225,25 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     {
         return Err("Collision mesh is missing its rigid body".into());
     }
-    validate_total(vertices, triangles)
+    if world
+        .query::<ConvexCollider>()
+        .iter()
+        .chain(world.query::<CompoundCollider>().iter())
+        .chain(world.query::<CollisionGroups>().iter())
+        .any(|id| world.get::<RigidBody>(id).is_none())
+    {
+        return Err("Collision geometry/groups require a rigid body".into());
+    }
+    validate_total(vertices, triangles, points)
 }
 
-fn validate_total(vertices: usize, triangles: usize) -> Result<(), String> {
-    if vertices > MAX_WORLD_VERTICES || triangles > MAX_WORLD_TRIANGLES {
+fn validate_total(vertices: usize, triangles: usize, points: usize) -> Result<(), String> {
+    if vertices > MAX_WORLD_VERTICES
+        || triangles > MAX_WORLD_TRIANGLES
+        || points > MAX_COLLISION_POINTS
+    {
         Err(format!(
-            "Scene collision meshes exceed {MAX_WORLD_VERTICES} vertices or {MAX_WORLD_TRIANGLES} triangles"
+            "Scene collision meshes exceed {MAX_WORLD_VERTICES} vertices or {MAX_WORLD_TRIANGLES} triangles or {MAX_COLLISION_POINTS} convex points"
         ))
     } else {
         Ok(())
@@ -224,6 +287,7 @@ pub(super) fn scene_pose(scene: &engine_model::Scene, id: &str) -> Option<Transf
 }
 
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    convex::register(builder)?;
     builder.register_component::<TriMeshCollider>(TRIMESH_COLLIDER, json!({
         "requires":[RIGID_BODY,COLLIDER,"engine.transform3d@1"],
         "description":"Fixed-body, two-sided collision triangles in local coordinates; world scale is baked into vertices. Degenerate and out-of-range triangles are rejected.",
@@ -237,7 +301,7 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "engine.physics.geometry@1",
         |scene| {
             let mut errors = Vec::new();
-            let (mut vertices, mut triangles) = (0, 0);
+            let (mut vertices, mut triangles, mut points) = (0, 0, 0);
             for (id, entity) in &scene.entities {
                 let Some(body) = entity
                     .components
@@ -261,8 +325,24 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                     vertices += mesh.vertices.len();
                     triangles += mesh.triangles.len();
                 }
+                let convex = entity
+                    .components
+                    .get(CONVEX_COLLIDER)
+                    .and_then(|v| serde_json::from_value::<ConvexCollider>(v.clone()).ok());
+                let compound = entity
+                    .components
+                    .get(COMPOUND_COLLIDER)
+                    .and_then(|v| serde_json::from_value::<CompoundCollider>(v.clone()).ok());
+                points += convex::point_count(convex.as_ref(), compound.as_ref());
                 if let Some(pose) = scene_pose(scene, id)
-                    && let Err(message) = validate_shape(&body, &collider, &pose, mesh.as_ref())
+                    && let Err(message) = validate_shape(
+                        &body,
+                        &collider,
+                        &pose,
+                        mesh.as_ref(),
+                        convex.as_ref(),
+                        compound.as_ref(),
+                    )
                 {
                     errors.push(engine_model::Diagnostic::new(
                         "physics_geometry",
@@ -271,7 +351,7 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                     ));
                 }
             }
-            if let Err(message) = validate_total(vertices, triangles) {
+            if let Err(message) = validate_total(vertices, triangles, points) {
                 errors.push(engine_model::Diagnostic::new(
                     "physics_geometry_capacity",
                     "/entities",
@@ -302,7 +382,7 @@ mod tests {
             serde_json::from_value(source["engine.transform3d@1"].clone()).unwrap();
         let mesh: TriMeshCollider =
             serde_json::from_value(source[TRIMESH_COLLIDER].clone()).unwrap();
-        let shape = build_shape(&collider, &transform, Some(&mesh)).unwrap();
+        let shape = build_shape(&collider, &transform, Some(&mesh), None, None).unwrap();
         let mesh = shape.shape.as_trimesh().unwrap();
         assert!(
             mesh.flags()

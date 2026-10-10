@@ -56,7 +56,22 @@ pub struct AnimationSyncGroup {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AnimationEventPolicy {
     None,
-    Leaf { leaf: String },
+    Leaf {
+        leaf: String,
+    },
+    /// Explicit streams. Conditions use the controller's sampled parameters;
+    /// visual mask weights never implicitly admit or suppress gameplay events.
+    Sources {
+        sources: Vec<AnimationEventSource>,
+        #[serde(default)]
+        deduplicate_markers: bool,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationEventSource {
+    pub leaf: String,
+    pub condition: Option<AnimationCondition>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -215,6 +230,22 @@ pub fn validate_animation_controller(controller: &AnimationController) -> Result
         if !controller.graphs.contains_key(&node.graph) || node.sync_groups.len() > 8 {
             return Err("Unknown controller graph or more than 8 synchronization groups".into());
         }
+        if let AnimationEventPolicy::Sources { sources, .. } = &node.events {
+            let leaves: BTreeSet<_> = sources.iter().map(|s| &s.leaf).collect();
+            if sources.is_empty()
+                || sources.len() > 8
+                || leaves.len() != sources.len()
+                || sources.iter().any(|s| {
+                    !name(&s.leaf)
+                        || s.condition.as_ref().is_some_and(|c| {
+                            !name(&c.parameter)
+                                || !crate::animation_machine::valid_parameter(&c.value)
+                        })
+                })
+            {
+                return Err("Animation event sources require 1..8 distinct named leaves and valid conditions".into());
+            }
+        }
         let mut used = BTreeSet::new();
         for group in &node.sync_groups {
             if group.followers.is_empty()
@@ -269,8 +300,19 @@ fn validate_mapping(
     }
     for node in controller.states.values() {
         let graph = &controller.graphs[&node.graph];
-        if let AnimationEventPolicy::Leaf { leaf: id } = &node.events {
-            leaf(graph, id, rig)?;
+        match &node.events {
+            AnimationEventPolicy::None => {}
+            AnimationEventPolicy::Leaf { leaf: id } => {
+                leaf(graph, id, rig)?;
+            }
+            AnimationEventPolicy::Sources { sources, .. } => {
+                for source in sources {
+                    leaf(graph, &source.leaf, rig)?;
+                    if let Some(condition) = &source.condition {
+                        crate::animation_machine::compare(condition, parameters)?;
+                    }
+                }
+            }
         }
         for group in &node.sync_groups {
             let leader = leaf(graph, &group.leader, rig)?;
@@ -427,7 +469,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "initial":"Existing state name",
             "autoplay":{"type":"boolean","default":true},
             "graphs":"Named AnimationBlendGraph values; embedded autoplay is superseded by controller autoplay",
-            "states":"{name:{graph,sync_groups:[{leader,followers}],events:{kind:none}|{kind:leaf,leaf}}}. Sync groups are disjoint looped leaves; followers use integer normalized phase floor. Explicit event leaf emits regardless of pose weight; other leaves are silent.",
+            "states":"{name:{graph,sync_groups:[{leader,followers}],events:{kind:none}|{kind:leaf,leaf}|{kind:sources,sources:[{leaf,condition:AnimationCondition|null}],deduplicate_markers:false}}}. Sync groups are disjoint looped leaves; followers use integer normalized phase floor. Explicit sources emit regardless of pose weight; optional sampled conditions gate each stream. Sources are visited in authored order; optional marker-name dedup retains the first occurrence per sample. Nonmarker records remain per leaf.",
             "transitions":"[{from:state or *,to,priority,conditions:[AnimationCondition],blend_ticks,interruptible:true,sync:{kind:restart}|{kind:phase,source_leaf,target_leaf}}]. Phase sets destination entry clocks before normal advancement, never synthesizes root travel."
         }
     }),validate_animation_controller)?;
@@ -452,7 +494,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "fade": "null or {transition,from_pose,elapsed_ticks}",
             "previous_clips": "Exact pre-advance destination clocks after phase handoff",
             "advanced": "Whether this sample crossed ordinary clock intervals",
-            "events": "Ordered {leaf,clip,kind,tick,cycle,marker} records from one explicit leaf"
+            "events": "Ordered {leaf,clip,kind,tick,cycle,marker} records from explicit admitted leaves, max 256 per sample"
         }
     }),validate_state)?;
     let registry = builder.model_registry_mut();

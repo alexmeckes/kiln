@@ -39,6 +39,8 @@ pub(crate) fn read(
         }
         let mut targets = BTreeSet::new();
         let mut channels = Vec::new();
+        let mut morph_channels = Vec::new();
+        let mut morph_nodes = BTreeSet::new();
         let mut duration = 0.0f32;
         for channel in animation.channels() {
             let path = format!("{path}/channels/{}", channel.index());
@@ -48,11 +50,19 @@ pub(crate) fn read(
                 Property::Rotation => TransformProperty::Rotation,
                 Property::Scale => TransformProperty::Scale,
                 Property::MorphTargetWeights => {
-                    return Err(Diagnostic::new(
-                        "unsupported_animation_target",
-                        &path,
-                        "Morph-weight animation is unsupported",
-                    ));
+                    if !morph_nodes.insert(target.node().index()) {
+                        return Err(Diagnostic::new(
+                            "duplicate_animation_channel",
+                            &path,
+                            "A clip may target each node weight vector only once",
+                        ));
+                    }
+                    let value = crate::morph_animation::Channel::read(
+                        &channel, blob, nodes, &mut keys, &path,
+                    )?;
+                    duration = duration.max(value.duration);
+                    morph_channels.push(value);
+                    continue;
                 }
             };
             let node = target.node().index();
@@ -169,11 +179,11 @@ pub(crate) fn read(
                 path,
             });
         }
-        if channels.is_empty() {
+        if channels.is_empty() && morph_channels.is_empty() {
             return Err(Diagnostic::new(
                 "empty_animation",
                 &path,
-                "Clip requires at least one transform channel",
+                "Clip requires at least one transform or morph channel",
             ));
         }
         // Compute in f64 so a representable f32 time just beyond a tick does not
@@ -214,6 +224,10 @@ pub(crate) fn read(
             name,
             duration_ticks,
             tracks,
+            morph_tracks: morph_channels
+                .into_iter()
+                .map(|channel| channel.bake(duration_ticks, &mut samples))
+                .collect::<Result<Vec<_>, _>>()?,
         });
     }
     Ok(clips)

@@ -44,8 +44,11 @@ Instantiation and rebase remap the explicit parent UUIDs.
 }
 ```
 
-- `direction` is `overlay`, `row` or `column`. Children sort by `order`, then UUID.
-- Width and height use `px`, `percent` (0–100), or `fill` (positive weight). Missing
+- `direction` is `overlay`, `row`, `column` or `grid`. Children sort by `order`, then UUID.
+- Width and height use `px`, `percent` (0–100), `fill` (positive weight), or
+  `auto` (`value:0`, requires `engine.ui_text@1`). Auto width uses unwrapped font
+  advances; auto height measures wrapped text at the resolved inner width. Padding
+  participates in both dimensions. Auto does not measure child containers. Missing
   lengths use the legacy rectangle size, except cross-axis stretch in flow.
 - Padding is top/right/bottom/left. `align` is start/center/end/stretch;
   `justify` is start/center/end/space_between.
@@ -54,11 +57,65 @@ Instantiation and rebase remap the explicit parent UUIDs.
   ordinary row or column children.
 - `overflow` is visible/clip/scroll. Hidden entities retain layout space and hide
   descendants. Scroll offsets clamp to the available content extent.
+- Row/column `wrap:true` starts another line when the next child's basis will not
+  fit. Fill children use their minimum as a basis and divide each line's remainder.
+  Wrapped lines use their children's measured cross size rather than stretching
+  each line to the entire container. `gap` separates both children and lines.
+- Grid `columns:[1,2,1]` defines 1–32 positive fractional column weights. Children
+  fill cells in order, with each row as high as its tallest measured child. Gap,
+  padding, min/max sizes, alignment and overflow remain explicit; no cell spans.
 
-There are no automatic breakpoints, text measurement, wrapping rows or rich text
-in this contract. Authors choose bounded dimensions, nesting and scrolling.
-Changing a box does not automatically reduce its font size. Inspect and capture
-narrow and short viewports before claiming that a HUD fits.
+There are no automatic breakpoints. Changing a box does not reduce its font size.
+Inspect and capture narrow and short viewports before claiming that a HUD fits.
+
+## Measured and rich text
+
+Add `engine.ui_text@1` to opt into shared Rust font metrics and text layout. Plain
+legacy UI remains unchanged. Empty `spans` measure current bound `engine.ui_state@1`
+text, falling back to authored `engine.ui@1` text. Explicit spans replace plain
+text and cannot coexist with a resource binding.
+
+```json
+{
+  "spans": [
+    { "text": "Objective: ", "bold": true },
+    { "text": "Reach the exit", "color": [0.3, 0.8, 1, 1], "italic": true }
+  ],
+  "wrap": "word",
+  "align": "start",
+  "line_height": 1.2,
+  "letter_spacing": 0,
+  "max_lines": 256
+}
+```
+
+Spans are literal text, never HTML or markup. Up to 128 spans and 8192 UTF-8 bytes
+are accepted. Optional span font size is 6–256 CSS pixels; color components are
+0–1. Bold selects weight 700 (otherwise 400); italic and underline are independent.
+Wrapping is `none`, `word` or `character`; overlong words break by Unicode scalar.
+Alignment is `start`, `center` or `end`; line height is 1–4 times font size, at
+least the font's natural line height; letter spacing is 0–64 pixels; max lines is
+1–256. CRLF/CR normalize to LF and tabs to four spaces. Unsupported characters
+paint a replacement glyph and increment `missing_glyphs`; other control characters
+are rejected. This is scalar-glyph layout, without complex-script shaping, bidi,
+grapheme segmentation, kerning or ligatures.
+
+The bundled Roboto regular/italic variable fonts supply native measurement and
+browser painting. Their bytes and SIL Open Font License are in
+`crates/engine_features/assets/fonts/`; the Wasm runtime exposes `ui_font_data`
+and `ui_font_license`. Reports identify a family by the hash of both font files.
+No system-font substitution or network font request is used for measured text.
+The DOM adapter disables optical-size substitution, kerning and ligatures.
+Player and Studio candidates await both FontFaces before admission; failure
+rejects the candidate. Cancellation may complete an immutable font-cache entry,
+but completion cannot access a freed runtime or report to a replaced host. The
+cache admits at most eight distinct runtime font families per page.
+
+`measure_ui_text` returns font identity, plain text, intrinsic size, unwrapped
+width, line count, truncation, missing-glyph count and positioned styled fragments.
+Resolved UI elements include this `text` report with padding and scroll applied
+to fragment positions. Native agents inspect these exact reports without opening
+a browser. Browser painting remains a separate acceptance check.
 
 ## Observe before editing
 
@@ -102,6 +159,7 @@ Each resolved element includes:
 | `scroll`, `scroll_max`              | Clamped current offsets and maximum offsets                        |
 | `scrollable`                        | Authored scroll container, even if its content currently fits      |
 | `visible`, `interactive`, `z_index` | Presentation and input eligibility                                 |
+| `text` (optional)                    | Font metrics, line/truncation observations and positioned rich fragments |
 
 Diagnostics include overflow, clipping, interactive overlap and hit targets below
 44 × 32 CSS pixels. They are observations, not automatic repairs or a complete
@@ -152,13 +210,22 @@ a draft under `.engine/scratch`; adding `--publish` submits an observed guarded
 transaction. Signal Run's three documents publish as one validated world edit.
 
 ```sh
+node crates/engine_features/examples/verify_ui_text.mjs
+npm run test:host
 node scripts/check-ui-conformance.mjs
 node scripts/check-ui-browser.mjs --output test-results/ui-browser --backend all
 ```
 
-The first compares complete native/Wasm layout and input reports across four
+The measured-text helper builds a standalone engine-only native/Wasm example and
+compares all 12 layout reports and 12 measurement reports exactly, including font
+identity, fractional coordinates and complete unchanged checkpoints. It writes to
+`target/ui-text-conformance`; it makes no browser-font painting claim. Host tests
+cover literal styled fragments, unchanged DOM reuse, font loading/failure and
+candidate cancellation as well as legacy layout and device behavior.
+
+The general UI conformance helper compares complete native/Wasm layout and input reports across four
 viewports, three scroll positions and diagonal/deadzone/hold samples, while
-requiring unchanged complete simulation and authored source. The second uses the
+requiring unchanged complete simulation and authored source. The browser helper uses the
 real renderer and shared host on WebGPU and WebGL2, retaining screenshots and
 full observations at desktop, portrait and short landscape sizes. It exercises
 keyboard focus/scroll, mocked standard gamepad input and two simultaneous CDP

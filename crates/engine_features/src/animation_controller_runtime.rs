@@ -244,6 +244,7 @@ fn commit(
         &state.previous_clips,
         &blend.clips,
         state.advanced,
+        &state.sampled_parameters,
     )?;
     validate_state(&state)?;
     let ik = crate::ik::prepare_sample(world, id, &mut poses)?;
@@ -255,9 +256,7 @@ fn commit(
     }
     // All preparation is complete. Ordinary engine system-error quarantine still
     // applies if a trusted custom codec fails during the following writes.
-    for (entity, output) in ik {
-        world.insert(&entity, output)?;
-    }
+    ik.commit(world)?;
     if let Some(output) = root {
         world.insert(id, output)?;
     }
@@ -544,7 +543,14 @@ fn validate_owner(world: &EngineWorld, id: &str) -> Result<(), String> {
         prior.clips.clone()
     };
     if expected != blend.clips
-        || clock::events(node, rig, &prior.clips, &blend.clips, state.advanced)? != state.events
+        || clock::events(
+            node,
+            rig,
+            &prior.clips,
+            &blend.clips,
+            state.advanced,
+            &state.sampled_parameters,
+        )? != state.events
     {
         return Err("Controller clock interval or emitted events disagree".into());
     }

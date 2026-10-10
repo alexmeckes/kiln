@@ -88,6 +88,16 @@ impl Plugin for Physics2dPlugin {
                 .writes(PHYSICS2D_STATE),
             simulation::step,
         )?;
+        builder.add_reconcile_system(
+            SystemDescriptor::new("physics2d.reconcile")
+                .reads(RIGID_BODY2D)
+                .reads(COLLIDER2D)
+                .reads(TILE_COLLIDER2D)
+                .reads(PHYSICS_JOINT2D)
+                .writes(JOINT_STATE2D)
+                .writes(PHYSICS2D_STATE),
+            simulation::reconcile_layers,
+        )?;
         builder.add_restore_validator(state::validate_restored);
         Ok(())
     }

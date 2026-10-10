@@ -265,3 +265,61 @@ fn malformed_live_clip_fails_before_sync_arithmetic_and_quarantines() {
     assert!(engine.step(InputState::default()).is_err());
     assert!(engine.checkpoint().is_err());
 }
+
+#[test]
+fn explicit_blended_event_sources_gate_and_deduplicate_without_pose_weight_heuristics() {
+    for deduplicate in [false, true] {
+        let mut scene = fixture::scene();
+        scene
+            .entities
+            .get_mut(fixture::OWNER)
+            .unwrap()
+            .components
+            .get_mut(ANIMATION_CONTROLLER)
+            .unwrap()["states"]["move"]["events"] = json!({
+            "kind":"sources","deduplicate_markers":deduplicate,
+            "sources":[{"leaf":"short","condition":null},{"leaf":"long","condition":{"parameter":"speed","op":"gt","value":0.5}}]
+        });
+        let mut e = fixture::builder()
+            .unwrap()
+            .build(scene.clone(), 23)
+            .unwrap();
+        e.advance(2, fixture::input(&[("speed", 1.)])).unwrap();
+        let state = e
+            .world()
+            .get::<AnimationControllerState>(fixture::OWNER)
+            .unwrap();
+        let steps: Vec<_> = state
+            .events
+            .iter()
+            .filter(|e| e.marker.as_deref() == Some("footstep"))
+            .map(|e| e.leaf.as_str())
+            .collect();
+        assert_eq!(
+            steps,
+            if deduplicate {
+                vec!["short"]
+            } else {
+                vec!["short", "long"]
+            }
+        );
+        let checkpoint = e.checkpoint().unwrap();
+        let mut restored = fixture::builder()
+            .unwrap()
+            .restore_checkpoint(scene, checkpoint)
+            .unwrap();
+        for _ in 0..12 {
+            e.step(fixture::input(&[("speed", 0.)])).unwrap();
+            restored.step(fixture::input(&[("speed", 0.)])).unwrap();
+            assert_eq!(e.checkpoint().unwrap(), restored.checkpoint().unwrap());
+            assert!(
+                e.world()
+                    .get::<AnimationControllerState>(fixture::OWNER)
+                    .unwrap()
+                    .events
+                    .iter()
+                    .all(|event| event.leaf == "short")
+            );
+        }
+    }
+}

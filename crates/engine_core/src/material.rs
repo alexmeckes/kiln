@@ -32,6 +32,15 @@ pub struct Material {
     pub emissive_texture: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub double_sided: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion_texture: Option<String>,
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub occlusion_strength: f32,
+    #[serde(default, skip_serializing_if = "is_default_transforms")]
+    pub texture_transforms: engine_model::MaterialTextureTransforms,
+}
+fn is_default_transforms(v: &engine_model::MaterialTextureTransforms) -> bool {
+    *v == engine_model::MaterialTextureTransforms::default()
 }
 fn one() -> f32 {
     1.
@@ -67,6 +76,9 @@ impl Material {
             emissive: self.emissive,
             emissive_texture: self.emissive_texture.clone(),
             double_sided: self.double_sided,
+            occlusion_texture: self.occlusion_texture.clone(),
+            occlusion_strength: self.occlusion_strength,
+            texture_transforms: self.texture_transforms,
         };
         (features != RenderMaterialFeatures::default()).then_some(features)
     }

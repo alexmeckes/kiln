@@ -66,6 +66,9 @@ impl ResolvedWorld {
             "entry_scene": self.definition.entry_scene,
             "scenes": self.observations,
             "transitions": self.definition.transitions,
+            "scene_layers": self.root.model.entities.values().find_map(|entity|entity.components.get(engine_features::SCENE_LAYERS)),
+            "layer_identity": "SHA256(engine.scene-layer.v1:source_scene_uuid:local_entity_uuid), first16 bytes with UUID version5/variant bits",
+            "composition_limits": {"loaded_layers":engine_features::MAX_LOADED_LAYERS,"persistent_entities":engine_features::MAX_PERSISTENT_ENTITIES,"world_bytes":MAX_WORLD_BYTES},
             "diagnostics": [],
             "revision_scope": "pinned_semantic_world_bundle",
             "read_scope": "cooperative_project_and_ordered_scene_locks; uncontrolled_external_writers_are_not_isolated"

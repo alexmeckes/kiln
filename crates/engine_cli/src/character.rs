@@ -235,13 +235,90 @@ pub(crate) fn prepare(
             );
         }
     }
+    let mut morph_animations = BTreeMap::new();
+    for primitive in &asset.primitives {
+        if primitive.morph_weights.is_empty() || morph_animations.contains_key(&primitive.node) {
+            continue;
+        }
+        let mut morph_clips = BTreeMap::new();
+        for (alias, chosen) in &selection {
+            let source = chosen
+                .source
+                .as_ref()
+                .map(|name| {
+                    asset
+                        .clips
+                        .iter()
+                        .find(|clip| &clip.name == name)
+                        .ok_or_else(|| {
+                            invalid("Selected source clip does not exist", json!({"clip":name}))
+                        })
+                })
+                .transpose()?;
+            let duration = source.map_or(60, |clip| clip.duration_ticks);
+            let track = source.and_then(|clip| {
+                clip.morph_tracks
+                    .iter()
+                    .find(|track| track.node == primitive.node)
+            });
+            let keys = track.map_or_else(
+                || {
+                    vec![Keyframe {
+                        tick: 0,
+                        value: primitive.morph_weights.clone(),
+                    }]
+                },
+                |track| {
+                    track
+                        .samples
+                        .iter()
+                        .enumerate()
+                        .map(|(tick, weights)| Keyframe {
+                            tick: tick as u32,
+                            value: weights.clone(),
+                        })
+                        .collect()
+                },
+            );
+            morph_clips.insert(
+                alias.clone(),
+                engine_features::MorphClip {
+                    duration_ticks: duration,
+                    looped: chosen.looped,
+                    keys,
+                },
+            );
+        }
+        let animation = engine_features::MorphAnimation {
+            rest_weights: primitive.morph_weights.clone(),
+            clips: morph_clips,
+            autoplay: autoplay.clone(),
+        };
+        engine_features::validate_morph_animation(&animation)
+            .map_err(|message| invalid(message, json!({"node":primitive.node})))?;
+        morph_animations.insert(primitive.node, animation);
+    }
     let mut clips = BTreeMap::new();
     for (name, chosen) in selection {
         let clip = match chosen.source {
             Some(source) => {
                 let source_clip = asset.clips.iter().find(|clip| clip.name == source)
                     .ok_or_else(|| invalid("Selected source clip does not exist", json!({"clip":source,"available":asset.clips.iter().map(|c| &c.name).collect::<Vec<_>>()})))?;
-                baked_clip(source_clip, chosen.looped)
+                let mut baked = baked_clip(source_clip, chosen.looped);
+                if baked.tracks.is_empty() {
+                    // A facial-only clip still owns the rig clock; retain a
+                    // constant joint pose without inventing source motion.
+                    let node = &asset.nodes[0];
+                    baked.tracks.push(JointTrack {
+                        joint: format!("node_{}", node.index),
+                        property: AnimationProperty::Translation,
+                        keys: vec![Keyframe {
+                            tick: 0,
+                            value: node.local.translation.to_vec(),
+                        }],
+                    });
+                }
+                baked
             }
             None => RigClip {
                 duration_ticks: 60,
@@ -273,7 +350,17 @@ pub(crate) fn prepare(
     let rig = Rig { clips, autoplay };
     engine_features::validate_rig(&rig)
         .map_err(|message| invalid(message, json!({"root_id":root_id})))?;
-    prepare_rig(asset, asset_id, root_id, parent, transform, rig)
+    prepare_rig(
+        asset,
+        asset_id,
+        root_id,
+        parent,
+        transform,
+        PreparedRigAnimation {
+            rig,
+            morph_animations,
+        },
+    )
 }
 
 fn baked_clip(source: &engine_assets::AnimationClip, looped: bool) -> RigClip {
@@ -313,14 +400,22 @@ fn baked_clip(source: &engine_assets::AnimationClip, looped: bool) -> RigClip {
     }
 }
 
+struct PreparedRigAnimation {
+    rig: Rig,
+    morph_animations: BTreeMap<usize, engine_features::MorphAnimation>,
+}
 fn prepare_rig(
     asset: &CharacterAsset,
     asset_id: &str,
     root_id: &str,
     parent: Option<String>,
     transform: Transform,
-    rig: Rig,
+    animation: PreparedRigAnimation,
 ) -> Result<BTreeMap<String, EntityDef>, CliError> {
+    let PreparedRigAnimation {
+        rig,
+        morph_animations,
+    } = animation;
     node_id(root_id, 0)?;
     if let Some(parent) = &parent {
         node_id(parent, 0)?;
@@ -371,6 +466,24 @@ fn prepare_rig(
                     node_index: Some(node.index as u32),
                 })?,
             );
+            if let Some(primitive) = asset
+                .primitives
+                .iter()
+                .find(|p| p.node == node.index && !p.morph_weights.is_empty())
+            {
+                components.insert(
+                    engine_core::MORPH_WEIGHTS.into(),
+                    wire_value(&engine_core::MorphWeights {
+                        weights: primitive.morph_weights.clone(),
+                    })?,
+                );
+                if let Some(animation) = morph_animations.get(&node.index) {
+                    components.insert(
+                        engine_features::MORPH_ANIMATION.into(),
+                        wire_value(animation)?,
+                    );
+                }
+            }
             if let Some(index) = node.skin {
                 let skin = &asset.skins[index];
                 components.insert(
@@ -441,6 +554,7 @@ struct AuthoredBinding<'a> {
     entity_id: &'a str,
     node_index: u32,
     skin: Option<Skin>,
+    morph_weights: Option<engine_core::MorphWeights>,
 }
 
 pub fn validate_bindings(project: &Project, scene: &Scene) -> Result<(), CliError> {
@@ -477,6 +591,12 @@ pub(crate) fn validate_bindings_with(
             entity_id: id,
             node_index: index,
             skin,
+            morph_weights: entity
+                .components
+                .get(engine_core::MORPH_WEIGHTS)
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(crate::serialization_error)?,
         });
     }
     for (asset_id, bindings) in groups {
@@ -491,6 +611,7 @@ pub(crate) fn validate_bindings_with(
             entity_id: id,
             node_index: index,
             skin,
+            morph_weights,
         } in bindings
         {
             let node = asset
@@ -503,6 +624,19 @@ pub(crate) fn validate_bindings_with(
                         json!({"entity_id":id,"node_index":index}),
                     )
                 })?;
+            if let Some(weights) = morph_weights {
+                let expected = asset
+                    .primitives
+                    .iter()
+                    .find(|p| p.node == index as usize)
+                    .map_or(0, |p| p.morph_targets.len());
+                if weights.weights.len() != expected {
+                    return Err(invalid(
+                        "Morph weight count must equal the selected source node target count",
+                        json!({"entity_id":id,"node_index":index,"expected":expected,"actual":weights.weights.len()}),
+                    ));
+                }
+            }
             match (node.skin, skin) {
                 (None, None) => {}
                 (Some(index), Some(skin))

@@ -221,6 +221,27 @@ fn validated_gravity(world: &EngineWorld) -> Result<[f32; 2], String> {
     Ok(settings.gravity)
 }
 
+/// Scene composition changes collider membership without advancing the solver.
+/// Preserve surviving body poses and published receipts; no startup/tick callbacks.
+pub(crate) fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    reconcile(world)?;
+    crate::joints_backend::reconcile(world)?;
+    let state = world
+        .resource_mut::<PhysicsState>()
+        .ok_or("Missing 2D physics state")?;
+    state
+        .contacts
+        .retain(|(a, b)| state.links.contains_key(a) && state.links.contains_key(b));
+    state
+        .sensors
+        .retain(|(a, b)| state.links.contains_key(a) && state.links.contains_key(b));
+    state
+        .world
+        .bodies
+        .propagate_modified_body_positions_to_colliders(&mut state.world.colliders);
+    crate::joints_backend::publish_status(world)
+}
+
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     let gravity = validated_gravity(world)?;
     reconcile(world)?;

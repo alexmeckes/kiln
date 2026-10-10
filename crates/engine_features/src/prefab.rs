@@ -227,7 +227,9 @@ fn apply_overrides(
 /// UUID strings, null scalar references and flat arrays of UUID strings are
 /// supported. Declared fields are remapped explicitly; arbitrary UUID-looking strings
 /// (asset IDs, labels, user data) are never heuristically rewritten.
-fn remap_references(
+/// Remap all explicitly declared component entity references through a closed
+/// identity map. Shared by prefab instantiation and additive scene admission.
+pub fn remap_entity_references(
     entity: &mut EntityDef,
     map: &BTreeMap<String, String>,
     registry: &ComponentRegistry,
@@ -362,7 +364,7 @@ pub fn expand_prefab(
                 .as_ref()
                 .map_or_else(|| instance.id.clone(), |parent| map[parent].clone()),
         );
-        remap_references(&mut entity, &map, registry)?;
+        remap_entity_references(&mut entity, &map, registry)?;
         entities.insert(map[&local_id].clone(), entity);
     }
     entities.insert(

@@ -33,6 +33,8 @@ fn run() -> Result<Value, String> {
     };
     let prepared = prepare_navigation(&recipe).map_err(|e| e.to_string())?;
     let query = NavigationRouteRequest {
+        traversal: None,
+        excluded_links: Default::default(),
         start: [1., 0., 5.],
         goal: [9., 0., 5.],
         profile,
@@ -105,6 +107,8 @@ fn run() -> Result<Value, String> {
     let seam_route = route_navigation(
         &seam.bake,
         &NavigationRouteRequest {
+            traversal: None,
+            excluded_links: Default::default(),
             start: [1., 0., 2.],
             goal: [8., 0.5, 2.],
             profile,

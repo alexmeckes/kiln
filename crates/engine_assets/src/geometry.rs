@@ -7,6 +7,7 @@ pub(crate) fn read(
     asset: &mut CharacterAsset,
 ) -> ParseResult<()> {
     let (mut vertex_total, mut index_total) = (0usize, 0usize);
+    let mut morph_total = 0usize;
     for node in document.nodes().filter(|n| asset.nodes[n.index()].active) {
         let Some(mesh) = node.mesh() else {
             if node.skin().is_some() {
@@ -18,11 +19,31 @@ pub(crate) fn read(
             }
             continue;
         };
-        if mesh.weights().is_some() {
+        let target_count = mesh
+            .primitives()
+            .next()
+            .map_or(0, |p| p.morph_targets().count());
+        if mesh
+            .primitives()
+            .any(|p| p.morph_targets().count() != target_count)
+        {
             return Err(Diagnostic::new(
-                "unsupported_morph_weights",
+                "morph_target_count",
                 format!("/meshes/{}", mesh.index()),
-                "Morph weights are unsupported",
+                "Every primitive of a mesh requires the same target count",
+            ));
+        }
+        let morph_weights = node
+            .weights()
+            .or_else(|| mesh.weights())
+            .map_or_else(|| vec![0.; target_count], <[f32]>::to_vec);
+        if morph_weights.len() != target_count
+            || morph_weights.iter().any(|w| !w.is_finite() || w.abs() > 8.)
+        {
+            return Err(Diagnostic::new(
+                "morph_weights",
+                format!("/nodes/{}", node.index()),
+                "Default morph weights must match target count and lie in [-8,8]",
             ));
         }
         for primitive in mesh.primitives() {
@@ -34,13 +55,11 @@ pub(crate) fn read(
                     "At most 2048 active primitive instances are supported",
                 ));
             }
-            if primitive.mode() != gltf::mesh::Mode::Triangles
-                || primitive.morph_targets().next().is_some()
-            {
+            if primitive.mode() != gltf::mesh::Mode::Triangles {
                 return Err(Diagnostic::new(
                     "unsupported_geometry",
                     &path,
-                    "Only triangle-list geometry without morph targets is supported",
+                    "Only triangle-list geometry is supported",
                 ));
             }
             for (semantic, accessor) in primitive.attributes() {
@@ -52,7 +71,7 @@ pub(crate) fn read(
                         accessor.dimensions() == Dimensions::Vec3 && float
                     }
                     gltf::Semantic::Tangents => accessor.dimensions() == Dimensions::Vec4 && float,
-                    gltf::Semantic::TexCoords(0) => {
+                    gltf::Semantic::TexCoords(0 | 1) => {
                         accessor.dimensions() == Dimensions::Vec2
                             && (float || unsigned && accessor.normalized())
                     }
@@ -80,7 +99,7 @@ pub(crate) fn read(
                     gltf::Semantic::Positions
                     | gltf::Semantic::Normals
                     | gltf::Semantic::Tangents
-                    | gltf::Semantic::TexCoords(0)
+                    | gltf::Semantic::TexCoords(0 | 1)
                     | gltf::Semantic::Joints(0)
                     | gltf::Semantic::Weights(0) => {}
                     _ => {
@@ -88,7 +107,7 @@ pub(crate) fn read(
                             "unsupported_vertex_attribute",
                             format!("{path}/attributes"),
                             format!(
-                                "Unsupported attribute {semantic:?}; export positions, normals, tangents, UV0 and at most four joint influences"
+                                "Unsupported attribute {semantic:?}; export positions, normals, tangents, UV0/UV1 and at most four joint influences"
                             ),
                         ));
                     }
@@ -102,6 +121,8 @@ pub(crate) fn read(
                 )
             })?;
             let count = position_accessor.count();
+            let morph_targets =
+                crate::morph::read(&primitive, blob, count, &mut morph_total, &path)?;
             vertex_total = vertex_total
                 .checked_add(count)
                 .ok_or_else(|| Diagnostic::new("vertex_budget", &path, "Vertex count overflow"))?;
@@ -118,6 +139,7 @@ pub(crate) fn read(
                 gltf::Semantic::Normals,
                 gltf::Semantic::Tangents,
                 gltf::Semantic::TexCoords(0),
+                gltf::Semantic::TexCoords(1),
                 gltf::Semantic::Joints(0),
                 gltf::Semantic::Weights(0),
             ] {
@@ -176,17 +198,39 @@ pub(crate) fn read(
             }
             let material = material(primitive.material(), &path)?;
             let has_uv = primitive.get(&gltf::Semantic::TexCoords(0)).is_some();
-            if material.texture_indices().next().is_some() && !has_uv {
+            let has_uv1 = primitive.get(&gltf::Semantic::TexCoords(1)).is_some();
+            if [
+                material.color_texture,
+                material.normal_texture,
+                material.metallic_roughness_texture,
+                material.emissive_texture,
+                material.occlusion_texture,
+            ]
+            .iter()
+            .zip(&material.texture_transforms)
+            .any(|(map, t)| map.is_some() && if t.tex_coord == 0 { !has_uv } else { !has_uv1 })
+            {
                 return Err(Diagnostic::new(
                     "missing_uv",
                     &path,
-                    "Every sampled material map requires TEXCOORD_0",
+                    "Every sampled material map requires its selected TEXCOORD_0 or TEXCOORD_1",
                 ));
             }
             let uvs: Vec<_> = if has_uv {
                 reader
                     .read_tex_coords(0)
                     .ok_or_else(|| Diagnostic::new("uv_data", &path, "Cannot read UV coordinates"))?
+                    .into_f32()
+                    .collect()
+            } else {
+                vec![[0.; 2]; count]
+            };
+            let uvs1: Vec<_> = if has_uv1 {
+                reader
+                    .read_tex_coords(1)
+                    .ok_or_else(|| {
+                        Diagnostic::new("uv_data", &path, "Cannot read UV1 coordinates")
+                    })?
                     .into_f32()
                     .collect()
             } else {
@@ -256,9 +300,16 @@ pub(crate) fn read(
             } else {
                 vec![[1., 0., 0., 0.]; count]
             };
-            if [uvs.len(), normals.len(), joints.len(), weights.len()]
-                .iter()
-                .any(|&n| n != count)
+            if [
+                uvs.len(),
+                uvs1.len(),
+                normals.len(),
+                tangents.len(),
+                joints.len(),
+                weights.len(),
+            ]
+            .iter()
+            .any(|&n| n != count)
             {
                 return Err(Diagnostic::new(
                     "attribute_data",
@@ -292,7 +343,7 @@ pub(crate) fn read(
                     || !world.transform_point3(position).is_finite()
                     || !normal.is_finite()
                     || !normal.length_squared().is_finite()
-                    || uvs[i].iter().any(|v| !v.is_finite())
+                    || uvs[i].iter().chain(&uvs1[i]).any(|v| !v.is_finite())
                     || weights[i]
                         .iter()
                         .any(|v| !v.is_finite() || *v < 0. || *v > 1.)
@@ -327,6 +378,7 @@ pub(crate) fn read(
                     normal: normal.to_array(),
                     tangent,
                     uv: uvs[i],
+                    uv1: uvs1[i],
                     joints: joints[i],
                     weights: weights[i].map(|w| w / sum),
                 });
@@ -347,6 +399,9 @@ pub(crate) fn read(
                 indices,
                 material,
                 has_uv,
+                has_uv1,
+                morph_targets,
+                morph_weights: morph_weights.clone(),
             });
         }
     }
@@ -355,13 +410,6 @@ pub(crate) fn read(
 
 fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
     let pbr = material.pbr_metallic_roughness();
-    if material.occlusion_texture().is_some() {
-        return Err(Diagnostic::new(
-            "unsupported_material_map",
-            format!("{path}/material/occlusionTexture"),
-            "Occlusion maps are not supported",
-        ));
-    }
     let normal = material.normal_texture();
     let normal_scale = normal.as_ref().map_or(1., |t| t.scale());
     let emissive = material.emissive_factor();
@@ -392,21 +440,34 @@ fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
             "Material factors must lie within [0,1]",
         ));
     }
-    if pbr.base_color_texture().is_some_and(|t| t.tex_coord() != 0)
-        || pbr
-            .metallic_roughness_texture()
-            .is_some_and(|t| t.tex_coord() != 0)
-        || normal.as_ref().is_some_and(|t| t.tex_coord() != 0)
-        || material
-            .emissive_texture()
-            .is_some_and(|t| t.tex_coord() != 0)
-    {
+    let occlusion = material.occlusion_texture();
+    let occlusion_strength = occlusion.as_ref().map_or(1., |t| t.strength());
+    if !occlusion_strength.is_finite() || !(0. ..=1.).contains(&occlusion_strength) {
         return Err(Diagnostic::new(
-            "unsupported_uv_set",
-            format!("{path}/material"),
-            "All material textures must use TEXCOORD_0",
+            "material_factors",
+            path,
+            "Occlusion strength must lie in [0,1]",
         ));
     }
+    let texture_transforms = [
+        texture_transform(pbr.base_color_texture(), path)?,
+        texture_extension(
+            normal.as_ref().map_or(0, |t| t.tex_coord()),
+            normal
+                .as_ref()
+                .and_then(|t| t.extension_value("KHR_texture_transform")),
+            path,
+        )?,
+        texture_transform(pbr.metallic_roughness_texture(), path)?,
+        texture_transform(material.emissive_texture(), path)?,
+        texture_extension(
+            occlusion.as_ref().map_or(0, |t| t.tex_coord()),
+            occlusion
+                .as_ref()
+                .and_then(|t| t.extension_value("KHR_texture_transform")),
+            path,
+        )?,
+    ];
     Ok(Material {
         color: [factor[0], factor[1], factor[2]],
         roughness: pbr.roughness_factor(),
@@ -427,6 +488,9 @@ fn material(material: gltf::Material<'_>, path: &str) -> ParseResult<Material> {
         emissive,
         emissive_texture: material.emissive_texture().map(|t| t.texture().index()),
         double_sided: material.double_sided(),
+        occlusion_texture: occlusion.as_ref().map(|t| t.texture().index()),
+        occlusion_strength,
+        texture_transforms,
     })
 }
 
@@ -449,7 +513,22 @@ pub(crate) fn rest_bounds(asset: &CharacterAsset) -> ParseResult<Bounds> {
                     .collect()
             })
             .unwrap_or_default();
-        for vertex in &primitive.vertices {
+        let vertices = if primitive.morph_weights.iter().all(|weight| *weight == 0.) {
+            std::borrow::Cow::Borrowed(primitive.vertices.as_slice())
+        } else {
+            std::borrow::Cow::Owned(
+                primitive
+                    .morphed_vertices(&primitive.morph_weights)
+                    .map_err(|e| {
+                        Diagnostic::new(
+                            "morph_deformation",
+                            format!("/nodes/{}", primitive.node),
+                            e,
+                        )
+                    })?,
+            )
+        };
+        for vertex in vertices.iter() {
             let local = Vec3::from_array(vertex.position);
             let position = if primitive.skin.is_some() {
                 (0..4).fold(Vec3::ZERO, |sum, influence| {
@@ -481,4 +560,89 @@ pub(crate) fn rest_bounds(asset: &CharacterAsset) -> ParseResult<Bounds> {
         min: minimum.to_array(),
         max: maximum.to_array(),
     })
+}
+
+fn texture_transform(
+    info: Option<gltf::texture::Info<'_>>,
+    path: &str,
+) -> ParseResult<TextureTransform> {
+    let Some(info) = info else {
+        return Ok(TextureTransform::default());
+    };
+    let value = if let Some(t) = info.texture_transform() {
+        TextureTransform {
+            offset: t.offset(),
+            scale: t.scale(),
+            rotation: t.rotation(),
+            tex_coord: t.tex_coord().unwrap_or(info.tex_coord()),
+        }
+    } else {
+        TextureTransform {
+            tex_coord: info.tex_coord(),
+            ..TextureTransform::default()
+        }
+    };
+    validate_texture_transform(value, path)
+}
+fn texture_extension(
+    tex_coord: u32,
+    extension: Option<&serde_json::Value>,
+    path: &str,
+) -> ParseResult<TextureTransform> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct Extension {
+        #[serde(default)]
+        offset: [f32; 2],
+        #[serde(default = "unit_uv_scale")]
+        scale: [f32; 2],
+        #[serde(default)]
+        rotation: f32,
+        tex_coord: Option<u32>,
+    }
+    let value = if let Some(extension) = extension {
+        let t: Extension = serde_json::from_value(extension.clone())
+            .map_err(|e| Diagnostic::new("texture_transform", path, e.to_string()))?;
+        TextureTransform {
+            offset: t.offset,
+            scale: t.scale,
+            rotation: t.rotation,
+            tex_coord: t.tex_coord.unwrap_or(tex_coord),
+        }
+    } else {
+        TextureTransform {
+            tex_coord,
+            ..TextureTransform::default()
+        }
+    };
+    validate_texture_transform(value, path)
+}
+fn unit_uv_scale() -> [f32; 2] {
+    [1.; 2]
+}
+fn validate_texture_transform(
+    value: TextureTransform,
+    path: &str,
+) -> ParseResult<TextureTransform> {
+    if value.tex_coord > 1 {
+        return Err(Diagnostic::new(
+            "unsupported_uv_set",
+            path,
+            "Material maps support TEXCOORD_0 and TEXCOORD_1",
+        ));
+    }
+    if value
+        .offset
+        .iter()
+        .chain(&value.scale)
+        .chain([&value.rotation])
+        .any(|v| !v.is_finite() || v.abs() > 10000.)
+    {
+        return Err(Diagnostic::new(
+            "texture_transform",
+            path,
+            "Texture transforms must be finite within +/-10000",
+        ));
+    }
+    Ok(value)
 }

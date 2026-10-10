@@ -24,9 +24,9 @@ Its optional channels are:
 | `alpha_cutoff` | 0.5 | Mask discards when texture alpha × opacity is below this value |
 | `double_sided` | false | Draw both sides, flipping the shading normal on the back face |
 
-An authored material replaces the complete imported primitive material. Every
-texture uses UV0. Boxes and spheres have generated UV0; mapped imported primitives
-must supply it. Discover field diagnostics and bounds with `engine schema`, import
+An authored material replaces the complete imported primitive material. Each texture selects UV0 or UV1 and an optional independent transform;
+boxes and spheres provide generated UV0 only. Mapped imported primitives must
+supply the selected coordinate set. Discover field diagnostics and bounds with `engine schema`, import
 image bytes through the project asset operation, then use guarded scene edits.
 
 `engine.light@1` requires `engine.transform3d@1`:
@@ -49,13 +49,15 @@ range. Cone angles are radians, with `0 <= inner_cone <= outer_cone <= pi/2`.
 Equal angles produce a hard cone edge. Intensity is a nonnegative renderer-relative
 factor, not a calibrated lumen claim. Attenuation uses inverse squared distance,
 a 0.1 metre near-distance floor, and a smooth finite-range window. Spots add a
-squared cone ramp. Point/spot lights currently cast no shadows; the directional
-light retains its four-tap shadow map.
+squared cone ramp. Set optional `cast_shadows: true` for point/spot shadows. The shared local atlas
+admits twelve faces (six per point light, one per spot); the directional light
+retains its separate four-tap shadow map. See [renderer capabilities](render-capabilities.md)
+for projection limits, material UV transforms/occlusion and distance LOD.
 
 ## Imported GLB materials
 
 The shared parser preserves base color factors and alpha, metallic/roughness,
-normal scale, emissive factors, double-sidedness and all four texture roles.
+normal scale, emissive factors, double-sidedness and all five texture roles (including linear red-channel ambient occlusion).
 Embedded PNG/JPEG textures keep their individual clamp/repeat/mirror and
 nearest/linear/mipmap sampler policies, including when two samplers share one
 image. Imported emissive factors follow glTF's 0–1 bounds; authored factors may
@@ -68,15 +70,16 @@ constructs a frame from world-position and UV derivatives. Degenerate UV
 parameterizations fall back to the geometric normal. Four-weight skinning, joint
 palette order, exact deformed CPU bounds and triangle picking are unchanged.
 
-Only UV0 is supported. UV1, occlusion maps, texture-transform/material extensions,
-morph targets and external image URIs remain explicit import errors. The legacy
+UV0 and UV1, occlusion maps, `KHR_texture_transform`, and bounded morph targets
+are supported. Other unsupported material extensions and external image URIs
+remain explicit import errors. The legacy
 static reflected/sheared-node compatibility path retains its previous narrower
 material support; it cannot silently bypass shared-parser material failures.
 
 ## Alpha, depth and picking
 
 Opaque materials ignore texture/factor alpha. Masks write depth for retained
-pixels and apply the same cutoff in directional shadow rendering. Blend surfaces
+pixels and apply the same transformed-UV cutoff in directional and local shadow rendering. Blend surfaces
 use straight alpha, test opaque/masked depth, and do not write depth or cast
 shadows. Transparent primitive instances are sorted far to near by their bounds
 center's camera depth, with stable ties. They are drawn after opaque/masked 3D and
@@ -91,7 +94,7 @@ sample texture alpha.
 
 ## Budgets and resource ownership
 
-The authored scene and renderer both enforce at most sixteen enabled local lights.
+The authored scene and renderer both enforce at most sixteen enabled, active local lights.
 A frame admits at most 2,048 material bindings. Bindings have immutable uniforms
 and retain the independent texture samplers; the cache drops bindings no longer
 used by the frame and clears them before asset replacement/removal/retention.

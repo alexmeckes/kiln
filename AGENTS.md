@@ -60,6 +60,16 @@ displacement authority. Bound rigs follow their capsule ancestor; never consume
 their motion a second time by directly moving the rig. Inspect requested and actual
 motion in the physics receipt, and preserve the recorded pre-turn frame on restore.
 
+`docs/worlds.md` defines additive layer namespaces, persistent closed entity groups and
+region hysteresis. Composed worlds retain a continuous simulation clock across travel.
+Prepare candidates against the observed epoch; reconcile plugin membership at zero delta
+time without rerunning gameplay startup. Never author `engine.scene_origin@1`, merge
+ambiguous persistent UUIDs or bypass source/clock guards on restore.
+`docs/animation-modifiers.md`, `docs/physics3d-geometry.md`, `docs/render-capabilities.md`
+and `docs/ui.md` define expanded animation, collider preparation, local shadows/LOD/morphs
+and measured rich text. Browser text uses the same embedded hash-bound font bytes as Rust;
+font readiness is part of candidate admission. Complex-script shaping remains unsupported.
+
 `docs/physics2d.md`, `docs/animation-blending.md` and `docs/materials-lighting.md` define the lab systems and their bounds. Standalone blend graphs exclusively own their rig and emit no clip markers. Unified animation controllers instead own embedded graphs, explicit phase synchronization and an authored event source. Frozen transition poses are root-stripped and pre-IK; destination graphs alone supply root motion. Texture roles determine linear/sRGB interpretation; picking remains geometric for alpha materials.
 
 `docs/navigation.md` defines static world-space navigation surfaces, bounded planar

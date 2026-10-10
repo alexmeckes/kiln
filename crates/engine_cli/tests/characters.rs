@@ -176,3 +176,61 @@ fn missing_clip_and_malformed_glb_have_structured_diagnostics() {
         "The empty JSON pointer identifies the malformed root container"
     );
 }
+
+#[allow(dead_code)]
+#[path = "../../engine_assets/tests/support/mod.rs"]
+mod morph_fixture;
+#[test]
+fn morph_preparation_preserves_aliases_defaults_and_validates_exact_asset_target_count() {
+    let mut f = morph_fixture::Fixture::new();
+    let delta = f.floats(&[0., 0., 1., 0., 0., 1., 0., 0., 1.], 3, "VEC3");
+    f.document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION":delta}]);
+    f.document["meshes"][0]["weights"] = json!([0.25]);
+    let times = f.floats(&[0., 1.], 2, "SCALAR");
+    let values = f.floats(&[0., 1.], 2, "SCALAR");
+    f.document["animations"] = json!([{"name":"Face","channels":[{"sampler":0,"target":{"node":0,"path":"weights"}}],"samplers":[{"input":times,"output":values,"interpolation":"LINEAR"}]}]);
+    let folder = tempfile::tempdir().unwrap();
+    let project = Project::open(folder.path()).unwrap();
+    let asset = project.import_asset(&f.bytes()).unwrap();
+    let request = json!({"operation":"prepare","asset_id":asset["asset_id"],"root_id":ROOT,"clips":{"smile":{"source":"Face","looped":true}},"autoplay":"smile"});
+    let prepared = project
+        .character(serde_json::from_value(request).unwrap())
+        .unwrap();
+    let mut scene:engine_model::Scene=serde_json::from_value(json!({"schema_version":1,"id":"fa000000-0000-4000-8000-000000000002","label":"Morph import","entities":prepared["entities"]})).unwrap();
+    project.validate_assets(&scene).unwrap();
+    let mesh = scene
+        .entities
+        .iter()
+        .find(|(_, e)| e.components.contains_key(engine_core::MORPH_WEIGHTS))
+        .map(|(id, _)| id.clone())
+        .unwrap();
+    assert_eq!(
+        scene.entities[&mesh].components[engine_core::MORPH_WEIGHTS]["weights"],
+        json!([0.25])
+    );
+    assert_eq!(
+        scene.entities[&mesh].components[engine_features::MORPH_ANIMATION]["autoplay"],
+        "smile"
+    );
+    let mut builder = engine_core::EngineBuilder::new();
+    builder.add_plugin(engine_features::FeaturesPlugin).unwrap();
+    let mut engine = builder.build(scene.clone(), 7).unwrap();
+    engine.advance(30, Default::default()).unwrap();
+    assert_eq!(
+        engine
+            .world()
+            .get::<engine_core::MorphWeights>(&mesh)
+            .unwrap()
+            .weights,
+        vec![0.5]
+    );
+    scene
+        .entities
+        .get_mut(&mesh)
+        .unwrap()
+        .components
+        .get_mut(engine_core::MORPH_WEIGHTS)
+        .unwrap()["weights"] = json!([0., 0.]);
+    assert!(project.validate_assets(&scene).is_err());
+    assert!(!folder.path().join("scene.json").exists());
+}

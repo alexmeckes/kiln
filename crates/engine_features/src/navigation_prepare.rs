@@ -290,6 +290,7 @@ pub fn prepare_navigation(
         }
     }
     let mut mesh = NavigationMesh {
+        links: Default::default(),
         regions: BTreeMap::new(),
         portals: BTreeMap::new(),
     };

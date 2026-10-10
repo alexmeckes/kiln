@@ -1,5 +1,6 @@
 // DOM/device adapter for Rust's resolved UI. This module never resolves authored
 // layout or maps controls to game actions; those operations belong to Wasm.
+const measuredFonts = new Map();
 const UI = 'engine.ui@1';
 const LAYOUT = 'engine.ui_layout@1';
 const CONTROL = 'engine.ui_control@1';
@@ -14,6 +15,71 @@ const rgba = (color) =>
     .map((v) => Math.round(clamp(v, 0, 1) * 255))
     .join(',')},${clamp(color[3], 0, 1)})`;
 const emptyReport = () => ({ viewport: [1, 1], elements: {}, focus_order: [], diagnostics: [] });
+
+// Font records have no runtime/host ownership. Delayed completion may populate
+// the immutable family cache, but it cannot report an error to a replaced host.
+function measuredFont(fontFamily, simulation) {
+  let record = measuredFonts.get(fontFamily);
+  if (record) return record;
+  if (!simulation?.ui_font_data || !globalThis.FontFace || !document.fonts)
+    throw new Error('Measured text requires this runtime font data and the FontFace API');
+  if (measuredFonts.size >= 8)
+    throw new Error('Measured font cache exceeds eight runtime families');
+  // Copy the data while the candidate is alive. The promise never reads a Wasm
+  // owner after await, because cancellation can free that candidate meanwhile.
+  const sources = [false, true].map((italic) => new Uint8Array(simulation.ui_font_data(italic)));
+  const fonts = document.fonts;
+  record = { ready: false, error: null, promise: null };
+  measuredFonts.set(fontFamily, record);
+  record.promise = Promise.resolve()
+    .then(() =>
+      Promise.all(
+        sources.map((bytes, index) =>
+          new FontFace(fontFamily, bytes, {
+            weight: '100 900',
+            style: index === 1 ? 'italic' : 'normal',
+          }).load(),
+        ),
+      ),
+    )
+    .then((loaded) => {
+      for (const face of loaded) fonts.add(face);
+      record.ready = true;
+    })
+    .catch((error) => {
+      record.error = error;
+      throw error;
+    });
+  // Synchronous painting observes errors on its next current-owner render;
+  // candidate admission awaits the original promise and rejects immediately.
+  record.promise.catch(() => {});
+  return record;
+}
+
+export async function prepareMeasuredUiFonts(simulation, { signal } = {}) {
+  if (!simulation?.ui_layout) return;
+  const report = JSON.parse(
+    simulation.ui_layout(JSON.stringify({ viewport: [1024, 768], scroll: {} })),
+  );
+  const families = new Set(
+    Object.values(report.elements).flatMap((element) => (element.text ? [element.text.font] : [])),
+  );
+  const ready = Promise.all(
+    [...families].map((family) => measuredFont(family, simulation).promise),
+  );
+  if (!signal) return ready;
+  if (signal.aborted) throw new DOMException('Font admission was superseded', 'AbortError');
+  let abort;
+  const cancelled = new Promise((_, reject) => {
+    abort = () => reject(new DOMException('Font admission was superseded', 'AbortError'));
+    signal.addEventListener('abort', abort, { once: true });
+  });
+  try {
+    await Promise.race([ready, cancelled]);
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
 
 export class GameHostUi {
   constructor(layer, { pulse, unlock, onError }) {
@@ -150,7 +216,7 @@ export class GameHostUi {
         `game-ui-element game-ui-${ui.kind}${control ? ` game-ui-control game-ui-${control.kind}` : ''}`,
       );
       this.write(node, 'property', 'hidden', !resolved.visible);
-      this.write(node, 'property', 'textContent', state?.text ?? ui.text);
+      this.writeText(node, resolved.text, state?.text ?? ui.text, simulation);
       this.write(node, 'dataset', 'action', ui.action || '');
       this.write(node, 'dataset', 'control', control?.kind || '');
       this.write(node, 'dataset', 'focused', String(this.focused === id));
@@ -186,6 +252,65 @@ export class GameHostUi {
         delete this.scroll[id];
       }
     if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
+  }
+  ensureMeasuredFont(report, simulation) {
+    const font = measuredFont(report.font, simulation);
+    if (font.error) throw new Error(`Measured UI font could not load: ${font.error.message}`);
+    return font.ready;
+  }
+  writeText(node, report, plain, simulation) {
+    const values = this.values(node);
+    if (!report) {
+      if (values.textReport !== undefined) {
+        delete values.textReport;
+        delete values.property.textContent;
+      }
+      this.write(node, 'style', 'visibility', '');
+      this.write(node, 'property', 'ariaLabel', plain);
+      this.write(node, 'property', 'textContent', plain);
+      return;
+    }
+    const ready = this.ensureMeasuredFont(report, simulation);
+    this.write(node, 'style', 'visibility', ready ? '' : 'hidden');
+    this.write(node, 'property', 'ariaLabel', report.plain_text);
+    const signature = JSON.stringify(report);
+    if (values.textReport === signature) return;
+    // Render only Rust-provided runs and coordinates. No HTML parsing, browser
+    // wrapping, DOM measurement or JavaScript simulation is involved.
+    node.textContent = '';
+    delete values.property.textContent;
+    for (const fragment of report.fragments) {
+      const span = document.createElement('span');
+      span.textContent = fragment.text;
+      span.ariaHidden = 'true';
+      Object.assign(span.style, {
+        position: 'absolute',
+        left: `${fragment.position[0]}px`,
+        top: `${fragment.position[1]}px`,
+        width: `${fragment.size[0]}px`,
+        height: `${fragment.size[1]}px`,
+        lineHeight: `${fragment.size[1]}px`,
+        fontFamily: `"${report.font}"`,
+        // ttf-parser measures the font's default optical-size axis. Browser
+        // optical sizing would otherwise change advances with CSS font size.
+        fontOpticalSizing: 'none',
+        fontSize: `${fragment.font_size}px`,
+        fontWeight: fragment.bold ? '700' : '400',
+        fontStyle: fragment.italic ? 'italic' : 'normal',
+        textDecoration: fragment.underline ? 'underline' : 'none',
+        color: rgba(fragment.color),
+        whiteSpace: 'pre',
+        letterSpacing: `${report.letter_spacing}px`,
+        fontKerning: 'none',
+        fontVariantLigatures: 'none',
+        fontFeatureSettings: '"kern" 0, "liga" 0, "clig" 0, "calt" 0',
+        direction: 'ltr',
+        unicodeBidi: 'bidi-override',
+        pointerEvents: 'none',
+      });
+      node.append(span);
+    }
+    values.textReport = signature;
   }
   values(node) {
     let values = this.nodeValues.get(node);

@@ -6,6 +6,7 @@ pub mod audio;
 mod authoring;
 pub mod changes;
 pub mod character;
+pub mod collider;
 pub mod content;
 pub mod debug;
 pub mod discovery;
@@ -108,6 +109,13 @@ pub enum Command {
     },
     /// Inspect or preview one isolated particle effect without running game startup.
     Effects {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Inspect imported geometry or prepare guarded 3D collision components.
+    Collider {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -421,7 +429,23 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "profile_is_part_of_application_identity": true,
                 "export_preserves_selected_preview": true
             },
-            "operations": [
+            "authoring_operations": [
+                "entity.create",
+                "entity.delete",
+                "entity.rename",
+                "entity.reparent",
+                "component.add",
+                "component.remove",
+                "component.set",
+                "scene.replace"
+            ],
+            "limitations": [
+                "Group transactions cover declared scenes and their prefab instances; Rust code, build files and prefab source archives are outside scope",
+                "No runtime hot application",
+                "Group isolation requires cooperating Project operations and their project lock; raw filesystem readers can observe partial publication"
+            ],
+            });
+            value["operations"] = json!([
                 "schema",
                 "discover",
                 "debug",
@@ -454,8 +478,12 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "sprites.preview",
                 "effects.inspect",
                 "effects.preview",
+                "collider.inspect",
+                "collider.prepare",
                 "navigation.inspect",
                 "navigation.prepare",
+                "navigation.prepare_triangles",
+                "navigation.prepare_asset",
                 "navigation.route",
                 "character.inspect",
                 "character.prepare",
@@ -475,23 +503,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "prefab.capture",
                 "prefab.instantiate",
                 "prefab.rebase"
-            ],
-            "authoring_operations": [
-                "entity.create",
-                "entity.delete",
-                "entity.rename",
-                "entity.reparent",
-                "component.add",
-                "component.remove",
-                "component.set",
-                "scene.replace"
-            ],
-            "limitations": [
-                "Group transactions cover declared scenes and their prefab instances; Rust code, build files and prefab source archives are outside scope",
-                "No runtime hot application",
-                "Group isolation requires cooperating Project operations and their project lock; raw filesystem readers can observe partial publication"
-            ],
-            });
+            ]);
             value["discovery_schema"] = discovery::request_schema();
             value["discovery_limits"] = discovery::limits();
             value["change_schema"] = changes::request_schema();
@@ -559,6 +571,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .map_err(serialization_error)?,
         ),
         Command::Effects { project, request } => project::Project::open(&project)?.effects(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
+        Command::Collider { project, request } => project::Project::open(&project)?.collider(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,
         ),

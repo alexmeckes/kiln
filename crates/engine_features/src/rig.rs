@@ -462,9 +462,7 @@ fn sample_rig_state(world: &mut EngineWorld, id: &str, state: RigState) -> Resul
         }
     }
     world.insert(id, state)?;
-    for (modifier, state) in modifiers {
-        world.insert(&modifier, state)?;
-    }
+    modifiers.commit(world)?;
     for (name, pose) in poses {
         *world.get_mut::<Transform>(&joints[&name].0).unwrap() = pose;
     }

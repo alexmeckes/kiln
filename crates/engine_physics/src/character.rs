@@ -264,6 +264,7 @@ pub(super) fn step(
                     bodies: &query_bodies,
                     colliders: &query_colliders,
                     filter: QueryFilter::default()
+                        .groups(physics.world.colliders[link.collider].collision_groups())
                         .exclude_rigid_body(handle)
                         .exclude_sensors(),
                 };

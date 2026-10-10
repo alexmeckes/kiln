@@ -979,9 +979,11 @@ dependencies = [
  "engine_desktop",
  "engine_features",
  "engine_model",
+ "engine_physics",
  "engine_runtime",
  "form_urlencoded",
  "fs2",
+ "glam 0.30.10",
  "percent-encoding",
  "rustix",
  "serde",
@@ -1032,6 +1034,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "ttf-parser",
  "uuid",
  "wasm-bindgen",
 ]
@@ -1112,8 +1115,10 @@ dependencies = [
  "engine_physics",
  "engine_physics2d",
  "game_arena",
+ "glam 0.30.10",
  "serde",
  "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -3793,6 +3798,12 @@ name = "toml_writer"
 version = "1.1.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "typeid"

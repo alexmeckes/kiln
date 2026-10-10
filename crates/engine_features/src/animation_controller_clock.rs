@@ -136,13 +136,57 @@ pub(super) fn events(
     previous: &BTreeMap<String, BlendClipState>,
     current: &BTreeMap<String, BlendClipState>,
     advanced: bool,
+    parameters: &AnimationParameters,
 ) -> Result<Vec<AnimationControllerEvent>, String> {
-    let AnimationEventPolicy::Leaf { leaf } = &node.events else {
-        return Ok(Vec::new());
-    };
     if !advanced {
         return Ok(Vec::new());
     }
+    let (leaves, deduplicate) = match &node.events {
+        AnimationEventPolicy::None => return Ok(Vec::new()),
+        AnimationEventPolicy::Leaf { leaf } => (vec![leaf.as_str()], false),
+        AnimationEventPolicy::Sources {
+            sources,
+            deduplicate_markers,
+        } => {
+            let mut leaves = Vec::new();
+            for source in sources {
+                if source
+                    .condition
+                    .as_ref()
+                    .map(|c| crate::animation_machine::compare(c, parameters))
+                    .transpose()?
+                    .unwrap_or(true)
+                {
+                    leaves.push(source.leaf.as_str());
+                }
+            }
+            (leaves, *deduplicate_markers)
+        }
+    };
+    let mut result = Vec::new();
+    let mut markers = BTreeSet::new();
+    for leaf in leaves {
+        for event in leaf_events(leaf, rig, previous, current)? {
+            if deduplicate
+                && event.kind == AnimationControllerEventKind::Marker
+                && !markers.insert(event.marker.clone().unwrap_or_default())
+            {
+                continue;
+            }
+            result.push(event);
+            if result.len() > 256 {
+                return Err("Animation event sample exceeds 256 events".into());
+            }
+        }
+    }
+    Ok(result)
+}
+fn leaf_events(
+    leaf: &str,
+    rig: &Rig,
+    previous: &BTreeMap<String, BlendClipState>,
+    current: &BTreeMap<String, BlendClipState>,
+) -> Result<Vec<AnimationControllerEvent>, String> {
     let mut clock = previous
         .get(leaf)
         .ok_or("Event leaf has no previous clock")?
@@ -162,7 +206,7 @@ pub(super) fn events(
             .filter(|m| m.tick > clock.position_ticks && m.tick <= end)
         {
             output.push(AnimationControllerEvent {
-                leaf: leaf.clone(),
+                leaf: leaf.to_owned(),
                 clip: clock.clip.clone(),
                 kind: AnimationControllerEventKind::Marker,
                 tick: marker.tick,
@@ -173,7 +217,7 @@ pub(super) fn events(
         if next.cycles != clock.cycles {
             for marker in clip.markers.iter().filter(|m| m.tick == 0) {
                 output.push(AnimationControllerEvent {
-                    leaf: leaf.clone(),
+                    leaf: leaf.to_owned(),
                     clip: clock.clip.clone(),
                     kind: AnimationControllerEventKind::Marker,
                     tick: 0,
@@ -182,7 +226,7 @@ pub(super) fn events(
                 });
             }
             output.push(AnimationControllerEvent {
-                leaf: leaf.clone(),
+                leaf: leaf.to_owned(),
                 clip: clock.clip.clone(),
                 kind: AnimationControllerEventKind::Looped,
                 tick: 0,
@@ -194,7 +238,7 @@ pub(super) fn events(
             && next.position_ticks == clip.duration_ticks
         {
             output.push(AnimationControllerEvent {
-                leaf: leaf.clone(),
+                leaf: leaf.to_owned(),
                 clip: clock.clip.clone(),
                 kind: AnimationControllerEventKind::Finished,
                 tick: next.position_ticks,

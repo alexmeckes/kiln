@@ -7,6 +7,7 @@ struct Vertex {
     joints: [u16; 4],
     weights: [f32; 4],
     tangent: [f32; 4],
+    uv1: [f32; 2],
 }
 #[path = "renderer_camera.rs"]
 mod camera;
@@ -14,8 +15,12 @@ mod camera;
 mod glb;
 #[path = "renderer_lighting.rs"]
 mod lighting;
+#[path = "renderer_local_shadows.rs"]
+mod local_shadows;
 #[path = "renderer_material.rs"]
 mod material;
+#[path = "renderer_morph.rs"]
+mod morph;
 #[path = "renderer_particles.rs"]
 mod particles;
 #[path = "renderer_primitives.rs"]
@@ -334,7 +339,7 @@ fn glb_texture_failures_are_explicit_instead_of_silent_fallbacks() {
         glb::parse(&pack(json, blob.clone()))
             .err()
             .unwrap()
-            .contains("unsupported_uv_set")
+            .contains("missing_uv")
     );
     let mut json = base.clone();
     json["images"][0] = serde_json::json!({"uri":"outside.png"});
@@ -354,12 +359,8 @@ fn glb_texture_failures_are_explicit_instead_of_silent_fallbacks() {
     );
     let mut json = base;
     json["materials"][0]["occlusionTexture"] = serde_json::json!({"index":0});
-    assert!(
-        glb::parse(&pack(json, blob))
-            .err()
-            .unwrap()
-            .contains("unsupported_material_map")
-    );
+    let asset = glb::parse(&pack(json, blob)).unwrap();
+    assert_eq!(asset.primitives[0].occlusion_texture, Some(0));
 }
 
 #[test]
@@ -733,6 +734,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
     let vertices = vec![
         Vertex {
             position: [0., 0., 0.],
+            uv1: [0.; 2],
             normal: [0., 0., 1.],
             uv: [0., 0.],
             joints: [0, 1, 2, 3],
@@ -741,6 +743,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
         },
         Vertex {
             position: [1., 0., 0.],
+            uv1: [0.; 2],
             normal: [0., 0., 1.],
             uv: [0., 0.],
             joints: [0, 1, 2, 3],
@@ -749,6 +752,7 @@ fn four_influence_deformation_moves_bounds_and_actual_triangle_pick() {
         },
         Vertex {
             position: [0., 1., 0.],
+            uv1: [0.; 2],
             normal: [0., 0., 1.],
             uv: [0., 0.],
             joints: [0, 1, 2, 3],
@@ -851,6 +855,7 @@ fn malformed_static_attributes_never_enter_unchecked_legacy_readers() {
 fn nonexact_weight_sum_does_not_scale_large_mesh_translation() {
     let vertex = Vertex {
         position: [1., 0., 0.],
+        uv1: [0.; 2],
         normal: [0., 1., 0.],
         uv: [0., 0.],
         joints: [0, 1, 2, 3],
@@ -946,6 +951,7 @@ fn linear_material_data_mips_do_not_receive_srgb_transfer() {
 fn punctual_lights_use_composed_position_direction_and_enforce_capacity() {
     let mut light = sprite_entity("light", 0, 0.);
     light.light = Some(engine_core::RenderLight {
+        cast_shadows: false,
         kind: engine_core::LightKind::Spot,
         color: [0.2, 0.4, 0.8],
         intensity: 12.,
@@ -986,6 +992,7 @@ fn point_light_admission_does_not_require_an_unused_direction() {
     let mut entity = sprite_entity("point", 0, 0.);
     entity.world_matrix = Some(glam::Mat4::from_scale(Vec3::new(1., 1., 0.)).to_cols_array_2d());
     entity.light = Some(engine_core::RenderLight {
+        cast_shadows: false,
         kind: engine_core::LightKind::Point,
         color: [1.; 3],
         intensity: 1.,
@@ -1173,4 +1180,181 @@ fn sprite_flip_reverses_atlas_sampling_without_moving_pivot_bounds() {
     assert_eq!(quad.uv_rect, [0.75, 1., 0.25, 0.5]);
     assert_eq!(sprites::local_bounds(&flipped[0]).unwrap(), bounds);
     assert_eq!(bounds, (Vec3::new(-1., 0., 0.), Vec3::new(3., 2., 0.)));
+}
+
+#[test]
+fn local_shadow_planner_covers_six_point_faces_and_bounds_capacity() {
+    let mut entity = sprite_entity("shadow-light", 0, 0.);
+    entity.translation = [3., 2., -1.];
+    entity.world_matrix = None;
+    entity.light = Some(engine_core::RenderLight {
+        kind: engine_core::LightKind::Point,
+        color: [1.; 3],
+        intensity: 3.,
+        range: 20.,
+        inner_cone: 0.,
+        outer_cone: 0.5,
+        enabled: true,
+        cast_shadows: true,
+    });
+    let entities = [entity.clone()];
+    let (mut lights, _) = lighting::extract(&entities).unwrap();
+    let plan = local_shadows::plan(&entities, &mut lights).unwrap();
+    assert_eq!(plan.faces, 6);
+    assert_eq!(lights[0].inner_kind[2..], [1., 6.]);
+    for face in 0..6 {
+        let point = Vec3::from_array(entity.translation) + local_shadows::cube_face(face).0 * 3.;
+        let clip = glam::Mat4::from_cols_array_2d(&plan.projections[face]) * point.extend(1.);
+        let projected = clip.truncate() / clip.w;
+        assert!(projected.x.abs() < 1e-6 && projected.y.abs() < 1e-6);
+        assert!((0. ..1.).contains(&projected.z));
+    }
+    let two = [entity.clone(), entity.clone()];
+    let (mut lights, _) = lighting::extract(&two).unwrap();
+    assert_eq!(local_shadows::plan(&two, &mut lights).unwrap().faces, 12);
+    let three = [entity.clone(), entity.clone(), entity.clone()];
+    let (mut lights, _) = lighting::extract(&three).unwrap();
+    assert!(local_shadows::plan(&three, &mut lights).is_err());
+    entity.light.as_mut().unwrap().kind = engine_core::LightKind::Spot;
+    let spots = vec![entity; 12];
+    let (mut lights, _) = lighting::extract(&spots).unwrap();
+    assert_eq!(local_shadows::plan(&spots, &mut lights).unwrap().faces, 12);
+}
+
+#[test]
+fn material_uniforms_keep_independent_uv_sets_and_occlusion_strength() {
+    let mut authored = engine_core::RenderMaterialFeatures {
+        occlusion_strength: 0.25,
+        ..Default::default()
+    };
+    authored.texture_transforms.occlusion.tex_coord = 1;
+    authored.texture_transforms.color.offset = [0.5, 0.25];
+    authored.texture_transforms.normal.rotation = std::f32::consts::FRAC_PI_2;
+    let values = material::Values::authored(&authored)
+        .parameters(true)
+        .map(f32::from_bits);
+    assert_eq!(values[8], 0.25);
+    assert_eq!(&values[12..16], &[0.5, 0.25, 1., 1.]);
+    assert_eq!(values[12 + 4 * 8 + 6], 1.);
+    assert_eq!(
+        values[7], 0.,
+        "rotated normal maps derive their tangent frame"
+    );
+}
+
+#[test]
+fn camera_distance_lod_windows_are_adjacent_and_side_effect_free() {
+    let near = engine_model::LodDefinition {
+        min_distance: 0.,
+        max_distance: Some(10.),
+    };
+    let far = engine_model::LodDefinition {
+        min_distance: 10.,
+        max_distance: None,
+    };
+    assert!(near.visible_at(9.99));
+    assert!(!near.visible_at(10.));
+    assert!(far.visible_at(10.));
+    assert!(!far.visible_at(f32::NAN));
+    assert!(
+        engine_model::LodDefinition {
+            min_distance: 10.,
+            max_distance: Some(10.)
+        }
+        .validate()
+        .is_err()
+    );
+}
+
+#[test]
+fn morph_sampling_precedes_skinning_and_does_not_mutate_shared_geometry() {
+    let source = vec![Vertex {
+        position: [1., 0., 0.],
+        normal: [0., 1., 0.],
+        uv: [0.; 2],
+        uv1: [0.; 2],
+        joints: [0; 4],
+        weights: [1., 0., 0., 0.],
+        tangent: [1., 0., 0., 1.],
+    }];
+    let target = engine_assets::MorphTarget {
+        positions: vec![[2., 0., 0.]],
+        normals: vec![[0.; 3]],
+        tangents: vec![[0.; 3]],
+    };
+    let sampled = morph::vertices(&source, &[target], &[0.5], None).unwrap();
+    let mut palette = [glam::Mat4::IDENTITY; 64];
+    palette[0] = glam::Mat4::from_scale(Vec3::splat(3.));
+    let positions = skin::positions(
+        &sampled,
+        Some(&palette),
+        glam::Mat4::from_translation(Vec3::Y),
+    )
+    .unwrap();
+    assert_eq!(positions, [Vec3::new(6., 1., 0.)]);
+    assert_eq!(source[0].position, [1., 0., 0.]);
+    assert!(
+        morph::vertices(
+            &source,
+            &[],
+            &[],
+            Some(&engine_core::MorphWeights { weights: vec![1.] })
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn legacy_transform_fallback_never_discards_supported_texture_transforms() {
+    let (mut json, blob) = unpack(&textured_fixture());
+    json["nodes"][0]["scale"] = serde_json::json!([-1, 1, 1]);
+    json["extensionsUsed"] = serde_json::json!(["KHR_texture_transform"]);
+    json["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["extensions"] =
+        serde_json::json!({"KHR_texture_transform":{"offset":[0.2,0.3]}});
+    assert!(
+        glb::parse(&pack(json, blob))
+            .err()
+            .unwrap()
+            .contains("cannot discard")
+    );
+}
+
+#[test]
+fn legacy_transform_fallback_never_discards_static_morph_data() {
+    for reflected in [false, true] {
+        for morph_case in 0..4 {
+            let (mut json, blob) = unpack(&fixture());
+            if reflected {
+                json["nodes"][1]["scale"] = serde_json::json!([-2, 3, 1]);
+            } else {
+                let node = json["nodes"][1].as_object_mut().unwrap();
+                node.remove("translation");
+                node.remove("rotation");
+                node.remove("scale");
+                node.insert(
+                    "matrix".into(),
+                    serde_json::json!([1, 0, 0, 0, 0.5, 1, 0, 0, 0, 0, 1, 0, 3, 2, 0, 1]),
+                );
+            }
+            // Retain the compatibility path for genuinely static geometry.
+            assert!(glb::parse(&pack(json.clone(), blob.clone())).is_ok());
+            match morph_case {
+                0 => {
+                    json["meshes"][0]["primitives"][0]["targets"] =
+                        serde_json::json!([{"POSITION":0}])
+                }
+                1 => json["meshes"][0]["weights"] = serde_json::json!([0]),
+                2 => json["nodes"][1]["weights"] = serde_json::json!([0]),
+                _ => {
+                    json["meshes"][0]["primitives"][0]["targets"] =
+                        serde_json::json!([{"POSITION":0}]);
+                    json["meshes"][0]["weights"] = serde_json::json!([0.5]);
+                }
+            }
+            assert!(
+                glb::parse(&pack(json, blob)).is_err(),
+                "reflected={reflected}, morph case={morph_case} must not bake away morph semantics"
+            );
+        }
+    }
 }

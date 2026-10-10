@@ -510,6 +510,7 @@ fn retarget(
         tracks.sort_by_key(|track| (track.node, track.property));
         clips.push(RetargetedClip {
             clip: AnimationClip {
+                morph_tracks: Vec::new(),
                 index,
                 name: alias.clone(),
                 duration_ticks: duration,

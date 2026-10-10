@@ -22,6 +22,7 @@ fn portal(a: u32, b: u32, p: [[f32; 3]; 2]) -> NavigationPortal {
 }
 fn mesh() -> NavigationMesh {
     NavigationMesh {
+        links: Default::default(),
         regions: BTreeMap::from([
             (id(1), rectangle(0., 2., 0., 4.)),
             (id(2), rectangle(2., 4., 2., 4.)),
@@ -35,6 +36,8 @@ fn mesh() -> NavigationMesh {
 }
 fn request() -> NavigationRouteRequest {
     NavigationRouteRequest {
+        traversal: None,
+        excluded_links: Default::default(),
         start: [1., 0., 1.],
         goal: [5., 0., 1.],
         profile: NavigationQueryProfile {
@@ -109,6 +112,7 @@ fn failed_projection_disconnection_and_budget_have_distinct_observations() {
 #[test]
 fn ramp_projection_slope_filter_and_shared_edge_are_geometric() {
     let mut source = NavigationMesh {
+        links: Default::default(),
         regions: BTreeMap::from([
             (id(1), rectangle(0., 2., 0., 2.)),
             (id(2), rectangle(2., 4., 0., 2.)),
@@ -143,6 +147,7 @@ fn ramp_projection_slope_filter_and_shared_edge_are_geometric() {
 #[test]
 fn direction_and_equal_cost_ties_are_stable() {
     let mut source = NavigationMesh {
+        links: Default::default(),
         regions: BTreeMap::from([
             (id(1), rectangle(0., 1., 0., 1.)),
             (id(2), rectangle(1., 2., 0., 1.)),

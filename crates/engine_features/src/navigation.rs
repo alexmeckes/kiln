@@ -1,5 +1,6 @@
 //! Static world-space navigation over explicitly authored capsule-center surfaces.
 //! Clearance is an author declaration, never inferred from a visual mesh.
+use crate::{NavigationLink, NavigationTraversalCapabilities};
 use engine_core::{Component, EngineBuilder};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -16,7 +17,7 @@ pub const NAVIGATION_MESH: &str = "engine.navigation_mesh@1";
 pub const MAX_NAVIGATION_REGIONS: usize = 512;
 pub const MAX_NAVIGATION_PORTALS: usize = 1024;
 pub const MAX_NAVIGATION_VERTICES: usize = 16;
-pub const MAX_NAVIGATION_VISITED: u32 = 2049;
+pub const MAX_NAVIGATION_VISITED: u32 = 2561;
 /// Geometry admission distance in world metres, not a physics collision margin.
 pub const NAVIGATION_GEOMETRY_EPSILON: f32 = 0.0001;
 
@@ -54,6 +55,8 @@ fn yes() -> bool {
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationMesh {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, NavigationLink>,
     /// Stable IDs are scoped to this mesh, not references to scene entities.
     pub regions: BTreeMap<String, NavigationRegion>,
     pub portals: BTreeMap<String, NavigationPortal>,
@@ -71,6 +74,8 @@ pub struct NavigationBakedRegion {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationBake {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub links: BTreeMap<String, NavigationLink>,
     pub format: String,
     pub version: u32,
     pub source_hash: String,
@@ -115,6 +120,10 @@ pub struct NavigationProjectionReport {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationRouteRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traversal: Option<NavigationTraversalCapabilities>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub excluded_links: BTreeSet<String>,
     pub start: [f32; 3],
     pub goal: [f32; 3],
     pub profile: NavigationQueryProfile,
@@ -137,13 +146,17 @@ pub enum NavigationRouteStatus {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationRoute {
+    /// Segment-start waypoint index to a directed link UUID. These air segments
+    /// are the only segments not contained in their declared floor region.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub traversals: BTreeMap<usize, String>,
     pub source_hash: String,
     pub request: NavigationRouteRequest,
     pub status: NavigationRouteStatus,
     pub reason: String,
     pub start: NavigationProjectionReport,
     pub goal: NavigationProjectionReport,
-    /// On success: projected start, each crossed portal midpoint, projected goal.
+    /// Projected start, crossed portal midpoints/link anchors, and projected goal.
     pub waypoints: Vec<[f32; 3]>,
     /// Region for each successive waypoint segment; length = waypoints.len()-1.
     pub regions: Vec<String>,
@@ -182,8 +195,9 @@ pub fn validate_navigation_mesh(mesh: &NavigationMesh) -> Result<(), String> {
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<NavigationMesh>(NAVIGATION_MESH, json!({
         "description": "Static world-space convex capsule-center surfaces and shared-boundary portals. Clearance is explicitly author-certified; no collision/visual-mesh inference. Entity transforms do not transform these world coordinates.",
-        "bounds": {"regions":512,"portals":1024,"vertices_per_region":16,"visited_states":2049},
+        "bounds": {"regions":512,"portals":1024,"links":256,"vertices_per_region":16,"visited_states":2561},
         "fields": {
+            "links": "Optional canonical UUID to directed {from,to,entry,exit,kind:jump|drop,clearance,enabled,extra_cost}. Endpoints lie inside incident regions; explicit query/controller capabilities required.",
             "regions": "Canonical UUID to {vertices:[[x,y,z]],clearance:{radius,height}}. Upward convex coplanar floor points, already inset for the declared capsule dimensions.",
             "portals": "Canonical UUID to {from,to,endpoints:[[x,y,z],[x,y,z]],bidirectional:true}. IDs refer to regions in this mesh. Both endpoints must share a boundary edge of both incident regions; no gaps, jumps or teleports."
         },

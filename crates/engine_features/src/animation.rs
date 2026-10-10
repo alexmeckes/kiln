@@ -300,9 +300,13 @@ pub fn seek_animation(world: &mut EngineWorld, id: &str, tick: u32) -> Result<()
         .position_ticks = tick;
     sample_animation(world, id)
 }
+/// Fresh startup and closed fragment admission initialize only missing clocks.
+/// Retained sampled output is authoritative until an explicit sample or tick.
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<AnimationClip>() {
-        sample_animation(world, &id)?;
+        if world.get::<AnimationState>(&id).is_none() {
+            sample_animation(world, &id)?;
+        }
     }
     Ok(())
 }

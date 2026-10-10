@@ -15,10 +15,12 @@ struct Camera {
     settings: vec4<f32>,
     lights_info: vec4<f32>,
     lights: array<LocalLight, 16>,
+    local_projections: array<mat4x4<f32>, 12>,
 };
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(1) @binding(0) var shadow_map: texture_depth_2d;
 @group(1) @binding(1) var shadow_sampler: sampler_comparison;
+@group(1) @binding(2) var local_shadow_map: texture_depth_2d;
 @group(2) @binding(0) var base_color_texture: texture_2d<f32>;
 @group(2) @binding(1) var base_color_sampler: sampler;
 @group(2) @binding(2) var normal_texture: texture_2d<f32>;
@@ -27,11 +29,16 @@ struct Camera {
 @group(2) @binding(5) var mr_sampler: sampler;
 @group(2) @binding(6) var emissive_texture: texture_2d<f32>;
 @group(2) @binding(7) var emissive_sampler: sampler;
+@group(2) @binding(8) var occlusion_texture: texture_2d<f32>;
+@group(2) @binding(9) var occlusion_sampler: sampler;
+struct UvTransform { offset_scale: vec4<f32>, rotation_set: vec4<f32> };
 struct MaterialParameters {
     emissive_normal: vec4<f32>,
-    alpha: vec4<f32>, // mode: opaque=0, mask=1, blend=2; cutoff; has normal map
+    alpha: vec4<f32>, // mode; cutoff; has normal map; use authored tangent
+    occlusion: vec4<f32>,
+    transforms: array<UvTransform, 5>,
 };
-@group(2) @binding(8) var<uniform> surface: MaterialParameters;
+@group(2) @binding(10) var<uniform> surface: MaterialParameters;
 struct SkinPalette { matrices: array<mat4x4<f32>, 64> };
 @group(3) @binding(0) var<uniform> skin_palette: SkinPalette;
 struct VertexInput {
@@ -41,6 +48,7 @@ struct VertexInput {
     @location(6) normal0: vec4<f32>, @location(7) normal1: vec4<f32>, @location(8) normal2: vec4<f32>,
     @location(11) uv: vec2<f32>,
     @location(14) tangent: vec4<f32>,
+    @location(15) uv1: vec2<f32>,
     @location(12) joints: vec4<u32>, @location(13) weights: vec4<f32>,
     @location(9) color: vec4<f32>, @location(10) material: vec4<f32>,
 };
@@ -51,6 +59,7 @@ struct VertexOutput {
     @location(4) shadow_position: vec4<f32>,
     @location(5) uv: vec2<f32>,
     @location(6) tangent: vec4<f32>,
+    @location(7) uv1: vec2<f32>,
 };
 // Skin palettes are mesh-local; the mesh instance matrix is applied once after blending.
 fn skin_matrix(input: VertexInput) -> mat4x4<f32> {
@@ -86,6 +95,7 @@ fn skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     output.tangent = vec4<f32>(linear * input.tangent.xyz, input.tangent.w * orientation);
     output.color = input.color;
     output.uv = input.uv;
+    output.uv1 = input.uv1;
     output.world = world.xyz;
     output.material = input.material;
     output.shadow_position = camera.light_projection * world;
@@ -96,6 +106,7 @@ struct ShadowOutput {
     @location(0) uv: vec2<f32>,
     @location(1) opacity: f32,
     @location(2) facing_flags: f32,
+    @location(3) uv1: vec2<f32>,
 };
 @vertex fn vertex_shadow(input: VertexInput) -> ShadowOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
@@ -103,13 +114,21 @@ struct ShadowOutput {
     var output: ShadowOutput;
     output.clip = camera.light_projection * model * vec4<f32>(local.xyz, 1.0);
     output.uv = input.uv;
+    output.uv1 = input.uv1;
     output.opacity = input.color.a;
     output.facing_flags = input.material.w;
     return output;
 }
+fn mapped_uv(index: u32, uv0: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
+    let transform = surface.transforms[index];
+    let uv = select(uv0, uv1, transform.rotation_set.z > 0.5) * transform.offset_scale.zw;
+    let c = transform.rotation_set.x;
+    let s = transform.rotation_set.y;
+    return transform.offset_scale.xy + vec2<f32>(c * uv.x - s * uv.y, s * uv.x + c * uv.y);
+}
 @fragment fn fragment_shadow(input: ShadowOutput, @builtin(front_facing) front: bool) {
     // Sample before divergent discard; mask color and shadow use the same alpha.
-    let alpha = textureSample(base_color_texture, base_color_sampler, input.uv).a * input.opacity;
+    let alpha = textureSample(base_color_texture, base_color_sampler, mapped_uv(0u, input.uv, input.uv1)).a * input.opacity;
     let facing = select(front, !front, input.facing_flags >= 2.0);
     let double_sided = fract(input.facing_flags * 0.5) > 0.25;
     if (!double_sided && !facing) || (surface.alpha.x == 1.0 && alpha < surface.alpha.y) {
@@ -128,6 +147,35 @@ fn shadow_visibility(position: vec4<f32>, ndotl: f32) -> f32 {
     visibility += textureSampleCompare(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, 0.5) * texel, depth);
     let outside = any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0;
     return select(visibility * 0.25, 1.0, outside || camera.settings.z < 0.5);
+}
+// Cube-face order matches the CPU atlas planner: +X,-X,+Y,-Y,+Z,-Z.
+fn point_shadow_face(delta: vec3<f32>) -> u32 {
+    let a = abs(delta);
+    if a.x >= a.y && a.x >= a.z { return select(1u, 0u, delta.x >= 0.0); }
+    if a.y >= a.z { return select(3u, 2u, delta.y >= 0.0); }
+    return select(5u, 4u, delta.z >= 0.0);
+}
+fn local_shadow_visibility(light: LocalLight, world: vec3<f32>, ndotl: f32) -> f32 {
+    if light.inner_kind.z < 0.5 || camera.settings.z < 0.5 { return 1.0; }
+    var index = u32(light.inner_kind.z) - 1u;
+    if light.inner_kind.w > 1.5 { index += point_shadow_face(world - light.position_range.xyz); }
+    let clip = camera.local_projections[index] * vec4<f32>(world, 1.0);
+    let p = clip.xyz / clip.w;
+    let face_uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    let origin = vec2<f32>(f32(index % 4u), f32(index / 4u)) * 0.25;
+    let texel = camera.settings.w;
+    let low = origin + vec2<f32>(texel * 0.5);
+    let high = origin + vec2<f32>(0.25 - texel * 0.5);
+    let uv = origin + face_uv * 0.25;
+    let depth = p.z - max(0.0003, 0.0012 * (1.0 - ndotl));
+    // Explicit level avoids implicit-derivative uniformity requirements inside
+    // per-light branches on WebGL2. Clamp each tap to its own atlas rectangle.
+    var visible = textureSampleCompareLevel(local_shadow_map, shadow_sampler, clamp(uv + vec2<f32>(-0.5,-0.5) * texel,low,high),depth);
+    visible += textureSampleCompareLevel(local_shadow_map, shadow_sampler, clamp(uv + vec2<f32>(0.5,-0.5) * texel,low,high),depth);
+    visible += textureSampleCompareLevel(local_shadow_map, shadow_sampler, clamp(uv + vec2<f32>(-0.5,0.5) * texel,low,high),depth);
+    visible += textureSampleCompareLevel(local_shadow_map, shadow_sampler, clamp(uv + vec2<f32>(0.5,0.5) * texel,low,high),depth);
+    let outside = any(face_uv < vec2<f32>(0.0)) || any(face_uv > vec2<f32>(1.0)) || p.z <= 0.0 || p.z >= 1.0 || clip.w <= 0.0;
+    return select(visible * 0.25, 1.0, outside);
 }
 fn aces(color: vec3<f32>) -> vec3<f32> {
     return clamp((color * (2.51 * color + vec3<f32>(0.03))) / (color * (2.43 * color + vec3<f32>(0.59)) + vec3<f32>(0.14)), vec3<f32>(0.0), vec3<f32>(1.0));
@@ -152,17 +200,17 @@ fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, roughness: f3
     return (diffuse + specular) * nl;
 }
 
-fn mapped_normal(input: VertexOutput, normal_texel: vec3<f32>, facing: bool) -> vec3<f32> {
+fn mapped_normal(input: VertexOutput, uv: vec2<f32>, normal_texel: vec3<f32>, facing: bool) -> vec3<f32> {
     let geometric = normalize(input.normal);
     // Evaluate derivatives uniformly even when an authored tangent exists.
     let px = dpdx(input.world);
     let py = dpdy(input.world);
-    let ux = dpdx(input.uv);
-    let uy = dpdy(input.uv);
+    let ux = dpdx(uv);
+    let uy = dpdy(uv);
     let determinant_uv = ux.x * uy.y - ux.y * uy.x;
     var tangent = input.tangent.xyz;
     var handedness = input.tangent.w;
-    if dot(tangent, tangent) < 0.00000001 {
+    if dot(tangent, tangent) < 0.00000001 || surface.alpha.w < 0.5 {
         // Divide by the UV determinant: a numerator-only tangent shrinks with
         // screen resolution and can incorrectly trip the geometric fallback.
         let uv_scale = max(length(ux) * length(uy), 1e-30);
@@ -189,13 +237,15 @@ fn mapped_normal(input: VertexOutput, normal_texel: vec3<f32>, facing: bool) -> 
 
 @fragment fn fragment_main(input: VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     // All sampled/derivative expressions precede alpha/backface discard for WebGL derivatives.
-    let texel = textureSample(base_color_texture, base_color_sampler, input.uv);
-    let normal_texel = textureSample(normal_texture, normal_sampler, input.uv).rgb;
-    let mr = textureSample(mr_texture, mr_sampler, input.uv);
-    let emissive = textureSample(emissive_texture, emissive_sampler, input.uv).rgb;
+    let texel = textureSample(base_color_texture, base_color_sampler, mapped_uv(0u, input.uv, input.uv1));
+    let normal_uv = mapped_uv(1u, input.uv, input.uv1);
+    let normal_texel = textureSample(normal_texture, normal_sampler, normal_uv).rgb;
+    let mr = textureSample(mr_texture, mr_sampler, mapped_uv(2u, input.uv, input.uv1));
+    let emissive = textureSample(emissive_texture, emissive_sampler, mapped_uv(3u, input.uv, input.uv1)).rgb;
     let facing = select(front, !front, input.material.w >= 2.0);
     let double_sided = fract(input.material.w * 0.5) > 0.25;
-    let n = mapped_normal(input, normal_texel, facing);
+    let n = mapped_normal(input, normal_uv, normal_texel, facing);
+    let occlusion = mix(1.0, textureSample(occlusion_texture, occlusion_sampler, mapped_uv(4u, input.uv, input.uv1)).r, surface.occlusion.x);
     let l = normalize(camera.light_direction.xyz);
     let nl = max(dot(n, l), 0.0);
     let shadow = shadow_visibility(input.shadow_position, nl);
@@ -206,7 +256,7 @@ fn mapped_normal(input: VertexOutput, normal_texel: vec3<f32>, facing: bool) -> 
     let metallic = clamp(input.material.y * mr.b, 0.0, 1.0);
     let base = max(input.color.rgb * texel.rgb, vec3<f32>(0.0));
     let sky = camera.ambient_exposure.rgb * (0.55 + 0.45 * max(n.y, 0.0));
-    var color = sky * base * (1.0 - metallic * 0.65)
+    var color = sky * base * (1.0 - metallic * 0.65) * occlusion
         + brdf(n, v, l, base, roughness, metallic) * camera.light_color.rgb * shadow;
     for (var index = 0u; index < 16u; index += 1u) {
         if f32(index) >= camera.lights_info.x { break; }
@@ -226,7 +276,8 @@ fn mapped_normal(input: VertexOutput, normal_texel: vec3<f32>, facing: bool) -> 
             attenuation *= cone * cone;
         }
         color += brdf(n, v, direction, base, roughness, metallic)
-            * light.color_intensity.rgb * light.color_intensity.w * attenuation;
+            * light.color_intensity.rgb * light.color_intensity.w * attenuation
+            * local_shadow_visibility(light, input.world, max(dot(n, direction), 0.0));
     }
     color += surface.emissive_normal.rgb * emissive;
     let distance = length(camera.eye.xyz - input.world);

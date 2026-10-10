@@ -5,10 +5,10 @@ rig's base animation is sampled. It works with standalone rig playback,
 animation machines, and blend graphs. Graph root-motion extraction and axis
 stripping happen before IK; IK never moves a physical body or extracts motion.
 
-The modifier changes only the root and middle joints' local rotations. Their
+The two-bone modifier changes only the root and middle joints' local rotations. Their
 translations and scales, the tip's local rotation, and unrelated joint poses
 remain unchanged. This is positional two-bone IK, without an orientation target,
-bone stretching, joint-angle limits, collision avoidance, or foot planting.
+bone stretching or collision avoidance. The optional [animation modifier contracts](animation-modifiers.md) add sampled foot planting and ordered orientation constraints, including tip orientation; they do not change the positional solver.
 
 ## Authoring and discovery
 

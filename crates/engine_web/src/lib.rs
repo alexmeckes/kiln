@@ -296,6 +296,14 @@ impl WasmSimulation {
         serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
     }
 
+    /// Font data for measured UI. Its matching OFL notice travels with the runtime.
+    pub fn ui_font_data(&self, italic: bool) -> Vec<u8> {
+        engine_features::ui_font_bytes(italic).to_vec()
+    }
+    pub fn ui_font_license(&self) -> String {
+        engine_features::FONT_LICENSE.into()
+    }
+
     /// Map captured virtual controls with the native Rust deadzone/action rules.
     pub fn map_ui_input(&self, sample_json: &str) -> Result<String, JsValue> {
         if sample_json.len() > 4096 {
@@ -343,6 +351,19 @@ impl WasmSimulation {
             return Err(error("Only world sessions can transition"));
         };
         serde_json::to_string(&session.prepare_transition(edge, epoch).map_err(error)?)
+            .map_err(error)
+    }
+
+    /// Prepare additive scene membership using the same device admission flow
+    /// as a transition. A malformed request never mutates the current session.
+    pub fn prepare_layers(&mut self, request_json: &str, epoch: u32) -> Result<String, JsValue> {
+        let request = engine_model::parse_unique_json(request_json, 65536).map_err(error)?;
+        let request: engine_features::SceneLayerRequest =
+            serde_json::from_value(request).map_err(error)?;
+        let BrowserRuntime::World(session) = &mut self.runtime else {
+            return Err(error("Only world sessions own additive scenes"));
+        };
+        serde_json::to_string(&session.prepare_layers(request, epoch).map_err(error)?)
             .map_err(error)
     }
 

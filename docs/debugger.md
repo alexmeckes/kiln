@@ -54,7 +54,7 @@ The identity distinguishes the two clocks:
 | --- | --- |
 | `tick` | Campaign `session_tick`; use this for every query and control guard. |
 | `active_scene` | UUID of the currently admitted scene. |
-| `local_tick` | Current scene's tick, reset on each fresh scene entry. |
+| `local_tick` | Current simulation tick. Legacy replacement-only worlds reset it on scene entry; worlds with additive layers or persistent entities keep it equal to the continuous `session_tick`. |
 | `transition_sequence` | Number of successful scene admissions. |
 | `world_revision` | Semantic digest of the entire pinned world bundle. |
 | `scene_revision_count`, `scene_revisions_hash` | Bounded identity of the pinned source observations; the bundle carries the complete `scene_revisions` list. |

@@ -13,10 +13,11 @@ const run = (program, args, capture = false) =>
     encoding: 'utf8',
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : 'inherit',
   });
-run('cargo', ['build', '--locked', '-p', 'engine_assets', '--example', 'inspect_character']);
+run('cargo', ['build', '--locked', '-j3', '-p', 'engine_assets', '--example', 'inspect_character']);
 run('cargo', [
   'build',
   '--locked',
+  '-j3',
   '-p',
   'engine_assets',
   '--example',
@@ -52,7 +53,17 @@ const wasmCubic = JSON.parse(wasm.inspect_cubic_fixture());
 assert.equal(nativeCubic.ok, true);
 assert.deepEqual(wasmCubic, nativeCubic, 'CUBICSPLINE complete parsed data differs');
 reports.push({ name: 'CUBICSPLINE fixture', ...wasmCubic });
-const result = { ok: true, assets: reports };
+const nativeMorph = JSON.parse(
+  run(resolve(root, 'target/debug/examples/inspect_character'), ['--morph-fixture'], true),
+);
+const wasmMorph = JSON.parse(wasm.inspect_morph_fixture());
+assert.equal(nativeMorph.ok, true, JSON.stringify(nativeMorph));
+assert.deepEqual(
+  wasmMorph,
+  nativeMorph,
+  'Morph import, sampled weights and deformed vertices differ',
+);
+const result = { ok: true, assets: reports, morphs: wasmMorph };
 mkdirSync(resolve(root, 'target'), { recursive: true });
 writeFileSync(
   resolve(root, 'target/character-parser-conformance.json'),
@@ -62,6 +73,7 @@ console.log(
   JSON.stringify(
     {
       ok: true,
+      morph_interpolations: wasmMorph.results.map(({ interpolation }) => interpolation),
       assets: reports.map(({ name, asset_sha256, inspection }) => ({
         name,
         asset_sha256,

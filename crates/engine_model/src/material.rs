@@ -19,8 +19,64 @@ pub enum LightKind {
     Spot,
 }
 
+/// Per-map UV transform, applied as offset + rotation * (UV * scale).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct TextureTransform {
+    pub offset: [f32; 2],
+    pub scale: [f32; 2],
+    pub rotation: f32,
+    pub tex_coord: u32,
+}
+impl Default for TextureTransform {
+    fn default() -> Self {
+        Self {
+            offset: [0.; 2],
+            scale: [1.; 2],
+            rotation: 0.,
+            tex_coord: 0,
+        }
+    }
+}
+impl TextureTransform {
+    pub fn validate(&self) -> Result<(), String> {
+        if self
+            .offset
+            .iter()
+            .chain(&self.scale)
+            .any(|v| !v.is_finite() || v.abs() > 10000.)
+            || !self.rotation.is_finite()
+            || self.rotation.abs() > 10000.
+            || self.tex_coord > 1
+        {
+            return Err("UV transform requires finite offset/scale/rotation within +/-10000 and tex_coord 0 or 1".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct MaterialTextureTransforms {
+    pub color: TextureTransform,
+    pub normal: TextureTransform,
+    pub metallic_roughness: TextureTransform,
+    pub emissive: TextureTransform,
+    pub occlusion: TextureTransform,
+}
+impl MaterialTextureTransforms {
+    pub fn maps(self) -> [TextureTransform; 5] {
+        [
+            self.color,
+            self.normal,
+            self.metallic_roughness,
+            self.emissive,
+            self.occlusion,
+        ]
+    }
+}
+
 /// Additional material channels. Color/emissive images are sRGB; normal and
-/// metallic-roughness images are linear data. Every map uses TEXCOORD_0.
+/// metallic-roughness images are linear data. Each map selects UV0 or UV1 independently.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct MaterialFeatures {
@@ -33,6 +89,9 @@ pub struct MaterialFeatures {
     pub emissive: [f32; 3],
     pub emissive_texture: Option<String>,
     pub double_sided: bool,
+    pub occlusion_texture: Option<String>,
+    pub occlusion_strength: f32,
+    pub texture_transforms: MaterialTextureTransforms,
 }
 impl Default for MaterialFeatures {
     fn default() -> Self {
@@ -46,6 +105,9 @@ impl Default for MaterialFeatures {
             emissive: [0.; 3],
             emissive_texture: None,
             double_sided: false,
+            occlusion_texture: None,
+            occlusion_strength: 1.,
+            texture_transforms: MaterialTextureTransforms::default(),
         }
     }
 }
@@ -63,6 +125,8 @@ pub struct LightDefinition {
     pub outer_cone: f32,
     #[serde(default = "enabled")]
     pub enabled: bool,
+    #[serde(default)]
+    pub cast_shadows: bool,
 }
 pub fn default_outer_cone() -> f32 {
     std::f32::consts::FRAC_PI_4
@@ -80,6 +144,12 @@ impl LightDefinition {
             || self.inner_cone > self.outer_cone
         {
             return Err("Light requires finite RGB[0,1], intensity[0,100000], range[0.01,10000] and 0 <= inner_cone <= outer_cone <= pi/2 radians".into());
+        }
+        if self.cast_shadows
+            && self.kind == LightKind::Spot
+            && !(0.01..=1.55).contains(&self.outer_cone)
+        {
+            return Err("Shadowed spots require outer_cone in [0.01,1.55] radians".into());
         }
         Ok(())
     }
@@ -119,6 +189,9 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
         "alpha_mode",
         "alpha_cutoff",
         "double_sided",
+        "occlusion_texture",
+        "occlusion_strength",
+        "texture_transforms",
     ];
     for name in object
         .keys()
@@ -154,6 +227,7 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
         ("opacity", 1., false),
         ("alpha_cutoff", 1., false),
         ("normal_scale", 16., false),
+        ("occlusion_strength", 1., false),
     ] {
         if !required && !object.contains_key(name) {
             continue;
@@ -171,6 +245,7 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
         "normal_texture",
         "metallic_roughness_texture",
         "emissive_texture",
+        "occlusion_texture",
     ] {
         if let Some(value) = object.get(name)
             && !value.is_null()
@@ -201,6 +276,44 @@ fn validate_material(value: &serde_json::Value, path: &str) -> Vec<Diagnostic> {
             "Expected a boolean",
         ));
     }
+    if let Some(value) = object.get("texture_transforms") {
+        // Retain the authored f64 bounds before serde narrows fields to f32.
+        // Values just outside a limit must not round into valid GPU uniforms.
+        let raw_numbers_valid = value.as_object().is_some_and(|maps| {
+            maps.values().all(|map| {
+                map.as_object().is_some_and(|fields| {
+                    ["offset", "scale"].iter().all(|name| {
+                        fields.get(*name).is_none_or(|value| {
+                            value.as_array().is_some_and(|values| {
+                                values.len() == 2
+                                    && values.iter().all(|value| number_in(value, -10000., 10000.))
+                            })
+                        })
+                    }) && fields
+                        .get("rotation")
+                        .is_none_or(|value| number_in(value, -10000., 10000.))
+                })
+            })
+        });
+        if !raw_numbers_valid {
+            errors.push(Diagnostic::new(
+                "invalid_texture_transform",
+                format!("{path}/texture_transforms"),
+                "UV offset/scale/rotation must be finite authored numbers within +/-10000",
+            ));
+        }
+        let parsed = serde_json::from_value::<MaterialTextureTransforms>(value.clone());
+        let result = parsed
+            .map_err(|e| e.to_string())
+            .and_then(|maps| maps.maps().iter().try_for_each(TextureTransform::validate));
+        if let Err(message) = result {
+            errors.push(Diagnostic::new(
+                "invalid_texture_transform",
+                format!("{path}/texture_transforms"),
+                message,
+            ));
+        }
+    }
     errors
 }
 fn number_in(value: &serde_json::Value, low: f64, high: f64) -> bool {
@@ -211,7 +324,7 @@ fn number_in(value: &serde_json::Value, low: f64, high: f64) -> bool {
 
 pub(crate) fn register(registry: &mut ComponentRegistry) {
     registry.register_raw("engine.material@1", json!({
-        "description":"UV0 metallic-roughness material. Color/emissive textures are sRGB, normal/MR are linear. MR uses green roughness and blue metallic. Blended surfaces have geometric picking and no shadow casting.",
+        "description":"UV0/UV1 metallic-roughness material with independent UV transforms and ambient occlusion. Color/emissive textures are sRGB, normal/MR are linear. MR uses green roughness and blue metallic. Blended surfaces have geometric picking and no shadow casting.",
         "fields": {
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
             "roughness":{"type":"number","minimum":0,"maximum":1},
@@ -225,12 +338,15 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "opacity":{"type":"number","minimum":0,"maximum":1,"default":1},
             "alpha_mode":{"enum":["opaque","mask","blend"],"default":"opaque"},
             "alpha_cutoff":{"type":"number","minimum":0,"maximum":1,"default":0.5},
-            "double_sided":{"type":"boolean","default":false}
+            "double_sided":{"type":"boolean","default":false},
+            "occlusion_texture":{"type":"string_or_null","format":"sha256","optional":true},
+            "occlusion_strength":{"type":"number","minimum":0,"maximum":1,"default":1},
+            "texture_transforms":{"type":"object","optional":true,"maps":["color","normal","metallic_roughness","emissive","occlusion"],"map_fields":{"offset":{"type":"number_array","length":2,"default":[0,0]},"scale":{"type":"number_array","length":2,"default":[1,1]},"rotation":{"type":"number","default":0},"tex_coord":{"enum":[0,1],"default":0}},"numeric_absolute_maximum":10000}
         }
     }), validate_material).expect("unique material registration");
     registry.register::<LightDefinition>("engine.light@1", json!({
         "requires":["engine.transform3d@1"],
-        "description":"Unshadowed point/spot light. Position and -Z spot axis follow the world transform; scale does not change range. At most sixteen enabled, presented local lights per scene.",
+        "description":"Point/spot light with optional shadow maps. Position and -Z spot axis follow the world transform; scale does not change range. At most sixteen enabled, presented local lights per scene.",
         "fields":{
             "kind":{"enum":["point","spot"]},
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
@@ -238,7 +354,8 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
             "range":{"type":"number","minimum":0.01,"maximum":10000},
             "inner_cone":{"type":"number","minimum":0,"maximum":std::f32::consts::FRAC_PI_2,"default":0},
             "outer_cone":{"type":"number","minimum":0,"maximum":std::f32::consts::FRAC_PI_2,"default":std::f32::consts::FRAC_PI_4},
-            "enabled":{"type":"boolean","default":true}
+            "enabled":{"type":"boolean","default":true},
+            "cast_shadows":{"type":"boolean","default":false,"description":"12 atlas faces per scene: point costs six, spot one. Shadowed spot outer_cone must be 0.01..1.55."}
         }
     }), LightDefinition::validate).expect("unique light registration");
     registry
@@ -258,7 +375,35 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                             })
                     })
                     .count();
-            if active > 16 {
+            let shadow_faces: usize = scene
+                .entities
+                .values()
+                .filter(|entity| {
+                    entity
+                        .components
+                        .get("engine.presentation@1")
+                        .is_none_or(|v| v.get("active").and_then(|x| x.as_bool()) != Some(false))
+                })
+                .filter_map(|entity| entity.components.get("engine.light@1"))
+                .filter(|v| {
+                    v.get("enabled").and_then(|x| x.as_bool()) != Some(false)
+                        && v.get("cast_shadows").and_then(|x| x.as_bool()) == Some(true)
+                })
+                .map(|v| {
+                    if v.get("kind").and_then(|x| x.as_str()) == Some("point") {
+                        6
+                    } else {
+                        1
+                    }
+                })
+                .sum();
+            if shadow_faces > 12 {
+                vec![Diagnostic::new(
+                    "shadow_capacity",
+                    "/entities",
+                    "Local shadow atlas supports twelve faces: point lights use six and spots one",
+                )]
+            } else if active > 16 {
                 vec![Diagnostic::new(
                     "light_capacity",
                     "/entities",

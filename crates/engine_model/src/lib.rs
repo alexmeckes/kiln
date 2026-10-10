@@ -22,7 +22,12 @@ pub use convex2d::validate_convex_polygon2d;
 pub use tile_collision::{TileCollisionShape, validate_tile_collision_shape};
 mod material;
 mod presentation2d;
-pub use material::{AlphaMode, LightDefinition, LightKind, MaterialFeatures};
+pub use material::{
+    AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialTextureTransforms,
+    TextureTransform,
+};
+mod render_detail;
+pub use render_detail::LodDefinition;
 mod validation;
 pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap};
 pub use validation::ValidationContext;
@@ -918,6 +923,7 @@ pub fn builtin_registry() -> ComponentRegistry {
         )
         .unwrap();
     material::register(&mut registry);
+    render_detail::register(&mut registry);
     presentation2d::register(&mut registry);
     for (component, kind, field) in [
         ("engine.mesh@1", AssetKind::Mesh, "asset"),
@@ -942,6 +948,7 @@ pub fn builtin_registry() -> ComponentRegistry {
                 "normal_texture",
                 "metallic_roughness_texture",
                 "emissive_texture",
+                "occlusion_texture",
             ]
             .into_iter()
             .map(|field| {

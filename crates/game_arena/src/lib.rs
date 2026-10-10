@@ -294,6 +294,8 @@ impl ArenaSimulation {
                         .map(str::to_owned),
                     mesh_node: None,
                     skin: None,
+                    morph_weights: None,
+                    lod: None,
                     roughness: 0.65,
                     metallic: 0.0,
                     material_override: false,

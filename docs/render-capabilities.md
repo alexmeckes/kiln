@@ -1,0 +1,157 @@
+# Renderer capabilities and detail selection
+
+These APIs belong to the reusable engine. The renderer receives sampled
+presentation values, owns GPU resources, and never steps a game or changes a
+snapshot. WebGPU and WebGL2 use the same bounded material, shadow, morph and detail
+contracts. `ArenaRenderer.capabilities_json()` reports the actual backend, feature
+limits and last-frame observations; these counters are not checkpoint state.
+
+## Local shadows
+
+Set `engine.light@1.cast_shadows` to `true`. The existing sixteen-light limit still
+applies. A separate square depth atlas admits **twelve faces**: a point light
+uses six, a spot uses one. Thus two point lights, twelve spots, or any combination
+whose face cost is at most twelve are supported. Scene validation and raw renderer
+admission both reject overflow; lights are never silently dropped. Disabled or
+inactive lights consume neither a light slot nor shadow faces.
+
+The atlas is at most 2,048 × 2,048 pixels, divided into four columns and four rows.
+Each face is at most 512 × 512; the last row is reserved. Adapter limits may reduce
+both sizes. Point faces cover +X, −X, +Y, −Y, +Z and −Z in world space. Spot
+orientation follows the composed local −Z direction; shadowed spots require
+`outer_cone` in `[0.01, 1.55]` radians. The near plane is
+`max(range * 0.001, 0.0001)` metres and the far plane is `range`.
+
+Each face retains an immutable projection while encoding. Opaque and masked
+surfaces cast; masks use the same selected/transformed color UV and cutoff as the
+color pass. Four comparison taps are clamped within each atlas face. Blended
+surfaces receive shadows but do not cast. Skinning and morph sampling are shared
+between color and shadow draws. Global environment `shadows: false` disables both
+directional and local shadows.
+
+This is fixed-resolution PCF with slope-dependent depth bias. It does not provide
+contact shadows, soft area lights, cascaded local shadows, automatic resolution
+allocation or temporal filtering. Cube-face edges can show seams. The cap bounds
+shadow passes, not a guarantee that twelve heavily populated faces meet a target
+frame time.
+
+## Materials and texture coordinates
+
+`engine.material@1` adds:
+
+- `occlusion_texture`: optional PNG/JPEG content ID. Linear red is ambient
+  occlusion; it attenuates ambient light only.
+- `occlusion_strength`: `[0,1]`, default `1`; zero disables the map's effect.
+- `texture_transforms`: optional named transforms for `color`, `normal`,
+  `metallic_roughness`, `emissive`, and `occlusion`.
+
+Each transform has `offset: [0,0]`, `scale: [1,1]`, `rotation: 0` radians, and
+`tex_coord: 0` by default. The operation is
+`offset + rotation * (selected_uv * scale)`. Every numeric transform field is
+finite and bounded to ±10,000; `tex_coord` is `0` or `1`. Individual image roles
+keep their own sampler and transform. Negative or zero scale is allowed; a
+collapsed normal-map parameterization falls back to the geometric normal.
+
+Imported primitives must provide every UV set selected by a mapped material.
+Generated boxes and spheres provide UV0 only; asking a mapped generated primitive
+to use UV1 fails explicitly. UV1 alone does not imply a lightmap. Shared GLB
+loading preserves `TEXCOORD_1`, occlusion strength and `KHR_texture_transform` for
+all five channels, while other unsupported material extensions remain errors.
+The CPU and GPU use UV0 tangents only for an untransformed UV0 normal map; other
+normal map coordinates reconstruct the tangent frame from position/UV derivatives.
+
+Color/emissive maps remain sRGB; normal, metallic/roughness and occlusion remain
+linear data. Shadow alpha and geometric picking keep the [material contract](materials-lighting.md).
+
+## Explicit distance LOD
+
+Attach `engine.lod@1` to a mesh or primitive entity:
+
+```json
+{"min_distance": 10, "max_distance": 50}
+```
+
+The lower threshold is inclusive and the upper is exclusive. Omitted/null
+`max_distance` is unbounded. Authored finite thresholds satisfy
+`0 <= min_distance < max_distance <= 1000000`. Distance is measured in world
+metres from the active render camera to the entity's composed world origin.
+
+Represent one object with sibling geometry entities at the same origin and
+adjacent ranges, for example `[0,10)`, `[10,50)`, `[50,infinity)`. Each sibling can
+use different mesh assets, materials or primitives. Existing declared mesh asset
+references keep every tier in exports. The renderer selects the same tier for
+color, shadow casting and picking; picking returns that representation's stable
+entity UUID. Camera selection never writes the authored `Presentation.active`
+field or disables collision/game systems. The range applies only to the owner's
+3D geometry, not its children, light, sprite or particle emitter.
+
+There is no mesh simplifier, automatic geometric-error metric, crossfade,
+hysteresis, hierarchy-level LOD or streamed asset eviction in this contract.
+All declared tiers load normally. Adjacent windows intentionally have one exact
+owner at a threshold; overlapping authored windows intentionally show both.
+
+## Shared-geometry instancing
+
+The renderer already groups opaque and masked draws globally by geometry,
+material binding and skin palette. Compatible entities share one instanced GPU
+draw with independent transform, normal matrix, color and material factors.
+The same batch feeds every shadow pass. No additional gameplay component is
+needed. Picking tests each entity and returns stable UUIDs, with UUID ties for
+equal distances. Distance LOD filters entities before grouping.
+
+`mesh_batches` reports `instances`, `draw_batches`, and `lod_culled_entities` for
+the last frame. Fifty thousand expanded primitive instances are admitted at most.
+Blended primitives remain separate, stably sorted draws to preserve transparency.
+Different skin palettes and nonzero actor morph samples require distinct vertex
+or palette bindings and therefore do not share those draws. These counters are
+observations, not claims about performance on a particular GPU.
+
+## Morph rendering
+
+Up to thirty-two source-ordered morph targets are sampled in mesh-local space
+**before skinning**. An entity's `engine.morph_weights@1` overrides the selected
+primitive's imported node/mesh default weights. Counts must match exactly; weights
+are finite in `[-8,8]`. Normals and tangents normalize after delta accumulation,
+and malformed/singular results fail admission rather than enter GPU uniforms.
+
+Color, every shadow pass, CPU bounds and triangle picking use the same morphed
+vertices. Each nonzero actor sample uploads an immutable vertex buffer; this
+portable CPU path works on both backends without floating texture/storage-buffer
+requirements. At most two million nonzero-morphed vertices are admitted per frame,
+and retained morph deltas count toward the existing 128 MiB CPU/GPU mesh cache.
+The `morphs` capability record reports sampled vertices and uploads. This does not
+claim GPU morph blending, upload caching or animation-wide conservative bounds.
+Morph targets or mesh/node default weights, including zero weights, never enter
+the legacy reflected/sheared static-transform fallback. Such assets must satisfy
+the shared transform contract; the baked compatibility path cannot discard their
+deformation semantics.
+
+## Verification
+
+Run focused checks before browser evidence:
+
+```sh
+cargo test -p engine_render -p engine_model --locked
+cargo clippy -p engine_render --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
+```
+
+The renderer suite validates WGSL and GLSL ES 300 translation, atlas face
+orientation/capacity, material UV/occlusion uniform packing, exact distance window
+boundaries and morph-before-skin deformation. Assets tests cover malformed imports.
+Shader translation and CPU tests are not GPU execution evidence.
+
+After rebuilding matching native and Wasm applications, serve the isolated source
+fixture using an unused task-owned port:
+
+```sh
+python3 scripts/serve-render-capabilities.py --port 4194 --web web
+```
+
+Open `/render-capabilities.html?backend=webgpu` and then `?backend=webgl`. Buttons
+provide point/spot shadow counterfactuals, UV0/UV1, transformed UVs, ambient
+occlusion off/on, morph weights zero/one, adjacent distance LOD and sixty-four
+shared instances. The visible readout records the actual backend, selected pick,
+feature counters and exact unchanged complete simulation state. It creates only
+isolated editor-mode scenes through public Wasm APIs; it does not run gameplay,
+edit a project, play audio or start a browser automatically. Retain screenshots
+and observed readouts as evidence for the recorded build.

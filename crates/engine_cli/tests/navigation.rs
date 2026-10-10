@@ -81,6 +81,10 @@ fn transports_share_complete_pure_results_and_original_authoring_guards() {
     for request in [
         json!({"action":"inspect","scene":"scene.json","mesh":MESH}),
         json!({"action":"prepare","scene":"scene.json","recipe":recipe()}),
+        json!({"action":"prepare_triangles","scene":"scene.json","recipe":{
+            "vertices":[[0,0,0],[0,0,4],[4,0,4],[4,0,0]],"triangles":[[0,1,2],[0,2,3]],
+            "profile":{"radius":0.4,"height":1.8,"max_slope_degrees":45},"blockers":[]
+        }}),
         route(),
     ] {
         let expected = project

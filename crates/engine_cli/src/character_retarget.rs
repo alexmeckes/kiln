@@ -142,7 +142,10 @@ pub(super) fn prepare(project: &Project, input: Preparation) -> Result<Value, Cl
         &input.root_id,
         input.parent,
         input.transform,
-        rig,
+        PreparedRigAnimation {
+            rig,
+            morph_animations: BTreeMap::new(),
+        },
     )?;
     let fragment = wire_value(&entities)?;
     // The returned fragment must fit a scene document before the caller attempts

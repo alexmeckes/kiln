@@ -1,3 +1,4 @@
+import { prepareMeasuredUiFonts } from './game-host-ui.js';
 import init, {
   initialize,
   WasmSimulation,
@@ -278,8 +279,16 @@ async function loadAssets(scene, options = {}) {
       if (entity.components[name]?.texture) ids.set(entity.components[name].texture, 'texture');
     if (entity.components['engine.particle_emitter@1']?.texture?.asset)
       ids.set(entity.components['engine.particle_emitter@1'].texture.asset, 'texture');
-    if (entity.components['engine.material@1']?.color_texture)
-      ids.set(entity.components['engine.material@1'].color_texture, 'texture');
+    const material = entity.components['engine.material@1'];
+    for (const field of [
+      'color_texture',
+      'normal_texture',
+      'metallic_roughness_texture',
+      'emissive_texture',
+      'occlusion_texture',
+    ]) {
+      if (material?.[field]) ids.set(material[field], 'texture');
+    }
   }
   for (const [id, kind] of ids) {
     if (state.loadedAssets.has(id)) continue;
@@ -310,6 +319,7 @@ async function activateScene(scene, revision = '', preserveHistory = false) {
   const candidate = WasmSimulation.editor(JSON.stringify(scene), 17);
   try {
     await loadAssets(scene, token);
+    await prepareMeasuredUiFonts(candidate, token);
     if (!token.isCurrent()) throw new DOMException('Superseded scene load', 'AbortError');
     profiler.span('editor.first_draw_submission', () => drawSubmitted(candidate));
   } catch (error) {

@@ -18,6 +18,19 @@ pub enum NavigationRequest {
         scene: String,
         recipe: NavigationSurfaceRecipe,
     },
+    PrepareAsset {
+        scene: String,
+        asset_id: String,
+        primitives: Vec<crate::collider::CollisionPrimitiveSelection>,
+        #[serde(default)]
+        world_transform: engine_core::Transform,
+        profile: engine_features::NavigationQueryProfile,
+        blockers: Vec<engine_features::NavigationMeshBlocker>,
+    },
+    PrepareTriangles {
+        scene: String,
+        recipe: engine_features::NavigationTriangleRecipe,
+    },
     Route {
         scene: String,
         mesh: String,
@@ -29,6 +42,8 @@ impl NavigationRequest {
         match self {
             Self::Inspect { scene, .. }
             | Self::Prepare { scene, .. }
+            | Self::PrepareTriangles { scene, .. }
+            | Self::PrepareAsset { scene, .. }
             | Self::Route { scene, .. } => scene,
         }
     }
@@ -104,6 +119,62 @@ impl Project {
                 result["bake"] = wire_value(&prepared.bake)?;
                 result["preparation"] = json!({"input_surfaces":prepared.input_surfaces,"input_blockers":prepared.input_blockers,"discarded_cells":prepared.discarded_cells});
             }
+            NavigationRequest::PrepareAsset {
+                asset_id,
+                primitives,
+                world_transform,
+                profile,
+                blockers,
+                ..
+            } => {
+                let diagnostics = engine_runtime::application_registry()
+                    .map_err(crate::runtime_error)?
+                    .validate_component("engine.transform3d@1", &wire_value(&world_transform)?);
+                if !diagnostics.is_empty() {
+                    return Err(CliError::new(
+                        "navigation_transform",
+                        "Invalid source-to-world transform",
+                        json!({"diagnostics":diagnostics}),
+                    ));
+                }
+                let asset = engine_assets::CharacterAsset::parse(&self.asset_bytes(&asset_id)?)
+                    .map_err(|diagnostics| {
+                        CliError::new(
+                            "navigation_import",
+                            "Cannot decode navigation source asset",
+                            json!({"diagnostics":diagnostics}),
+                        )
+                    })?;
+                let sources = crate::collider::collision_sources(&asset, &primitives)?;
+                let matrix = glam::Mat4::from_scale_rotation_translation(
+                    glam::Vec3::from_array(world_transform.scale),
+                    glam::Quat::from_array(world_transform.rotation),
+                    glam::Vec3::from_array(world_transform.translation),
+                );
+                let mut recipe = engine_features::NavigationTriangleRecipe {
+                    vertices: Vec::new(),
+                    triangles: Vec::new(),
+                    profile,
+                    blockers,
+                };
+                for source in sources {
+                    let offset = recipe.vertices.len() as u32;
+                    recipe.vertices.extend(source.vertices.iter().map(|p| {
+                        matrix
+                            .transform_point3(glam::Vec3::from_array(*p))
+                            .to_array()
+                    }));
+                    recipe
+                        .triangles
+                        .extend(source.triangles.iter().map(|t| t.map(|i| i + offset)));
+                }
+                result["asset_id"] = json!(asset_id);
+                result["world_transform"] = wire_value(&world_transform)?;
+                append_triangle_preparation(&mut result, &recipe)?;
+            }
+            NavigationRequest::PrepareTriangles { recipe, .. } => {
+                append_triangle_preparation(&mut result, &recipe)?;
+            }
             NavigationRequest::Route { mesh, query, .. } => {
                 let source = observed_mesh(&loaded.model, &mesh)?;
                 let bake = engine_features::bake_navigation(&source).map_err(navigation_error)?;
@@ -115,6 +186,32 @@ impl Project {
         }
         Ok(result)
     }
+}
+
+fn append_triangle_preparation(
+    result: &mut Value,
+    recipe: &engine_features::NavigationTriangleRecipe,
+) -> Result<(), CliError> {
+    let prepared =
+        engine_features::prepare_triangle_navigation(recipe).map_err(navigation_error)?;
+    let component = wire_value(&prepared.mesh)?;
+    let registry = engine_runtime::application_registry().map_err(crate::runtime_error)?;
+    let diagnostics = registry.validate_component(NAVIGATION_MESH, &component);
+    if !diagnostics.is_empty() {
+        return Err(CliError::new(
+            "navigation_unsupported",
+            "Selected application rejects prepared triangle navigation",
+            json!({"diagnostics":diagnostics}),
+        ));
+    }
+    result["candidate_component"] = json!({NAVIGATION_MESH:component});
+    result["bake"] =
+        wire_value(&engine_features::bake_navigation(&prepared.mesh).map_err(navigation_error)?)?;
+    result["preparation"] = json!({"input_triangles":prepared.input_triangles,"rejected_slope":prepared.rejected_slope,"rejected_clearance":prepared.rejected_clearance});
+    result["clearance_authority"] = json!(
+        "Selected world-space floor triangles with boundary radius inset; only explicit AABB blockers certify obstacles/headroom. Intersected regions are removed conservatively, not recarved."
+    );
+    Ok(())
 }
 
 pub fn request_schema() -> Value {
@@ -129,7 +226,9 @@ pub fn request_schema() -> Value {
     let query = json!({"type":"object","additionalProperties":false,"required":["start","goal","profile","max_projection_distance","max_visited"],"properties":{
         "start":point,"goal":point,"profile":profile,
         "max_projection_distance":{"type":"number","minimum":0,"maximum":100000},
-        "max_visited":{"type":"integer","minimum":1,"maximum":2049},
+        "max_visited":{"type":"integer","minimum":1,"maximum":2561},
+        "traversal":{"type":["object","null"],"additionalProperties":false,"required":["speed","jump_speed","gravity","max_drop"],"properties":{"speed":{"type":"number","minimum":0.001,"maximum":120},"jump_speed":{"type":"number","minimum":0,"maximum":100},"gravity":{"type":"number","minimum":0.001,"maximum":100},"max_drop":{"type":"number","minimum":0,"maximum":100}}},
+        "excluded_links":{"type":"array","maxItems":256,"uniqueItems":true,"items":{"type":"string","format":"uuid"},"default":[]},
         "excluded_regions":{"type":"array","maxItems":512,"uniqueItems":true,"items":{"type":"string","format":"uuid"},"default":[]}
     }});
     let pair = json!({"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-100000,"maximum":100000}});
@@ -150,9 +249,19 @@ pub fn request_schema() -> Value {
         "blockers":{"type":"object","maxProperties":128,"description":"Declared world-space AABBs; omitted real geometry is not inferred","additionalProperties":{
             "type":"object","additionalProperties":false,"required":["min","max"],"properties":{"min":point,"max":point}}}
     }});
+    let triangle_recipe = json!({"type":"object","additionalProperties":false,"required":["vertices","triangles","profile","blockers"],"properties":{
+        "vertices":{"type":"array","minItems":3,"maxItems":4096,"items":point},
+        "triangles":{"type":"array","minItems":1,"maxItems":512,"items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0}}},
+        "profile":preparation_profile,
+        "blockers":{"type":"array","maxItems":128,"items":{"type":"object","additionalProperties":false,"required":["min","max"],"properties":{"min":point,"max":point}}}
+    }});
+    let primitive_selection =
+        crate::collider::request_schema()["oneOf"][1]["properties"]["primitives"].clone();
     json!({"oneOf":[
         {"type":"object","additionalProperties":false,"required":["action","scene","mesh"],"properties":{"action":{"const":"inspect"},"scene":scene,"mesh":mesh}},
         {"type":"object","additionalProperties":false,"required":["action","scene","recipe"],"properties":{"action":{"const":"prepare"},"scene":scene,"recipe":recipe}},
+        {"type":"object","additionalProperties":false,"required":["action","scene","recipe"],"properties":{"action":{"const":"prepare_triangles"},"scene":scene,"recipe":triangle_recipe}},
+        {"type":"object","additionalProperties":false,"required":["action","scene","asset_id","primitives","profile","blockers"],"properties":{"action":{"const":"prepare_asset"},"scene":scene,"asset_id":{"type":"string","pattern":"^[a-f0-9]{64}$"},"primitives":primitive_selection,"world_transform":{"type":"object","description":"engine.transform3d@1 source-to-world transform, defaults identity"},"profile":preparation_profile,"blockers":triangle_recipe["properties"]["blockers"]}},
         {"type":"object","additionalProperties":false,"required":["action","scene","mesh","query"],"properties":{"action":{"const":"route"},"scene":scene,"mesh":mesh,"query":query}}
     ]})
 }

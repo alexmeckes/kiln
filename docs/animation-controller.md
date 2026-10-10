@@ -230,3 +230,11 @@ editor, full-body IK, foot planting and automatic retarget calibration remain
 outside this contract. Sync groups use integer sampled clip time and explicit leaders; there
 is no automatic foot-contact phase detection. Visual fades deliberately use a
 frozen source and destination-only root intent.
+
+## Multiple explicit event streams
+
+`events.kind:"sources"` admits up to eight distinct leaf streams with optional
+sampled typed conditions and optional first-source marker-name deduplication.
+See [animation event and modifier contracts](animation-modifiers.md#events-across-blending)
+for ordering, event bounds and restored observations. Existing `leaf` and `none`
+behavior is unchanged; outgoing frozen poses remain silent.

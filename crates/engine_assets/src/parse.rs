@@ -21,14 +21,20 @@ pub(crate) fn parse(bytes: &[u8]) -> ParseResult<CharacterAsset> {
     }
     let document = gltf::Gltf::from_slice(bytes)
         .map_err(|e| Diagnostic::new("gltf_validation", "", e.to_string()))?;
-    if let Some(extension) = document.extensions_required().next() {
+    if let Some(extension) = document
+        .extensions_required()
+        .find(|e| *e != "KHR_texture_transform")
+    {
         return Err(Diagnostic::new(
             "unsupported_extension",
             "/extensionsRequired",
             format!("Required extension {extension} is unsupported"),
         ));
     }
-    if let Some(extension) = document.extensions_used().next() {
+    if let Some(extension) = document
+        .extensions_used()
+        .find(|e| *e != "KHR_texture_transform")
+    {
         return Err(Diagnostic::new(
             "unsupported_extension",
             "/extensionsUsed",
@@ -181,11 +187,11 @@ fn nodes(document: &gltf::Document) -> ParseResult<Vec<AssetNode>> {
     let mut nodes = Vec::with_capacity(count);
     for node in document.nodes() {
         let path = format!("/nodes/{}", node.index());
-        if node.camera().is_some() || node.weights().is_some() {
+        if node.camera().is_some() {
             return Err(Diagnostic::new(
                 "unsupported_node_feature",
                 &path,
-                "Cameras and morph weights are unsupported",
+                "Embedded cameras are unsupported",
             ));
         }
         let matrix = Mat4::from_cols_array_2d(&node.transform().matrix());

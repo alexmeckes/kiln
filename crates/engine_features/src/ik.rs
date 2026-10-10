@@ -100,14 +100,14 @@ fn validate_state(state: &TwoBoneIkState) -> Result<(), String> {
 }
 
 #[derive(Clone)]
-struct Node {
-    parent: Option<String>,
-    joint: Option<Joint>,
-    transform: Option<Transform>,
-    rig: bool,
+pub(crate) struct Node {
+    pub(crate) parent: Option<String>,
+    pub(crate) joint: Option<Joint>,
+    pub(crate) transform: Option<Transform>,
+    pub(crate) rig: bool,
 }
-type Nodes = BTreeMap<String, Node>;
-fn world_nodes(world: &EngineWorld) -> Nodes {
+pub(crate) type Nodes = BTreeMap<String, Node>;
+pub(crate) fn world_nodes(world: &EngineWorld) -> Nodes {
     world
         .ids()
         .into_iter()
@@ -122,7 +122,7 @@ fn world_nodes(world: &EngineWorld) -> Nodes {
         })
         .collect()
 }
-fn ancestors<'a>(nodes: &'a Nodes, id: &'a str) -> Result<Vec<&'a str>, String> {
+pub(crate) fn ancestors<'a>(nodes: &'a Nodes, id: &'a str) -> Result<Vec<&'a str>, String> {
     let mut current = Some(id);
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
@@ -139,7 +139,7 @@ fn ancestors<'a>(nodes: &'a Nodes, id: &'a str) -> Result<Vec<&'a str>, String> 
     }
     Ok(result)
 }
-fn uniform(pose: &Transform) -> Result<(), String> {
+pub(crate) fn uniform(pose: &Transform) -> Result<(), String> {
     crate::rig::validate_pose(pose)?;
     if pose.scale[0] != pose.scale[1] || pose.scale[0] != pose.scale[2] {
         return Err(
@@ -256,12 +256,12 @@ fn same_binding(a: &TwoBoneIk, b: &TwoBoneIk) -> bool {
 }
 
 #[derive(Clone, Copy)]
-struct Pose {
-    position: Vec3,
-    rotation: Quat,
-    scale: f32,
+pub(crate) struct Pose {
+    pub(crate) position: Vec3,
+    pub(crate) rotation: Quat,
+    pub(crate) scale: f32,
 }
-fn joint_pose(
+pub(crate) fn joint_pose(
     nodes: &Nodes,
     poses: &BTreeMap<String, Transform>,
     id: &str,
@@ -306,7 +306,7 @@ fn fallback_perpendicular(direction: Vec3) -> Vec3 {
     };
     (axis - direction * axis.dot(direction)).normalize()
 }
-fn rotation_between(from: Vec3, to: Vec3) -> Quat {
+pub(crate) fn rotation_between(from: Vec3, to: Vec3) -> Quat {
     let a = from.normalize();
     let b = to.normalize();
     let dot = a.dot(b).clamp(-1., 1.);
@@ -448,28 +448,58 @@ fn sample_input(world: &EngineWorld, d: &TwoBoneIk) -> Result<TwoBoneIkState, St
 
 /// Prepare every modifier from the same immutable input world before committing.
 /// Pose map starts from animation each time; previous IK transforms never feed back.
+pub(crate) struct PreparedModifiers {
+    ik: Vec<(String, TwoBoneIkState)>,
+    feet: Vec<(String, crate::FootPlantState)>,
+    constraints: Vec<(String, crate::JointConstraintState)>,
+}
+impl PreparedModifiers {
+    pub(crate) fn commit(self, world: &mut EngineWorld) -> Result<(), String> {
+        for (id, state) in self.ik {
+            world.insert(&id, state)?;
+        }
+        for (id, state) in self.feet {
+            world.insert(&id, state)?;
+        }
+        for (id, state) in self.constraints {
+            world.insert(&id, state)?;
+        }
+        Ok(())
+    }
+}
 pub(crate) fn prepare_sample(
     world: &EngineWorld,
     rig: &str,
     poses: &mut BTreeMap<String, Transform>,
-) -> Result<Vec<(String, TwoBoneIkState)>, String> {
-    let definitions = definitions(world)?;
-    let relevant: Vec<_> = definitions
+) -> Result<PreparedModifiers, String> {
+    let definitions: Vec<_> = definitions(world)?
         .into_iter()
         .filter(|(_, d)| d.rig == rig)
         .collect();
-    if relevant.is_empty() {
-        return Ok(Vec::new());
+    let nodes = if definitions.is_empty() {
+        Nodes::new()
+    } else {
+        world_nodes(world)
+    };
+    let mut inputs = Vec::new();
+    let mut feet = Vec::new();
+    for (id, definition) in definitions.into_iter().filter(|(_, d)| d.rig == rig) {
+        let mut input = sample_input(world, &definition)?;
+        if let Some(foot) = crate::foot_plant::prepare(world, &id, &mut input)? {
+            feet.push((id.clone(), foot));
+        }
+        inputs.push((id, input));
     }
-    let nodes = world_nodes(world);
-    let inputs = relevant
-        .into_iter()
-        .map(|(id, d)| Ok((id, sample_input(world, &d)?)))
-        .collect::<Result<Vec<_>, String>>()?;
-    inputs
+    let ik = inputs
         .into_iter()
         .map(|(id, state)| Ok((id, solve(&nodes, poses, state)?)))
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    let constraints = crate::pose_constraints::prepare(world, rig, poses)?;
+    Ok(PreparedModifiers {
+        ik,
+        feet,
+        constraints,
+    })
 }
 /// Replay sampled inputs. Missing state denotes a late-added, not-yet-sampled
 /// modifier; it must leave the existing base pose untouched until explicit sampling.
@@ -482,10 +512,11 @@ pub(crate) fn validate_sample(
         .into_iter()
         .filter(|(_, d)| d.rig == rig)
         .collect();
-    if definitions.is_empty() {
-        return Ok(());
-    }
-    let nodes = world_nodes(world);
+    let nodes = if definitions.is_empty() {
+        Nodes::new()
+    } else {
+        world_nodes(world)
+    };
     for (id, d) in definitions {
         let Some(state) = world.get::<TwoBoneIkState>(&id) else {
             continue;
@@ -494,6 +525,7 @@ pub(crate) fn validate_sample(
         if !same_binding(&d, &state.sampled) || state.sampled_tick > world.tick() {
             return Err("IK sampled binding/tick disagrees with authored modifier".into());
         }
+        crate::foot_plant::validate_sample(world, &id, &d, state)?;
         let expected = solve(&nodes, poses, state.clone())?;
         if expected != *state {
             return Err(
@@ -502,11 +534,15 @@ pub(crate) fn validate_sample(
             );
         }
     }
-    Ok(())
+    crate::pose_constraints::replay(world, rig, poses)
 }
 /// Resample base animation and IK from current targets/weights without advancing time.
 /// Normal paused animation preserves its prior sample until this helper is called.
 pub fn sample_two_bone_ik(world: &mut EngineWorld, rig: &str) -> Result<(), String> {
+    sample_pose_modifiers(world, rig)
+}
+/// Reconstruct base animation and sample IK, foot contacts and ordered constraints.
+pub fn sample_pose_modifiers(world: &mut EngineWorld, rig: &str) -> Result<(), String> {
     if crate::animation_controller::owns(world, rig) {
         crate::sample_animation_controller(world, rig)
     } else if world.get::<crate::AnimationBlendGraph>(rig).is_some() {
@@ -516,14 +552,17 @@ pub fn sample_two_bone_ik(world: &mut EngineWorld, rig: &str) -> Result<(), Stri
     }
 }
 pub(crate) fn owns_rig(world: &EngineWorld, rig: &str) -> bool {
-    world.query::<TwoBoneIk>().iter().any(|id| {
-        world
-            .get::<TwoBoneIk>(id)
-            .is_some_and(|definition| definition.rig == rig)
-    })
+    crate::pose_constraints::owns(world, rig)
+        || world.query::<TwoBoneIk>().iter().any(|id| {
+            world
+                .get::<TwoBoneIk>(id)
+                .is_some_and(|definition| definition.rig == rig)
+        })
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     definitions(world)?;
+    crate::foot_plant::validate_world(world)?;
+    crate::pose_constraints::validate_world(world)?;
     for id in world.query::<TwoBoneIkState>() {
         let definition = world
             .get::<TwoBoneIk>(&id)

@@ -1,3 +1,5 @@
+import { prepareMeasuredUiFonts } from './game-host-ui.js';
+
 // Runtime-only helpers shared by the exported player and evidence capture.
 // No project service, source editing or Studio modules are imported here.
 export async function loadRenderAssets(
@@ -10,6 +12,8 @@ export async function loadRenderAssets(
     if (options.signal?.aborted || (options.isCurrent && !options.isCurrent()))
       throw new DOMException('The runtime installation was superseded', 'AbortError');
   };
+  checkCurrent();
+  await prepareMeasuredUiFonts(simulation, options);
   checkCurrent();
   const groups = [
     [JSON.parse(renderer.missing_assets(simulation)), 'import_glb'],

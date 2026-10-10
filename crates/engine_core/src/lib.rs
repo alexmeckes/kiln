@@ -24,6 +24,8 @@ pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub const CORE_VERSION: &str = "generic-kernel-v2";
 mod material;
+mod morph;
+pub use morph::{MAX_MORPH_TARGETS, MORPH_WEIGHTS, MorphWeights};
 mod presentation2d;
 pub use material::{AlphaMode, Light, LightKind, Material, RenderLight, RenderMaterialFeatures};
 pub mod profiling;
@@ -32,6 +34,12 @@ mod skin;
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
 pub use profiling::{ProfileSample, TickProfile};
 pub use skin::{RenderSkin, Skin};
+
+/// A presentation-only detail range. Its authored values are checkpointed;
+/// selected camera tier and renderer counters are not simulation state.
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct Lod(pub engine_model::LodDefinition);
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +112,8 @@ pub struct RenderEntity {
     pub mesh_node: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<RenderSkin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub morph_weights: Option<MorphWeights>,
     #[serde(default = "default_roughness")]
     pub roughness: f32,
     #[serde(default)]
@@ -116,6 +126,8 @@ pub struct RenderEntity {
     pub material_features: Option<RenderMaterialFeatures>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<RenderLight>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lod: Option<engine_model::LodDefinition>,
     /// Exact composed column-major matrix; TRS fields are inspection conveniences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_matrix: Option<[[f32; 4]; 4]>,
@@ -277,6 +289,7 @@ pub struct EngineBuilder {
     authoring_identity: Option<String>,
     systems: Vec<RegisteredSystem>,
     startup: Vec<RegisteredSystem>,
+    reconcile: Vec<RegisteredSystem>,
     restore_validators: Vec<WorldValidator>,
 }
 impl Default for EngineBuilder {
@@ -299,6 +312,7 @@ impl EngineBuilder {
             authoring_identity: None,
             systems: vec![],
             startup: vec![],
+            reconcile: vec![],
             restore_validators: vec![],
         };
         out.bind_component::<Transform>("engine.transform3d@1")
@@ -307,8 +321,10 @@ impl EngineBuilder {
         out.bind_component::<Body>("engine.body@1").unwrap();
         out.bind_component::<Mesh>("engine.mesh@1").unwrap();
         skin::register(&mut out).expect("builtin skin registration");
+        morph::register(&mut out).expect("builtin morph registration");
         out.bind_component::<Material>("engine.material@1").unwrap();
         out.bind_component::<Light>("engine.light@1").unwrap();
+        out.bind_component::<Lod>("engine.lod@1").unwrap();
         out.bind_component::<Sprite>("engine.sprite@1").unwrap();
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
@@ -528,6 +544,24 @@ impl EngineBuilder {
         self.startup.push(RegisteredSystem { descriptor, run });
         Ok(self)
     }
+    /// Reconcile entity membership after an isolated candidate edit. These
+    /// callbacks must preserve retained simulation clocks and never perform a
+    /// physics step or gameplay startup. Like systems, they are trusted Rust.
+    pub fn add_reconcile_system(
+        &mut self,
+        descriptor: SystemDescriptor,
+        run: SystemFn,
+    ) -> Result<&mut Self, String> {
+        if self
+            .reconcile
+            .iter()
+            .any(|s| s.descriptor.name == descriptor.name)
+        {
+            return Err(format!("Duplicate reconcile system {}", descriptor.name));
+        }
+        self.reconcile.push(RegisteredSystem { descriptor, run });
+        Ok(self)
+    }
     /// Register a named, versioned read-only presentation projection. Modifiers run
     /// in name order, including authoring previews and restored candidates. Errors
     /// fail admission or quarantine a stepping engine through its normal path.
@@ -594,6 +628,7 @@ impl EngineBuilder {
     pub fn for_preview(mut self) -> Self {
         self.systems.clear();
         self.startup.clear();
+        self.reconcile.clear();
         self.restore_validators.clear();
         self
     }
@@ -604,7 +639,12 @@ impl EngineBuilder {
         &mut self.registry.model
     }
     pub fn catalog(&self) -> Value {
-        catalog(&self.registry, &self.systems, &self.startup)
+        catalog(
+            &self.registry,
+            &self.systems,
+            &self.startup,
+            &self.reconcile,
+        )
     }
     pub fn build(self, scene: Scene, seed: u64) -> Result<Engine, String> {
         self.build_with_resources(scene, seed, BTreeMap::new())
@@ -620,7 +660,29 @@ impl EngineBuilder {
         seed: u64,
         initial: BTreeMap<String, Value>,
     ) -> Result<Engine, String> {
+        let entities = scene.entities.clone();
+        self.build_composed(scene, seed, 0, initial, entities)
+    }
+
+    /// Admit complete entity state and an initial clock before startup while
+    /// retaining the authored base scene's checkpoint identity. The caller owns
+    /// transfer policy; every entity and resource is validated before callbacks.
+    pub fn build_composed(
+        self,
+        scene: Scene,
+        seed: u64,
+        initial_tick: u64,
+        initial: BTreeMap<String, Value>,
+        entities: BTreeMap<String, EntityDef>,
+    ) -> Result<Engine, String> {
         let (mut engine, startup) = self.prepare_engine(scene, seed)?;
+        if initial_tick > MAX_TICK {
+            return Err("Initial clock exceeds tick limits".into());
+        }
+        let mut composed = engine.world.scene()?;
+        composed.entities = entities;
+        engine.world = EngineWorld::from_scene(composed, seed, engine.registry.clone())?;
+        engine.world.tick = initial_tick;
         // Decode the complete input set before invoking trusted startup code.
         // A bad later entry must not expose a partially injected world to it.
         for (name, value) in initial {
@@ -637,7 +699,7 @@ impl EngineBuilder {
             engine.world.resources.insert(name, resource);
         }
         let context = TickContext {
-            tick: 0,
+            tick: initial_tick,
             dt: 1. / TICK_HZ as f32,
             input: InputState::default(),
         };
@@ -679,7 +741,8 @@ impl EngineBuilder {
         }
         let systems = ordered(self.systems)?;
         let startup = ordered(self.startup)?;
-        let catalog = catalog(&self.registry, &systems, &startup);
+        let reconcile = ordered(self.reconcile)?;
+        let catalog = catalog(&self.registry, &systems, &startup, &reconcile);
         let fingerprint = hash(&catalog)?;
         let registry = Arc::new(self.registry);
         let world = EngineWorld::from_scene(scene.clone(), seed, registry.clone())?;
@@ -687,6 +750,7 @@ impl EngineBuilder {
             world,
             registry,
             systems,
+            reconcile,
             restore_validators: self.restore_validators,
             catalog,
             fingerprint,
@@ -703,6 +767,7 @@ fn catalog(
     registry: &Registry,
     systems: &[RegisteredSystem],
     startup: &[RegisteredSystem],
+    reconcile: &[RegisteredSystem],
 ) -> Value {
     let mut value = json!({
         "engine": CORE_VERSION,
@@ -720,7 +785,8 @@ fn catalog(
             .map(|(n, b)| (n.clone(), b.descriptor.clone()))
             .collect::<BTreeMap<_, _>>(),
         "systems": systems.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
-        "startup": startup.iter().map(|s| &s.descriptor).collect::<Vec<_>>()
+        "startup": startup.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
+        "reconcile": reconcile.iter().map(|s| &s.descriptor).collect::<Vec<_>>()
     });
     if let Some(progress) = &registry.progress {
         value["progress"] = progress.descriptor();
@@ -1210,12 +1276,14 @@ impl EngineWorld {
                     mesh_id: self.get::<Mesh>(id).map(|m| m.asset.clone()),
                     mesh_node: self.get::<Mesh>(id).and_then(|m| m.node_index),
                     skin: skin::presentation(self, id)?,
+                    morph_weights: self.get::<MorphWeights>(id).cloned(),
                     roughness: material.map_or(0.65, |m| m.roughness),
                     metallic: material.map_or(0., |m| m.metallic),
                     material_override: material.is_some(),
                     color_texture: material.and_then(|m| m.color_texture.clone()),
                     material_features: material.and_then(Material::features),
                     light: self.get::<Light>(id).map(|light| light.0.clone()),
+                    lod: self.get::<Lod>(id).map(|lod| lod.0.clone()),
                     world_matrix: Some(self.world_matrix(id)?.to_cols_array_2d()),
                     sprite: self.get::<Sprite>(id).cloned(),
                     tilemap: self.get::<Tilemap>(id).cloned(),
@@ -1276,6 +1344,7 @@ pub struct Engine {
     world: EngineWorld,
     registry: Arc<Registry>,
     systems: Vec<RegisteredSystem>,
+    reconcile: Vec<RegisteredSystem>,
     restore_validators: Vec<WorldValidator>,
     catalog: Value,
     fingerprint: String,
@@ -1312,6 +1381,34 @@ impl Engine {
     }
     pub fn presentation_ref(&self) -> &[RenderEntity] {
         &self.presentation
+    }
+
+    /// Edit an independent checkpoint-restored candidate without stepping or
+    /// startup. Failed edits leave the source untouched. The callback is trusted
+    /// Rust like ordinary systems and must keep external side effects out.
+    pub fn edited_candidate(
+        &self,
+        edit: impl FnOnce(&mut EngineWorld) -> Result<(), String>,
+    ) -> Result<Self, String> {
+        let mut candidate = self.restored_candidate(self.checkpoint()?)?;
+        edit(&mut candidate.world)?;
+        candidate.world.validate()?;
+        let context = TickContext {
+            tick: candidate.tick(),
+            dt: 0.,
+            input: InputState::default(),
+        };
+        for system in &candidate.reconcile {
+            (system.run)(&mut candidate.world, &context)
+                .map_err(|e| format!("Reconcile {}: {e}", system.descriptor.name))?;
+        }
+        candidate.world.validate()?;
+        for validate in &candidate.restore_validators {
+            validate(&candidate.world)?;
+        }
+        candidate.presentation = candidate.world.presentation()?;
+        candidate.world.mark_presentation_discontinuity();
+        Ok(candidate)
     }
 
     /// Atomically replace named registered resources without exposing mutable
@@ -1554,6 +1651,7 @@ impl Engine {
             world: candidate,
             registry: self.registry.clone(),
             systems: self.systems.clone(),
+            reconcile: self.reconcile.clone(),
             restore_validators: self.restore_validators.clone(),
             catalog: self.catalog.clone(),
             fingerprint: self.fingerprint.clone(),

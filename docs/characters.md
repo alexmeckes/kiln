@@ -40,7 +40,8 @@ Prepare an authored fragment using an observed clip name:
 ```
 
 Preparation is read-only. Its `entities` map contains an ordinary rig, transform
-nodes, joints and mesh/skin bindings. Node UUIDs depend on the root UUID and source
+nodes, joints and mesh/skin bindings. Meshes with morph targets also retain source
+weights and the selected fixed-tick weight clips. Node UUIDs depend on the root UUID and source
 node index; labels and clip aliases do not change identity. An empty clip selection
 imports all source clips. A null source explicitly authors a rest pose; it does
 not invent an imported motion. All source nodes become joints named `node_INDEX`,
@@ -119,9 +120,11 @@ Retargeting is explicit local-rest preparation rather than automatic skeleton
 matching. [Root motion](root-motion.md) provides optional translation extraction
 for graph playback and a game-owned consumer; it does not automatically move a
 physics body. Explicit IK pose modifiers operate after animation; neither feature
-infers contact/anatomical constraints. Morph animation and glTF material extensions
-remain unsupported; [material maps and alpha](materials-lighting.md) use the
-implemented bounded material contract. Physics continues to own a separate
+infers contact/anatomical constraints. Explicit foot contacts, orientation constraints,
+morph target import and independent weight playback are described in
+[animation modifiers](animation-modifiers.md). UV1, occlusion and
+`KHR_texture_transform` use the bounded [material contract](materials-lighting.md);
+other glTF extensions remain unsupported. Physics continues to own a separate
 character capsule. Test both GPU backends and exact
 native/Wasm saves when changing these contracts. See
 [the character evaluation protocol](character-agent-evaluation.md) for the prespecified integration/repair tasks;

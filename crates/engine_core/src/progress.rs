@@ -307,8 +307,13 @@ impl EngineBuilder {
     fn progress_target_hash(&self) -> ProgressResult<String> {
         let systems = ordered(self.systems.clone()).map_err(|e| failure("progress_catalog", e))?;
         let startup = ordered(self.startup.clone()).map_err(|e| failure("progress_catalog", e))?;
-        canonical_hash(&catalog(&self.registry, &systems, &startup))
-            .map_err(|e| failure("progress_catalog", e))
+        canonical_hash(&catalog(
+            &self.registry,
+            &systems,
+            &startup,
+            &ordered(self.reconcile.clone()).map_err(|e| failure("progress_catalog", e))?,
+        ))
+        .map_err(|e| failure("progress_catalog", e))
     }
     pub fn progress_catalog(&self) -> ProgressResult<Option<Value>> {
         self.registry

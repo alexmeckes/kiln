@@ -57,6 +57,7 @@ pub fn fixture() -> (RetargetSource, Vec<AssetNode>, RetargetRequest) {
         ),
     ];
     let clip = AnimationClip {
+        morph_tracks: Vec::new(),
         index: 0,
         name: "source_motion".into(),
         duration_ticks: 4,

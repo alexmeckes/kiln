@@ -192,6 +192,66 @@ fn validate_portal(
     Ok(())
 }
 
+fn validate_link(
+    link: &NavigationLink,
+    regions: &BTreeMap<String, NavigationBakedRegion>,
+    path: &str,
+) -> Result<(), NavigationError> {
+    clearance(link.clearance)?;
+    if link.from == link.to
+        || !link.extra_cost.is_finite()
+        || !(0. ..=100000.).contains(&link.extra_cost)
+    {
+        return Err(error(
+            "link_bounds",
+            path,
+            "Links need distinct regions and finite nonnegative cost <=100000",
+        ));
+    }
+    for (name, id, anchor) in [
+        ("entry", &link.from, link.entry),
+        ("exit", &link.to, link.exit),
+    ] {
+        let region = regions
+            .get(id)
+            .ok_or_else(|| error("link_reference", path, "Link names unknown region"))?;
+        let anchor = point(anchor)?;
+        if !inside(region, anchor)
+            || (anchor - glam::Vec3::from_array(region.vertices[0]))
+                .dot(glam::Vec3::from_array(region.normal))
+                .abs()
+                > NAVIGATION_GEOMETRY_EPSILON
+        {
+            return Err(error(
+                "link_anchor",
+                format!("{path}/{name}"),
+                "Link anchor must lie on its incident walkable region",
+            ));
+        }
+        if link.clearance.radius > region.clearance.radius
+            || link.clearance.height > region.clearance.height
+        {
+            return Err(error(
+                "link_clearance",
+                path,
+                "Link clearance cannot exceed either incident region",
+            ));
+        }
+    }
+    let delta = point(link.exit)? - point(link.entry)?;
+    if delta.length() <= NAVIGATION_GEOMETRY_EPSILON
+        || delta.length() > 1000.
+        || (link.kind == crate::NavigationLinkKind::Drop && delta.y >= 0.)
+    {
+        return Err(error(
+            "link_span",
+            path,
+            "Link length must be nonzero and <=1000; drops must descend",
+        ));
+    }
+    Ok(())
+}
+
 pub fn navigation_source_hash(mesh: &NavigationMesh) -> Result<String, NavigationError> {
     engine_core::canonical_hash(&("engine-navigation-v1", mesh))
         .map_err(|message| error("serialization", "", &message))
@@ -201,6 +261,7 @@ pub fn bake_navigation(mesh: &NavigationMesh) -> Result<NavigationBake, Navigati
     if mesh.regions.is_empty()
         || mesh.regions.len() > MAX_NAVIGATION_REGIONS
         || mesh.portals.len() > MAX_NAVIGATION_PORTALS
+        || mesh.links.len() > crate::MAX_NAVIGATION_LINKS
     {
         return Err(error(
             "mesh_budget",
@@ -229,7 +290,18 @@ pub fn bake_navigation(mesh: &NavigationMesh) -> Result<NavigationBake, Navigati
         }
         validate_portal(portal, &regions, &format!("/portals/{id}"))?;
     }
+    for (id, link) in &mesh.links {
+        if !valid_id(id) || mesh.portals.contains_key(id) {
+            return Err(error(
+                "link_id",
+                format!("/links/{id}"),
+                "Link IDs must be canonical and distinct from portal IDs",
+            ));
+        }
+        validate_link(link, &regions, &format!("/links/{id}"))?;
+    }
     Ok(NavigationBake {
+        links: mesh.links.clone(),
         format: "engine-navigation".into(),
         version: 1,
         source_hash: navigation_source_hash(mesh)?,
@@ -255,6 +327,7 @@ pub(super) fn validate_baked_input(bake: &NavigationBake) -> Result<(), Navigati
     // require exact canonical derived fields before any indexed geometry access.
     if bake.regions.len() > MAX_NAVIGATION_REGIONS
         || bake.portals.len() > MAX_NAVIGATION_PORTALS
+        || bake.links.len() > crate::MAX_NAVIGATION_LINKS
         || bake
             .regions
             .values()
@@ -267,6 +340,7 @@ pub(super) fn validate_baked_input(bake: &NavigationBake) -> Result<(), Navigati
         ));
     }
     let mesh = NavigationMesh {
+        links: bake.links.clone(),
         regions: bake
             .regions
             .iter()

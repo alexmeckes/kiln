@@ -275,6 +275,9 @@ impl ProjectService {
             ("POST", "/api/audio") => Ok(Reply::Json(self.project.audio(read_json(request)?)?)),
             ("POST", "/api/sprites") => Ok(Reply::Json(self.project.sprites(read_json(request)?)?)),
             ("POST", "/api/effects") => Ok(Reply::Json(self.project.effects(read_json(request)?)?)),
+            ("POST", "/api/collider") => {
+                Ok(Reply::Json(self.project.collider(read_json(request)?)?))
+            }
             ("POST", "/api/navigation") => {
                 Ok(Reply::Json(self.project.navigation(read_json(request)?)?))
             }

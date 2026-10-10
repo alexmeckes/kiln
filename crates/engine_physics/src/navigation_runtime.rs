@@ -16,6 +16,26 @@ pub(super) fn displacement(start: [f32; 3], target: Option<[f32; 3]>, speed: f32
     let step = delta * ((speed / TICK_HZ as f32).min(length) / length);
     [step.x, 0., step.y]
 }
+pub(super) fn sampled_displacement(sample: &NavigationSample) -> Result<[f32; 3], String> {
+    let preferred = displacement(sample.start, sample.target, sample.speed);
+    sample.steering.as_ref().map_or(Ok(preferred), |steering| {
+        avoidance::steer(preferred, steering)
+    })
+}
+fn capabilities(
+    agent: &NavigationAgent,
+    controller: &CharacterController,
+) -> Option<engine_features::NavigationTraversalCapabilities> {
+    (agent.traversal && agent.speed > 0.).then_some(
+        engine_features::NavigationTraversalCapabilities {
+            speed: agent.speed,
+            jump_speed: controller.jump_speed,
+            gravity: controller.gravity,
+            max_drop: agent.max_drop,
+        },
+    )
+}
+
 fn no_progress(sample: &NavigationSample, receipt: &CharacterMotionReceipt, vertical: f32) -> bool {
     let intent = Vec2::new(
         receipt.requested_displacement[0],
@@ -88,28 +108,33 @@ pub(super) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     }
     Ok(())
 }
+pub(super) fn reconcile_layers(
+    world: &mut EngineWorld,
+    context: &TickContext,
+) -> Result<(), String> {
+    mesh_bakes(world)?;
+    for id in world.query::<NavigationAgent>() {
+        profile(world, &id, world.get::<NavigationAgent>(&id).unwrap())?;
+        if world.get::<NavigationAgentState>(&id).is_none() {
+            world.insert(
+                &id,
+                NavigationAgentState {
+                    admitted_tick: context.tick,
+                    ..Default::default()
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn plan(
     state: &mut NavigationAgentState,
-    agent: &NavigationAgent,
-    profile: NavigationQueryProfile,
     bake: &NavigationBake,
-    foot: [f32; 3],
+    request: NavigationRouteRequest,
     tick: u64,
 ) -> Result<(), String> {
-    let route = route_navigation(
-        bake,
-        &NavigationRouteRequest {
-            start: foot,
-            goal: agent
-                .destination
-                .ok_or("Cannot plan without a destination")?,
-            profile,
-            max_projection_distance: agent.projection_distance,
-            max_visited: engine_features::MAX_NAVIGATION_VISITED,
-            excluded_regions: agent.excluded_regions.clone(),
-        },
-    )
-    .map_err(|e| e.to_string())?;
+    let route = route_navigation(bake, &request).map_err(|e| e.to_string())?;
     state.status = if route.status == NavigationRouteStatus::Found {
         NavigationStatus::Following
     } else {
@@ -121,6 +146,7 @@ fn plan(
     } else {
         0
     };
+    state.traversal = None;
     state.route = Some(route);
     state.planned_tick = tick;
     state.blocked_ticks = 0;
@@ -128,11 +154,41 @@ fn plan(
 }
 pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let bakes = mesh_bakes(world)?;
+    let neighbors = world
+        .query::<NavigationAgent>()
+        .into_iter()
+        .map(|id| {
+            let agent = world.get::<NavigationAgent>(&id).unwrap();
+            let dimensions = profile(world, &id, agent)?;
+            let velocity = world
+                .get::<CharacterMotion>(&id)
+                .and_then(|v| v.receipt.as_ref())
+                .map_or([0.; 2], |r| {
+                    [
+                        r.applied_displacement[0] * TICK_HZ as f32,
+                        r.applied_displacement[2] * TICK_HZ as f32,
+                    ]
+                });
+            Ok((
+                id.clone(),
+                NavigationNeighbor {
+                    entity: id.clone(),
+                    foot: navigation_agent_foot(world, &id)?,
+                    radius: dimensions.radius,
+                    height: dimensions.height,
+                    velocity,
+                },
+            ))
+        })
+        .collect::<Result<BTreeMap<_, _>, String>>()?;
     for id in world.query::<NavigationAgent>() {
         let agent = world.get::<NavigationAgent>(&id).unwrap().clone();
         let profile = profile(world, &id, &agent)?;
         let foot = navigation_agent_foot(world, &id)?;
         let bake = &bakes[&agent.mesh];
+        let obstacle_samples = obstacles::sample(world, &agent.mesh)?;
+        let mut excluded = obstacles::closures(bake, profile, &obstacle_samples)?;
+        excluded.extend(agent.excluded_regions.iter().cloned());
         let mut state = world
             .get::<NavigationAgentState>(&id)
             .cloned()
@@ -163,8 +219,10 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             return Err("Navigation intent cannot be sampled twice in a tick".into());
         }
         let mut target = None;
+        let mut jump = false;
         if !agent.enabled || agent.destination.is_none() {
             state = NavigationAgentState {
+                admitted_tick: state.admitted_tick,
                 status: if agent.enabled {
                     NavigationStatus::Idle
                 } else {
@@ -182,8 +240,11 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             let route_invalidated = state.route.as_ref().is_none_or(|r| {
                 r.source_hash != bake.source_hash
                     || r.request.profile != profile
-                    || r.request.excluded_regions != agent.excluded_regions
+                    || r.request.excluded_regions != excluded
                     || r.request.max_projection_distance != agent.projection_distance
+                    || r.request.excluded_links != agent.excluded_links
+                    || r.request.traversal
+                        != capabilities(&agent, world.get::<CharacterController>(&id).unwrap())
             }) || state.settings.as_ref().is_none_or(|previous| {
                 previous.mesh != agent.mesh
                     || !previous.enabled
@@ -213,16 +274,29 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 .is_some_and(|r| Some(r.request.goal) != agent.destination);
             let interval_elapsed =
                 context.tick.saturating_sub(state.planned_tick) >= u64::from(agent.replan_interval);
+            let request = NavigationRouteRequest {
+                traversal: capabilities(&agent, world.get::<CharacterController>(&id).unwrap()),
+                excluded_links: agent.excluded_links.clone(),
+                start: foot,
+                goal: agent
+                    .destination
+                    .ok_or("Cannot plan without a destination")?,
+                profile,
+                max_projection_distance: agent.projection_distance,
+                max_visited: engine_features::MAX_NAVIGATION_VISITED,
+                excluded_regions: excluded.clone(),
+            };
             if route_invalidated || displaced_arrival || (goal_changed && interval_elapsed) {
                 state.replan_count = 0;
-                plan(&mut state, &agent, profile, bake, foot, context.tick)?;
+                plan(&mut state, bake, request, context.tick)?;
             } else if state.status == NavigationStatus::Following
+                && state.traversal.is_none()
                 && state.blocked_ticks >= agent.blocked_ticks
                 && interval_elapsed
             {
                 if state.replan_count < agent.max_replans {
                     state.replan_count += 1;
-                    plan(&mut state, &agent, profile, bake, foot, context.tick)?;
+                    plan(&mut state, bake, request, context.tick)?;
                 } else {
                     state.status = NavigationStatus::Blocked;
                     state.reason="Physics made no progress; blockage retry budget exhausted. Change destination or region closures to request a new route.".into();
@@ -231,28 +305,98 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             if state.status == NavigationStatus::Following {
                 let route = state.route.as_ref().ok_or("Following without route")?;
                 let config = world.get::<CharacterController>(&id).unwrap();
+                let motor = world.get::<CharacterMotor>(&id).unwrap();
                 let vertical = vertical_tolerance(config);
-                // Intermediate corners use a tight gate. Applying the final
-                // arrival radius at every portal could cut through an obstacle.
-                while state.waypoint + 1 < route.waypoints.len()
-                    && at_point(foot, route.waypoints[state.waypoint], 0.001, vertical)
-                {
-                    state.waypoint += 1;
+                if let Some(traversal) = &mut state.traversal {
+                    traversal.airborne |= !motor.grounded;
+                    let exit = route.waypoints[state.waypoint];
+                    if traversal.airborne
+                        && motor.grounded
+                        && at_point(foot, exit, agent.arrival_radius, vertical)
+                    {
+                        state.traversal = None;
+                        state.waypoint += 1;
+                    } else if context.tick.saturating_sub(traversal.started_tick)
+                        >= u64::from(traversal.timeout_ticks)
+                        || (traversal.airborne
+                            && motor.grounded
+                            && !at_point(foot, exit, agent.arrival_radius, vertical))
+                    {
+                        state.traversal = None;
+                        state.status = NavigationStatus::Blocked;
+                        state.reason = "Traversal failed to land at its declared exit; change destination or link availability to replan".into();
+                        state.replan_count = agent.max_replans;
+                        state.blocked_ticks = agent.blocked_ticks;
+                    }
                 }
-                let waypoint = route.waypoints[state.waypoint];
-                if state.waypoint + 1 == route.waypoints.len()
-                    && at_point(foot, waypoint, agent.arrival_radius, vertical)
-                {
-                    state.status = NavigationStatus::Arrived;
-                    state.reason = "Arrived at the projected destination".into();
-                    state.blocked_ticks = 0;
-                } else {
-                    target = Some(waypoint);
+                if state.status == NavigationStatus::Following {
+                    while state.traversal.is_none()
+                        && state.waypoint + 1 < route.waypoints.len()
+                        && at_point(foot, route.waypoints[state.waypoint], 0.001, vertical)
+                    {
+                        if let Some(link_id) = route.traversals.get(&state.waypoint) {
+                            let link = &bake.links[link_id];
+                            if !motor.grounded {
+                                break;
+                            }
+                            let flight = engine_features::navigation_link_flight(
+                                link,
+                                &route
+                                    .request
+                                    .traversal
+                                    .ok_or("Traversal lacks capabilities")?,
+                            )
+                            .ok_or("Traversal capability changed")?;
+                            jump = link.kind == engine_features::NavigationLinkKind::Jump;
+                            state.traversal = Some(NavigationTraversalState {
+                                link: link_id.clone(),
+                                started_tick: context.tick,
+                                timeout_ticks: ((flight * TICK_HZ as f32).ceil() as u32 + 120)
+                                    .min(3600),
+                                airborne: false,
+                            });
+                            state.waypoint += 1;
+                            break;
+                        }
+                        state.waypoint += 1;
+                    }
+                    let waypoint = route.waypoints[state.waypoint];
+                    if state.traversal.is_none()
+                        && state.waypoint + 1 == route.waypoints.len()
+                        && at_point(foot, waypoint, agent.arrival_radius, vertical)
+                    {
+                        state.status = NavigationStatus::Arrived;
+                        state.reason = "Arrived at the projected destination".into();
+                        state.blocked_ticks = 0;
+                    } else {
+                        target = Some(waypoint);
+                    }
                 }
             }
         }
+
+        state.obstacles = obstacle_samples;
         state.settings = Some(agent.clone());
-        let sample = NavigationSample {
+        let steering = if state.traversal.is_none() && target.is_some() {
+            agent.avoidance.as_ref().and_then(|settings| {
+                state.route.as_ref().map(|route| NavigationSteeringSample {
+                    owner: neighbors[&id].clone(),
+                    settings: settings.clone(),
+                    corridor: bake.regions[&route.regions[state.waypoint - 1]].clone(),
+                    neighbors: neighbors
+                        .values()
+                        .filter(|n| n.entity != id)
+                        .cloned()
+                        .collect(),
+                })
+            })
+        } else {
+            None
+        };
+        let mut sample = NavigationSample {
+            steering,
+            jump,
+            traversing: state.traversal.is_some(),
             tick: context.tick,
             start: foot,
             target,
@@ -260,6 +404,11 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             blocked_before: state.blocked_ticks,
             requested: displacement(foot, target, agent.speed),
         };
+        sample.requested = sampled_displacement(&sample)?;
+        world
+            .get_mut::<CharacterMotor>(&id)
+            .ok_or("Missing navigation motor")?
+            .jump = jump;
         crate::submit_character_motion(
             world,
             &id,
@@ -309,7 +458,9 @@ pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result
             .as_ref()
             .ok_or("Navigation sampled settings missing")?
             .blocked_ticks;
-        state.blocked_ticks = if sample.target.is_some() {
+        state.blocked_ticks = if sample.traversing {
+            0
+        } else if sample.target.is_some() {
             if no_progress(sample, &receipt, vertical) {
                 sample.blocked_before.saturating_add(1).min(limit)
             } else {
@@ -351,7 +502,13 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             .ok_or("Navigation state missing on restore")?;
         validate_state(state)?;
         if state.sample.is_none() {
-            if world.tick() != 0 || *state != NavigationAgentState::default() {
+            if state.admitted_tick != world.tick()
+                || *state
+                    != (NavigationAgentState {
+                        admitted_tick: state.admitted_tick,
+                        ..Default::default()
+                    })
+            {
                 return Err("Navigation history is incomplete".into());
             }
             continue;
@@ -371,7 +528,8 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             receipt.start_translation[1] - half_height,
             receipt.start_translation[2],
         ];
-        if sample.tick.checked_add(1) != Some(world.tick())
+        if state.admitted_tick > sample.tick
+            || sample.tick.checked_add(1) != Some(world.tick())
             || receipt.tick != sample.tick
             || state.last_motion.as_ref() != Some(receipt)
             || sample.start != expected_start
@@ -383,7 +541,9 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Navigation sample, counters or receipt are inconsistent".into());
         }
-        let expected_blocked = if sample.target.is_some() {
+        let expected_blocked = if sample.traversing {
+            0
+        } else if sample.target.is_some() {
             if no_progress(
                 sample,
                 receipt,
@@ -402,6 +562,48 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         if state.blocked_ticks != expected_blocked {
             return Err("Navigation blocked counter differs from receipt".into());
         }
+        if sample.steering.is_some()
+            != (settings.avoidance.is_some() && sample.target.is_some() && !sample.traversing)
+        {
+            return Err("Navigation avoidance admission differs from sampled policy".into());
+        }
+        if let Some(traversal) = &state.traversal {
+            let route = state.route.as_ref().ok_or("Traversal without route")?;
+            let link = bake
+                .links
+                .get(&traversal.link)
+                .ok_or("Traversal link missing")?;
+            let flight = engine_features::navigation_link_flight(
+                link,
+                &route
+                    .request
+                    .traversal
+                    .ok_or("Traversal capabilities missing")?,
+            )
+            .ok_or("Traversal no longer feasible")?;
+            let timeout = ((flight * TICK_HZ as f32).ceil() as u32 + 120).min(3600);
+            if traversal.timeout_ticks != timeout
+                || sample.tick.saturating_sub(traversal.started_tick) >= u64::from(timeout)
+                || sample.jump
+                    != (traversal.started_tick == sample.tick
+                        && link.kind == engine_features::NavigationLinkKind::Jump)
+            {
+                return Err("Navigation traversal timeout or launch sample is inconsistent".into());
+            }
+        }
+        if let Some(steering) = &sample.steering {
+            let route = state.route.as_ref().ok_or("Steering without route")?;
+            if steering.owner.entity != id
+                || steering.owner.foot != sample.start
+                || steering.owner.radius != current_profile.radius
+                || steering.owner.height != current_profile.height
+                || settings.avoidance.as_ref() != Some(&steering.settings)
+                || state.waypoint == 0
+                || bake.regions.get(&route.regions[state.waypoint - 1]) != Some(&steering.corridor)
+            {
+                return Err("Navigation steering sample differs from its corridor or owner".into());
+            }
+        }
         match &state.route {
             Some(route) => {
                 if !settings.enabled || settings.destination.is_none() {
@@ -410,8 +612,16 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                 if settings.mesh != agent.mesh
                     || route.request.profile != current_profile
                     || route.source_hash != bake.source_hash
-                    || route.request.excluded_regions != settings.excluded_regions
+                    || route.request.excluded_regions != {
+                        let mut closed =
+                            obstacles::closures(&bake, current_profile, &state.obstacles)?;
+                        closed.extend(settings.excluded_regions.iter().cloned());
+                        closed
+                    }
                     || route.request.max_projection_distance != settings.projection_distance
+                    || route.request.excluded_links != settings.excluded_links
+                    || route.request.traversal
+                        != capabilities(settings, world.get::<CharacterController>(&id).unwrap())
                     || (!(cached_bake.is_some()
                         && cache.and_then(|cache| cache.routes.get(&id)) == Some(route))
                         && route_navigation(&bake, &route.request).map_err(|e| e.to_string())?

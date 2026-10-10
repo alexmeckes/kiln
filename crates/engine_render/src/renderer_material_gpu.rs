@@ -7,11 +7,13 @@ use wgpu::util::DeviceExt;
 pub(super) struct Parameters {
     pub emissive_normal: [f32; 4],
     pub alpha: [f32; 4],
+    pub occlusion: [f32; 4],
+    pub transforms: [[f32; 8]; 5],
 }
 
 pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let mut entries = Vec::new();
-    for map in 0..4 {
+    for map in 0..5 {
         entries.push(wgpu::BindGroupLayoutEntry {
             binding: map * 2,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -30,17 +32,17 @@ pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         });
     }
     entries.push(wgpu::BindGroupLayoutEntry {
-        binding: 8,
+        binding: 10,
         visibility: wgpu::ShaderStages::FRAGMENT,
         ty: wgpu::BindingType::Buffer {
             ty: wgpu::BufferBindingType::Uniform,
             has_dynamic_offset: false,
-            min_binding_size: wgpu::BufferSize::new(32),
+            min_binding_size: wgpu::BufferSize::new(208),
         },
         count: None,
     });
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: Some("PBR four-map material"),
+        label: Some("PBR five-map material"),
         entries: &entries,
     })
 }
@@ -48,7 +50,7 @@ pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
 pub(super) fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    maps: [(&wgpu::TextureView, &wgpu::Sampler); 4],
+    maps: [(&wgpu::TextureView, &wgpu::Sampler); 5],
     parameters: Parameters,
 ) -> wgpu::BindGroup {
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -68,7 +70,7 @@ pub(super) fn bind(
         });
     }
     entries.push(wgpu::BindGroupEntry {
-        binding: 8,
+        binding: 10,
         resource: buffer.as_entire_binding(),
     });
     device.create_bind_group(&wgpu::BindGroupDescriptor {

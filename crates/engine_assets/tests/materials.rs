@@ -123,17 +123,15 @@ fn unsupported_map_coordinates_and_malformed_tangents_fail_explicitly() {
         "missing_uv"
     );
     let mut wrong_uv = mapped_fixture();
-    wrong_uv.document["materials"][0]["normalTexture"]["texCoord"] = json!(1);
+    wrong_uv.document["materials"][0]["normalTexture"]["texCoord"] = json!(2);
     assert_eq!(
         CharacterAsset::parse(&wrong_uv.bytes()).unwrap_err()[0].code,
         "unsupported_uv_set"
     );
     let mut occlusion = mapped_fixture();
     occlusion.document["materials"][0]["occlusionTexture"] = json!({"index":0});
-    assert_eq!(
-        CharacterAsset::parse(&occlusion.bytes()).unwrap_err()[0].code,
-        "unsupported_material_map"
-    );
+    let imported = CharacterAsset::parse(&occlusion.bytes()).unwrap();
+    assert_eq!(imported.primitives[0].material.occlusion_texture, Some(0));
     for value in [0., 2., f32::NAN] {
         let mut tangent = mapped_fixture();
         let accessor = tangent.document["meshes"][0]["primitives"][0]["attributes"]["TANGENT"]
@@ -153,4 +151,31 @@ fn unsupported_map_coordinates_and_malformed_tangents_fail_explicitly() {
     }
     let asset = CharacterAsset::parse(&Fixture::new().bytes()).unwrap();
     assert_eq!(asset.primitives[0].vertices[0].tangent, [0., 0., 0., 1.]);
+}
+
+#[test]
+fn uv1_occlusion_and_per_map_texture_transforms_preserve_source_contract() {
+    let mut f = mapped_fixture();
+    let uv = f.floats(&[0.2, 0.3, 0.7, 0.8, 0.1, 0.9], 3, "VEC2");
+    f.document["meshes"][0]["primitives"][0]["attributes"]["TEXCOORD_1"] = json!(uv);
+    f.document["extensionsUsed"] = json!(["KHR_texture_transform"]);
+    f.document["extensionsRequired"] = json!(["KHR_texture_transform"]);
+    f.document["materials"][0]["occlusionTexture"] = json!({"index":0,"strength":0.4,"texCoord":1,"extensions":{"KHR_texture_transform":{"offset":[0.25,-0.1],"rotation":0.3,"scale":[2,0.5]}}});
+    f.document["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]["extensions"] =
+        json!({"KHR_texture_transform":{"offset":[1,2],"texCoord":1}});
+    f.document["materials"][0]["normalTexture"]["extensions"] =
+        json!({"KHR_texture_transform":{"scale":[-1,1],"texCoord":1}});
+    let asset = CharacterAsset::parse(&f.bytes()).unwrap();
+    let p = &asset.primitives[0];
+    assert_eq!(p.vertices[0].uv1, [0.2, 0.3]);
+    assert!(p.has_uv1);
+    assert_eq!(p.material.occlusion_texture, Some(0));
+    assert_eq!(p.material.occlusion_strength, 0.4);
+    assert_eq!(p.material.texture_transforms[0].offset, [1., 2.]);
+    assert_eq!(p.material.texture_transforms[0].tex_coord, 1);
+    assert_eq!(p.material.texture_transforms[1].scale, [-1., 1.]);
+    assert_eq!(p.material.texture_transforms[1].tex_coord, 1);
+    assert_eq!(p.material.texture_transforms[4].rotation, 0.3);
+    assert_eq!(p.material.texture_transforms[4].scale, [2., 0.5]);
+    assert_eq!(p.material.texture_transforms[4].tex_coord, 1);
 }

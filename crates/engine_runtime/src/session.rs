@@ -1,11 +1,16 @@
-//! A campaign owns one authoritative scene and at most one prepared replacement.
+//! A campaign owns one authoritative composed world and one prepared candidate.
 //!
-//! Scene-local state starts fresh on entry. Only explicitly session-scoped typed
-//! resources cross a transition, and they enter the destination before startup.
+//! Additive layers share ECS/physics state; explicit persistent groups and
+//! session-scoped resources enter a travel destination before startup. Ordinary
+//! scene-local backend resources are fresh on travel; additive edits reconcile
+//! membership without running gameplay startup or advancing the world clock.
 //! Host asset loading happens while the authoritative world is frozen. A prepared
 //! candidate is an owned Rust value: validation or device admission can discard it
 //! without replacing the active world. Trusted plugins must keep startup free of
 //! external side effects; arbitrary external work cannot be rolled back here.
+
+#[path = "session_layers.rs"]
+mod layers;
 
 use crate::Simulation;
 use engine_core::profiling::ProfileClock;
@@ -13,8 +18,8 @@ use engine_core::{
     EngineBuilder, InputState, Plugin, ResourceScope, SystemTrace, TickProfile, canonical_hash,
 };
 use engine_features::{
-    FeaturesPlugin, SESSION_CONTEXT, SESSION_TRANSITION, SessionContext, SessionTransition, WORLD,
-    WorldDefinition,
+    FeaturesPlugin, LAYER_REQUEST, LAYER_STATE, SESSION_CONTEXT, SESSION_TRANSITION,
+    SceneLayerRequest, SessionContext, SessionTransition, WORLD, WorldDefinition,
 };
 use engine_model::{ComponentRegistry, Scene};
 use serde::{Deserialize, Serialize};
@@ -135,6 +140,7 @@ impl WorldBundle {
                 ));
             }
         }
+        let layers = layers::validate_bundle(self, &definition)?;
         let mut reachable = BTreeSet::from([definition.entry_scene.clone()]);
         loop {
             let previous = reachable.len();
@@ -158,12 +164,12 @@ impl WorldBundle {
                 break;
             }
         }
-        if reachable.len() != self.scenes.len() {
+        if reachable.len() + layers.layers.len() != self.scenes.len() {
             return Err(format!(
                 "World has unreachable scenes: {:?}",
                 self.scenes
                     .keys()
-                    .filter(|id| !reachable.contains(*id))
+                    .filter(|id| !reachable.contains(*id) && !layers.layers.contains_key(*id))
                     .collect::<Vec<_>>()
             ));
         }
@@ -202,9 +208,19 @@ pub enum SessionPhase {
     Failed,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionOperation {
+    #[default]
+    Scene,
+    Layers,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct TransitionTicket {
+    #[serde(default)]
+    pub kind: SessionOperation,
     pub epoch: u32,
     pub edge: String,
     pub from: String,
@@ -216,6 +232,7 @@ pub struct TransitionTicket {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SessionStatus {
+    pub loaded_layers: BTreeSet<String>,
     /// An admission guard, never restored from a save. Hosts also guard owner identity.
     pub epoch: u32,
     pub phase: SessionPhase,
@@ -289,6 +306,7 @@ impl PreparedScene {
 }
 
 pub struct WorldSession {
+    layers: Arc<layers::LayerCatalog>,
     owner: Arc<()>,
     bundle: Arc<WorldBundle>,
     definition: WorldDefinition,
@@ -335,6 +353,19 @@ impl WorldSession {
                 FeaturesPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                // A dormant layer may be the first source of navigation agents.
+                // Choose the optional bridge from the whole pinned bundle so
+                // loading it never changes catalog or checkpoint identity.
+                if bundle.scenes.values().any(|scene| {
+                    scene
+                        .entities
+                        .values()
+                        .any(|entity| entity.components.contains_key(engine_physics::NAV_AGENT))
+                }) {
+                    engine_physics::PhysicsNavigationPlugin
+                        .build(&mut builder)
+                        .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                }
                 if bundle.scenes.values().any(|scene| {
                     scene
                         .entities
@@ -407,10 +438,18 @@ impl WorldSession {
         builder: EngineBuilder,
         mut resources: BTreeMap<String, Value>,
     ) -> Result<Self, SessionError> {
-        if resources.contains_key(SESSION_CONTEXT) || resources.contains_key(SESSION_TRANSITION) {
+        if [
+            SESSION_CONTEXT,
+            SESSION_TRANSITION,
+            LAYER_STATE,
+            LAYER_REQUEST,
+        ]
+        .iter()
+        .any(|key| resources.contains_key(*key))
+        {
             return Err(SessionError::new(
                 "progress_resource_reserved",
-                "Progress cannot replace session context or transition authority",
+                "Progress cannot replace session or scene-layer authority",
                 json!({}),
             ));
         }
@@ -427,14 +466,34 @@ impl WorldSession {
             SESSION_CONTEXT.into(),
             serde_json::to_value(context).expect("session context"),
         );
+        let (entities, layer_state) = layers::initial_entities(
+            &bundle,
+            &active_scene,
+            builder.model_registry(),
+            BTreeMap::new(),
+        )
+        .map_err(|e| SessionError::new("layer_startup", e, json!({})))?;
+        resources.insert(
+            LAYER_STATE.into(),
+            serde_json::to_value(layer_state).expect("layer state"),
+        );
         let engine = builder
             .clone()
-            .build_with_resources(bundle.scenes[&active_scene].clone(), seed, resources)
+            .build_composed(
+                bundle.scenes[&active_scene].clone(),
+                seed,
+                0,
+                resources,
+                entities,
+            )
             .map_err(|error| {
                 SessionError::new("scene_startup", error, json!({"scene":active_scene}))
             })?;
         Self::check_idle_request(&engine)?;
+        let layer_catalog = layers::LayerCatalog::new(&bundle)
+            .map_err(|e| SessionError::new("layer_catalog", e, json!({})))?;
         let session = Self {
+            layers: Arc::new(layer_catalog),
             owner: Arc::new(()),
             bundle: Arc::new(bundle),
             definition,
@@ -461,7 +520,12 @@ impl WorldSession {
         let definition = bundle
             .validate_with_registry(builder.model_registry())
             .map_err(|error| SessionError::new("world_invalid", error, json!({})))?;
-        for name in [SESSION_CONTEXT, SESSION_TRANSITION] {
+        for name in [
+            SESSION_CONTEXT,
+            SESSION_TRANSITION,
+            LAYER_STATE,
+            LAYER_REQUEST,
+        ] {
             if builder.resource_scope(name) != Some(ResourceScope::Scene) {
                 return Err(SessionError::new(
                     "session_contract",
@@ -491,6 +555,10 @@ impl WorldSession {
             .world()
             .resource::<SessionTransition>()
             .is_none_or(|request| request.transition.is_some())
+            || engine
+                .world()
+                .resource::<SceneLayerRequest>()
+                .is_none_or(|r| *r != SceneLayerRequest::default())
         {
             return Err(SessionError::new(
                 "scene_startup_transition",
@@ -528,6 +596,13 @@ impl WorldSession {
         sequence: u64,
         expected_entry: Option<&str>,
     ) -> Result<(), SessionError> {
+        if self.layers.shared_clock && engine.tick() != self.session_tick {
+            return Err(SessionError::new(
+                "composition_clock",
+                "Composed simulation clock differs from the session clock",
+                json!({"simulation_tick":engine.tick(),"session_tick":self.session_tick}),
+            ));
+        }
         let context = engine.world().resource::<SessionContext>().ok_or_else(|| {
             SessionError::new("session_context", "Missing session context", json!({}))
         })?;
@@ -572,11 +647,20 @@ impl WorldSession {
                 json!({"scene":scene}),
             ));
         }
+        layers::validate_live(
+            &self.layers,
+            &self.bundle,
+            scene,
+            engine.world(),
+            self.builder.model_registry(),
+        )
+        .map_err(|e| SessionError::new("scene_layers", e, json!({"scene":scene})))?;
         Ok(())
     }
     /// Lightweight control observation; unlike snapshot(), this does not hash state.
     pub fn status(&self) -> SessionStatus {
         SessionStatus {
+            loaded_layers: self.loaded_layers(),
             epoch: self.epoch,
             phase: if self.failure.is_some() {
                 SessionPhase::Failed
@@ -741,6 +825,9 @@ impl WorldSession {
                 p.report.transition_prepare_ms = p.clock.elapsed_ms(start);
             }
             prepared?;
+        } else if let Err(error) = self.prepare_requested_layers() {
+            self.failure = Some(error.clone());
+            return Err(error);
         }
         Ok(())
     }
@@ -836,13 +923,35 @@ impl WorldSession {
                 SESSION_CONTEXT.into(),
                 serde_json::to_value(context).expect("session context"),
             );
+            let retained = layers::persistent_entities(
+                self.active.engine().world(),
+                self.builder.model_registry(),
+            )
+            .map_err(|e| SessionError::new("persistent_entities", e, json!({})))?;
+            let (entities, layer_state) = layers::initial_entities(
+                &self.bundle,
+                &edge.to,
+                self.builder.model_registry(),
+                retained,
+            )
+            .map_err(|e| SessionError::new("layer_startup", e, json!({})))?;
+            resources.insert(
+                LAYER_STATE.into(),
+                serde_json::to_value(layer_state).expect("layer state"),
+            );
             let engine = self
                 .builder
                 .clone()
-                .build_with_resources(
+                .build_composed(
                     self.bundle.scenes[&edge.to].clone(),
                     self.active.engine().seed(),
+                    if self.layers.shared_clock {
+                        self.session_tick
+                    } else {
+                        0
+                    },
                     resources,
+                    entities,
                 )
                 .map_err(|error| {
                     SessionError::new(
@@ -857,6 +966,7 @@ impl WorldSession {
                 SessionError::new("scene_admission", error, json!({"destination":edge.to}))
             })?;
             let ticket = TransitionTicket {
+                kind: SessionOperation::Scene,
                 epoch: next_epoch,
                 edge: edge_id.into(),
                 from: edge.from.clone(),
@@ -935,7 +1045,9 @@ impl WorldSession {
             .checkpoint()
             .map_err(|error| SessionError::new("scene_admission", error, json!({})))?;
         self.active_scene = candidate.ticket.to.clone();
-        self.active_entry = Some(candidate.ticket.edge.clone());
+        if candidate.ticket.kind == SessionOperation::Scene {
+            self.active_entry = Some(candidate.ticket.edge.clone());
+        }
         self.transition_sequence = candidate.ticket.sequence;
         self.active = candidate.simulation;
         self.epoch = next_epoch;
@@ -961,10 +1073,16 @@ impl WorldSession {
         let next_epoch = self.next_epoch()?;
         self.active
             .engine_mut()
-            .replace_resources(BTreeMap::from([(
-                SESSION_TRANSITION.into(),
-                serde_json::to_value(SessionTransition::default()).expect("transition request"),
-            )]))
+            .replace_resources(BTreeMap::from([
+                (
+                    SESSION_TRANSITION.into(),
+                    serde_json::to_value(SessionTransition::default()).expect("transition request"),
+                ),
+                (
+                    LAYER_REQUEST.into(),
+                    serde_json::to_value(SceneLayerRequest::default()).expect("layer request"),
+                ),
+            ]))
             .map_err(|error| SessionError::new("transition_cancel", error, json!({})))?;
         self.epoch = next_epoch;
         self.pending = None;
@@ -1133,7 +1251,10 @@ impl WorldSession {
             .resource::<SessionContext>()
             .and_then(|context| context.entry_transition.clone());
         Self::check_idle_request(&engine)?;
+        let layer_catalog = layers::LayerCatalog::new(&bundle)
+            .map_err(|e| SessionError::new("layer_catalog", e, json!({})))?;
         let session = Self {
+            layers: Arc::new(layer_catalog),
             owner: Arc::new(()),
             bundle,
             definition,

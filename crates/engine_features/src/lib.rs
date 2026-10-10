@@ -7,21 +7,36 @@ pub mod animation_machine;
 pub mod audio;
 pub mod audio_mixer;
 pub mod camera;
+pub mod foot_plant;
 pub mod grid;
 pub mod ik;
 pub mod input;
+pub mod morph_animation;
 pub mod navigation;
+mod navigation_links;
+mod navigation_mesh_prepare;
+pub mod pose_constraints;
+pub use navigation_links::{
+    MAX_NAVIGATION_LINKS, NavigationLink, NavigationLinkKind, NavigationTraversalCapabilities,
+    navigation_link_flight,
+};
+pub use navigation_mesh_prepare::{
+    NavigationMeshBlocker, NavigationTriangleRecipe, PreparedTriangleNavigation,
+    prepare_triangle_navigation,
+};
 pub mod navigation_prepare;
 pub mod particles;
 pub mod prefab;
 pub mod rig;
 pub mod root_motion;
+pub mod scene_layers;
 pub mod sprite_animation;
 pub mod tiles;
 pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
 mod ui_source;
+pub mod ui_text;
 pub mod world;
 pub use animation::*;
 pub use animation_blend::*;
@@ -32,21 +47,26 @@ pub use audio_mixer::*;
 pub use camera::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
+pub use foot_plant::*;
 pub use grid::*;
 pub use ik::*;
 pub use input::*;
+pub use morph_animation::*;
 pub use navigation::*;
 pub use navigation_prepare::*;
 pub use particles::*;
+pub use pose_constraints::*;
 pub use prefab::*;
 pub use rig::*;
 pub use root_motion::*;
+pub use scene_layers::*;
 use serde_json::{Value, json};
 pub use sprite_animation::*;
 pub use tiles::*;
 pub use ui::*;
 pub use ui_control::*;
 pub use ui_layout::*;
+pub use ui_text::*;
 pub use world::*;
 pub const ANIMATION: &str = "engine.animation@1";
 pub const ANIMATION_STATE: &str = "engine.animation_state@1";
@@ -325,7 +345,10 @@ pub struct FeaturesTypesPlugin;
 impl Plugin for FeaturesTypesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         rig::register(builder)?;
+        morph_animation::register(builder)?;
         ik::register(builder)?;
+        foot_plant::register(builder)?;
+        pose_constraints::register(builder)?;
         animation_machine::register(builder)?;
         animation_blend::register(builder)?;
         animation_controller::register(builder)?;
@@ -337,6 +360,7 @@ impl Plugin for FeaturesTypesPlugin {
         tiles::register(builder)?;
         audio_mixer::register(builder)?;
         world::register(builder)?;
+        scene_layers::register(builder)?;
         builder.register_component::<AnimationClip>(
             ANIMATION,
             descriptor(ANIMATION),
@@ -350,6 +374,7 @@ impl Plugin for FeaturesTypesPlugin {
         builder.register_component::<UiElement>(UI, descriptor(UI), validate_ui)?;
         builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
         ui_layout::register(builder)?;
+        ui_text::register(builder)?;
         ui_control::register(builder)?;
         builder.register_component::<AudioSource>(
             AUDIO_SOURCE,
@@ -535,6 +560,13 @@ impl Plugin for FeaturesPlugin {
         }
         builder.add_system(animation, animation::update)?;
         builder.add_system(
+            SystemDescriptor::new("features.morph_animation")
+                .reads(MORPH_ANIMATION)
+                .writes(MORPH_ANIMATION_STATE)
+                .writes(engine_core::MORPH_WEIGHTS),
+            morph_animation::update,
+        )?;
+        builder.add_system(
             SystemDescriptor::new("features.animation_machine")
                 .before("features.rig")
                 .reads(ANIMATION_MACHINE)
@@ -617,27 +649,33 @@ impl Plugin for FeaturesPlugin {
                 .writes(SPRITE_ANIMATION_STATE),
             sprite_animation::update,
         )?;
+        builder.add_reconcile_system(
+            SystemDescriptor::new("features.reconcile")
+                .writes(RIG_STATE)
+                .writes(ANIMATION_BLEND_STATE)
+                .writes(ANIMATION_CONTROLLER_STATE)
+                .writes(MORPH_ANIMATION_STATE)
+                .writes(TWO_BONE_IK_STATE)
+                .writes(FOOT_PLANT_STATE)
+                .writes(JOINT_CONSTRAINT_STATE)
+                .writes(SPRITE_ANIMATION_STATE)
+                .writes(PARTICLE_STATE)
+                .writes(AUDIO_STATE)
+                .writes(AUDIO_MIXER_STATE)
+                .writes(UI_STATE),
+            reconcile,
+        )?;
         builder.add_restore_validator(validate_world);
         Ok(())
     }
 }
 fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    ui::validate_actions(world)?;
-    ui_control::validate_actions(world)?;
-    animation::initialize(world, context)?;
-    rig::initialize(world, context)?;
-    animation_machine::initialize(world)?;
-    animation_blend::initialize(world)?;
-    animation_controller::initialize(world)?;
-    camera::initialize(world, context)?;
-    audio::initialize(world, context)?;
-    audio_mixer::initialize(world, context)?;
-    particles::initialize(world, context)?;
-    sprite_animation::initialize(world, context)?;
-    ui::update(world, context)
+    reconcile(world, context)
 }
+
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
     animation::validate_world(world)?;
+    morph_animation::validate_world(world)?;
     rig::validate_world(world)?;
     animation_machine::validate_world(world)?;
     animation_blend::validate_world(world)?;
@@ -651,4 +689,42 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     sprite_animation::validate_world(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)
+}
+
+/// Admission of a closed entity fragment must not advance or resample retained
+/// clocks/poses. New entities acquire the same initial state as fresh startup;
+/// their one-time sprite entry events are part of successful admission.
+fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    ui::validate_actions(world)?;
+    ui_control::validate_actions(world)?;
+    animation::initialize(world, context)?;
+    morph_animation::initialize(world, context)?;
+    rig::initialize(world, context)?;
+    animation_machine::initialize(world)?;
+    animation_blend::initialize(world)?;
+    animation_controller::initialize(world)?;
+    camera::initialize(world, context)?;
+    audio::initialize(world, context)?;
+    audio_mixer::initialize(world, context)?;
+    particles::initialize(world, context)?;
+    sprite_animation::initialize(world, context)?;
+    for id in world.query::<UiElement>() {
+        if world.get::<UiState>(&id).is_some() {
+            continue;
+        }
+        let element = world.get::<UiElement>(&id).unwrap().clone();
+        let resource = element
+            .binding
+            .as_ref()
+            .map(|binding| world.resource_json(&binding.resource))
+            .transpose()?;
+        world.insert(
+            &id,
+            UiState {
+                text: ui::resolve_ui_text(&element, resource.as_ref())?,
+                visible: element.visible,
+            },
+        )?;
+    }
+    Ok(())
 }

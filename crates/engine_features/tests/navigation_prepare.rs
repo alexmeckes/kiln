@@ -31,6 +31,8 @@ fn route(prepared: &NavigationPreparation, start: [f32; 3], goal: [f32; 3]) -> N
     route_navigation(
         &prepared.bake,
         &NavigationRouteRequest {
+            traversal: None,
+            excluded_links: Default::default(),
             start,
             goal,
             profile: NavigationQueryProfile {

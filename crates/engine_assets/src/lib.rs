@@ -5,7 +5,10 @@
 //! Skinning uses `inverse(mesh_world) * joint_world * inverse_bind` in that order.
 //! No root normalization or coordinate-system conversion is performed.
 mod animation;
+mod morph;
+pub use morph::morph_vertices;
 mod geometry;
+mod morph_animation;
 mod parse;
 pub mod retarget;
 pub use retarget::*;
@@ -24,6 +27,8 @@ pub const MAX_SKINS: usize = 32;
 pub const MAX_JOINTS: usize = 64;
 pub const MAX_PRIMITIVES: usize = 2048;
 pub const MAX_VERTICES: usize = 500_000;
+pub const MAX_MORPH_TARGETS: usize = 32;
+pub const MAX_MORPH_VERTICES: usize = 2_000_000;
 pub const MAX_INDICES: usize = 1_500_000;
 pub const MAX_CLIPS: usize = 32;
 pub const MAX_CLIP_TICKS: u32 = 36_000;
@@ -100,6 +105,8 @@ pub struct Vertex {
     /// rendering may derive a frame from the deformed surface and UV gradients.
     pub tangent: [f32; 4],
     pub uv: [f32; 2],
+    #[serde(default)]
+    pub uv1: [f32; 2],
     /// Indices into the associated skin's joint list, not glTF node indices.
     pub joints: [u16; 4],
     /// Nonnegative, normalized influences. Unskinned vertices use [1,0,0,0].
@@ -121,6 +128,28 @@ pub struct Material {
     pub emissive: [f32; 3],
     pub emissive_texture: Option<usize>,
     pub double_sided: bool,
+    pub occlusion_texture: Option<usize>,
+    pub occlusion_strength: f32,
+    /// Color, normal, metallic/roughness, emissive, occlusion.
+    pub texture_transforms: [TextureTransform; 5],
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TextureTransform {
+    pub offset: [f32; 2],
+    pub scale: [f32; 2],
+    pub rotation: f32,
+    pub tex_coord: u32,
+}
+impl Default for TextureTransform {
+    fn default() -> Self {
+        Self {
+            offset: [0.; 2],
+            scale: [1.; 2],
+            rotation: 0.,
+            tex_coord: 0,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -137,10 +166,18 @@ impl Material {
             self.normal_texture,
             self.metallic_roughness_texture,
             self.emissive_texture,
+            self.occlusion_texture,
         ]
         .into_iter()
         .flatten()
     }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct MorphTarget {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub tangents: Vec<[f32; 3]>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -153,6 +190,11 @@ pub struct Primitive {
     pub indices: Vec<u32>,
     pub material: Material,
     pub has_uv: bool,
+    pub has_uv1: bool,
+    #[serde(default)]
+    pub morph_targets: Vec<MorphTarget>,
+    #[serde(default)]
+    pub morph_weights: Vec<f32>,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -173,12 +215,21 @@ pub struct TransformTrack {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct MorphTrack {
+    pub node: usize,
+    /// One sample at each 60 Hz tick, in source target order.
+    pub samples: Vec<Vec<f32>>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct AnimationClip {
     pub index: usize,
     pub name: String,
     /// ceil(source duration * 60); the final sample holds the exact source endpoint.
     pub duration_ticks: u32,
     pub tracks: Vec<TransformTrack>,
+    #[serde(default)]
+    pub morph_tracks: Vec<MorphTrack>,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -248,6 +299,8 @@ pub struct Inspection {
     pub clips: Vec<ClipSummary>,
     pub textures: usize,
     pub decoded_image_bytes: usize,
+    pub morph_targets: usize,
+    pub morph_vertices: usize,
     pub warnings: Vec<Diagnostic>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -258,6 +311,7 @@ pub struct ClipSummary {
     pub duration_ticks: u32,
     pub tracks: usize,
     pub samples: usize,
+    pub morph_tracks: usize,
 }
 impl CharacterAsset {
     pub fn parse(bytes: &[u8]) -> Result<Self, Vec<Diagnostic>> {
@@ -280,10 +334,21 @@ impl CharacterAsset {
                     name: c.name.clone(),
                     duration_ticks: c.duration_ticks,
                     tracks: c.tracks.len(),
-                    samples: c.tracks.iter().map(|t| t.samples.len()).sum(),
+                    morph_tracks: c.morph_tracks.len(),
+                    samples: c.tracks.iter().map(|t| t.samples.len()).sum::<usize>()
+                        + c.morph_tracks
+                            .iter()
+                            .map(|t| t.samples.iter().map(Vec::len).sum::<usize>())
+                            .sum::<usize>(),
                 })
                 .collect(),
             textures: self.textures.len(),
+            morph_targets: self.primitives.iter().map(|p| p.morph_targets.len()).sum(),
+            morph_vertices: self
+                .primitives
+                .iter()
+                .map(|p| p.morph_targets.len() * p.vertices.len())
+                .sum(),
             decoded_image_bytes: self.images.values().map(|i| i.rgba.len()).sum(),
             warnings: self.warnings.clone(),
         }

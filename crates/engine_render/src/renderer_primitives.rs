@@ -70,6 +70,7 @@ pub(super) fn cube_geometry() -> (Vec<Vertex>, Vec<u16>) {
         };
         vertices.extend(positions.into_iter().zip(uvs).map(|(position, uv)| Vertex {
             position,
+            uv1: [0.; 2],
             normal,
             uv,
             joints: [0; 4],
@@ -100,6 +101,7 @@ pub(super) fn sphere_geometry() -> (Vec<Vertex>, Vec<u16>) {
                 joints: [0; 4],
                 weights: [1., 0., 0., 0.],
                 tangent: [0., 0., 0., 1.],
+                uv1: [0.; 2],
                 normal: normal.to_array(),
             });
         }

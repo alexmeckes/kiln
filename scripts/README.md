@@ -11,6 +11,7 @@ operations. Scripts are callers of those operations, not alternate engine APIs.
 | --- | --- | --- |
 | Rebuild the bundled browser runtime | `./scripts/build-web.sh` | Uses the pinned Rust/bindgen versions; generates `web/pkg`. Pair with a fresh native CLI after runtime changes. |
 | Verify the bundled native/Wasm runtime | `node scripts/check-conformance.mjs` | Requires fresh `target/debug/engine` and `web/pkg`; compares complete state. |
+| Verify pose modifiers, morph playback and blended events | `node crates/engine_features/examples/verify_animation_expansion.mjs` | Builds matching release native/Wasm examples with pinned bindgen, then compares complete catalogs, snapshots, checkpoints and saved continuations. Writes `target/animation-expansion-conformance/`; no game startup, authored writes or browser/GPU claim. See [animation contracts](../docs/animation-modifiers.md). |
 | Exercise agent discovery and guarded authoring | `python3 scripts/check-agent-workflow.py` | Creates an isolated temporary project and uses MCP to inspect, edit, test and export. |
 | Verify an independent project | `target/debug/engine test --project examples/engine-lab` | Requires that project's current build; runs its declared scenarios and Rust tests. |
 | Verify terrain preparation and gameplay | `node scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY` | Requires a current Engine Lab; retains detached previews, native/Wasm snapshots and save continuations without publishing scene edits. |
@@ -57,3 +58,35 @@ Draft terrain/mechanisms artwork is staged in a temporary visible project direct
 public asset imports reject hidden paths. The script removes that directory
 before observing query guards; the imported asset and scratch evidence remain.
 Draft mode never replaces the authored source artwork or publishes a scene.
+
+## Isolated renderer capability fixture
+
+`python3 scripts/serve-render-capabilities.py --port UNUSED_PORT --web web` serves
+`fixtures/render-capabilities.html` and the current generated web package read-only.
+It does not compile, start a browser, run game startup or write authored content.
+Open the printed URL through browser UI, then exercise both `backend=webgpu` and
+`backend=webgl`. Controls expose local shadows, UV1/UV transforms, occlusion, morphs,
+distance LOD and shared geometry instances. Visible observations compare the entire
+isolated state before and after draw/pick. [Renderer contracts](../docs/render-capabilities.md)
+state limits and focused checks. Retain screenshots/readouts under `test-results/`
+with the build identity; those observations do not verify later builds.
+
+The same server exposes `/ui-text-capabilities.html`. Its Wide, Narrow and Narrow
+scrolled controls exercise measured rich text, grid columns, intrinsic heights and
+truncation through the real shared DOM host. It loads the bundled regular/italic
+FontFaces, compares painted fragment advance widths with Rust (0.1 CSS pixel
+device tolerance), and checks complete state remains unchanged. This tolerance is
+only a browser painting observation; native/Wasm reports are compared exactly by
+`node crates/engine_features/examples/verify_ui_text.mjs`, which builds its engine-only
+fixture and writes `target/ui-text-conformance`. `scripts/check-ui-text-host.mjs`
+covers font device failures, cancellation, literal spans and retained DOM nodes
+with controlled mocks; it is included in `npm run test:host`.
+
+`node crates/engine_runtime/examples/verify_scene_layers.mjs` compares exact native/Wasm composed-world snapshots and solver checkpoints, including additive floor contacts, unload persistence, save continuation and travel. It uses independent engine contracts and writes evidence under `target/scene-layers-conformance`.
+
+The fixture server also exposes `/world-layers.html?backend=webgpu` and
+`?backend=webgl`. Its run control admits an additive floor, checks shared physical
+contacts, saves/restores exact state, unloads/reloads, and travels with a persistent
+entity while verifying the source stays frozen during candidate preparation.
+
+`node crates/engine_physics/examples/verify_geometry_queries.mjs` compares complete native/Wasm hull/compound simulation and filtered query observations. `node crates/engine_physics/examples/verify_navigation_advanced.mjs` compares traversal, obstacle and crowd state including midair checkpoint continuation. See the bounded [3D collision](../docs/physics3d-geometry.md) and [navigation](../docs/navigation.md) contracts.

@@ -7,6 +7,8 @@ mod legacy;
 
 pub(super) struct ImportedPrimitive {
     pub node: usize,
+    pub morph_targets: Vec<engine_assets::MorphTarget>,
+    pub morph_weights: Vec<f32>,
     pub source_world: Mat4,
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -17,8 +19,10 @@ pub(super) struct ImportedPrimitive {
     pub normal_texture: Option<usize>,
     pub metallic_roughness_texture: Option<usize>,
     pub emissive_texture: Option<usize>,
+    pub occlusion_texture: Option<usize>,
     pub features: material::Values,
     pub has_uv: bool,
+    pub has_uv1: bool,
     pub double_sided: bool,
 }
 pub(super) struct ImportedTexture {
@@ -42,16 +46,29 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
         Ok(asset) => asset,
         Err(diagnostics) => {
             // Existing static imports accepted reflected/sheared node matrices. Preserve
-            // that baked, no-selector path; never bypass character/animation validation.
+            // that baked, no-selector path; never bypass character/animation or
+            // morph validation. Even zero/default weights carry source meaning.
             let legacy_transform = diagnostics.iter().all(|diagnostic| {
                 matches!(
                     diagnostic.code.as_str(),
                     "node_transform" | "unsupported_local_shear"
                 )
             });
-            let static_only = legacy_transform
-                && gltf::Gltf::from_slice(bytes)
-                    .is_ok_and(|g| g.skins().next().is_none() && g.animations().next().is_none());
+            let static_only = if legacy_transform {
+                gltf::Gltf::from_slice(bytes).is_ok_and(|g| {
+                    g.skins().next().is_none()
+                        && g.animations().next().is_none()
+                        && g.nodes().all(|node| node.weights().is_none())
+                        && g.meshes().all(|mesh| {
+                            mesh.weights().is_none()
+                                && mesh
+                                    .primitives()
+                                    .all(|primitive| primitive.morph_targets().next().is_none())
+                        })
+                })
+            } else {
+                false
+            };
             if static_only {
                 return legacy::parse(bytes).map(from_legacy);
             }
@@ -76,6 +93,8 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
             .into_iter()
             .map(|p| ImportedPrimitive {
                 node: p.node,
+                morph_targets: p.morph_targets,
+                morph_weights: p.morph_weights,
                 source_world: Mat4::from_cols_array_2d(&asset.nodes[p.node].world_matrix),
                 vertices: p
                     .vertices
@@ -84,6 +103,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
                         position: v.position,
                         normal: v.normal,
                         uv: v.uv,
+                        uv1: v.uv1,
                         joints: v.joints,
                         weights: v.weights,
                         tangent: v.tangent,
@@ -97,9 +117,11 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
                 normal_texture: p.material.normal_texture,
                 metallic_roughness_texture: p.material.metallic_roughness_texture,
                 emissive_texture: p.material.emissive_texture,
+                occlusion_texture: p.material.occlusion_texture,
                 features: material::Values::imported(&p.material),
                 double_sided: p.material.double_sided,
                 has_uv: p.has_uv,
+                has_uv1: p.has_uv1,
             })
             .collect(),
         textures: asset
@@ -140,10 +162,10 @@ pub(super) fn parse(bytes: &[u8]) -> Result<ImportedAsset, String> {
 fn from_legacy(asset: legacy::ImportedAsset) -> ImportedAsset {
     ImportedAsset {
         primitives: asset.primitives.into_iter().map(|p| ImportedPrimitive {
-            node:0,source_world:Mat4::IDENTITY,vertices:p.vertices,indices:p.indices,
+            node:0,morph_targets:Vec::new(),morph_weights:Vec::new(),source_world:Mat4::IDENTITY,vertices:p.vertices,indices:p.indices,
             color:p.color,roughness:p.roughness,metallic:p.metallic,color_texture:p.color_texture,
-            has_uv:p.has_uv,double_sided:true,
-            normal_texture:None,metallic_roughness_texture:None,emissive_texture:None,
+            has_uv:p.has_uv,has_uv1:false,double_sided:true,
+            normal_texture:None,metallic_roughness_texture:None,emissive_texture:None,occlusion_texture:None,
             features:material::Values { double_sided:true,..Default::default() },
         }).collect(),
         nodes:Vec::new(),skins:Vec::new(),animated:false,min:asset.min,max:asset.max,

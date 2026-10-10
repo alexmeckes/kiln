@@ -1,0 +1,361 @@
+//! Deterministic font metrics and rich text. Rust resolves line breaks and run
+//! positions; the browser paints that result using the identical bundled fonts.
+use engine_core::{Component, EngineBuilder};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use ttf_parser::{Face, Tag};
+
+pub const UI_TEXT: &str = "engine.ui_text@1";
+pub const MAX_TEXT_SPANS: usize = 128;
+pub const MAX_TEXT_LINES: usize = 256;
+pub const FONT_LICENSE: &str = include_str!("../assets/fonts/OFL.txt");
+const REGULAR: &[u8] = include_bytes!("../assets/fonts/Roboto.ttf");
+const ITALIC: &[u8] = include_bytes!("../assets/fonts/Roboto-Italic.ttf");
+
+/// Hash-bound family prevents a restored page or another runtime from silently
+/// substituting different bytes under an existing FontFace name.
+pub fn ui_font_family() -> &'static str {
+    use sha2::{Digest, Sha256};
+    static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    NAME.get_or_init(|| {
+        let mut digest = Sha256::new();
+        digest.update(REGULAR);
+        digest.update(ITALIC);
+        format!("EngineRoboto-{:x}", digest.finalize())
+    })
+}
+
+/// Bytes used by both native measurement and the host FontFace. Hosts must not
+/// substitute a system font for measured content. No network font dependency.
+pub fn ui_font_bytes(italic: bool) -> &'static [u8] {
+    if italic { ITALIC } else { REGULAR }
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiTextWrap {
+    None,
+    #[default]
+    Word,
+    Character,
+}
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UiTextAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiTextSpan {
+    pub text: String,
+    pub color: Option<[f32; 4]>,
+    pub font_size: Option<f32>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiText {
+    /// Empty spans measure the live UiState text (or authored UiElement text).
+    /// Explicit spans replace it and cannot be combined with resource binding.
+    pub spans: Vec<UiTextSpan>,
+    pub wrap: UiTextWrap,
+    pub align: UiTextAlign,
+    pub line_height: f32,
+    pub letter_spacing: f32,
+    pub max_lines: usize,
+}
+impl Default for UiText {
+    fn default() -> Self {
+        Self {
+            spans: Vec::new(),
+            wrap: UiTextWrap::Word,
+            align: UiTextAlign::Start,
+            line_height: 1.2,
+            letter_spacing: 0.,
+            max_lines: MAX_TEXT_LINES,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UiTextFragment {
+    pub text: String,
+    pub position: [f32; 2],
+    pub size: [f32; 2],
+    pub color: [f32; 4],
+    pub font_size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct UiTextReport {
+    pub font: String,
+    pub plain_text: String,
+    pub size: [f32; 2],
+    pub unwrapped_width: f32,
+    pub line_count: usize,
+    pub truncated: bool,
+    pub missing_glyphs: usize,
+    pub letter_spacing: f32,
+    pub fragments: Vec<UiTextFragment>,
+}
+
+pub fn validate_ui_text(text: &UiText) -> Result<(), String> {
+    if text.spans.len() > MAX_TEXT_SPANS
+        || text.spans.iter().map(|span| span.text.len()).sum::<usize>() > 8192
+        || !text.line_height.is_finite()
+        || !(1.0..=4.0).contains(&text.line_height)
+        || !text.letter_spacing.is_finite()
+        || !(0.0..=64.).contains(&text.letter_spacing)
+        || !(1..=MAX_TEXT_LINES).contains(&text.max_lines)
+    {
+        return Err("UI text exceeds span, byte, spacing or line bounds".into());
+    }
+    for span in &text.spans {
+        if span
+            .font_size
+            .is_some_and(|v| !v.is_finite() || !(6.0..=256.0).contains(&v))
+            || span.color.is_some_and(|color| {
+                color
+                    .iter()
+                    .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+            })
+            || span
+                .text
+                .chars()
+                .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        {
+            return Err("Invalid rich text span size, color or control character".into());
+        }
+    }
+    Ok(())
+}
+
+struct Glyph {
+    character: char,
+    span: usize,
+    advance: f32,
+    line_height: f32,
+}
+struct RunStyle {
+    size: f32,
+    line_height: f32,
+    color: [f32; 4],
+    bold: bool,
+    italic: bool,
+    underline: bool,
+}
+
+/// Measures unshaped Unicode scalar glyphs, with kerning/ligatures disabled in
+/// both paths. Unsupported code points render U+FFFD and are counted explicitly.
+/// Complex-script shaping/bidi are not inferred from a browser's font fallback.
+pub fn measure_ui_text(
+    text: &UiText,
+    plain: &str,
+    font_size: f32,
+    color: [f32; 4],
+    width: f32,
+) -> Result<UiTextReport, String> {
+    validate_ui_text(text)?;
+    if plain.len() > 8192
+        || !font_size.is_finite()
+        || !(6.0..=256.0).contains(&font_size)
+        || color
+            .iter()
+            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+        || !width.is_finite()
+        || !(0.0..=32768.).contains(&width)
+    {
+        return Err("Invalid text measurement input".into());
+    }
+    let fallback = [UiTextSpan {
+        text: plain.into(),
+        ..Default::default()
+    }];
+    let spans = if text.spans.is_empty() {
+        &fallback[..]
+    } else {
+        &text.spans
+    };
+    let mut glyphs = Vec::new();
+    let mut styles = Vec::new();
+    let mut missing = 0;
+    let mut plain_text = String::new();
+    for (index, span) in spans.iter().enumerate() {
+        let mut face = Face::parse(ui_font_bytes(span.italic), 0).map_err(|e| e.to_string())?;
+        face.set_variation(
+            Tag::from_bytes(b"wght"),
+            if span.bold { 700. } else { 400. },
+        );
+        let size = span.font_size.unwrap_or(font_size);
+        let scale = size / f32::from(face.units_per_em());
+        // A shared line height accommodates real ascent/descent metrics as well
+        // as the authored leading. Each run retains its own glyph metrics.
+        let natural = f32::from(face.ascender() - face.descender() + face.line_gap()) * scale;
+        let line_height = (size * text.line_height).max(natural);
+        let replacement = face
+            .glyph_index('\u{fffd}')
+            .ok_or("Bundled font lacks replacement glyph")?;
+        let normalized = span
+            .text
+            .replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\t', "    ");
+        if normalized.chars().any(|ch| ch.is_control() && ch != '\n') {
+            return Err("UI text contains unsupported control characters".into());
+        }
+        plain_text.push_str(&normalized);
+        for character in normalized.chars() {
+            let (character, advance) = if character == '\n' {
+                (character, 0.)
+            } else {
+                let glyph = face.glyph_index(character);
+                if glyph.is_none() {
+                    missing += 1;
+                }
+                (
+                    if glyph.is_some() {
+                        character
+                    } else {
+                        '\u{fffd}'
+                    },
+                    f32::from(
+                        face.glyph_hor_advance(glyph.unwrap_or(replacement))
+                            .unwrap_or(0),
+                    ) * scale
+                        + text.letter_spacing,
+                )
+            };
+            glyphs.push(Glyph {
+                character,
+                span: index,
+                advance,
+                line_height,
+            });
+        }
+        styles.push(RunStyle {
+            size,
+            line_height,
+            color: span.color.unwrap_or(color),
+            bold: span.bold,
+            italic: span.italic,
+            underline: span.underline,
+        });
+    }
+    if plain_text.len() > 8192 {
+        return Err("Expanded UI text exceeds 8192 bytes".into());
+    }
+    let unwrapped_width = glyphs
+        .split(|g| g.character == '\n')
+        .map(|line| line.iter().map(|g| g.advance).sum::<f32>())
+        .fold(0., f32::max);
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while start < glyphs.len() && lines.len() < text.max_lines {
+        let mut end = start;
+        let mut used = 0.;
+        let mut break_at = None;
+        while end < glyphs.len() && glyphs[end].character != '\n' {
+            let glyph = &glyphs[end];
+            if text.wrap != UiTextWrap::None && end > start && used + glyph.advance > width {
+                if text.wrap == UiTextWrap::Word
+                    && let Some(at) = break_at
+                {
+                    end = at;
+                }
+                break;
+            }
+            used += glyph.advance;
+            end += 1;
+            if glyph.character.is_whitespace() {
+                break_at = Some(end);
+            }
+        }
+        lines.push((start, end));
+        start = if end < glyphs.len() && glyphs[end].character == '\n' {
+            end + 1
+        } else {
+            end
+        };
+    }
+    let trailing_newline = glyphs.last().is_some_and(|g| g.character == '\n');
+    if (glyphs.is_empty() || trailing_newline) && lines.len() < text.max_lines {
+        lines.push((glyphs.len(), glyphs.len()));
+    }
+    let truncated = start < glyphs.len()
+        || (trailing_newline && lines.last() != Some(&(glyphs.len(), glyphs.len())));
+    let mut fragments = Vec::new();
+    let mut height = 0.;
+    let mut max_width: f32 = 0.;
+    for (start, end) in &lines {
+        let line = &glyphs[*start..*end];
+        let line_width = line.iter().map(|g| g.advance).sum::<f32>();
+        let empty_height = glyphs
+            .get(*start)
+            .or_else(|| glyphs.last())
+            .map(|glyph| glyph.line_height)
+            .unwrap_or_else(|| {
+                styles
+                    .first()
+                    .map_or(font_size * text.line_height, |style| style.line_height)
+            });
+        let line_height = line
+            .iter()
+            .map(|g| g.line_height)
+            .fold(empty_height, f32::max);
+        let mut x = match text.align {
+            UiTextAlign::Start => 0.,
+            UiTextAlign::Center => (width - line_width).max(0.) / 2.,
+            UiTextAlign::End => (width - line_width).max(0.),
+        };
+        let mut cursor = *start;
+        while cursor < *end {
+            let span = glyphs[cursor].span;
+            let next = (cursor..*end)
+                .find(|i| glyphs[*i].span != span)
+                .unwrap_or(*end);
+            let run = &glyphs[cursor..next];
+            let run_width = run.iter().map(|g| g.advance).sum();
+            let style = &styles[span];
+            fragments.push(UiTextFragment {
+                text: run.iter().map(|g| g.character).collect(),
+                position: [x, height],
+                size: [run_width, line_height],
+                color: style.color,
+                font_size: style.size,
+                bold: style.bold,
+                italic: style.italic,
+                underline: style.underline,
+            });
+            x += run_width;
+            cursor = next;
+        }
+        max_width = max_width.max(line_width);
+        height += line_height;
+    }
+    Ok(UiTextReport {
+        font: ui_font_family().into(),
+        plain_text,
+        size: [max_width, height],
+        unwrapped_width,
+        line_count: lines.len(),
+        truncated,
+        missing_glyphs: missing,
+        letter_spacing: text.letter_spacing,
+        fragments,
+    })
+}
+
+pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<UiText>(UI_TEXT,json!({
+        "requires":[crate::UI],
+        "description":"Measured rich text with the embedded OFL Roboto font. Empty spans use live bound text. Rust owns line breaks and positions; browser paints identical font bytes without kerning/ligatures. No complex shaping/bidi or system-font fallback.",
+        "fields":{"spans":"0..128 {text,color?:float4,font_size?:6..256,bold?:bool,italic?:bool,underline?:bool}; <=8192 UTF-8 bytes; explicit spans cannot coexist with UI binding","wrap":"none | word | character; default word","align":"start | center | end","line_height":"1..4; default 1.2","letter_spacing":"0..64 CSS pixels","max_lines":"1..256"}
+    }),validate_ui_text).map(|_| ())
+}

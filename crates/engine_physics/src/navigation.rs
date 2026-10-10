@@ -9,8 +9,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "navigation_avoidance.rs"]
+mod avoidance;
+#[path = "navigation_obstacles.rs"]
+mod obstacles;
+pub use obstacles::{
+    MAX_NAVIGATION_OBSTACLES, NAVIGATION_OBSTACLE, NavigationObstacle, NavigationObstacleSample,
+};
 #[path = "navigation_runtime.rs"]
 mod runtime;
+pub use avoidance::{NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample};
 pub const NAV_AGENT: &str = "engine.navigation_agent@1";
 pub const NAVIGATION_AGENT_STATE: &str = "engine.navigation_agent_state@1";
 pub const MAX_NAVIGATION_AGENTS: usize = 64;
@@ -18,6 +26,10 @@ pub const MAX_NAVIGATION_AGENTS: usize = 64;
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NavigationAgent {
+    pub traversal: bool,
+    pub max_drop: f32,
+    pub excluded_links: BTreeSet<String>,
+    pub avoidance: Option<NavigationAvoidance>,
     pub mesh: String,
     /// Static-world floor point, not a body-center point or local translation.
     pub destination: Option<[f32; 3]>,
@@ -34,6 +46,10 @@ pub struct NavigationAgent {
 impl Default for NavigationAgent {
     fn default() -> Self {
         Self {
+            traversal: false,
+            max_drop: 10.,
+            excluded_links: BTreeSet::new(),
+            avoidance: None,
             mesh: String::new(),
             destination: None,
             speed: 2.,
@@ -64,6 +80,12 @@ pub enum NavigationStatus {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationSample {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steering: Option<NavigationSteeringSample>,
+    #[serde(default)]
+    pub jump: bool,
+    #[serde(default)]
+    pub traversing: bool,
     pub tick: u64,
     pub start: [f32; 3],
     pub target: Option<[f32; 3]>,
@@ -74,6 +96,12 @@ pub struct NavigationSample {
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationAgentState {
+    #[serde(default)]
+    pub admitted_tick: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub obstacles: Vec<NavigationObstacleSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traversal: Option<NavigationTraversalState>,
     pub status: NavigationStatus,
     pub reason: String,
     pub route: Option<NavigationRoute>,
@@ -85,6 +113,15 @@ pub struct NavigationAgentState {
     pub sample: Option<NavigationSample>,
     /// Last sampled policy, allowing a pending game destination change on restore.
     pub settings: Option<NavigationAgent>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationTraversalState {
+    pub link: String,
+    pub started_tick: u64,
+    pub timeout_ticks: u32,
+    pub airborne: bool,
 }
 
 /// Derived cache is intentionally absent from snapshots/checkpoints. Restoring
@@ -111,6 +148,16 @@ fn finite_point(point: &[f32; 3]) -> bool {
     point.iter().all(|v| v.is_finite() && v.abs() <= 100_000.)
 }
 fn validate_agent(agent: &NavigationAgent) -> Result<(), String> {
+    if let Some(avoidance) = &agent.avoidance {
+        avoidance.validate()?;
+    }
+    if !agent.max_drop.is_finite()
+        || !(0. ..=100.).contains(&agent.max_drop)
+        || agent.excluded_links.len() > 256
+        || agent.excluded_links.iter().any(|id| !canonical_id(id))
+    {
+        return Err("Invalid navigation traversal bounds or excluded link IDs".into());
+    }
     if !canonical_id(&agent.mesh)
         || agent.destination.as_ref().is_some_and(|p| !finite_point(p))
         || !agent.speed.is_finite()
@@ -130,8 +177,9 @@ fn validate_agent(agent: &NavigationAgent) -> Result<(), String> {
     Ok(())
 }
 fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
-    if state.reason.len() > 512
-        || state.waypoint > 2049
+    if state.admitted_tick > engine_core::MAX_TICK
+        || state.reason.len() > 512
+        || state.waypoint > 2561
         || state.planned_tick > engine_core::MAX_TICK
         || state.replan_count > 32
         || state.blocked_ticks > 3600
@@ -142,8 +190,8 @@ fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
         validate_agent(settings)?;
     }
     if let Some(route) = &state.route {
-        if route.waypoints.len() > 2050
-            || route.regions.len() > 2049
+        if route.waypoints.len() > 2562
+            || route.regions.len() > 2561
             || route.portals.len() > 2048
             || route.reason.len() > 512
             || state.waypoint >= route.waypoints.len().max(1)
@@ -154,7 +202,7 @@ fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
             engine_features::NavigationRouteStatus::Found => {
                 if route.waypoints.len() < 2
                     || route.regions.len() + 1 != route.waypoints.len()
-                    || route.portals.len() + 2 != route.waypoints.len()
+                    || route.portals.len() + route.traversals.len() * 2 + 2 != route.waypoints.len()
                     || state.waypoint == 0
                     || !matches!(
                         state.status,
@@ -187,6 +235,30 @@ fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
     {
         return Err("Navigation status/cursor without a route".into());
     }
+    if let Some(traversal) = &state.traversal
+        && (!canonical_id(&traversal.link)
+            || traversal.started_tick > engine_core::MAX_TICK
+            || !(1..=3600).contains(&traversal.timeout_ticks)
+            || state.status != NavigationStatus::Following
+            || state.waypoint == 0
+            || state
+                .route
+                .as_ref()
+                .and_then(|r| r.traversals.get(&(state.waypoint - 1)))
+                != Some(&traversal.link))
+    {
+        return Err("Navigation traversal state is inconsistent with its route segment".into());
+    }
+    if let Some(sample) = &state.sample
+        && (sample.traversing != state.traversal.is_some()
+            || (sample.jump && !sample.traversing)
+            || state
+                .traversal
+                .as_ref()
+                .is_some_and(|t| t.started_tick > sample.tick))
+    {
+        return Err("Navigation traversal sample does not match its active phase".into());
+    }
     if let Some(sample) = &state.sample
         && (sample.tick > engine_core::MAX_TICK
             || !finite_point(&sample.start)
@@ -194,7 +266,7 @@ fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
             || !sample.speed.is_finite()
             || !(0. ..=120.).contains(&sample.speed)
             || sample.blocked_before > 3600
-            || sample.requested != runtime::displacement(sample.start, sample.target, sample.speed))
+            || sample.requested != runtime::sampled_displacement(sample)?)
     {
         return Err("Navigation sampled intent is invalid".into());
     }
@@ -204,11 +276,12 @@ fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    obstacles::register(builder)?;
     builder.register_component::<NavigationAgent>(NAV_AGENT,json!({
         "requires":[crate::CHARACTER_CONTROLLER,crate::CHARACTER_MOTOR,crate::CHARACTER_MOTION],
         "entity_references":["/mesh"],
         "description":"World-foot destinations on a static navigation surface. Physics capsule dimensions determine clearance. Owns per-tick CharacterMotion; conflicts with root-motion authority. Explicit region closures and bounded blockage retries; moving goals are throttled by replan_interval.",
-        "fields":{"mesh":{"type":"entity_id","requires":[NAVIGATION_MESH]},"destination":"world foot float3 or null","speed":"0..120, also <= controller max_speed","arrival_radius":"0.01..2 metres, final waypoint only","projection_distance":"0..10 metres","blocked_ticks":"1..3600 consecutive no-progress samples","replan_interval":"1..3600 ticks","max_replans":"0..32 blockage retries","enabled":"boolean","excluded_regions":"up to 512 region UUIDs"}
+        "fields":{"traversal":"bool, default false","max_drop":"0..100 meters","excluded_links":"up to256 existing link UUIDs","avoidance":"optional {neighbor_distance,horizon_seconds,margin}","mesh":{"type":"entity_id","requires":[NAVIGATION_MESH]},"destination":"world foot float3 or null","speed":"0..120, also <= controller max_speed","arrival_radius":"0.01..2 metres, final waypoint only","projection_distance":"0..10 metres","blocked_ticks":"1..3600 consecutive no-progress samples","replan_interval":"1..3600 ticks","max_replans":"0..32 blockage retries","enabled":"boolean","excluded_regions":"up to 512 region UUIDs"}
     }),validate_agent)?;
     builder.register_component::<NavigationAgentState>(NAVIGATION_AGENT_STATE,json!({
         "scope":"runtime","requires":[NAV_AGENT],
@@ -218,6 +291,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.model_registry_mut().register_scene_validator("engine.physics.navigation@1",|scene| {
         let mut diagnostics=Vec::new();
         let mut count=0;
+        let obstacle_count=scene.entities.values().filter(|e|e.components.contains_key(NAVIGATION_OBSTACLE)).count();
+        if obstacle_count>MAX_NAVIGATION_OBSTACLES { diagnostics.push(engine_model::Diagnostic::new("navigation_obstacle_capacity","/entities","At most128 navigation obstacles")); }
         for (id,entity) in &scene.entities {
             let Some(value)=entity.components.get(NAV_AGENT) else {continue}; count+=1;
             let Ok(agent)=serde_json::from_value::<NavigationAgent>(value.clone()) else {continue};
@@ -261,6 +336,9 @@ impl Plugin for PhysicsNavigationPlugin {
                 .before("physics.step")
                 .reads(NAV_AGENT)
                 .reads(NAVIGATION_MESH)
+                .reads(NAVIGATION_OBSTACLE)
+                .reads(crate::CHARACTER_CONTROLLER)
+                .writes(crate::CHARACTER_MOTOR)
                 .writes(NAVIGATION_AGENT_STATE)
                 .writes(crate::CHARACTER_MOTION),
             runtime::follow,
@@ -272,6 +350,14 @@ impl Plugin for PhysicsNavigationPlugin {
                 .reads(crate::CHARACTER_MOTION)
                 .writes(NAVIGATION_AGENT_STATE),
             runtime::complete,
+        )?;
+        builder.add_reconcile_system(
+            SystemDescriptor::new("navigation.reconcile")
+                .after("physics.reconcile")
+                .reads(NAV_AGENT)
+                .reads(NAVIGATION_MESH)
+                .writes(NAVIGATION_AGENT_STATE),
+            runtime::reconcile_layers,
         )?;
         builder.add_restore_validator(runtime::validate_restored);
         Ok(())

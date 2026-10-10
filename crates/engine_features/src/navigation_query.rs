@@ -1,5 +1,5 @@
-//! Deterministic projection and portal-state search. Every returned segment is
-//! contained in one convex region; this is not a centroid visibility shortcut.
+//! Deterministic projection and portal/link-state search. Walking segments stay
+//! inside convex regions; explicitly marked link segments require physical traversal.
 use super::*;
 use geometry::{clearance, closest_edge, error, inside, point, validate_baked_input};
 use glam::Vec3;
@@ -19,14 +19,14 @@ fn validate_query(
         return Err(error(
             "slope_bounds",
             "/profile/max_slope_degrees",
-            "Maximum slope must be finite and within0..89 degrees",
+            "Maximum slope must be finite and within 0..89 degrees",
         ));
     }
     if !max_distance.is_finite() || !(0.0..=100000.).contains(&max_distance) {
         return Err(error(
             "projection_bounds",
             "/max_projection_distance",
-            "Projection limit must be finite and within0..100000 metres",
+            "Projection limit must be finite and within 0..100000 metres",
         ));
     }
     if excluded.len() > MAX_NAVIGATION_REGIONS
@@ -143,10 +143,11 @@ fn midpoint(portal: &NavigationPortal) -> Vec3 {
     (Vec3::from_array(portal.endpoints[0]) + Vec3::from_array(portal.endpoints[1])) * 0.5
 }
 fn state_point(bake: &NavigationBake, state: &State, start: Vec3) -> Vec3 {
-    state
-        .entry
-        .as_ref()
-        .map_or(start, |id| midpoint(&bake.portals[id]))
+    state.entry.as_ref().map_or(start, |id| {
+        bake.portals
+            .get(id)
+            .map_or_else(|| Vec3::from_array(bake.links[id].exit), midpoint)
+    })
 }
 fn fill_path(
     bake: &NavigationBake,
@@ -169,11 +170,21 @@ fn fill_path(
     );
     for pair in states.windows(2) {
         let portal = pair[1].entry.as_ref().expect("Arrival has portal");
-        result.regions.push(pair[0].region.clone());
-        result.portals.push(portal.clone());
-        result
-            .waypoints
-            .push(midpoint(&bake.portals[portal]).to_array());
+        if let Some(link) = bake.links.get(portal) {
+            result.regions.push(pair[0].region.clone());
+            result.waypoints.push(link.entry);
+            result
+                .traversals
+                .insert(result.waypoints.len() - 1, portal.clone());
+            result.regions.push(pair[0].region.clone());
+            result.waypoints.push(link.exit);
+        } else {
+            result.regions.push(pair[0].region.clone());
+            result.portals.push(portal.clone());
+            result
+                .waypoints
+                .push(midpoint(&bake.portals[portal]).to_array());
+        }
     }
     result
         .regions
@@ -200,17 +211,35 @@ pub fn route_navigation(
         request.max_projection_distance,
         &request.excluded_regions,
     )?;
+    if let Some(capabilities) = &request.traversal {
+        capabilities
+            .validate()
+            .map_err(|message| error("traversal_capabilities", "/traversal", &message))?;
+    }
+    if request.excluded_links.len() > crate::MAX_NAVIGATION_LINKS
+        || request
+            .excluded_links
+            .iter()
+            .any(|id| !bake.links.contains_key(id))
+    {
+        return Err(error(
+            "excluded_link",
+            "/excluded_links",
+            "Excluded link IDs must exist in the navigation mesh",
+        ));
+    }
     let raw_start = point(request.start)?;
     let raw_goal = point(request.goal)?;
     if request.max_visited == 0 || request.max_visited > MAX_NAVIGATION_VISITED {
         return Err(error(
             "search_budget",
             "/max_visited",
-            "Visited-state budget must be1..2049",
+            "Visited-state budget must be 1..2561",
         ));
     }
     let allowed = eligible(bake, &request.profile, &request.excluded_regions);
     let mut result = NavigationRoute {
+        traversals: BTreeMap::new(),
         source_hash: bake.source_hash.clone(),
         request: request.clone(),
         status: NavigationRouteStatus::Disconnected,
@@ -300,10 +329,40 @@ pub fn route_navigation(
                 distance.insert(key, candidate);
             }
         }
+        if let Some(capabilities) = &request.traversal {
+            for (id, link) in &bake.links {
+                if link.from != current.region
+                    || !link.enabled
+                    || request.excluded_links.contains(id)
+                    || !allowed.contains(&link.to)
+                    || request.profile.radius > link.clearance.radius
+                    || request.profile.height > link.clearance.height
+                    || crate::navigation_link_flight(link, capabilities).is_none()
+                {
+                    continue;
+                }
+                let key = State {
+                    region: link.to.clone(),
+                    entry: Some(id.clone()),
+                };
+                if settled.contains(&key) {
+                    continue;
+                }
+                let entry = Vec3::from_array(link.entry);
+                let candidate = cost
+                    + current_point.distance(entry)
+                    + entry.distance(Vec3::from_array(link.exit))
+                    + link.extra_cost;
+                if distance.get(&key).is_none_or(|old| candidate < *old) {
+                    predecessors.insert(key.clone(), current.clone());
+                    distance.insert(key, candidate);
+                }
+            }
+        }
     }
     if let Some((distance, end)) = best_goal {
         result.status = NavigationRouteStatus::Found;
-        result.reason="Minimum portal-midpoint route; each segment lies inside its declared convex center-safe region".into();
+        result.reason="Minimum portal/link-anchor route; walking segments stay within center-safe regions and explicit traversal segments require physical execution".into();
         result.distance = distance;
         fill_path(bake, &mut result, end, &predecessors);
     }
