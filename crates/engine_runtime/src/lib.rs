@@ -35,16 +35,33 @@ fn application_builder() -> Result<Option<EngineBuilder>, String> {
     APPLICATION.with(|slot| slot.get().map(|factory| factory()).transpose())
 }
 
+/// Discover the same immutable animation adapters used by the selected factory.
+/// A custom application that omits sequencing never inherits a fallback registry.
+pub fn application_sequence_targets()
+-> Result<engine_features::sequence_targets::SequenceTargetRegistry, String> {
+    if let Some(builder) = application_builder()? {
+        return builder
+            .extension::<engine_features::sequence_targets::SequenceTargetRegistry>()
+            .cloned()
+            .ok_or_else(|| "The selected application has no sequence target registry".into());
+    }
+    Ok(engine_features::sequence_targets::SequenceTargetRegistry::builtin())
+}
+
 pub fn application_registry() -> Result<ComponentRegistry, String> {
     if let Some(builder) = application_builder()? {
         return Ok(builder.model_registry().clone());
     }
+    Ok(builtin_type_builder()?.model_registry().clone())
+}
+
+fn builtin_type_builder() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dTypesPlugin.build(&mut builder)?;
     engine_features::FeaturesTypesPlugin.build(&mut builder)?;
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
-    Ok(builder.model_registry().clone())
+    Ok(builder)
 }
 /// The authored data contract plus the selected application's authoring identity.
 /// Unlike the runtime catalog, this also changes for authoring-only code changes.
@@ -58,7 +75,7 @@ pub fn application_authoring_catalog() -> Result<serde_json::Value, String> {
         }
         return Ok(builder.authoring_catalog());
     }
-    Ok(application_registry()?.catalog())
+    Ok(builtin_type_builder()?.authoring_catalog())
 }
 pub fn application_catalog() -> Result<serde_json::Value, String> {
     if let Some(builder) = application_builder()? {
@@ -164,12 +181,27 @@ impl Simulation {
         if let Some(builder) = application_builder()? {
             return Self::from_builder(builder.for_preview(), scene, seed);
         }
-        let mut builder = EngineBuilder::new();
-        engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
-        engine_physics2d::Physics2dTypesPlugin.build(&mut builder)?;
-        game_arena::ArenaTypesPlugin.build(&mut builder)?;
-        engine_features::FeaturesTypesPlugin.build(&mut builder)?;
-        Self::from_builder(builder, scene, seed)
+        Self::from_builder(builtin_type_builder()?, scene, seed)
+    }
+
+    /// Exercise a sequence with the selected application's target contracts and
+    /// a narrow feature schedule. Game callbacks and physics never execute.
+    pub fn sequence_preview(
+        scene: Scene,
+        owner: &str,
+        ticks: u32,
+        seed: u64,
+    ) -> Result<Self, String> {
+        let builder = if let Some(builder) = application_builder()? {
+            builder
+        } else {
+            builtin_type_builder()?
+        };
+        Ok(Self {
+            engine: engine_features::sequence_preview::preview_sequence(
+                builder, scene, owner, ticks, seed,
+            )?,
+        })
     }
     /// Compose independent plugins without modifying this facade or engine internals.
     pub fn from_builder(builder: EngineBuilder, scene: Scene, seed: u64) -> Result<Self, String> {

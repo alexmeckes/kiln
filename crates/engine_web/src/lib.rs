@@ -177,6 +177,29 @@ impl WasmSimulation {
         })
     }
 
+    /// Create an independent authoring preview with sequence/effect systems only.
+    /// Recreate this disposable instance to scrub; the original scene and live
+    /// simulation remain untouched. Assets still require normal host admission.
+    pub fn sequence_preview(
+        scene_json: &str,
+        owner: &str,
+        ticks: u32,
+        seed: u32,
+    ) -> Result<Self, JsValue> {
+        initialize();
+        let scene = engine_runtime::parse_scene(scene_json).map_err(scene_error)?;
+        let simulation =
+            Simulation::sequence_preview(scene, owner, ticks, u64::from(seed)).map_err(error)?;
+        Ok(Self {
+            runtime: BrowserRuntime::Scene(Box::new(simulation)),
+            scene_json: scene_json.into(),
+            seed: u64::from(seed),
+            editor_mode: true,
+            presentation: Default::default(),
+            profiler: Default::default(),
+        })
+    }
+
     /// Opt-in presentation-only history. Native/Wasm simulation observations remain exact.
     pub fn set_render_interpolation(&mut self, enabled: bool) {
         self.presentation.set_enabled(

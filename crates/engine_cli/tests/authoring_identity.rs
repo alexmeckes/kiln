@@ -110,9 +110,24 @@ fn executable_authoring_changes_reject_previous_query_and_publication_guards() {
 }
 
 #[test]
-fn bundled_legacy_validation_catalog_keeps_its_existing_digest() {
-    let expected = engine_cli::store::digest(
-        &serde_json::to_vec(&engine_runtime::application_registry().unwrap().catalog()).unwrap(),
-    );
+fn bundled_validation_catalog_binds_target_contracts_and_preserves_schemas() {
+    let mut catalog = engine_runtime::application_authoring_catalog().unwrap();
+    let expected = engine_cli::store::digest(&serde_json::to_vec(&catalog).unwrap());
     assert_eq!(catalog_revision(), expected);
+    // Typed adapter contracts affect which edits are valid, so bundled authoring
+    // guards must include them even without a compiled project identity.
+    let extensions = catalog
+        .as_object_mut()
+        .unwrap()
+        .remove("extensions")
+        .unwrap();
+    assert!(!extensions.as_object().unwrap().is_empty());
+    assert_eq!(
+        catalog,
+        engine_runtime::application_registry().unwrap().catalog()
+    );
+    assert_ne!(
+        catalog_revision(),
+        engine_cli::store::digest(&serde_json::to_vec(&catalog).unwrap())
+    );
 }

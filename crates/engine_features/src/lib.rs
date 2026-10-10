@@ -30,6 +30,9 @@ pub mod prefab;
 pub mod rig;
 pub mod root_motion;
 pub mod scene_layers;
+pub mod sequence;
+pub mod sequence_preview;
+pub mod sequence_targets;
 pub mod sprite_animation;
 pub mod tiles;
 pub mod ui;
@@ -60,6 +63,7 @@ pub use prefab::*;
 pub use rig::*;
 pub use root_motion::*;
 pub use scene_layers::*;
+pub use sequence::*;
 use serde_json::{Value, json};
 pub use sprite_animation::*;
 pub use tiles::*;
@@ -452,6 +456,8 @@ impl Plugin for FeaturesTypesPlugin {
         builder
             .model_registry_mut()
             .register_scene_validator("engine.features.dependencies@1", validate_scene)?;
+        sequence_targets::register_sequence_targets(builder)?;
+        sequence::register(builder)?;
         Ok(())
     }
 }
@@ -559,6 +565,39 @@ impl Plugin for FeaturesPlugin {
             animation = animation.before("physics.step");
         }
         builder.add_system(animation, animation::update)?;
+        let mut sequencing = SystemDescriptor::new("features.sequence")
+            .before("features.animation")
+            .before("features.follow_camera")
+            .before("features.audio")
+            .before("features.audio_mixer")
+            .before("features.particles")
+            .before("features.ui")
+            .reads(sequence::SEQUENCE)
+            .writes(sequence::SEQUENCE_STATE)
+            .writes(AUDIO_MIXER_STATE)
+            .writes(sequence::SEQUENCE_CUES)
+            .writes(PARTICLE_STATE);
+        let target_components = builder
+            .extension::<sequence_targets::SequenceTargetRegistry>()
+            .ok_or("Missing sequence target registry")?
+            .descriptors()
+            .into_iter()
+            .map(|target| target.component)
+            .collect::<std::collections::BTreeSet<_>>();
+        for component in target_components {
+            sequencing = sequencing.writes(component);
+        }
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "physics2d.step")
+            })
+        {
+            sequencing = sequencing.before("physics2d.step");
+        }
+        builder.add_system(sequencing, sequence::update)?;
         builder.add_system(
             SystemDescriptor::new("features.morph_animation")
                 .reads(MORPH_ANIMATION)
@@ -674,6 +713,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
 }
 
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    sequence::validate_world(world)?;
     animation::validate_world(world)?;
     morph_animation::validate_world(world)?;
     rig::validate_world(world)?;
@@ -703,6 +743,7 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     animation_machine::initialize(world)?;
     animation_blend::initialize(world)?;
     animation_controller::initialize(world)?;
+    sequence::initialize(world, context)?;
     camera::initialize(world, context)?;
     audio::initialize(world, context)?;
     audio_mixer::initialize(world, context)?;

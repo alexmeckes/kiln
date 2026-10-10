@@ -51,7 +51,12 @@ platforms and per-run tile support/drop identity. `docs/joints2d.md` defines sta
 surfaces to a playable game example. One-way filtering affects motor sweeps, not
 dynamic bodies, rays or geometric collision events; inspect motor support and
 movement receipts.
-`docs/animation-blending.md` defines explicit 1D/2D blend spaces and override/additive pose layers;
+`docs/animation-blending.md` defines explicit 1D/2D blend spaces and override/additive pose layers.
+`docs/sequences.md` defines registered typed property targets, captured blend bases
+and ordered cues. Sequence owners remain exclusive while paused or finished.
+Register custom adapters before FeaturesPlugin; descriptors and declared write paths
+participate in identity. Controls belong before `features.sequence`; cues run before
+audio/particle consumers. Preview replaces game callbacks with an isolated schedule.
 `docs/root-motion.md` defines translation and optional Y-axis turn extraction. Root-motion deltas are
 read-only intent: one scheduled consumer converts/applies them to its movement
 system. The extractor never writes the rig owner's physical transform.

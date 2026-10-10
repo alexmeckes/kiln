@@ -23,6 +23,7 @@ pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub const CORE_VERSION: &str = "generic-kernel-v2";
+mod extensions;
 mod material;
 mod morph;
 pub use morph::{MAX_MORPH_TARGETS, MORPH_WEIGHTS, MorphWeights};
@@ -280,6 +281,7 @@ struct Registry {
     actions: BTreeMap<String, ActionDescriptor>,
     presentation_modifiers: BTreeMap<String, PresentationModifier>,
     progress: Option<progress::ProgressContract>,
+    extensions: BTreeMap<String, extensions::ExtensionBinding>,
 }
 #[derive(Clone)]
 struct RegisteredSystem {
@@ -314,6 +316,7 @@ impl EngineBuilder {
                 actions: BTreeMap::new(),
                 presentation_modifiers: BTreeMap::new(),
                 progress: None,
+                extensions: BTreeMap::new(),
             },
             authoring_identity: None,
             systems: vec![],
@@ -628,6 +631,7 @@ impl EngineBuilder {
     /// Direct legacy builders retain their original catalog when no identity is set.
     pub fn authoring_catalog(&self) -> Value {
         let mut catalog = self.registry.model.catalog();
+        extensions::include_catalog(&self.registry, &mut catalog);
         if let Some(identity) = &self.authoring_identity {
             catalog["authoring_identity"] = json!(identity);
         }
@@ -800,6 +804,7 @@ fn catalog(
     if let Some(progress) = &registry.progress {
         value["progress"] = progress.descriptor();
     }
+    extensions::include_catalog(registry, &mut value);
     value
 }
 fn ordered(systems: Vec<RegisteredSystem>) -> Result<Vec<RegisteredSystem>, String> {

@@ -21,6 +21,7 @@ pub mod project;
 pub mod query;
 pub mod scenario;
 mod schema;
+pub mod sequence;
 pub mod service;
 pub mod sprites;
 pub mod store;
@@ -89,6 +90,13 @@ pub enum Command {
     },
     /// Inspect or preview an isolated audio mixer without building or running game startup.
     Audio {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Discover typed sequence targets or prepare guarded isolated sequence candidates.
+    Sequence {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -482,6 +490,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "progress.capture",
                 "audio.inspect",
                 "audio.preview",
+                "sequence.inspect",
+                "sequence.prepare",
+                "sequence.preview",
                 "sprites.inspect",
                 "sprites.preview",
                 "effects.inspect",
@@ -570,6 +581,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             )?)
         }
         Command::Audio { project, request } => project::Project::open(&project)?.audio(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
+        Command::Sequence { project, request } => project::Project::open(&project)?.sequence(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,
         ),

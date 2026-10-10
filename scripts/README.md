@@ -90,3 +90,13 @@ contacts, saves/restores exact state, unloads/reloads, and travels with a persis
 entity while verifying the source stays frozen during candidate preparation.
 
 `node crates/engine_physics/examples/verify_geometry_queries.mjs` compares complete native/Wasm hull/compound simulation and filtered query observations. `node crates/engine_physics/examples/verify_navigation_advanced.mjs` compares traversal, obstacle and crowd state including midair checkpoint continuation. See the bounded [3D collision](../docs/physics3d-geometry.md) and [navigation](../docs/navigation.md) contracts.
+
+## Scene sequence verification
+
+`node crates/engine_features/examples/verify_sequence.mjs` compares complete native/Wasm
+catalogs, snapshots, checkpoints, control results and isolated previews. After a
+matching CLI/Wasm build, serve `scripts/serve-render-capabilities.py --port 4192 --web web`
+and open `/sequence-capabilities.html?backend=webgpu` (then `backend=webgl`) using
+the supported browser tools. The engine-only fixture checks 2D/3D property pixel
+changes, DOM UI, cue intent, ownership rejection and saved continuation. It creates
+no audio device and does not write a project. Native tests alone are not GPU proof.

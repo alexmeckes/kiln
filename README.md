@@ -254,11 +254,12 @@ running the pinned suite and publishing the group.
 
 The engine is under active development. [Implementation status](docs/implementation-status.md)
 is the capability reference, including exact native/Wasm, browser and desktop
-acceptance scope. Recent additions include [connected terrain](docs/tilesets.md),
+acceptance scope. Recent additions include [scene sequences](docs/sequences.md),
+[connected terrain](docs/tilesets.md),
 [2D character platforms](docs/platforms2d.md), [animation controllers](docs/animation-blending.md),
-[retargeting](docs/retargeting.md) and [two-bone IK](docs/ik.md). Constrained/full-body
-IK, foot planting, one-way tiles, arbitrary full-checkpoint migration and physical
-mobile performance gates remain ahead. See the [adversarial review](docs/adversarial-review.md)
+[retargeting](docs/retargeting.md) and [two-bone IK](docs/ik.md). Full-body IK,
+nested prefab variants, procedural terrain, arbitrary full-checkpoint migration
+and physical mobile performance gates remain ahead. See the [adversarial review](docs/adversarial-review.md)
 for the broader acceptance gates.
 
 Static 3D navigation provides generated planar walkable surfaces, explicit portal queries, capsule followers and read-only agent/Studio inspection. See [navigation contracts and bounds](docs/navigation.md). The Signal Run navigation course uses keys 1/2/3 for destinations and B for a physical corridor barrier.

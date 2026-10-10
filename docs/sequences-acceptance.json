@@ -1,0 +1,161 @@
+{
+  "format": "engine-sequences-acceptance-v1",
+  "date": "2026-10-09",
+  "status": "passed",
+  "base_commit": "6f7227bf3e952384558867c030292e542340100b",
+  "scope": "Generic typed scene property sequencing, ordered effects and guarded agent authoring; no example-game rules.",
+  "artifacts": {
+    "target/debug/engine": "0a26c3ef5e28dfc56649fd9b11688afa5767a917f3f0b59538c092245b9cab6a",
+    "web/pkg/engine_web_bg.wasm": "f405c33124e900715cf2f292158d2471622a4fad36d4e7202ec7e6cfd309f38e",
+    "web/pkg/engine_web.js": "d19849effd69d0e7c63026421d77e2d658928cda2e36dac0fe38c37527c3ea0e"
+  },
+  "quality": {
+    "workspace": {
+      "command": "cargo test --workspace --locked -- --test-threads=1",
+      "passed": 1049,
+      "failed": 0,
+      "ignored": 4,
+      "completed_groups": 132
+    },
+    "strict_clippy": [
+      "cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings",
+      "cargo clippy -p engine_cli --test authoring_identity --locked -- -D warnings"
+    ],
+    "formatting": "npm run format:check, scoped fixture Prettier and git diff --check passed",
+    "browser_host": {
+      "command": "npm run test:host",
+      "harnesses": 21,
+      "passed": true,
+      "scope": "Existing host harnesses with controlled device/DOM mocks; real browser evidence is separate"
+    },
+    "notes": "Existing vendored tiny_http warnings remain. Four existing fault-worker tests are ignored by the normal workspace suite."
+  },
+  "native_wasm": {
+    "sequence": {
+      "ok": true,
+      "comparison": "entire native/Wasm result including typed target catalog, snapshots, checkpoints, parallel tracks, ordered cues, loop, pause, seek, weighted blending, sections, skip and isolated preview",
+      "checkpoint_roundtrip": true,
+      "frames": 18,
+      "custom_typed_target": true
+    },
+    "legacy_replay": {
+      "ok": true,
+      "checks": [
+        "native/Wasm snapshots",
+        "native checkpoint into Wasm",
+        "invalid input, scene, checkpoint preserve state"
+      ],
+      "hashes": [
+        {
+          "tick": 0,
+          "state_hash": "0ec322af9150cfb1951c729b2522c2ac5f802e48182130185505a3d6ec20d619"
+        },
+        {
+          "tick": 1,
+          "state_hash": "da1f4f27b4bee8f01317aea7f22c72420576be9c642e1893a6e428c5a229a171"
+        },
+        {
+          "tick": 12,
+          "state_hash": "b20ee06b8e7bd97643c273eb1b4e6128897b4dfd8fda1218ed12141552a5fca5"
+        },
+        {
+          "tick": 300,
+          "state_hash": "3d2a2bcd004d9332904fb6f2f9c0b3a700945c60cc7ddc0c72f9e4051b76f028"
+        },
+        {
+          "tick": 601,
+          "state_hash": "f355c2efeedd38407ff5c09ef9a6d1422f558bfe59a242d78ca034ea272d6d4c"
+        },
+        {
+          "tick": 2000,
+          "state_hash": "43e4a8628e9fb565a5d3f518c201db333b5b7c94230652bec94771fb5ae1ad3b"
+        },
+        {
+          "tick": 10000,
+          "state_hash": "4bd5f8c8518d84d6276b6e91b24da7012963599fa31dc08921bc83690656d000"
+        }
+      ]
+    },
+    "physics": {
+      "command": "node scripts/check-physics-conformance.mjs",
+      "passed": true
+    }
+  },
+  "browser": {
+    "method": "CUA observation of task-owned port 4192 after reloading final web/pkg build",
+    "fixture": "scripts/fixtures/sequence-capabilities.html",
+    "backends": [
+      "webgpu",
+      "webgl"
+    ],
+    "passed": true,
+    "checks_per_backend": [
+      {
+        "dimension": "3d",
+        "property": "transform.translation",
+        "changed_pixels": true
+      },
+      {
+        "dimension": "3d",
+        "property": "surface.parameter",
+        "changed_pixels": true
+      },
+      {
+        "dimension": "3d",
+        "property": "light.intensity",
+        "changed_pixels": true
+      },
+      {
+        "dimension": "3d",
+        "coordinated_tracks": true,
+        "ui_painted": true,
+        "ordered_effects": true,
+        "saved_continuation": true,
+        "observation_read_only": true
+      },
+      {
+        "dimension": "2d",
+        "property": "transform.translation",
+        "changed_pixels": true
+      },
+      {
+        "dimension": "2d",
+        "property": "surface.parameter",
+        "changed_pixels": true
+      },
+      {
+        "dimension": "2d",
+        "property": "camera2d.height",
+        "changed_pixels": true
+      },
+      {
+        "dimension": "2d",
+        "coordinated_tracks": true,
+        "ui_painted": true,
+        "ordered_effects": true,
+        "saved_continuation": true,
+        "observation_read_only": true
+      }
+    ],
+    "physics_conflict_rejected": true,
+    "console_errors": 0,
+    "audio_device_created": false,
+    "limits": "Pixel changes establish device rendering only; audio checks cover deterministic intent and never create an audio device. No cross-device golden or performance claim."
+  },
+  "review_fixes": [
+    "Typed authoritative cue receipts preserve dense deliveries independently of diagnostic event history. Aggregate capacity is checked before normal playback writes.",
+    "Target write-path aliases retain builtin physics, rig and layout authority checks.",
+    "Sequence initial sampling precedes camera initialization; isolated previews pause unrelated ambient effects and exclude game callbacks.",
+    "Entity-reference descriptors enumerate bounded track and cue slots for prefab/layer remapping.",
+    "Runtime helper errors propagate to quarantine; rejected edited candidates leave the original checkpoint intact.",
+    "Updated the former schema-only bundled catalog regression to require immutable target contracts in authoring guards while preserving component schemas."
+  ],
+  "limits": [
+    "64 sequences per scene; 64 tracks, 4096 keys, 128 cues and 32 sections per sequence.",
+    "16384 ordered receipts per producer tick; particle queues retain their independent 32-burst/8192-particle bounds.",
+    "No nested timelines, automatic camera cuts or blending between competing sequence owners.",
+    "Preparation and preview descriptors are read-only and report executed:false/gpu_verified:false. Browser execution is verified separately.",
+    "Plugin adapters are trusted Rust code with declared write paths and versioned callback identity."
+  ]
+}

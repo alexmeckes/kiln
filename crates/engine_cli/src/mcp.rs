@@ -216,6 +216,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_sequence" => self.project.sequence(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_sprites" => self.project.sprites(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -467,6 +471,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_sprites",
             "Inspect sprite clips or run an isolated fixed-tick preview without game startup. Returns original source guards and sampled state. Persist candidate animation through guarded apply/transact.",
             json!({"request":crate::sprites::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_sequence",
+            "Discover typed animation targets and ownership diagnostics, prepare guarded multi-entity sequences, or describe an isolated browser preview. Requires a current application, never builds, writes, steps a live game or runs game startup. Preview descriptors are not executed evidence. Publish exact returned operations using the original document/catalog guards.",
+            json!({"request":crate::sequence::request_schema()}),
             vec!["request"],
             true,
         ),

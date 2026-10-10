@@ -15,6 +15,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path):
         name = path.split('?', 1)[0]
         fixtures = {
+            '/sequence-capabilities.html': ROOT / 'scripts/fixtures/sequence-capabilities.html',
+            '/sequence-capabilities.mjs': ROOT / 'scripts/fixtures/sequence-capabilities.mjs',
             '/render-extensibility.html': ROOT / 'scripts/fixtures/render-extensibility.html',
             '/render-extensibility.mjs': ROOT / 'scripts/fixtures/render-extensibility.mjs',
             '/render-capabilities.html': ROOT / 'scripts/fixtures/render-capabilities.html',
