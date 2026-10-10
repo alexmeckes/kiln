@@ -53,6 +53,7 @@ fn execute(parented: bool) -> Result<serde_json::Value, String> {
             55,
             InputState {
                 actions: BTreeMap::from([("motion.skip".into(), 1.)]),
+                messages: Vec::new(),
             },
         )?;
         Ok(())

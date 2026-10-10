@@ -1236,6 +1236,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "sequence" => {
             project.sequence(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "behavior" => {
+            project.behavior(serde_json::from_value(args).map_err(crate::serialization_error)?)
+        }
         "sprites" => {
             project.sprites(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }

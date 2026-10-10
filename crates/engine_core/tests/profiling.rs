@@ -70,6 +70,7 @@ fn invalid_input_and_system_fault_report_attempts_without_advancing_twice() {
     let (result, report) = runtime.step_profiled(
         InputState {
             actions: BTreeMap::from([("unknown".into(), 1.)]),
+            messages: Vec::new(),
         },
         &mut || 1.,
     );

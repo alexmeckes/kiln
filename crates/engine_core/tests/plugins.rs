@@ -240,7 +240,8 @@ fn logical_actions_are_discoverable_and_checked_before_mutation() {
     assert!(
         engine
             .step(InputState {
-                actions: BTreeMap::from([("typo".into(), 1.)])
+                actions: BTreeMap::from([("typo".into(), 1.)]),
+                messages: Vec::new(),
             })
             .is_err()
     );
@@ -250,6 +251,7 @@ fn logical_actions_are_discoverable_and_checked_before_mutation() {
             60,
             InputState {
                 actions: BTreeMap::from([("motion.boost".into(), 1.)]),
+                messages: Vec::new(),
             },
         )
         .unwrap();

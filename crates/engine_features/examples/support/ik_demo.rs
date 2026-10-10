@@ -152,5 +152,6 @@ pub fn builder() -> Result<EngineBuilder, String> {
 pub fn input(values: &[(&str, f32)]) -> InputState {
     InputState {
         actions: values.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        messages: Vec::new(),
     }
 }

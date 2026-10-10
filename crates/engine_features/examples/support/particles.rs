@@ -10,6 +10,7 @@ pub const ANCHOR: &str = "98000000-0000-4000-8000-000000000002";
 pub fn input(action: &str) -> InputState {
     InputState {
         actions: BTreeMap::from([(action.into(), 1.)]),
+        messages: Vec::new(),
     }
 }
 fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {

@@ -9,6 +9,7 @@ pub(super) struct Instance {
     pub model: [[f32; 4]; 4],
     pub uv_rect: [f32; 4],
     pub tint: [f32; 4],
+    pub lighting: [f32; 4],
 }
 
 pub(super) struct Quad<'a> {
@@ -42,6 +43,15 @@ pub(super) fn local_bounds(entity: &RenderEntity) -> Option<(Vec3, Vec3)> {
     }
 }
 
+fn receiver(entity: &RenderEntity, layer: i32) -> [f32; 4] {
+    entity
+        .light2d_receiver
+        .as_ref()
+        .map_or([0.; 4], |receiver| {
+            [1., receiver.mask as f32, layer as f32, 0.]
+        })
+}
+
 fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) -> Quad<'a> {
     let min = Vec3::new(
         -sprite.anchor[0] * sprite.size[0],
@@ -71,6 +81,7 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
             model: model.to_cols_array_2d(),
             uv_rect,
             tint: sprite.tint,
+            lighting: receiver(entity, sprite.layer),
         },
     }
 }
@@ -109,6 +120,7 @@ fn tile_quad<'a>(
             model: model.to_cols_array_2d(),
             uv_rect: [uv[0], uv[1], uv[0] + uv_size[0], uv[1] + uv_size[1]],
             tint: map.tint,
+            lighting: receiver(entity, map.layer),
         },
     }
 }

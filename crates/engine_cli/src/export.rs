@@ -546,6 +546,7 @@ mod tests {
             "game-host.js",
             "game-host-audio.js",
             "game-host-ui.js",
+            "game-host-widgets.js",
             "desktop-storage.js",
             "progress-storage.js",
             "progress-panel.js",

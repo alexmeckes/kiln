@@ -4,6 +4,7 @@ pub mod asset_pipeline;
 mod asset_references;
 pub mod audio;
 mod authoring;
+pub mod behavior;
 pub mod changes;
 pub mod character;
 pub mod collider;
@@ -90,6 +91,13 @@ pub enum Command {
     },
     /// Inspect or preview an isolated audio mixer without building or running game startup.
     Audio {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Discover registered behavior operations or prepare a guarded state machine.
+    Behavior {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -491,6 +499,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "audio.inspect",
                 "audio.preview",
                 "sequence.inspect",
+                "behavior.inspect",
+                "behavior.prepare",
                 "sequence.prepare",
                 "sequence.preview",
                 "sprites.inspect",
@@ -585,6 +595,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             )?)
         }
         Command::Audio { project, request } => project::Project::open(&project)?.audio(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
+        Command::Behavior { project, request } => project::Project::open(&project)?.behavior(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,
         ),

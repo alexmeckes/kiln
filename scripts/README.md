@@ -114,3 +114,20 @@ stable entity IDs, one owning anchor, explicit override precedence and read-only
 rendering through the existing editor admission path. It creates no audio device.
 See [composition contracts](../docs/prefab-composition.md); the browser checks do
 not establish authoring guards or runtime continuation, which have separate tests.
+
+## Behaviors, UI controls and 2D lighting
+
+`node crates/engine_features/examples/verify_behavior.mjs` compares complete
+native/Wasm behavior catalogs, state machines and checkpoint continuation.
+`node crates/engine_features/examples/verify_ui_widgets.mjs` checks typed control
+messages, locale resolution and saved values. `node crates/engine_core/examples/verify_lighting2d.mjs`
+checks exact lighting component/presentation transport and saved continuation;
+it does not establish GPU results.
+
+After matching native CLI/Wasm builds, the read-only fixture server exposes
+`/lighting2d-capabilities.html?backend=webgpu` and `?backend=webgl`. Its comparisons
+exercise actual lit/occluded pixels, masks/layers, parent transforms, legacy
+unlit content and read-only rendering. Use task-owned ports; port 4180 remains
+reserved. The [UI controls guide](../docs/ui-controls.md) defines the real DOM
+fixture and input checks. Retain new reports under an unused `test-results/`
+directory; earlier screenshots do not verify a later build.

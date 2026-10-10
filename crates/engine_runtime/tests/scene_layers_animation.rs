@@ -72,6 +72,7 @@ fn composed_world_travel_preserves_paused_rig_modifiers_morph_and_pending_timeli
         session
             .step(InputState {
                 actions: [("pause_actor".into(), 1.)].into(),
+                messages: Vec::new(),
             })
             .unwrap();
         let before = session.active().engine().checkpoint().unwrap();

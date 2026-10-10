@@ -187,6 +187,7 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
             | "game-host.js"
             | "game-host-audio.js"
             | "game-host-ui.js"
+            | "game-host-widgets.js"
             | "desktop-storage.js"
             | "progress-storage.js"
             | "progress-panel.js"
@@ -295,6 +296,7 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
         "game-host.js",
         "game-host-audio.js",
         "game-host-ui.js",
+        "game-host-widgets.js",
         "desktop-storage.js",
         "progress-storage.js",
         "progress-panel.js",
@@ -339,6 +341,18 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_one_packages_may_omit_widget_module_when_unused() {
+        let (_temp, _root, package) = test_package();
+        let mut config = package.config;
+        // Older version-one hosts did not import widgets. New exporters include
+        // the module, but the native transport also accepts those frozen hosts.
+        config
+            .payloads
+            .retain(|payload| payload.path != "game-host-widgets.js");
+        config.validate().unwrap();
+    }
 
     #[test]
     fn immutable_verified_bytes_survive_source_changes_but_reverification_fails() {

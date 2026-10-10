@@ -115,6 +115,7 @@ pub fn input(movement: f32, jump: bool, drop: bool, velocity: [f32; 2]) -> Input
             ("platform_x".into(), velocity[0] / 100.),
             ("platform_y".into(), velocity[1] / 100.),
         ]),
+        messages: Vec::new(),
     }
 }
 

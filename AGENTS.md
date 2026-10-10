@@ -34,6 +34,24 @@ its original complete source/scene guards for publication, including absence gua
 for dependencies resolved from history. Source updates and scene rollouts remain
 separate decisions.
 
+`docs/behaviors.md` defines bounded gameplay state machines and typed registered
+commands/conditions. UUID references belong in explicit binding tables. Preserve
+signal delivery, input edges, timers and transition decisions on restore; failed
+trusted callbacks quarantine the runtime. Authoring preparation never executes
+commands. Keep movement and animation writes behind their subsystem adapters.
+
+`docs/ui-controls.md` defines widgets, localization and ordered input messages.
+Browser edits carry the observed value revision and commit only at a fixed tick.
+Multi-tick advance repeats held actions but delivers messages only on its first
+tick. Locale selection is explicit checkpoint state; DOM focus and composition
+remain device observations. Keep fallback reports and unsupported shaping limits
+visible to authors.
+
+`docs/lighting2d.md` defines opt-in sprite/tile illumination, masks and polygon
+occluders. Rendering remains read-only and preserves geometric picking. Validate
+complete lighting capacity and planar composed transforms before GPU admission.
+Legacy sprites and particles remain unlit unless their contract opts in.
+
 ### Assets and characters
 
 `docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.

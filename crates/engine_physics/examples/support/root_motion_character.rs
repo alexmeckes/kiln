@@ -29,6 +29,7 @@ pub fn input(x: f32, forward: f32, turn: f32) -> InputState {
             ("fixture.forward".into(), forward),
             ("fixture.turn".into(), turn),
         ]),
+        messages: Vec::new(),
     }
 }
 

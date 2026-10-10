@@ -64,7 +64,7 @@ fn checkpoint_preserves_mid_motion_and_mid_enemy_continuation() {
     for input in [
         engine_core::InputState {
             actions: [("end_turn".into(), 1.)].into(),
-        },
+         messages: Vec::new(),},
         engine_core::InputState::default(),
     ] {
         original.step(input.clone());
@@ -105,7 +105,7 @@ fn keyboard_pointer_and_outside_board_inputs_respect_selection() {
             ("pointer_press".into(), 1.),
         ]
         .into(),
-    });
+     messages: Vec::new(),});
     assert_eq!(pointer.state().moves, 1);
     pointer.button("next_unit");
     assert_eq!(pointer.state().selected, Some(game::id(101)));

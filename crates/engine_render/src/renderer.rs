@@ -17,6 +17,8 @@ mod camera;
 mod glb;
 #[path = "renderer_lighting.rs"]
 mod lighting;
+#[path = "renderer_lighting2d.rs"]
+mod lighting2d;
 #[path = "renderer_local_shadows.rs"]
 mod local_shadows;
 #[path = "renderer_material.rs"]
@@ -234,6 +236,8 @@ pub struct SceneRenderer {
     particle_hidden: usize,
     particle_batch_count: usize,
     white_sprite: wgpu::BindGroup,
+    lighting2d_buffer: wgpu::Buffer,
+    lighting2d_counts: [usize; 3],
     sprite_buffer: wgpu::Buffer,
     sprite_capacity: usize,
     sprite_count: u32,
@@ -389,26 +393,49 @@ impl SceneRenderer {
             contents: bytemuck::bytes_of(&Uniforms::zeroed()),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
+        let lighting2d_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Flat XY lights and occluder edges"),
+            contents: bytemuck::bytes_of(&lighting2d::Uniforms::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Scene uniform layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+            ],
         });
         let camera_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Scene uniforms"),
             layout: &camera_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_buffer.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: lighting2d_buffer.as_entire_binding(),
+                },
+            ],
         });
         let shadow_size = 2048.min(max_dimension);
         let shadow_depth = texture_view(
@@ -716,6 +743,8 @@ impl SceneRenderer {
             particle_hidden: 0,
             particle_batch_count: 0,
             white_sprite,
+            lighting2d_buffer,
+            lighting2d_counts: [0; 3],
             sprite_buffer,
             sprite_capacity,
             sprite_count: 0,
@@ -825,6 +854,17 @@ impl SceneRenderer {
             "billboard_order":"shared blended-mesh camera depth far-to-near, entity UUID, primitive/particle serial",
             "depth":"billboards test opaque depth and never write depth; XY shares 2D overlay composition",
             "limits":"center sorting does not solve intersecting transparency; no particle shadows or picking"
+        });
+        value["lighting2d"] = serde_json::json!({
+            "maximum_lights":engine_model::MAX_LIGHTS2D,
+            "maximum_occluders":engine_model::MAX_OCCLUDERS2D,
+            "maximum_edges":engine_model::MAX_OCCLUDER_EDGES2D,
+            "active_lights":self.lighting2d_counts[0],
+            "active_occluders":self.lighting2d_counts[1],
+            "active_edges":self.lighting2d_counts[2],
+            "shadow_algorithm":"hard XY segment visibility",
+            "receiver_contract":"opted-in sprites and tilemaps; linear base color lit, emission unlit",
+            "uniform_bytes":std::mem::size_of::<lighting2d::Uniforms>()
         });
         value["sprites"] = serde_json::json!({"quad_count":self.sprite_count,"batch_count":self.sprite_batch_count,"maximum_quads":engine_model::MAX_2D_QUADS + engine_features::MAX_WORLD_PARTICLES as usize,"maximum_sprite_tile_quads":engine_model::MAX_2D_QUADS,"maximum_particle_quads":engine_features::MAX_WORLD_PARTICLES,"blend":"straight alpha in linear scene accumulation before shared post","atlas_sampling":"clamp to frame, mip zero; nearest or linear","order":"layer, world Z, UUID, tile index","picking":"rectangle or occupied tile, no alpha mask","compositing":"2D layer after 3D transparent content, before bloom/tone/FXAA"});
         let cache = self.render_cache.borrow();
@@ -2159,6 +2199,9 @@ impl SceneRenderer {
         Ok(selected.unwrap_or_else(|| self.render_cache.borrow().manual.clone()))
     }
     pub fn render_pipeline_ready(&self, entities: &[RenderEntity]) -> bool {
+        if lighting2d::extract(entities).is_err() {
+            return false;
+        }
         self.selected_render_config(entities).is_ok_and(|config| {
             let key = post::key(&config, [self.config.width, self.config.height]);
             self.render_cache
@@ -2172,6 +2215,8 @@ impl SceneRenderer {
         &mut self,
         entities: &[RenderEntity],
     ) -> Result<js_sys::Promise, JsValue> {
+        // Reject malformed raw presentation before touching the prepared target cache.
+        lighting2d::extract(entities).map_err(error)?;
         self.stage_render_pipeline(self.selected_render_config(entities)?, false)
     }
     pub fn configure_render_pipeline(&mut self, json: &str) -> Result<js_sys::Promise, JsValue> {
@@ -2519,6 +2564,8 @@ impl SceneRenderer {
         {
             return Err(error(message));
         }
+        // Validate the complete lighting candidate before writing any frame buffers.
+        let lighting2d = lighting2d::extract(entities).map_err(error)?;
         let mut sprite_quads = sprites::quads(entities).map_err(error)?;
         let hidden_emitters = entities
             .iter()
@@ -2896,6 +2943,13 @@ impl SceneRenderer {
         };
         self.queue
             .write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&uniforms));
+        self.queue
+            .write_buffer(&self.lighting2d_buffer, 0, bytemuck::bytes_of(&lighting2d));
+        self.lighting2d_counts = [
+            lighting2d.ambient_count[3] as usize,
+            lighting2d.counts[1] as usize,
+            lighting2d.counts[0] as usize,
+        ];
         let (mut lines, grid_count) = self.editor_lines(entities);
         if lines.len() > 4096 {
             lines.truncate(4096);

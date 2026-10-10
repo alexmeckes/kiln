@@ -24,7 +24,9 @@ pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub const CORE_VERSION: &str = "generic-kernel-v2";
 mod extensions;
+mod lighting2d;
 mod material;
+pub use lighting2d::{Light2d, Light2dEnvironment, Light2dOccluder, Light2dReceiver};
 mod morph;
 pub use morph::{MAX_MORPH_TARGETS, MORPH_WEIGHTS, MorphWeights};
 mod presentation2d;
@@ -134,6 +136,14 @@ pub struct RenderEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<RenderLight>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light2d: Option<engine_model::Light2dDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light2d_environment: Option<engine_model::Light2dEnvironment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light2d_receiver: Option<engine_model::Light2dReceiver>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light2d_occluder: Option<engine_model::Light2dOccluder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lod: Option<engine_model::LodDefinition>,
     /// Exact composed column-major matrix; TRS fields are inspection conveniences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -170,12 +180,47 @@ pub struct SystemTrace {
 #[serde(deny_unknown_fields)]
 pub struct InputState {
     pub actions: BTreeMap<String, f32>,
+    /// Ordered, bounded device messages. Plugins validate their own payloads at
+    /// a fixed-tick boundary; hosts never mutate authoritative components.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub messages: Vec<InputMessage>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct InputMessage {
+    pub channel: String,
+    pub entity: String,
+    pub payload: Value,
 }
 impl InputState {
     pub fn action(&self, name: &str) -> f32 {
         self.actions.get(name).copied().unwrap_or(0.)
     }
     pub fn validate(&self) -> Result<(), String> {
+        if self.messages.len() > 32 {
+            return Err("Input admits at most 32 ordered messages per tick".into());
+        }
+        let mut bytes = 0;
+        for message in &self.messages {
+            if message.channel.is_empty()
+                || message.channel.len() > 96
+                || message.channel.chars().any(char::is_control)
+                || uuid::Uuid::parse_str(&message.entity)
+                    .map_or(true, |id| id.to_string() != message.entity)
+            {
+                return Err(
+                    "Input messages need bounded channels and canonical entity UUIDs".into(),
+                );
+            }
+            validate_wire_numbers(&message.payload)?;
+            bytes += serde_json::to_vec(&message.payload)
+                .map_err(|error| error.to_string())?
+                .len();
+            if bytes > 64 * 1024 {
+                return Err("Input message payloads exceed 64 KiB".into());
+            }
+        }
         if self.actions.len() > 128
             || self
                 .actions
@@ -183,6 +228,12 @@ impl InputState {
                 .any(|(k, v)| k.is_empty() || k.len() > 96 || !v.is_finite() || v.abs() > 1.)
         {
             Err("Input actions must be finite in [-1,1]; at most128 named actions.".into())
+        } else if serde_json::to_vec(self)
+            .map_err(|error| error.to_string())?
+            .len()
+            > 64 * 1024
+        {
+            Err("Input envelope exceeds 64 KiB".into())
         } else {
             Ok(())
         }
@@ -333,6 +384,14 @@ impl EngineBuilder {
         morph::register(&mut out).expect("builtin morph registration");
         out.bind_component::<Material>("engine.material@1").unwrap();
         out.bind_component::<Light>("engine.light@1").unwrap();
+        out.bind_component::<Light2d>(engine_model::LIGHT2D)
+            .unwrap();
+        out.bind_component::<Light2dEnvironment>(engine_model::LIGHT2D_ENVIRONMENT)
+            .unwrap();
+        out.bind_component::<Light2dReceiver>(engine_model::LIGHT2D_RECEIVER)
+            .unwrap();
+        out.bind_component::<Light2dOccluder>(engine_model::LIGHT2D_OCCLUDER)
+            .unwrap();
         out.bind_component::<Surface>("engine.surface@1").unwrap();
         out.bind_component::<RenderPipeline>("engine.render_pipeline@1")
             .unwrap();
@@ -1301,6 +1360,10 @@ impl EngineWorld {
                         .get::<RenderPipeline>(id)
                         .map(|pipeline| pipeline.0.clone()),
                     light: self.get::<Light>(id).map(|light| light.0.clone()),
+                    light2d: self.get::<Light2d>(id).map(|v| v.0.clone()),
+                    light2d_environment: self.get::<Light2dEnvironment>(id).map(|v| v.0.clone()),
+                    light2d_receiver: self.get::<Light2dReceiver>(id).map(|v| v.0.clone()),
+                    light2d_occluder: self.get::<Light2dOccluder>(id).map(|v| v.0.clone()),
                     lod: self.get::<Lod>(id).map(|lod| lod.0.clone()),
                     world_matrix: Some(self.world_matrix(id)?.to_cols_array_2d()),
                     sprite: self.get::<Sprite>(id).cloned(),
@@ -1584,7 +1647,7 @@ impl Engine {
                 .inspect_err(|e| self.fault = Some(e.clone()))?;
         Ok(())
     }
-    pub fn advance(&mut self, ticks: u32, input: InputState) -> Result<(), String> {
+    pub fn advance(&mut self, ticks: u32, mut input: InputState) -> Result<(), String> {
         if ticks > MAX_ADVANCE_TICKS
             || self
                 .tick()
@@ -1596,6 +1659,7 @@ impl Engine {
         input.validate()?;
         for _ in 0..ticks {
             self.step(input.clone())?;
+            input.messages.clear();
         }
         Ok(())
     }

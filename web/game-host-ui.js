@@ -1,3 +1,4 @@
+import { WidgetDevices, WIDGET, widgetTag } from './game-host-widgets.js';
 // DOM/device adapter for Rust's resolved UI. This module never resolves authored
 // layout or maps controls to game actions; those operations belong to Wasm.
 const measuredFonts = new Map();
@@ -88,6 +89,7 @@ export class GameHostUi {
     this.unlock = unlock;
     this.onError = onError;
     this.nodes = new Map();
+    this.widgets = new WidgetDevices(this);
     // Cache only values this adapter has written, never authored/layout state.
     // Every render still obtains a fresh Rust report, including at the same tick.
     this.nodeValues = new WeakMap();
@@ -117,6 +119,7 @@ export class GameHostUi {
     // synchronously, and it must never cancel a different/new owner.
     const pointers = [...this.pointers];
     this.pointers.clear();
+    this.widgets.clear();
     this.pending.clear();
     this.keyHolds.clear();
     this.padNavigation.clear();
@@ -132,6 +135,7 @@ export class GameHostUi {
   }
   reset() {
     this.clearInput();
+    this.widgets.reset();
     for (const node of this.nodes.values()) node.remove();
     this.nodes.clear();
     this.nodeValues = new WeakMap();
@@ -151,6 +155,8 @@ export class GameHostUi {
       active_pointers: this.pointers.size,
       pending_controls: this.pending.size,
       rejected_controls: this.rejectedControls,
+      pending_edits: this.widgets.pending.size,
+      rejected_edits: this.widgets.rejected,
     };
   }
   render(scene, simulation) {
@@ -195,7 +201,8 @@ export class GameHostUi {
       if (this.controlSignatures.has(id) && this.controlSignatures.get(id) !== signature)
         this.cancelEntity(id);
       this.controlSignatures.set(id, signature);
-      const tag = ui.kind === 'button' || control ? 'BUTTON' : 'DIV';
+      const widget = entity.components[WIDGET];
+      const tag = widgetTag(widget) || (ui.kind === 'button' || control ? 'BUTTON' : 'DIV');
       let node = this.nodes.get(id);
       if (node && node.tagName !== tag) {
         this.cancelEntity(id);
@@ -216,7 +223,22 @@ export class GameHostUi {
         `game-ui-element game-ui-${ui.kind}${control ? ` game-ui-control game-ui-${control.kind}` : ''}`,
       );
       this.write(node, 'property', 'hidden', !resolved.visible);
-      this.writeText(node, resolved.text, state?.text ?? ui.text, simulation);
+      if (widget)
+        this.widgets.render(
+          id,
+          node,
+          widget,
+          resolved.widget,
+          resolved.localization?.text ?? state?.text ?? ui.text,
+          resolved.interactive,
+        );
+      else
+        this.writeText(
+          node,
+          resolved.text,
+          resolved.localization?.text ?? state?.text ?? ui.text,
+          simulation,
+        );
       this.write(node, 'dataset', 'action', ui.action || '');
       this.write(node, 'dataset', 'control', control?.kind || '');
       this.write(node, 'dataset', 'focused', String(this.focused === id));
@@ -249,6 +271,7 @@ export class GameHostUi {
         node.remove();
         this.nodes.delete(id);
         this.controlSignatures.delete(id);
+        this.widgets.forget(id);
         delete this.scroll[id];
       }
     if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
@@ -386,6 +409,10 @@ export class GameHostUi {
           this.pending.delete(key);
         }
     });
+    if (this.scene?.entities[id]?.components[WIDGET]) {
+      this.widgets.bind(id, node, listen);
+      return node;
+    }
     listen('click', (event) => {
       consume(event);
       if (this.suppressClick.delete(id)) return;
@@ -539,6 +566,7 @@ export class GameHostUi {
     }
   }
   cancelEntity(id, preserveScroll = false) {
+    this.widgets.cancel(id);
     for (const [pointer, owner] of this.pointers)
       if (owner.entity === id) {
         if (preserveScroll && owner.scroll && this.report.elements[owner.scroll]?.visible) continue;

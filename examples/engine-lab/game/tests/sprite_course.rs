@@ -45,7 +45,7 @@ fn course_input(engine: &Engine, avoid_hazard: bool) -> InputState {
             ("lab.jump".into(), if jump { 1. } else { 0. }),
         ]
         .into(),
-    }
+     messages: Vec::new(),}
 }
 
 #[test]
@@ -120,7 +120,7 @@ fn hazard_respawns_and_held_restart_is_an_edge() {
     );
     let held = InputState {
         actions: [("lab.restart_course".into(), 1.), ("lab.move".into(), 1.)].into(),
-    };
+     messages: Vec::new(),};
     for _ in 0..8 {
         engine.step(held.clone()).unwrap();
     }

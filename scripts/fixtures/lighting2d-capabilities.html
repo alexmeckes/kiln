@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>2D lighting capability acceptance</title>
+<style>
+  body {
+    margin: 0;
+    color: #dce4ee;
+    background: #111922;
+    font: 14px system-ui;
+  }
+  header,
+  pre {
+    padding: 16px;
+  }
+  canvas {
+    display: block;
+    width: 640px;
+    height: 480px;
+  }
+  button {
+    margin: 4px;
+    padding: 8px;
+  }
+  pre {
+    white-space: pre-wrap;
+  }
+</style>
+<header>
+  <h1>2D lights and polygon shadows</h1>
+  <div id="controls"></div>
+  <a id="download" hidden>Download complete JSON evidence</a>
+</header>
+<canvas id="canvas" width="640" height="480"></canvas>
+<pre id="result">Initializing isolated acceptance…</pre>
+<script type="module" src="/lighting2d-capabilities.mjs"></script>

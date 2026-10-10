@@ -22,6 +22,7 @@ pub fn input(values: &[(&str, f32)]) -> InputState {
                 )
             })
             .collect(),
+        messages: Vec::new(),
     }
 }
 pub fn builder() -> Result<EngineBuilder, String> {

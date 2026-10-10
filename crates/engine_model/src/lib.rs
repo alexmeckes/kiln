@@ -20,7 +20,13 @@ pub use asset_references::{
 };
 pub use convex2d::validate_convex_polygon2d;
 pub use tile_collision::{TileCollisionShape, validate_tile_collision_shape};
+mod lighting2d;
 mod material;
+pub use lighting2d::{
+    LIGHT2D, LIGHT2D_ENVIRONMENT, LIGHT2D_OCCLUDER, LIGHT2D_RECEIVER, Light2dDefinition,
+    Light2dEnvironment, Light2dOccluder, Light2dReceiver, MAX_LIGHTS2D, MAX_OCCLUDER_EDGES2D,
+    MAX_OCCLUDERS2D, lighting2d_occluder_vertices, validate_lighting2d_matrix,
+};
 mod presentation2d;
 pub use material::{
     AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialTextureTransforms,
@@ -934,6 +940,7 @@ pub fn builtin_registry() -> ComponentRegistry {
     render_pipeline::register(&mut registry);
     render_extension_validation::register(&mut registry);
     presentation2d::register(&mut registry);
+    lighting2d::register(&mut registry);
     for (component, kind, field) in [
         ("engine.mesh@1", AssetKind::Mesh, "asset"),
         ("engine.surface@1", AssetKind::MaterialProgram, "program"),

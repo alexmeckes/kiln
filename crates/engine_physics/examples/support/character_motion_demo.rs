@@ -77,6 +77,7 @@ pub fn input(x: f32, z: f32, turn: f32, jump: bool) -> InputState {
             ("motion.turn".into(), turn),
             ("motion.jump".into(), if jump { 1. } else { 0. }),
         ]),
+        messages: Vec::new(),
     }
 }
 

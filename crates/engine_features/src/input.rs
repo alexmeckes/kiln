@@ -236,7 +236,10 @@ pub fn map_inputs(maps: &[InputMap], sample: &InputSample) -> Result<InputState,
     for value in actions.values_mut() {
         *value = value.clamp(-1., 1.);
     }
-    let input = InputState { actions };
+    let input = InputState {
+        actions,
+        messages: Vec::new(),
+    };
     input.validate()?;
     Ok(input)
 }

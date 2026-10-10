@@ -194,7 +194,10 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             .as_ref()
             .map(|b| world.resource_json(&b.resource))
             .transpose()?;
-        let text = resolve_ui_text(&element, resource.as_ref())?;
+        let text = crate::ui_locale::world_localization(world, &id)?.map_or_else(
+            || resolve_ui_text(&element, resource.as_ref()),
+            |report| Ok(report.text),
+        )?;
         world.insert(
             &id,
             UiState {

@@ -146,7 +146,7 @@ fn input(fire: bool, melee: bool, restart: bool) -> InputState {
             ("lab.mechanics_melee".into(), if melee { 1. } else { 0. }),
             ("lab.platform_restart".into(), if restart { 1. } else { 0. }),
         ]),
-    }
+     messages: Vec::new(),}
 }
 fn state(run: &Engine) -> &MechanicsState {
     run.world().resource::<MechanicsState>().unwrap()

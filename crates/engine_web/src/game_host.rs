@@ -3,7 +3,7 @@
 use engine_core::{Engine, GameEvent, RenderEntity};
 use engine_features::{
     AudioMixFrame, AudioSource, AudioState, InputMap, UiControl, UiElement, UiLayout, UiState,
-    extract_audio_mix,
+    UiWidget, extract_audio_mix,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -48,6 +48,8 @@ struct DeviceComponents<'a> {
         skip_serializing_if = "Option::is_none"
     )]
     ui_control: Option<&'a UiControl>,
+    #[serde(rename = "engine.ui_widget@1", skip_serializing_if = "Option::is_none")]
+    ui_widget: Option<&'a UiWidget>,
     #[serde(
         rename = "engine.audio_source@1",
         skip_serializing_if = "Option::is_none"
@@ -66,6 +68,7 @@ impl DeviceComponents<'_> {
             && self.ui_state.is_none()
             && self.ui_layout.is_none()
             && self.ui_control.is_none()
+            && self.ui_widget.is_none()
             && self.audio_source.is_none()
             && self.audio_state.is_none()
     }
@@ -81,6 +84,7 @@ pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
             ui_state: world.get::<UiState>(&id),
             ui_layout: world.get::<UiLayout>(&id),
             ui_control: world.get::<UiControl>(&id),
+            ui_widget: world.get::<UiWidget>(&id),
             audio_source: world.get::<AudioSource>(&id),
             audio_state: world.get::<AudioState>(&id),
         };

@@ -227,6 +227,8 @@ try {
       'progress-panel.js',
       'game-host.js',
       'game-host-audio.js',
+      'game-host-ui.js',
+      'game-host-widgets.js',
       'package.json',
       'pkg/engine_web.js',
     ]) {

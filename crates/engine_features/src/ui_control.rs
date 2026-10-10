@@ -187,12 +187,15 @@ fn map_from_source(source: UiSource<'_>, sample: &UiInputSample) -> Result<Input
     for value in actions.values_mut() {
         *value = value.clamp(-1.0, 1.0);
     }
-    let input = InputState { actions };
+    let input = InputState {
+        actions,
+        messages: Vec::new(),
+    };
     input.validate()?;
     Ok(input)
 }
 
-fn visible_in_tree(source: UiSource<'_>, id: &str) -> Result<bool, String> {
+pub(crate) fn visible_in_tree(source: UiSource<'_>, id: &str) -> Result<bool, String> {
     let mut current = Some(id.to_owned());
     let mut visited = BTreeSet::new();
     while let Some(id) = current {
@@ -218,31 +221,34 @@ fn visible_in_tree(source: UiSource<'_>, id: &str) -> Result<bool, String> {
 /// A bounded projection for UI queries, retaining current resolved visibility
 /// while avoiding unrelated animation/physics payloads. Not an authored scene.
 pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
+    fn copy<T: Component + Serialize>(
+        world: &EngineWorld,
+        id: &str,
+        name: &str,
+        components: &mut BTreeMap<String, serde_json::Value>,
+    ) -> Result<(), String> {
+        if let Some(value) = world.get::<T>(id) {
+            components.insert(
+                name.into(),
+                serde_json::to_value(value).map_err(|error| error.to_string())?,
+            );
+        }
+        Ok(())
+    }
     let mut entities = BTreeMap::new();
+    let mut catalogs = BTreeSet::new();
     for id in world.query::<UiElement>() {
         let mut components = BTreeMap::new();
-        components.insert(
-            UI.into(),
-            serde_json::to_value(world.get::<UiElement>(&id).unwrap())
-                .map_err(|e| e.to_string())?,
-        );
-        if let Some(layout) = world.get::<UiLayout>(&id) {
-            components.insert(
-                UI_LAYOUT.into(),
-                serde_json::to_value(layout).map_err(|e| e.to_string())?,
-            );
-        }
-        if let Some(state) = world.get::<UiState>(&id) {
-            components.insert(
-                UI_STATE.into(),
-                serde_json::to_value(state).map_err(|e| e.to_string())?,
-            );
-        }
-        if let Some(control) = world.get::<UiControl>(&id) {
-            components.insert(
-                UI_CONTROL.into(),
-                serde_json::to_value(control).map_err(|e| e.to_string())?,
-            );
+        copy::<UiElement>(world, &id, UI, &mut components)?;
+        copy::<UiLayout>(world, &id, UI_LAYOUT, &mut components)?;
+        copy::<UiState>(world, &id, UI_STATE, &mut components)?;
+        copy::<UiControl>(world, &id, UI_CONTROL, &mut components)?;
+        copy::<crate::UiText>(world, &id, crate::UI_TEXT, &mut components)?;
+        copy::<crate::UiWidget>(world, &id, crate::UI_WIDGET, &mut components)?;
+        copy::<crate::UiWidgetState>(world, &id, crate::UI_WIDGET_STATE, &mut components)?;
+        copy::<crate::UiLocalized>(world, &id, crate::UI_LOCALIZED, &mut components)?;
+        if let Some(localized) = world.get::<crate::UiLocalized>(&id) {
+            catalogs.insert(localized.catalog.clone());
         }
         entities.insert(
             id.clone(),
@@ -252,6 +258,17 @@ pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
                 components,
             },
         );
+    }
+    // Locale dependencies need not have UI themselves. Retain only the catalogs
+    // consumed by projected labels, never unrelated authored/game components.
+    for id in catalogs {
+        let entity = entities.entry(id.clone()).or_insert_with(|| EntityDef {
+            label: world.label(&id).unwrap_or_default().into(),
+            parent: None,
+            components: BTreeMap::new(),
+        });
+        copy::<crate::UiLocale>(world, &id, crate::UI_LOCALE, &mut entity.components)?;
+        copy::<crate::UiLocaleState>(world, &id, crate::UI_LOCALE_STATE, &mut entity.components)?;
     }
     Ok(Scene {
         schema_version: 1,

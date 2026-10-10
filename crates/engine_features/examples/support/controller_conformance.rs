@@ -31,6 +31,7 @@ pub fn input(actions: &[(&str, f32)]) -> InputState {
             .iter()
             .map(|(key, value)| ((*key).into(), *value))
             .collect(),
+        messages: Vec::new(),
     }
 }
 

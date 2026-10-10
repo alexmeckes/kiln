@@ -12,6 +12,7 @@ struct _engine_SpriteInput {
     @location(0) model0: vec4<f32>, @location(1) model1: vec4<f32>,
     @location(2) model2: vec4<f32>, @location(3) model3: vec4<f32>,
     @location(4) uv_rect: vec4<f32>, @location(5) tint: vec4<f32>,
+    @location(6) lighting: vec4<f32>,
 };
 struct _engine_SpriteOutput {
     @builtin(position) clip: vec4<f32>,
@@ -19,7 +20,62 @@ struct _engine_SpriteOutput {
     @location(2) @interpolate(flat) uv_rect: vec4<f32>,
     @location(3) world: vec3<f32>,
     @location(4) normal: vec3<f32>,
+    @location(5) @interpolate(flat) lighting: vec4<f32>,
 };
+struct _engine_Light2d {
+    position_radius: vec4<f32>,
+    color_intensity: vec4<f32>,
+    masks_layers: vec4<f32>,
+};
+struct _engine_OccluderEdge2d {
+    endpoints: vec4<f32>,
+    mask: vec4<u32>,
+};
+struct _engine_Lighting2d {
+    ambient_count: vec4<f32>,
+    counts: vec4<u32>,
+    lights: array<_engine_Light2d,8>,
+    edges: array<_engine_OccluderEdge2d,128>,
+};
+@group(0) @binding(1) var<uniform> _engine_lighting2d: _engine_Lighting2d;
+fn _engine_cross2(a: vec2<f32>, b: vec2<f32>) -> f32 {
+    return a.x*b.y-a.y*b.x;
+}
+fn _engine_shadow2d(origin: vec2<f32>, point: vec2<f32>, mask: u32) -> bool {
+    if mask == 0u { return false; }
+    let ray = point-origin;
+    // Open ray endpoints avoid surface self-shadow and zero-length rays.
+    let endpoint_bias = min(0.001,0.0001/max(length(ray),0.0001));
+    for (var index=0u; index<128u; index+=1u) {
+        if index >= _engine_lighting2d.counts.x { break; }
+        let edge = _engine_lighting2d.edges[index];
+        if (edge.mask.x & mask) == 0u { continue; }
+        let direction = edge.endpoints.zw-edge.endpoints.xy;
+        let denominator = _engine_cross2(ray,direction);
+        if abs(denominator) < 0.0000001 { continue; }
+        let offset = edge.endpoints.xy-origin;
+        let along_ray = _engine_cross2(offset,direction)/denominator;
+        let along_edge = _engine_cross2(offset,ray)/denominator;
+        if along_ray > endpoint_bias && along_ray < 1.-endpoint_bias && along_edge >= 0. && along_edge <= 1. { return true; }
+    }
+    return false;
+}
+fn _engine_illumination2d(point: vec2<f32>, receiver: vec4<f32>) -> vec3<f32> {
+    if receiver.x == 0. { return vec3(1.); }
+    var light_sum = _engine_lighting2d.ambient_count.rgb;
+    for (var index=0u; index<8u; index+=1u) {
+        if index >= u32(_engine_lighting2d.ambient_count.w) { break; }
+        let light = _engine_lighting2d.lights[index];
+        if (u32(receiver.y) & u32(light.masks_layers.x)) == 0u || receiver.z < light.masks_layers.z || receiver.z > light.masks_layers.w { continue; }
+        let relative = point-light.position_radius.xy;
+        let distance_fraction = length(relative)/light.position_radius.z;
+        if distance_fraction >= 1. { continue; }
+        if _engine_shadow2d(light.position_radius.xy,point,u32(light.masks_layers.y)) { continue; }
+        let falloff = 1.-distance_fraction*distance_fraction;
+        light_sum += light.color_intensity.rgb*light.color_intensity.w*falloff*falloff;
+    }
+    return light_sum;
+}
 // ENGINE_MATERIAL_PROGRAM
 @vertex fn _engine_sprite_vertex(input: _engine_SpriteInput, @builtin(vertex_index) index: u32) -> _engine_SpriteOutput {
     let positions = array<vec2<f32>,6>(vec2(0.,0.),vec2(1.,0.),vec2(1.,1.),vec2(0.,0.),vec2(1.,1.),vec2(0.,1.));
@@ -30,6 +86,7 @@ struct _engine_SpriteOutput {
     output.uv = mix(input.uv_rect.xy,input.uv_rect.zw,vec2(p.x,1.-p.y));
     output.uv_rect = input.uv_rect;
     output.tint = input.tint;
+    output.lighting = input.lighting;
     output.world = (model * vec4(p,0.,1.)).xyz;
     let normal = cross(model[0].xyz,model[1].xyz);
     output.normal = normal / max(length(normal),0.000001);
@@ -44,5 +101,5 @@ struct _engine_SpriteOutput {
     let inset = min(texel,(frame_max-frame_min)*0.5);
     let uv = clamp(effect.uv,frame_min+inset,frame_max-inset);
     let color = textureSampleLevel(_engine_atlas,_engine_atlas_sampler,uv,0.) * effect.base_color;
-    return vec4(_engine_radiance(color.rgb+effect.emission),color.a);
+    return vec4(_engine_radiance(color.rgb*_engine_illumination2d(input.world.xy,input.lighting)+effect.emission),color.a);
 }

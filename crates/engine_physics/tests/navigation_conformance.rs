@@ -323,6 +323,7 @@ fn changed_blockage_policy_releases_terminal_state_and_can_reach_an_opened_route
                     "fixture.retries".into(),
                     if change_retries { 1. } else { 0. },
                 )]),
+                messages: Vec::new(),
             })
             .unwrap();
         assert_eq!(state(&engine).status, NavigationStatus::Following);

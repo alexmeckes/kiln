@@ -194,7 +194,7 @@ pub(super) fn register(registry: &mut crate::ComponentRegistry) {
     sprite["flip_x"] = json!({"type":"boolean","default":false});
     sprite["flip_y"] = json!({"type":"boolean","default":false});
     registry.register::<Sprite>("engine.sprite@1", json!({
-        "requires":[crate::TRANSFORM], "description":"Unlit transparent XY sprite. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Nearest by default; linear clamps to atlas frame edges without mip bleeding.", "fields":sprite
+        "requires":[crate::TRANSFORM], "description":"Transparent XY sprite, unlit unless engine.light2d_receiver@1 is attached. Anchor is measured from bottom-left; UV bounds from image top-left. Painter order: layer, world Z, entity UUID. Nearest by default; linear clamps to atlas frame edges without mip bleeding.", "fields":sprite
     }), Sprite::validate).expect("unique sprite registration");
     let mut tilemap = common;
     tilemap["tile_size"] = json!({"type":"number_array","length":2,"minimum":0.001,"maximum":1000});

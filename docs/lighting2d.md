@@ -1,0 +1,132 @@
+# Flat 2D lighting and polygon shadows
+
+Sprites and tilemaps can opt into dedicated XY point lighting. Physics bodies,
+3D lights, UI and particles remain independent. The renderer receives sampled
+presentation and cannot advance a game or change a checkpoint. Lighting follows
+both the main camera and additional render views on WebGPU and WebGL2.
+
+## Authoring
+
+Attach `engine.light2d_receiver@1` to an entity containing `engine.sprite@1` or
+`engine.tilemap@1`. Its `mask` is a 16-bit unsigned integer, default `1`. Geometry
+without this component preserves the existing unlit appearance. A receiver with
+mask `0` receives ambient only.
+
+`engine.light2d@1` requires `engine.transform3d@1`:
+
+```json
+{
+  "color": [1, 0.8, 0.6],
+  "intensity": 2,
+  "radius": 10,
+  "receiver_mask": 1,
+  "shadow_mask": 1,
+  "min_layer": -32768,
+  "max_layer": 32767,
+  "enabled": true
+}
+```
+
+The composed world origin is the light center. `radius` is a world-space distance;
+parent scale does not multiply it. Each receiver is selected when its mask shares
+at least one bit with `receiver_mask` and its sprite/tilemap painter layer falls
+inside the inclusive layer interval. Light defaults are white, intensity `1`,
+radius `5`, both masks `1`, all layers, enabled. Intensity is within `[0,100]`,
+radius within `[0.001,10000]`; color uses linear `[0,1]` RGB. Light strength is an
+engine-relative value, not a photometric unit.
+
+One active `engine.light2d_environment@1` can specify:
+
+```json
+{ "ambient": [0.03, 0.04, 0.05] }
+```
+
+The default, including when this component is absent, is `[0.1,0.1,0.1]` linear
+RGB. Ambient is within `[0,1]` and affects only opted-in receivers.
+
+An independent polygon entity casts shadows with `engine.light2d_occluder@1`:
+
+```json
+{
+  "vertices": [[-0.2, -1], [0.2, -1], [0.2, 1], [-0.2, 1]],
+  "mask": 1,
+  "enabled": true
+}
+```
+
+Its transform is required. Vertices form a simple closed local XY polygon;
+3–16 vertices, either winding and concave outlines are supported. Repeated,
+degenerate, crossing or touching nonadjacent edges are rejected. Coordinates are
+bounded to ±10,000 locally and ±1,000,000 after composition. An occluder affects
+a light when its `mask` intersects that light's `shadow_mask`. Set shadow mask
+`0` to disable that light's shadows. Occluders are independent of physics,
+receiver ownership, painter layers and world Z; they need no visible geometry.
+
+All light, receiver and occluder transforms must compose into a finite,
+nonsingular XY affine matrix without tilting into Z. Z translation, Z rotation,
+XY nonuniform scale, reflection and shear are supported. Admission validates
+composed matrices and polygon vertices, including their parents. The final f32
+world polygon must remain simple and retain nonzero area after rounding. Arbitrary 3D
+rotations require the existing 3D renderer instead. `engine.presentation@1.active`
+controls each entity's participation; active light/occluder declarations also
+honor their own `enabled` field.
+
+Discover these contracts through `engine discover` or `engine schema`, author
+with guarded scene operations, and include them in prefabs normally. Components
+are typed core state and participate in snapshots, checkpoint validation and
+restore. They contain no asset references or gameplay policy. Custom Rust code
+can modify the public `engine_core::Light2d`, `Light2dEnvironment`,
+`Light2dReceiver` and `Light2dOccluder` wrappers.
+
+## Rendering and limits
+
+Linear receiver RGB is multiplied by ambient plus selected unoccluded lights.
+A point light contributes `color × intensity × (1 - (distance/radius)²)²` inside
+its radius and zero outside. Each fragment tests the open light-to-fragment
+segment against polygon edges. A small endpoint bias avoids boundary self-shadow.
+Parallel edges do not intersect this segment test; finite precision and the
+endpoint bias define behavior directly on shadow boundaries.
+
+Portable material programs run before lighting: their atlas-modulated base color
+is lit, while their emission is added independently. Alpha, UV evaluation,
+painter order, shared batching and geometric picking are unchanged. Lighting
+accumulates before existing HDR/bloom/tone-mapping. There are no normal maps,
+soft shadows, cookie textures, area lights or automatic physics-derived occluders
+in this contract.
+
+A frame permits **8 active point lights, 32 active occluders, 128 total active
+polygon edges and one active environment**. Disabled/inactive declarations do
+not consume slots. Source validation and raw renderer admission reject overflow;
+lights and edges are never silently dropped. A 4,512-byte uniform carries the
+complete frame, within the WebGL2 uniform-block minimum. No shadow texture or
+extra render pass is allocated. The shader's worst-case work scales with covered
+pixels × selected lights × eligible polygon edges; these bounds are resource
+limits, not a frame-rate guarantee.
+
+`ArenaRenderer.capabilities_json().lighting2d` reports active and maximum counts,
+the hard-shadow method and uniform bytes. Candidate lighting validates before
+render-target preparation. Failure preserves the previous prepared targets.
+Device counters and GPU uniforms are presentation state, excluded from saves.
+
+## Verification
+
+```sh
+cargo test -p engine_model lighting2d --lib --locked
+cargo test -p engine_render --lib --locked
+node crates/engine_core/examples/verify_lighting2d.mjs
+cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
+```
+
+The exact native/Wasm helper compares complete sampled presentation, composed
+world polygon vertices, checkpoints and uninterrupted/restored continuation. It
+writes reports to `target/lighting2d-*`; it does not establish GPU behavior.
+
+After rebuilding native and Wasm together, serve the existing isolated fixture
+server on a task-owned port and open `/lighting2d-capabilities.html?backend=webgpu`
+and `?backend=webgl`. The fixture checks illuminated and shadowed sprite/tile
+pixels, disabled/moved occluders, masks, layer filtering, composed parents,
+legacy unlit sprites and material-program emission. It compares complete runtime
+state before and after rendering/picking, imports original procedural texture
+bytes directly into the isolated renderer, and never creates an audio device or
+writes a project. Retain actual backend/readout/screenshots under `test-results/`;
+shader translation and native tests alone do not prove either browser backend.

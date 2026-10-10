@@ -203,9 +203,10 @@ export class GameHost extends AudioDevice {
     );
     const sample = {
       // Preserve a complete press/release between fixed ticks for one sample.
-      keys: [...new Set([...this.keys, ...this.keysPressed])].filter(
-        (code) => !this.ui.capturesKey(code),
-      ),
+      keys: (this.ui.widgets.active()
+        ? []
+        : [...new Set([...this.keys, ...this.keysPressed])]
+      ).filter((code) => !this.ui.capturesKey(code)),
       mouse_buttons: [...new Set([...this.buttons, ...this.pointerButtons])],
       pointer_world: this.pointer,
       mouse_delta: [...this.delta],
@@ -234,6 +235,8 @@ export class GameHost extends AudioDevice {
     for (const [action, value] of Object.entries(this.pulses))
       result.actions[action] = clamp((result.actions[action] || 0) + value, -1, 1);
     this.pulses = {};
+    const messages = this.ui.widgets.messages();
+    if (messages.length) result.messages = messages;
     return result;
   }
   reset() {

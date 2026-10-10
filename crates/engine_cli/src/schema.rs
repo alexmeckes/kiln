@@ -14,8 +14,8 @@ struct OperationContract {
 
 fn contracts() -> Vec<OperationContract> {
     use crate::{
-        asset_pipeline, audio, changes, character, collider, debug, discovery, effects, material,
-        navigation, profile, progress, query, scenario, sequence, sprites, store, tiles,
+        asset_pipeline, audio, behavior, changes, character, collider, debug, discovery, effects,
+        material, navigation, profile, progress, query, scenario, sequence, sprites, store, tiles,
         transaction, ui, world,
     };
     let legacy = [
@@ -40,6 +40,7 @@ fn contracts() -> Vec<OperationContract> {
         ("sprites", "sprites_schema", sprites::request_schema),
         ("audio", "audio_schema", audio::request_schema),
         ("sequence", "sequence_schema", sequence::request_schema),
+        ("behavior", "behavior_schema", behavior::request_schema),
         (
             "asset-pipeline",
             "asset_pipeline_schema",
@@ -101,6 +102,9 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
         "tiles" => "Inspect and prepare semantic level maps, terrain rules and tile edits.",
         "sprites" => "Inspect and preview named sprite frames and animation clips.",
         "audio" => "Inspect and preview sound cues, mixer buses and adaptive music.",
+        "behavior" => {
+            "Inspect registered behavior commands/conditions or prepare a guarded authored state machine."
+        }
         "sequence" => {
             "Discover typed animation targets, prepare guarded sequences or isolated preview descriptors."
         }

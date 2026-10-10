@@ -5,6 +5,7 @@ use crate::{
     UI, UI_CONTROL, UI_STATE, UI_TEXT, UiControl, UiElement, UiKind, UiState, UiText, UiTextReport,
     layout_ui, measure_ui_text,
 };
+use crate::{UI_WIDGET, UI_WIDGET_STATE, UiLocalizationReport, UiWidget, UiWidgetState};
 use engine_core::{Component, EngineBuilder, EngineWorld};
 use engine_model::{Diagnostic, Scene};
 use serde::{Deserialize, Serialize};
@@ -123,6 +124,10 @@ pub struct UiLayoutRequest {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub widget: Option<UiWidgetState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub localization: Option<UiLocalizationReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub text: Option<UiTextReport>,
     pub rect: [f32; 4],
     /// Actual painted/hittable part of this element, intersected with viewport
@@ -206,6 +211,9 @@ pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
 }
 
 struct Node<'a> {
+    widget: Option<Cow<'a, UiWidget>>,
+    widget_state: Option<UiWidgetState>,
+    localization: Option<UiLocalizationReport>,
     ui: Cow<'a, UiElement>,
     layout: Cow<'a, UiLayout>,
     has_layout: bool,
@@ -251,9 +259,18 @@ impl<'a> Tree<'a> {
                 crate::validate_ui_state(state)?;
             }
             let visible = state.as_ref().map_or(ui.visible, |state| state.visible);
-            let plain_text = state
-                .as_ref()
-                .map_or_else(|| ui.text.clone(), |state| state.text.clone());
+            let localization = match source {
+                UiSource::Scene(scene) => crate::ui_locale::scene_localization(scene, &id)?,
+                UiSource::World(world) => crate::ui_locale::world_localization(world, &id)?,
+            };
+            let plain_text = localization.as_ref().map_or_else(
+                || {
+                    state
+                        .as_ref()
+                        .map_or_else(|| ui.text.clone(), |state| state.text.clone())
+                },
+                |report| report.text.clone(),
+            );
             let text = source.component::<UiText>(&id, UI_TEXT)?;
             if text.as_ref().is_some_and(|text| !text.spans.is_empty()) && ui.binding.is_some() {
                 return Err(format!(
@@ -287,9 +304,27 @@ impl<'a> Tree<'a> {
                     ));
                 }
             }
+            let widget = source.component::<UiWidget>(&id, UI_WIDGET)?;
+            let widget_state = widget
+                .as_ref()
+                .map(|widget| -> Result<UiWidgetState, String> {
+                    crate::validate_ui_widget(widget)?;
+                    if control.is_some() || ui.action.is_some() {
+                        return Err("Widget conflicts with click/virtual control".into());
+                    }
+                    let state = source
+                        .component::<UiWidgetState>(&id, UI_WIDGET_STATE)?
+                        .map_or_else(|| widget.initial_state(), |state| state.into_owned());
+                    crate::validate_widget_value(widget, &state.value, false)?;
+                    Ok(state)
+                })
+                .transpose()?;
             nodes.insert(
                 id.into_owned(),
                 Node {
+                    widget,
+                    widget_state,
+                    localization,
                     ui,
                     layout,
                     has_layout,
@@ -805,9 +840,16 @@ impl Resolver<'_, '_> {
         let clip = intersection(rect, ancestor_clip);
         let visible = ancestor_visible && node.visible && clip[2] > 0. && clip[3] > 0.;
         let actionable = node.ui.kind == UiKind::Button && node.ui.action.is_some();
-        let interactive = visible && (actionable || node.control.is_some());
+        let widget_active = node.widget.as_ref().is_some_and(|widget| {
+            !widget.disabled
+                && (!widget.read_only
+                    || matches!(widget.control, crate::UiWidgetKind::TextEntry { .. }))
+        });
+        let interactive = visible && (actionable || node.control.is_some() || widget_active);
         let focusable = interactive
-            && (actionable || matches!(node.control.as_deref(), Some(UiControl::Hold { .. })));
+            && (actionable
+                || widget_active
+                || matches!(node.control.as_deref(), Some(UiControl::Hold { .. })));
         let wanted = self.request.scroll.get(id).copied().unwrap_or([0.; 2]);
         let scrollable = node.layout.overflow == UiOverflow::Scroll;
         let scroll_max = if scrollable {
@@ -829,6 +871,8 @@ impl Resolver<'_, '_> {
         self.report.elements.insert(
             id.into(),
             UiResolvedElement {
+                widget: node.widget_state.clone(),
+                localization: node.localization.clone(),
                 text: geometry.text.clone().map(|mut text| {
                     for fragment in &mut text.fragments {
                         fragment.position[0] += node.layout.padding[3] - scroll[0];

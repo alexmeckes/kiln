@@ -48,11 +48,20 @@ pub fn application_sequence_targets()
     Ok(engine_features::sequence_targets::SequenceTargetRegistry::builtin())
 }
 
-pub fn application_registry() -> Result<ComponentRegistry, String> {
+/// Discover the selected application's immutable typed gameplay capabilities.
+pub fn application_behavior_registry() -> Result<engine_features::behavior::BehaviorRegistry, String>
+{
     if let Some(builder) = application_builder()? {
-        return Ok(builder.model_registry().clone());
+        return builder
+            .extension::<engine_features::behavior::BehaviorRegistry>()
+            .cloned()
+            .ok_or_else(|| "The selected application has no behavior registry".into());
     }
-    Ok(builtin_type_builder()?.model_registry().clone())
+    Ok(engine_features::behavior::BehaviorRegistry::builtin())
+}
+
+pub fn application_registry() -> Result<ComponentRegistry, String> {
+    Ok(authoring_builder()?.model_registry().clone())
 }
 
 fn builtin_type_builder() -> Result<EngineBuilder, String> {
@@ -66,16 +75,65 @@ fn builtin_type_builder() -> Result<EngineBuilder, String> {
 /// The authored data contract plus the selected application's authoring identity.
 /// Unlike the runtime catalog, this also changes for authoring-only code changes.
 pub fn application_authoring_catalog() -> Result<serde_json::Value, String> {
-    if let Some(mut builder) = application_builder()? {
+    Ok(authoring_builder()?.authoring_catalog())
+}
+
+fn authoring_builder() -> Result<EngineBuilder, String> {
+    let selected = application_builder()?;
+    let mut builder = if let Some(mut builder) = selected {
         // Existing game factories only stamp simulation identity. The selected
         // native worker receives its authoring provenance from the build tool,
         // independently of that game-owned factory and the runtime catalog.
         if let Some(identity) = option_env!("ENGINE_PROJECT_AUTHORING_ID") {
             builder.set_authoring_identity(identity)?;
         }
-        return Ok(builder.authoring_catalog());
+        builder
+    } else {
+        builtin_type_builder()?
+    };
+    // Features may be registered before a game declares its logical actions.
+    // Admission uses the completed factory, and the captured action set is part
+    // of the authoring catalog so adding/removing an action changes edit guards.
+    if builder
+        .model_registry()
+        .contains(engine_features::behavior::BEHAVIOR)
+    {
+        let actions: std::collections::BTreeSet<String> = builder.catalog()["actions"]
+            .as_object()
+            .ok_or("Application action catalog must be an object")?
+            .keys()
+            .cloned()
+            .collect();
+        let identity = engine_core::canonical_hash(&actions)?;
+        builder.model_registry_mut().register_scene_validator(
+            &format!("engine.behavior.input_actions@1:{identity}"),
+            move |scene| {
+                let mut diagnostics = Vec::new();
+                for (id, entity) in &scene.entities {
+                    let Some(value) = entity.components.get(engine_features::behavior::BEHAVIOR)
+                    else {
+                        continue;
+                    };
+                    // Component validation reports malformed graphs separately.
+                    let Ok(source) = serde_json::from_value::<engine_features::behavior::Behavior>(value.clone())
+                    else {
+                        continue;
+                    };
+                    for action in engine_features::behavior::behavior_input_actions(&source) {
+                        if !actions.contains(&action) {
+                            diagnostics.push(Diagnostic::new(
+                                "behavior_input_action",
+                                format!("/entities/{id}/components/engine.behavior@1"),
+                                format!("Behavior input action {action} is not registered by the selected application"),
+                            ));
+                        }
+                    }
+                }
+                diagnostics
+            },
+        )?;
     }
-    Ok(builtin_type_builder()?.authoring_catalog())
+    Ok(builder)
 }
 pub fn application_catalog() -> Result<serde_json::Value, String> {
     if let Some(builder) = application_builder()? {
@@ -203,6 +261,12 @@ impl Simulation {
             )?,
         })
     }
+    /// Isolated typed UI edits and localization, without application callbacks.
+    pub fn ui_preview(scene: Scene, seed: u64) -> Result<Self, String> {
+        let builder = application_builder()?.map_or_else(builtin_type_builder, Ok)?;
+        Self::from_builder(engine_features::ui_preview_builder(builder)?, scene, seed)
+    }
+
     /// Compose independent plugins without modifying this facade or engine internals.
     pub fn from_builder(builder: EngineBuilder, scene: Scene, seed: u64) -> Result<Self, String> {
         Ok(Self {

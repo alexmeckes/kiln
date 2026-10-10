@@ -29,6 +29,14 @@ offscreen camera views, HDR/post-processing and portable authored fragment
 programs for 2D and 3D surfaces. Agents compile and preview unpublished programs
 through `engine material`, then publish with the original scene guards.
 
+[Gameplay behaviors](docs/behaviors.md) compose typed Rust commands and conditions
+into deterministic authored state machines. `engine behavior` inspects available
+capabilities and prepares edits with the original publication guards.
+[UI controls and localization](docs/ui-controls.md) add fixed-tick text, toggle,
+slider and selection values plus explicit locale dictionaries.
+[2D lighting](docs/lighting2d.md) adds opt-in sprite/tile receivers, point lights
+and polygon shadows through the ordinary scene component APIs.
+
 The [2D content pipeline](docs/tilesets.md) gives agents and Studio shared named
 tilesets, collision generation, paint/fill/rectangle edits, and room stamps.
 Explicit terrain groups add 16 cardinal or 47 corner-aware variants, with

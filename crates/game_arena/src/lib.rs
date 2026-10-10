@@ -304,6 +304,10 @@ impl ArenaSimulation {
                     surface: None,
                     render_pipeline: None,
                     light: None,
+                    light2d: None,
+                    light2d_environment: None,
+                    light2d_receiver: None,
+                    light2d_occluder: None,
                     world_matrix: None,
                 },
                 solid: physical.is_some_and(|v| v["solid"].as_bool().unwrap()),
@@ -1122,6 +1126,7 @@ impl InputFrame {
                 ("move_z".into(), self.move_z),
                 ("dash".into(), if self.dash { 1. } else { 0. }),
             ]),
+            messages: Vec::new(),
         })
     }
 }

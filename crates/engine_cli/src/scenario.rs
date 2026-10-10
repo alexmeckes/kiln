@@ -431,12 +431,28 @@ pub fn request_schema() -> Value {
             "actions": {
                 "type": "array",
                 "maxItems": 100000,
-                "description": "One named input frame per tick; missing frames use no active actions. Names must be registered in runtime_catalog.actions.",
+                "description": "One input frame per tick; missing frames have no actions or messages. Action names must be registered in runtime_catalog.actions. Ordered messages are one-tick device events, validated by their owning plugin.",
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["actions"],
                     "properties": {
+                        "messages": {
+                            "type": "array",
+                            "maxItems": 32,
+                            "default": [],
+                            "description": "At most 64 KiB of payload JSON per frame. UI edits use engine.ui.edit@1 with expected_revision and a tagged value; locale changes use engine.ui.locale@1 with expected_revision and selected.",
+                            "items": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["channel", "entity", "payload"],
+                                "properties": {
+                                    "channel": {"type":"string","minLength":1,"maxLength":96},
+                                    "entity": {"type":"string","format":"uuid","description":"Canonical lowercase UUID"},
+                                    "payload": {}
+                                }
+                            }
+                        },
                         "actions": {
                             "type": "object",
                             "maxProperties": 128,

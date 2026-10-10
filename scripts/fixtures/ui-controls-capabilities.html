@@ -1,0 +1,60 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Typed UI controls and localization acceptance</title>
+<style>
+  body {
+    background: #101923;
+    color: #dae7ef;
+    font: 14px system-ui;
+    margin: 20px;
+  }
+  h1 {
+    font-size: 20px;
+  }
+  #stage {
+    position: relative;
+    width: 640px;
+    height: 540px;
+    border: 1px solid #668499;
+  }
+  #canvas,
+  #layer {
+    position: absolute;
+    inset: 0;
+    width: 640px;
+    height: 540px;
+  }
+  .game-ui-element {
+    position: absolute;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 4px;
+    border: 1px solid #5b728b;
+  }
+  .game-ui-element[hidden] {
+    display: none;
+  }
+  .game-ui-element:focus {
+    outline: 3px solid #59baff;
+  }
+  input[type='checkbox'] {
+    appearance: auto;
+    width: 32px !important;
+  }
+  pre {
+    white-space: pre-wrap;
+  }
+</style>
+<h1>Typed UI controls and localization — isolated engine fixture</h1>
+<p>
+  Text, toggle, range, select and multiselect values commit in Rust. No audio or game callbacks run.
+</p>
+<div id="stage">
+  <canvas id="canvas" width="640" height="540"></canvas>
+  <div id="layer"></div>
+</div>
+<pre id="result">Initializing…</pre>
+<a id="download" href="#" download="ui-controls-proof.json" hidden>Download complete UI proof</a>
+<h2>Live Rust values</h2>
+<pre id="live">Waiting for resolved controls…</pre>
+<script type="module" src="/ui-controls-capabilities.mjs"></script>

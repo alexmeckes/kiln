@@ -100,6 +100,7 @@ fn missing_request_holds_planar_motion_but_gravity_jump_and_support_continue() {
     let takeoff = position(&engine);
     let skip = InputState {
         actions: BTreeMap::from([("motion.skip".into(), 1.)]),
+        messages: Vec::new(),
     };
     engine.advance(8, skip.clone()).unwrap();
     assert!(position(&engine)[1] > takeoff[1] + 0.5);

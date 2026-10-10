@@ -148,6 +148,7 @@ fn moving_obstacle_releases_camera_and_checkpoint_keeps_full_future_state() {
             .unwrap();
     let input = InputState {
         actions: [("move_wall".into(), 1.)].into(),
+        messages: Vec::new(),
     };
     engine.advance(20, input.clone()).unwrap();
     assert_eq!(

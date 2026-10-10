@@ -1,0 +1,405 @@
+{
+  "schema_version": 1,
+  "id": "b9000000-0000-4000-8000-000000000999",
+  "label": "Typed UI controls and localization",
+  "entities": {
+    "b9000000-0000-4000-8000-000000000001": {
+      "label": "Player name",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Player name",
+          "rect": [
+            230,
+            48,
+            250,
+            45
+          ],
+          "background": [
+            0.15,
+            0.2,
+            0.28,
+            1
+          ]
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "text_entry",
+            "initial": "Pilot",
+            "max_bytes": 32
+          },
+          "read_only": false,
+          "disabled": false
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000021": {
+      "label": "Player name label",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Player name",
+          "rect": [
+            20,
+            48,
+            180,
+            32
+          ]
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000002": {
+      "label": "Enable hints",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Enable hints",
+          "rect": [
+            230,
+            105,
+            250,
+            45
+          ],
+          "background": [
+            0.15,
+            0.2,
+            0.28,
+            1
+          ]
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "toggle",
+            "initial": false
+          },
+          "read_only": false,
+          "disabled": false
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000022": {
+      "label": "Enable hints label",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Enable hints",
+          "rect": [
+            20,
+            105,
+            180,
+            32
+          ]
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000003": {
+      "label": "Master level",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Master level",
+          "rect": [
+            230,
+            162,
+            250,
+            45
+          ],
+          "background": [
+            0.15,
+            0.2,
+            0.28,
+            1
+          ]
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "slider",
+            "initial": 0.5,
+            "min": 0,
+            "max": 1,
+            "step": 0.1
+          },
+          "read_only": false,
+          "disabled": false
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000023": {
+      "label": "Master level label",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Master level",
+          "rect": [
+            20,
+            162,
+            180,
+            32
+          ]
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000004": {
+      "label": "Quality",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Quality",
+          "rect": [
+            230,
+            219,
+            250,
+            45
+          ],
+          "background": [
+            0.15,
+            0.2,
+            0.28,
+            1
+          ]
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "select",
+            "initial": "medium",
+            "options": [
+              {
+                "id": "low",
+                "label": "Low"
+              },
+              {
+                "id": "medium",
+                "label": "Medium"
+              },
+              {
+                "id": "high",
+                "label": "High"
+              },
+              {
+                "id": "ultra",
+                "label": "Unavailable",
+                "disabled": true
+              }
+            ]
+          },
+          "read_only": false,
+          "disabled": false
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000024": {
+      "label": "Quality label",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Quality",
+          "rect": [
+            20,
+            219,
+            180,
+            32
+          ]
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000005": {
+      "label": "Loadout",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Loadout",
+          "rect": [
+            230,
+            276,
+            250,
+            80
+          ],
+          "background": [
+            0.15,
+            0.2,
+            0.28,
+            1
+          ]
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "list",
+            "initial": [
+              "map"
+            ],
+            "max_selected": 2,
+            "options": [
+              {
+                "id": "map",
+                "label": "Map"
+              },
+              {
+                "id": "compass",
+                "label": "Compass"
+              },
+              {
+                "id": "torch",
+                "label": "Torch"
+              },
+              {
+                "id": "locked",
+                "label": "Locked",
+                "disabled": true
+              }
+            ]
+          },
+          "read_only": false,
+          "disabled": false
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000025": {
+      "label": "Loadout label",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Loadout",
+          "rect": [
+            20,
+            276,
+            180,
+            32
+          ]
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000006": {
+      "label": "Read only",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Read only",
+          "rect": [
+            230,
+            373,
+            250,
+            45
+          ],
+          "background": [
+            0.15,
+            0.2,
+            0.28,
+            1
+          ]
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "text_entry",
+            "initial": "Fixed",
+            "max_bytes": 32
+          },
+          "read_only": true,
+          "disabled": false
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000026": {
+      "label": "Read only label",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Read only",
+          "rect": [
+            20,
+            373,
+            180,
+            32
+          ]
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000007": {
+      "label": "Disabled",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Disabled",
+          "rect": [
+            230,
+            430,
+            250,
+            45
+          ],
+          "background": [
+            0.15,
+            0.2,
+            0.28,
+            1
+          ]
+        },
+        "engine.ui_widget@1": {
+          "control": {
+            "kind": "toggle",
+            "initial": false
+          },
+          "read_only": false,
+          "disabled": true
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000027": {
+      "label": "Disabled label",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Disabled",
+          "rect": [
+            20,
+            430,
+            180,
+            32
+          ]
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000010": {
+      "label": "Localized heading",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "Authored fallback",
+          "rect": [
+            20,
+            8,
+            480,
+            32
+          ]
+        },
+        "engine.ui_text@1": {},
+        "engine.ui_localized@1": {
+          "catalog": "b9000000-0000-4000-8000-000000000011",
+          "key": "heading",
+          "arguments": {
+            "name": "Pilot"
+          }
+        }
+      }
+    },
+    "b9000000-0000-4000-8000-000000000011": {
+      "label": "Locale catalog",
+      "parent": null,
+      "components": {
+        "engine.ui_locale@1": {
+          "initial": "en",
+          "fallbacks": [
+            "en"
+          ],
+          "dictionaries": {
+            "en": {
+              "heading": "Settings for {name}"
+            },
+            "fr": {
+              "heading": "R\u00e9glages pour {name}"
+            },
+            "de": {}
+          }
+        }
+      }
+    }
+  }
+}

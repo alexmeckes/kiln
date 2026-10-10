@@ -11,6 +11,7 @@ for (const name of [
   'progress-panel.js',
   'game-host.js',
   'game-host-ui.js',
+  'game-host-widgets.js',
   'game-host-audio.js',
 ]) {
   modules.set(`/${name}`, await readFile(new URL(`../web/${name}`, import.meta.url), 'utf8'));

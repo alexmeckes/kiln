@@ -36,7 +36,7 @@ impl Harness {
                 .iter()
                 .map(|(key, value)| (key.to_string(), *value))
                 .collect(),
-        };
+         messages: Vec::new(),};
         self.engine.step(input.clone()).unwrap();
         self.tape.push(input);
     }

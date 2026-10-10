@@ -52,6 +52,7 @@ fn streaming_hysteresis_and_loaded_restore() {
         session
             .step(InputState {
                 actions: [("focus".into(), 1.)].into(),
+                messages: Vec::new(),
             })
             .unwrap();
     }
@@ -62,6 +63,7 @@ fn streaming_hysteresis_and_loaded_restore() {
     session
         .step(InputState {
             actions: [("focus".into(), 1.)].into(),
+            messages: Vec::new(),
         })
         .unwrap();
     assert_eq!(session.status().phase, SessionPhase::Prepared);
@@ -241,6 +243,7 @@ fn returning_persistent_groups_do_not_resurrect_deleted_children() {
     session
         .step(InputState {
             actions: [("delete_children".into(), 1.)].into(),
+            messages: Vec::new(),
         })
         .unwrap();
     session

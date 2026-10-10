@@ -12,6 +12,7 @@ pub const HAND: &str = "72000000-0000-4000-8000-000000000003";
 pub fn input(values: &[(&str, f32)]) -> InputState {
     InputState {
         actions: values.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        messages: Vec::new(),
     }
 }
 fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {

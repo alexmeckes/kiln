@@ -1044,6 +1044,7 @@ dependencies = [
 name = "engine_model"
 version = "0.1.0"
 dependencies = [
+ "glam 0.30.10",
  "serde",
  "serde_json",
  "sha2",

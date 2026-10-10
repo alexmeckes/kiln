@@ -6,6 +6,7 @@ pub mod animation_controller;
 pub mod animation_machine;
 pub mod audio;
 pub mod audio_mixer;
+pub mod behavior;
 pub mod camera;
 pub mod foot_plant;
 pub mod grid;
@@ -38,8 +39,10 @@ pub mod tiles;
 pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
+pub mod ui_locale;
 mod ui_source;
 pub mod ui_text;
+pub mod ui_widgets;
 pub mod world;
 pub use animation::*;
 pub use animation_blend::*;
@@ -47,6 +50,7 @@ pub use animation_controller::*;
 pub use animation_machine::*;
 pub use audio::*;
 pub use audio_mixer::*;
+pub use behavior::*;
 pub use camera::*;
 use engine_core::{EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext};
 use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration, Diagnostic, Scene};
@@ -70,7 +74,9 @@ pub use tiles::*;
 pub use ui::*;
 pub use ui_control::*;
 pub use ui_layout::*;
+pub use ui_locale::*;
 pub use ui_text::*;
+pub use ui_widgets::*;
 pub use world::*;
 pub const ANIMATION: &str = "engine.animation@1";
 pub const ANIMATION_STATE: &str = "engine.animation_state@1";
@@ -380,6 +386,8 @@ impl Plugin for FeaturesTypesPlugin {
         ui_layout::register(builder)?;
         ui_text::register(builder)?;
         ui_control::register(builder)?;
+        ui_widgets::register(builder)?;
+        ui_locale::register(builder)?;
         builder.register_component::<AudioSource>(
             AUDIO_SOURCE,
             descriptor(AUDIO_SOURCE),
@@ -472,6 +480,7 @@ impl Plugin for FeaturesTypesPlugin {
             .register_scene_validator("engine.features.dependencies@1", validate_scene)?;
         sequence_targets::register_sequence_targets(builder)?;
         sequence::register(builder)?;
+        behavior::register(builder)?;
         Ok(())
     }
 }
@@ -697,6 +706,20 @@ impl Plugin for FeaturesPlugin {
             audio_mixer::update,
         )?;
         builder.add_system(
+            SystemDescriptor::new("features.ui_widgets")
+                .before("features.ui")
+                .reads(UI_WIDGET)
+                .writes(UI_WIDGET_STATE),
+            ui_widgets::update,
+        )?;
+        builder.add_system(
+            SystemDescriptor::new("features.ui_locale")
+                .before("features.ui")
+                .reads(UI_LOCALE)
+                .writes(UI_LOCALE_STATE),
+            ui_locale::update,
+        )?;
+        builder.add_system(
             SystemDescriptor::new("features.ui")
                 .reads(UI)
                 .writes(UI_STATE),
@@ -733,6 +756,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(UI_STATE),
             reconcile,
         )?;
+        builder.add_plugin(behavior::BehaviorPlugin)?;
         builder.add_restore_validator(validate_world);
         Ok(())
     }
@@ -756,6 +780,8 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     audio_mixer::validate_world(world)?;
     particles::validate_world(world)?;
     sprite_animation::validate_world(world)?;
+    ui_widgets::validate_world(world)?;
+    ui_locale::validate_world(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)
 }
@@ -764,6 +790,8 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
 /// clocks/poses. New entities acquire the same initial state as fresh startup;
 /// their one-time sprite entry events are part of successful admission.
 fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    ui_widgets::initialize(world)?;
+    ui_locale::initialize(world)?;
     ui::validate_actions(world)?;
     ui_control::validate_actions(world)?;
     animation::initialize(world, context)?;
@@ -791,7 +819,10 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
         world.insert(
             &id,
             UiState {
-                text: ui::resolve_ui_text(&element, resource.as_ref())?,
+                text: ui_locale::world_localization(world, &id)?.map_or_else(
+                    || ui::resolve_ui_text(&element, resource.as_ref()),
+                    |report| Ok(report.text),
+                )?,
                 visible: element.visible,
             },
         )?;

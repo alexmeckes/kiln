@@ -17,6 +17,11 @@ legacy rectangle. Existing scenes without a layout component retain that layout.
 `engine.ui_state@1` supplies current bound text and visibility. Layout and device
 observations do not change checkpoints, gameplay state or save identity.
 
+[Typed controls and localization](ui-controls.md) extend this layout with text
+entry, toggles, sliders and selections. Their accepted values and explicit locale
+selection are checkpointed simulation state. Device edits enter as ordered input
+messages with the observed value revision; querying layout remains read-only.
+
 ## Layout contract
 
 Add `engine.ui_layout@1` to a UI entity. Its `parent` is another UI UUID, independent

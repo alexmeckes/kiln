@@ -180,6 +180,7 @@ pub fn input(goal: f32, late_goal: f32) -> InputState {
             ("nav.goal".into(), goal),
             ("nav.late_goal".into(), late_goal),
         ]),
+        messages: Vec::new(),
     }
 }
 pub fn builder() -> Result<EngineBuilder, String> {

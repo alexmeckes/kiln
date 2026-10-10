@@ -1,0 +1,324 @@
+use engine_cli::{project::Project, service::ProjectService};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpStream,
+    time::Duration,
+};
+
+const OWNER: &str = "bf000000-0000-4000-8000-000000000001";
+const SCENE: &str = "scene.json";
+const BEHAVIOR: &str = "engine.behavior@1";
+
+fn behavior(project: &Project, request: Value) -> Value {
+    project
+        .behavior(serde_json::from_value(request).unwrap())
+        .unwrap()
+}
+
+fn publish(project: &Project, observation: &Value, operations: Value, id: &str) -> Value {
+    project.apply(SCENE, serde_json::from_value(json!({
+        "protocol_version":"1.0", "request_id":id, "method":"project.apply",
+        "params":{
+            "documents":{observation["document_id"].as_str().unwrap():observation["document_revision"]},
+            "validation_catalog":observation["validation_catalog"], "operations":operations,
+        }
+    })).unwrap()).unwrap()
+}
+
+fn fixture() -> (tempfile::TempDir, Project) {
+    let directory = tempfile::tempdir().unwrap();
+    let project = Project::open(directory.path()).unwrap();
+    project.create_scene(SCENE, "empty").unwrap();
+    let observed = project.inspect(SCENE).unwrap();
+    publish(
+        &project,
+        &observed,
+        json!([{
+            "op":"entity.create", "document_id":observed["document_id"], "entity_id":OWNER,
+            "entity":{"label":"Behavior owner","parent":null,"components":{}},
+        }]),
+        "create-owner",
+    );
+    (directory, project)
+}
+
+fn candidate() -> Value {
+    json!({
+        "initial":"closed", "parameters":{"delay":{"type":"integer","value":3}},
+        "states":[
+            {"name":"closed","transitions":[{"to":"open","trigger":{"kind":"after","ticks":{"kind":"parameter","name":"delay"}}}]},
+            {"name":"open"},
+        ],
+    })
+}
+
+fn prepare(observed: &Value) -> Value {
+    json!({"action":"prepare","scene":SCENE,"entity_id":OWNER,
+        "document_revision":observed["document_revision"],
+        "validation_catalog":observed["validation_catalog"],"candidate":candidate()})
+}
+
+fn http(directory: &std::path::Path, request: &Value) -> Value {
+    let service = ProjectService::bind(directory, directory, 0).unwrap();
+    let address = service.address();
+    let worker = std::thread::spawn(move || service.serve_one(Duration::from_secs(20)).unwrap());
+    let body = serde_json::to_vec(request).unwrap();
+    let mut stream = TcpStream::connect(address).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .unwrap();
+    write!(stream, "POST /api/behavior HTTP/1.1\r\nHost: {address}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+    stream.write_all(&body).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(worker.join().unwrap());
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    let body = if headers
+        .to_ascii_lowercase()
+        .contains("transfer-encoding: chunked")
+    {
+        let mut remaining = body;
+        let mut decoded = String::new();
+        loop {
+            let (size, data) = remaining.split_once("\r\n").unwrap();
+            let size = usize::from_str_radix(size.split(';').next().unwrap(), 16).unwrap();
+            if size == 0 {
+                break;
+            }
+            decoded.push_str(&data[..size]);
+            remaining = &data[size + 2..];
+        }
+        decoded
+    } else {
+        body.into()
+    };
+    serde_json::from_str(&body).unwrap()
+}
+
+#[test]
+fn transport_discovery_and_preparation_are_equal_and_read_only() {
+    let (directory, project) = fixture();
+    let observed = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+    let before = fs::read(directory.path().join(SCENE)).unwrap();
+    for request in [
+        json!({"action":"inspect","scene":SCENE,"entity_id":OWNER}),
+        prepare(&observed),
+    ] {
+        let expected = behavior(&project, request.clone());
+        assert_eq!(expected["read_only"], true);
+        assert_eq!(http(directory.path(), &request)["result"], expected);
+        let mut mcp = engine_cli::mcp::McpAdapter::new(directory.path(), directory.path()).unwrap();
+        mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+        mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        let reply = mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_behavior","arguments":{"request":request}}})).unwrap();
+        assert_eq!(reply["result"]["structuredContent"]["result"], expected);
+        let path = directory.path().join("request.json");
+        fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+            .args(["behavior", "--project"])
+            .arg(directory.path())
+            .arg("--request")
+            .arg(path)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let actual: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(actual["result"], expected);
+    }
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), before);
+    assert!(!observed["contracts"].is_null());
+}
+
+#[test]
+fn exact_prepared_operations_retry_and_undo_with_original_guards() {
+    let (directory, project) = fixture();
+    let before = fs::read(directory.path().join(SCENE)).unwrap();
+    let observed = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+    let request = prepare(&observed);
+    let prepared = behavior(&project, request.clone());
+    let receipt = publish(
+        &project,
+        &prepared,
+        prepared["operations"].clone(),
+        "install-behavior",
+    );
+    assert_eq!(
+        publish(
+            &project,
+            &prepared,
+            prepared["operations"].clone(),
+            "install-behavior"
+        ),
+        receipt
+    );
+    assert_eq!(
+        project
+            .behavior(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "behavior_conflict"
+    );
+    let current = behavior(
+        &project,
+        json!({"action":"inspect","scene":SCENE,"entity_id":OWNER}),
+    );
+    assert_eq!(current["entities"][0]["behavior"]["initial"], "closed");
+    assert_eq!(
+        behavior(&project, prepare(&current))["operations"],
+        json!([])
+    );
+    project
+        .undo(
+            SCENE,
+            receipt["transaction_id"].as_str().unwrap(),
+            "undo-behavior".into(),
+        )
+        .unwrap();
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), before);
+}
+
+#[test]
+fn bad_graphs_bindings_and_guards_never_change_source() {
+    let (directory, project) = fixture();
+    let before = fs::read(directory.path().join(SCENE)).unwrap();
+    let observed = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+    for invalid in [
+        {
+            let mut v = candidate();
+            v["initial"] = json!("absent");
+            v
+        },
+        {
+            let mut v = candidate();
+            v["states"][0]["transitions"][0]["to"] = json!("absent");
+            v
+        },
+        {
+            let mut v = candidate();
+            v["states"][0]["enter"] = json!([{"capability":"game.unknown"}]);
+            v
+        },
+        {
+            let mut v = candidate();
+            v["states"][0]["transitions"][0]["trigger"] =
+                json!({"kind":"input","action":"game.unknown"});
+            v
+        },
+        {
+            let mut v = candidate();
+            v["bindings"] =
+                json!([{"name":"missing","entity_id":"bf000000-0000-4000-8000-000000000002"}]);
+            v
+        },
+    ] {
+        let mut request = prepare(&observed);
+        request["candidate"] = invalid;
+        assert_eq!(
+            project
+                .behavior(serde_json::from_value(request).unwrap())
+                .unwrap_err()
+                .code,
+            "behavior_candidate_invalid"
+        );
+    }
+    let mut stale = prepare(&observed);
+    stale["validation_catalog"] = json!("stale");
+    assert_eq!(
+        project
+            .behavior(serde_json::from_value(stale).unwrap())
+            .unwrap_err()
+            .code,
+        "behavior_conflict"
+    );
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), before);
+}
+
+#[test]
+fn pagination_requires_the_original_observation() {
+    let (_directory, project) = fixture();
+    let observed = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+    let prepared = behavior(&project, prepare(&observed));
+    publish(
+        &project,
+        &prepared,
+        prepared["operations"].clone(),
+        "install-behavior",
+    );
+    let request = json!({"action":"inspect","scene":SCENE,"after_entity_id":OWNER});
+    assert_eq!(
+        project
+            .behavior(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "behavior_invalid"
+    );
+    let request = json!({"action":"inspect","scene":SCENE,"after_entity_id":OWNER,
+        "document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"]});
+    assert_eq!(
+        project
+            .behavior(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "behavior_conflict"
+    );
+}
+
+#[test]
+fn custom_application_validation_runs_without_startup() {
+    fn factory() -> Result<engine_core::EngineBuilder, String> {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin)?;
+        builder.register_action("interact", "Registered after feature types", 0., 1.)?;
+        builder.add_startup_system(
+            engine_core::SystemDescriptor::new("game.must_not_run"),
+            |_, _| Err("Authoring invoked gameplay".into()),
+        )?;
+        builder.model_registry_mut().register_scene_validator(
+            "game.behavior_policy@1",
+            |scene| {
+                if scene.entities.values().any(|e| {
+                    e.components
+                        .get(BEHAVIOR)
+                        .is_some_and(|v| v["initial"] == "forbidden")
+                }) {
+                    vec![engine_model::Diagnostic::new(
+                        "game.behavior_policy",
+                        "/entities",
+                        "Forbidden initial state",
+                    )]
+                } else {
+                    vec![]
+                }
+            },
+        )?;
+        Ok(builder)
+    }
+    engine_runtime::install_application(factory).unwrap();
+    let (_directory, project) = fixture();
+    let observed = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+    assert_eq!(behavior(&project, prepare(&observed))["read_only"], true);
+    let mut input = prepare(&observed);
+    input["candidate"]["states"][0]["transitions"][0]["trigger"] =
+        json!({"kind":"input","action":"interact"});
+    assert_eq!(behavior(&project, input)["read_only"], true);
+    let mut request = prepare(&observed);
+    request["candidate"] = json!({"initial":"forbidden","states":[{"name":"forbidden"}]});
+    let error = project
+        .behavior(serde_json::from_value(request).unwrap())
+        .unwrap_err();
+    assert_eq!(error.code, "behavior_candidate_invalid");
+    assert!(
+        error.details["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "game.behavior_policy")
+    );
+}

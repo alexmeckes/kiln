@@ -635,6 +635,7 @@ mod tests {
             InputState::default(),
             InputState {
                 actions: BTreeMap::from([("travel".into(), 1.)]),
+                messages: Vec::new(),
             },
         ]
         .into_iter()

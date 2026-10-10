@@ -200,6 +200,21 @@ impl WasmSimulation {
         })
     }
 
+    /// Detached UI controls/localization preview. No game callbacks execute.
+    pub fn ui_preview(scene_json: &str, seed: u32) -> Result<Self, JsValue> {
+        initialize();
+        let scene = engine_runtime::parse_scene(scene_json).map_err(scene_error)?;
+        let simulation = Simulation::ui_preview(scene, u64::from(seed)).map_err(error)?;
+        Ok(Self {
+            runtime: BrowserRuntime::Scene(Box::new(simulation)),
+            scene_json: scene_json.into(),
+            seed: u64::from(seed),
+            editor_mode: true,
+            presentation: Default::default(),
+            profiler: Default::default(),
+        })
+    }
+
     /// Opt-in presentation-only history. Native/Wasm simulation observations remain exact.
     pub fn set_render_interpolation(&mut self, enabled: bool) {
         self.presentation.set_enabled(
@@ -502,7 +517,7 @@ impl WasmSimulation {
         if input_json.len() > 64 * 1024 {
             return Err(error("Actions exceed 64 KiB"));
         }
-        let input: engine_core::InputState = serde_json::from_str(input_json).map_err(error)?;
+        let mut input: engine_core::InputState = serde_json::from_str(input_json).map_err(error)?;
         input.validate().map_err(error)?;
         match &mut self.runtime {
             BrowserRuntime::Scene(simulation) => {
@@ -528,6 +543,7 @@ impl WasmSimulation {
                         self.presentation.clear();
                         return Err(error(message));
                     }
+                    input.messages.clear();
                     self.presentation.observe(simulation.engine());
                 }
                 Ok(())
@@ -549,6 +565,7 @@ impl WasmSimulation {
                         self.presentation.clear();
                         return Err(error(message));
                     }
+                    input.messages.clear();
                     self.presentation.observe(session.active().engine());
                 }
                 Ok(())

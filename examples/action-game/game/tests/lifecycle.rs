@@ -16,7 +16,7 @@ fn input(actions: &[(&str, f32)]) -> InputState {
             .iter()
             .map(|(name, value)| (name.to_string(), *value))
             .collect(),
-    }
+     messages: Vec::new(),}
 }
 fn state(engine: &Engine) -> &SignalState {
     engine.world().resource::<SignalState>().unwrap()

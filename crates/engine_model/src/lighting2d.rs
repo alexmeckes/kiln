@@ -1,0 +1,573 @@
+//! Opt-in flat XY illumination. These declarations never grant physics authority.
+use crate::{ComponentRegistry, Diagnostic, Scene, TRANSFORM};
+use glam::{Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const LIGHT2D: &str = "engine.light2d@1";
+pub const LIGHT2D_ENVIRONMENT: &str = "engine.light2d_environment@1";
+pub const LIGHT2D_RECEIVER: &str = "engine.light2d_receiver@1";
+pub const LIGHT2D_OCCLUDER: &str = "engine.light2d_occluder@1";
+pub const MAX_LIGHTS2D: usize = 8;
+pub const MAX_OCCLUDERS2D: usize = 32;
+pub const MAX_OCCLUDER_EDGES2D: usize = 128;
+
+fn enabled() -> bool {
+    true
+}
+fn white() -> [f32; 3] {
+    [1.; 3]
+}
+fn one() -> f32 {
+    1.
+}
+fn mask() -> u16 {
+    1
+}
+fn radius() -> f32 {
+    5.
+}
+fn min_layer() -> i16 {
+    i16::MIN
+}
+fn max_layer() -> i16 {
+    i16::MAX
+}
+fn ambient() -> [f32; 3] {
+    [0.1; 3]
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Light2dDefinition {
+    #[serde(default = "white")]
+    pub color: [f32; 3],
+    #[serde(default = "one")]
+    pub intensity: f32,
+    #[serde(default = "radius")]
+    pub radius: f32,
+    #[serde(default = "mask")]
+    pub receiver_mask: u16,
+    #[serde(default = "mask")]
+    pub shadow_mask: u16,
+    #[serde(default = "min_layer")]
+    pub min_layer: i16,
+    #[serde(default = "max_layer")]
+    pub max_layer: i16,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+impl Default for Light2dDefinition {
+    fn default() -> Self {
+        Self {
+            color: white(),
+            intensity: one(),
+            radius: radius(),
+            receiver_mask: mask(),
+            shadow_mask: mask(),
+            min_layer: min_layer(),
+            max_layer: max_layer(),
+            enabled: true,
+        }
+    }
+}
+impl Light2dDefinition {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_color(self.color, "Light color")?;
+        if !self.intensity.is_finite()
+            || !(0.0..=100.).contains(&self.intensity)
+            || !self.radius.is_finite()
+            || !(0.001..=10000.).contains(&self.radius)
+        {
+            return Err("2D light intensity must be within [0,100] and world-space radius within [0.001,10000]".into());
+        }
+        if self.min_layer > self.max_layer {
+            return Err("2D light minimum layer exceeds maximum layer".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Light2dEnvironment {
+    #[serde(default = "ambient")]
+    pub ambient: [f32; 3],
+}
+impl Default for Light2dEnvironment {
+    fn default() -> Self {
+        Self { ambient: ambient() }
+    }
+}
+impl Light2dEnvironment {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_color(self.ambient, "2D ambient")
+    }
+}
+fn validate_color(color: [f32; 3], label: &str) -> Result<(), String> {
+    if color
+        .iter()
+        .any(|value| !value.is_finite() || !(0.0..=1.).contains(value))
+    {
+        Err(format!(
+            "{label} requires three finite linear channels in [0,1]"
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Light2dReceiver {
+    #[serde(default = "mask")]
+    pub mask: u16,
+}
+impl Default for Light2dReceiver {
+    fn default() -> Self {
+        Self { mask: mask() }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Light2dOccluder {
+    /// Simple closed polygon in the owner's local XY plane. Both windings work.
+    pub vertices: Vec<[f32; 2]>,
+    #[serde(default = "mask")]
+    pub mask: u16,
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+impl Light2dOccluder {
+    pub fn validate(&self) -> Result<(), String> {
+        let n = self.vertices.len();
+        if !(3..=16).contains(&n)
+            || self
+                .vertices
+                .iter()
+                .flatten()
+                .any(|x| !x.is_finite() || x.abs() > 10000.)
+        {
+            return Err("2D occluder needs 3..16 simple polygon vertices within +/-10000".into());
+        }
+        for i in 0..n {
+            let a = self.vertices[i];
+            let b = self.vertices[(i + 1) % n];
+            if (a[0] - b[0]).abs().max((a[1] - b[1]).abs()) < 0.00001 {
+                return Err("2D occluder has a degenerate edge".into());
+            }
+        }
+        validate_polygon_topology(&self.vertices, 0.000001)
+    }
+}
+
+fn validate_polygon_topology(
+    vertices: &[[f32; 2]],
+    minimum_doubled_area: f64,
+) -> Result<(), String> {
+    let n = vertices.len();
+    let origin = vertices[0];
+    let mut area = 0f64;
+    for i in 0..n {
+        let a = vertices[i];
+        let b = vertices[(i + 1) % n];
+        // Subtract the first vertex before summing. World translations can be
+        // near 1e6; the raw shoelace products would lose small polygon areas to
+        // cancellation even when the uploaded f32 coordinates remain distinct.
+        area += (a[0] as f64 - origin[0] as f64) * (b[1] as f64 - origin[1] as f64)
+            - (a[1] as f64 - origin[1] as f64) * (b[0] as f64 - origin[0] as f64);
+        for j in (i + 1)..n {
+            if j == i + 1 || (i == 0 && j == n - 1) {
+                continue;
+            }
+            if segments_intersect(a, b, vertices[j], vertices[(j + 1) % n]) {
+                return Err("2D occluder polygon must be simple, without crossing or touching nonadjacent edges".into());
+            }
+        }
+    }
+    if area == 0. || area.abs() < minimum_doubled_area {
+        return Err("2D occluder polygon must have nonzero area".into());
+    }
+    Ok(())
+}
+
+fn segments_intersect(a: [f32; 2], b: [f32; 2], c: [f32; 2], d: [f32; 2]) -> bool {
+    let orient = |p: [f32; 2], q: [f32; 2], r: [f32; 2]| {
+        (q[0] as f64 - p[0] as f64) * (r[1] as f64 - p[1] as f64)
+            - (q[1] as f64 - p[1] as f64) * (r[0] as f64 - p[0] as f64)
+    };
+    let overlap =
+        (0..2).all(|i| a[i].min(b[i]) <= c[i].max(d[i]) && c[i].min(d[i]) <= a[i].max(b[i]));
+    overlap && orient(a, b, c) * orient(a, b, d) <= 0. && orient(c, d, a) * orient(c, d, b) <= 0.
+}
+
+/// Planar affine transforms allow XY shear/reflection, but never tilt into Z.
+/// Bounds constrain uploaded coordinates; radius remains a world-space distance.
+pub fn validate_lighting2d_matrix(matrix: [[f32; 4]; 4]) -> Result<(), String> {
+    let m = Mat4::from_cols_array_2d(&matrix);
+    let determinant = m.x_axis.x * m.y_axis.y - m.x_axis.y * m.y_axis.x;
+    if matrix
+        .iter()
+        .flatten()
+        .any(|v| !v.is_finite() || v.abs() > 1_000_000.)
+        || m.x_axis.z.abs() > 0.00001
+        || m.y_axis.z.abs() > 0.00001
+        || m.z_axis.x.abs() > 0.00001
+        || m.z_axis.y.abs() > 0.00001
+        || m.x_axis.w != 0.
+        || m.y_axis.w != 0.
+        || m.z_axis.w != 0.
+        || m.w_axis.w != 1.
+        || determinant.abs() < 0.000001
+        || m.z_axis.z.abs() < 0.000001
+    {
+        return Err("2D lighting needs a finite, nonsingular composed XY affine transform without Z tilt; matrix values must be within +/-1000000".into());
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Transform {
+    translation: [f32; 3],
+    rotation: [f32; 4],
+    scale: [f32; 3],
+}
+fn world_matrix(
+    scene: &Scene,
+    id: &str,
+    cache: &mut BTreeMap<String, Mat4>,
+) -> Result<Mat4, String> {
+    // Iterative composition also handles the maximum-depth authored hierarchy
+    // without using one native/Wasm call-stack frame per ancestor.
+    let mut chain = Vec::new();
+    let mut visiting = BTreeSet::new();
+    let mut cursor = Some(id);
+    let mut matrix = Mat4::IDENTITY;
+    while let Some(current) = cursor {
+        if let Some(cached) = cache.get(current) {
+            matrix = *cached;
+            break;
+        }
+        if !visiting.insert(current) {
+            return Err("Cyclic lighting hierarchy".into());
+        }
+        let entity = scene
+            .entities
+            .get(current)
+            .ok_or("Missing lighting ancestor")?;
+        let local = if let Some(value) = entity.components.get(TRANSFORM) {
+            let t: Transform = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            let rotation = Quat::from_array(t.rotation);
+            // Match the shared authored quaternion tolerance; casting its f64
+            // JSON channels to f32 may add a few ULPs before composition.
+            if !rotation.is_finite()
+                || (rotation.length_squared() - 1.).abs() > 0.001 + 4. * f32::EPSILON
+            {
+                return Err("Invalid lighting ancestor rotation".into());
+            }
+            Mat4::from_scale_rotation_translation(
+                Vec3::from(t.scale),
+                rotation,
+                Vec3::from(t.translation),
+            )
+        } else {
+            Mat4::IDENTITY
+        };
+        chain.push((current, local));
+        cursor = entity.parent.as_deref();
+    }
+    for (current, local) in chain.into_iter().rev() {
+        matrix *= local;
+        cache.insert(current.into(), matrix);
+    }
+    Ok(matrix)
+}
+
+/// Validated world-space polygon used by both source and raw renderer admission.
+pub fn lighting2d_occluder_vertices(
+    occluder: &Light2dOccluder,
+    matrix: [[f32; 4]; 4],
+) -> Result<Vec<[f32; 2]>, String> {
+    occluder.validate()?;
+    validate_lighting2d_matrix(matrix)?;
+    let matrix = Mat4::from_cols_array_2d(&matrix);
+    let points = occluder
+        .vertices
+        .iter()
+        .map(|p| matrix.transform_point3(Vec3::new(p[0], p[1], 0.)))
+        .collect::<Vec<_>>();
+    if points
+        .iter()
+        .any(|p| !p.is_finite() || p.abs().max_element() > 1_000_000.)
+    {
+        return Err("2D occluder world vertices exceed +/-1000000".into());
+    }
+    for (a, b) in points
+        .iter()
+        .zip(points.iter().cycle().skip(1))
+        .take(points.len())
+    {
+        if a.distance_squared(*b) < 0.0000000001 {
+            return Err("2D occluder composed transform collapses an edge".into());
+        }
+    }
+    let vertices: Vec<_> = points.into_iter().map(|p| [p.x, p.y]).collect();
+    // A nonsingular affine matrix preserves topology in exact arithmetic, but
+    // f32 upload coordinates can become collinear or intersect after rounding.
+    // Recheck the actual world polygon without applying the local area floor
+    // a second time: a valid small world-space polygon may be uniformly scaled.
+    validate_polygon_topology(&vertices, 0.)?;
+    Ok(vertices)
+}
+
+pub(crate) fn register(registry: &mut ComponentRegistry) {
+    registry.register::<Light2dDefinition>(LIGHT2D,json!({"requires":[TRANSFORM],"description":"Flat XY point light. Radius is world-space; masks select opted-in sprite/tile receivers and polygon shadows. Layer bounds are inclusive. Zero shadow_mask disables shadows.","fields":{
+        "color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[1,1,1]},"intensity":{"type":"number","minimum":0,"maximum":100,"default":1},"radius":{"type":"number","minimum":0.001,"maximum":10000,"default":5},
+        "receiver_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"shadow_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"min_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":-32768},"max_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":32767},"enabled":{"type":"boolean","default":true}
+    }}),Light2dDefinition::validate).expect("unique 2D light");
+    registry.register::<Light2dEnvironment>(LIGHT2D_ENVIRONMENT,json!({"description":"One active 2D ambient environment. Absent environment uses linear [0.1,0.1,0.1]; unlit geometry ignores it.","fields":{"ambient":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0.1,0.1,0.1]}}}),Light2dEnvironment::validate).expect("unique 2D environment");
+    registry.register::<Light2dReceiver>(LIGHT2D_RECEIVER,json!({"requires":[TRANSFORM],"description":"Opt a sprite or tilemap into flat 2D lighting. Mask zero receives ambient only. Material program emission remains unlit.","fields":{"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1}}}), |_| Ok(())).expect("unique 2D receiver");
+    registry.register::<Light2dOccluder>(LIGHT2D_OCCLUDER,json!({"requires":[TRANSFORM],"description":"Simple closed local XY polygon casting hard 2D shadows; 3..16 vertices, either winding. Independent of physics, painter order and Z.","fields":{"vertices":{"type":"array","min_length":3,"max_length":16,"items":{"type":"number_array","length":2,"minimum":-10000,"maximum":10000}},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"enabled":{"type":"boolean","default":true}}}),Light2dOccluder::validate).expect("unique 2D occluder");
+    registry
+        .register_scene_validator("engine.lighting2d@1", validate_scene)
+        .expect("unique 2D lighting validator");
+}
+
+fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+    let mut diagnostics = vec![];
+    let (mut lights, mut occluders, mut edges, mut environments) = (0, 0, 0, 0);
+    let mut cache = BTreeMap::new();
+    for (id, entity) in &scene.entities {
+        let c = &entity.components;
+        let path = format!("/entities/{id}/components");
+        if c.contains_key(LIGHT2D_RECEIVER)
+            && !c.contains_key("engine.sprite@1")
+            && !c.contains_key("engine.tilemap@1")
+        {
+            diagnostics.push(Diagnostic::new(
+                "lighting2d_receiver_geometry",
+                &path,
+                "A 2D lighting receiver requires a sprite or tilemap on the same entity",
+            ));
+        }
+        if [LIGHT2D, LIGHT2D_OCCLUDER, LIGHT2D_RECEIVER]
+            .iter()
+            .any(|name| c.contains_key(*name))
+        {
+            let result = world_matrix(scene, id, &mut cache).and_then(|m| {
+                validate_lighting2d_matrix(m.to_cols_array_2d())?;
+                if let Some(occluder) = c
+                    .get(LIGHT2D_OCCLUDER)
+                    .and_then(|v| serde_json::from_value::<Light2dOccluder>(v.clone()).ok())
+                {
+                    lighting2d_occluder_vertices(&occluder, m.to_cols_array_2d())?;
+                }
+                Ok(())
+            });
+            if let Err(message) = result {
+                diagnostics.push(Diagnostic::new("lighting2d_transform", &path, message));
+            }
+        }
+        if c.get("engine.presentation@1")
+            .and_then(|p| p["active"].as_bool())
+            == Some(false)
+        {
+            continue;
+        }
+        environments += usize::from(c.contains_key(LIGHT2D_ENVIRONMENT));
+        if let Some(light) = c
+            .get(LIGHT2D)
+            .and_then(|v| serde_json::from_value::<Light2dDefinition>(v.clone()).ok())
+        {
+            lights += usize::from(light.enabled);
+        }
+        if let Some(occluder) = c
+            .get(LIGHT2D_OCCLUDER)
+            .and_then(|v| serde_json::from_value::<Light2dOccluder>(v.clone()).ok())
+            && occluder.enabled
+        {
+            occluders += 1;
+            edges += occluder.vertices.len();
+        }
+    }
+    if lights > MAX_LIGHTS2D
+        || occluders > MAX_OCCLUDERS2D
+        || edges > MAX_OCCLUDER_EDGES2D
+        || environments > 1
+    {
+        diagnostics.push(Diagnostic::new("lighting2d_budget","/entities",format!("2D lighting allows {MAX_LIGHTS2D} active lights, {MAX_OCCLUDERS2D} active occluders, {MAX_OCCLUDER_EDGES2D} total active polygon edges and one active environment")));
+    }
+    diagnostics
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn scene() -> Scene {
+        serde_json::from_value(json!({"schema_version":1,"id":"64000000-0000-4000-8000-000000000001","label":"Lighting","entities":{
+            "64000000-0000-4000-8000-000000000002":{"label":"Parent","parent":null,"components":{"engine.transform3d@1":{"translation":[2,3,0],"rotation":[0,0,0.70710677,0.70710677],"scale":[2,2,1]}}},
+            "64000000-0000-4000-8000-000000000003":{"label":"Lamp","parent":"64000000-0000-4000-8000-000000000002","components":{"engine.transform3d@1":{"translation":[1,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},"engine.light2d@1":{}}}
+        }})).unwrap()
+    }
+    #[test]
+    fn authored_lighting_composes_planar_parents_and_rejects_tilt() {
+        let mut source = scene();
+        assert!(source.validate().is_empty(), "{:?}", source.validate());
+        let matrix = world_matrix(
+            &source,
+            "64000000-0000-4000-8000-000000000003",
+            &mut BTreeMap::new(),
+        )
+        .unwrap();
+        assert!(
+            matrix
+                .transform_point3(Vec3::ZERO)
+                .distance(Vec3::new(2., 5., 0.))
+                < 0.00001
+        );
+        source
+            .entities
+            .get_mut("64000000-0000-4000-8000-000000000002")
+            .unwrap()
+            .components
+            .get_mut(TRANSFORM)
+            .unwrap()["rotation"] = json!([0.70710677, 0, 0, 0.70710677]);
+        assert!(
+            source
+                .validate()
+                .iter()
+                .any(|d| d.code == "lighting2d_transform")
+        );
+    }
+    #[test]
+    fn polygons_support_concavity_but_reject_crossings_and_world_overflow() {
+        let mut polygon = Light2dOccluder {
+            vertices: vec![[0., 0.], [2., 0.], [1., 1.], [2., 2.], [0., 2.]],
+            mask: 1,
+            enabled: true,
+        };
+        assert!(polygon.validate().is_ok());
+        polygon.vertices.reverse();
+        assert!(polygon.validate().is_ok());
+        polygon.vertices = vec![[0., 0.], [2., 2.], [0., 2.], [2., 0.]];
+        assert!(polygon.validate().is_err());
+        polygon.vertices = vec![[0., 0.], [10000., 0.], [0., 10000.]];
+        assert!(
+            lighting2d_occluder_vertices(
+                &polygon,
+                Mat4::from_scale(Vec3::splat(1000.)).to_cols_array_2d()
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn composed_coordinates_must_preserve_polygon_topology_after_f32_rounding() {
+        let polygon = Light2dOccluder {
+            vertices: vec![[0., 0.], [1., 0.], [0., 1.]],
+            mask: 1,
+            enabled: true,
+        };
+        let matrix = [
+            [1., 0., 0., 0.],
+            [2., 0.01, 0., 0.],
+            [0., 0., 1., 0.],
+            [999990., 999990., 0., 1.],
+        ];
+        assert!(polygon.validate().is_ok());
+        assert!(validate_lighting2d_matrix(matrix).is_ok());
+        let transform = Mat4::from_cols_array_2d(&matrix);
+        let points: Vec<_> = polygon
+            .vertices
+            .iter()
+            .map(|p| transform.transform_point3(Vec3::new(p[0], p[1], 0.)))
+            .collect();
+        assert_eq!(points[0].y, points[1].y);
+        assert_eq!(points[1].y, points[2].y);
+        assert!(points[0].x < points[1].x && points[1].x < points[2].x);
+        assert!(points.iter().all(|p| p.abs().max_element() <= 1_000_000.));
+        let error = lighting2d_occluder_vertices(&polygon, matrix).unwrap_err();
+        assert!(error.contains("nonzero area"), "{error}");
+        // Translation alone, including large valid world coordinates, remains legal.
+        let valid = Mat4::from_translation(Vec3::new(999990., 999990., 0.));
+        assert!(lighting2d_occluder_vertices(&polygon, valid.to_cols_array_2d()).is_ok());
+    }
+
+    #[test]
+    fn masks_layers_receiver_geometry_and_active_budgets_are_explicit() {
+        assert!(serde_json::from_value::<Light2dReceiver>(json!({"mask":65536})).is_err());
+        assert!(
+            Light2dDefinition {
+                min_layer: 2,
+                max_layer: 1,
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+        let mut source = scene();
+        let lamp = source.entities["64000000-0000-4000-8000-000000000003"].clone();
+        for n in 10..18 {
+            source
+                .entities
+                .insert(format!("64000000-0000-4000-8000-{n:012}"), lamp.clone());
+        }
+        assert!(
+            source
+                .validate()
+                .iter()
+                .any(|d| d.code == "lighting2d_budget")
+        );
+        for entity in source.entities.values_mut() {
+            if let Some(light) = entity.components.get_mut(LIGHT2D) {
+                light["enabled"] = json!(false);
+            }
+        }
+        assert!(
+            !source
+                .validate()
+                .iter()
+                .any(|d| d.code == "lighting2d_budget")
+        );
+        source
+            .entities
+            .get_mut("64000000-0000-4000-8000-000000000003")
+            .unwrap()
+            .components
+            .insert(LIGHT2D_RECEIVER.into(), json!({}));
+        assert!(
+            source
+                .validate()
+                .iter()
+                .any(|d| d.code == "lighting2d_receiver_geometry")
+        );
+    }
+    #[test]
+    fn long_hierarchy_composition_is_iterative() {
+        let mut source = scene();
+        for n in 10..2000 {
+            let mut entity = source.entities["64000000-0000-4000-8000-000000000002"].clone();
+            entity.parent = if n == 10 {
+                None
+            } else {
+                Some(format!("64000000-0000-4000-8000-{:012}", n - 1))
+            };
+            entity.components.insert(
+                TRANSFORM.into(),
+                json!({"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
+            );
+            source
+                .entities
+                .insert(format!("64000000-0000-4000-8000-{n:012}"), entity);
+        }
+        assert!(
+            world_matrix(
+                &source,
+                "64000000-0000-4000-8000-000000001999",
+                &mut BTreeMap::new()
+            )
+            .is_ok()
+        );
+    }
+}

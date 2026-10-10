@@ -126,6 +126,7 @@ pub fn scene() -> Scene {
 pub fn input(action: &str) -> InputState {
     InputState {
         actions: BTreeMap::from([(action.into(), 1.)]),
+        messages: Vec::new(),
     }
 }
 fn controls(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {

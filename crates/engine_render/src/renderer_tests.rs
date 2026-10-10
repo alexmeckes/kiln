@@ -15,6 +15,8 @@ mod camera;
 mod glb;
 #[path = "renderer_lighting.rs"]
 mod lighting;
+#[path = "renderer_lighting2d.rs"]
+mod lighting2d;
 #[path = "renderer_local_shadows.rs"]
 mod local_shadows;
 #[path = "renderer_material.rs"]
@@ -1515,4 +1517,94 @@ fn legacy_transform_fallback_never_discards_static_morph_data() {
             );
         }
     }
+}
+
+#[test]
+fn lighting2d_extracts_exact_composed_geometry_and_keeps_legacy_unlit() {
+    let mut receiver = sprite_entity("receiver", 7, 0.);
+    let old = serde_json::to_value(&receiver).unwrap();
+    let quads = sprites::quads(std::slice::from_ref(&receiver)).unwrap();
+    assert_eq!(quads[0].instance.lighting, [0.; 4]);
+    drop(quads);
+    receiver.light2d_receiver = Some(engine_model::Light2dReceiver { mask: 4 });
+    let mut lamp = sprite_entity("lamp", 0, 0.);
+    lamp.sprite = None;
+    lamp.light2d = Some(engine_model::Light2dDefinition {
+        receiver_mask: 4,
+        shadow_mask: 2,
+        ..Default::default()
+    });
+    lamp.world_matrix = Some(
+        glam::Mat4::from_scale_rotation_translation(
+            Vec3::new(2., 3., 1.),
+            glam::Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            Vec3::new(5., 6., 0.),
+        )
+        .to_cols_array_2d(),
+    );
+    let mut occluder = lamp.clone();
+    occluder.light2d = None;
+    occluder.light2d_occluder = Some(engine_model::Light2dOccluder {
+        vertices: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+        mask: 2,
+        enabled: true,
+    });
+    let entities = vec![receiver, lamp, occluder];
+    let before = serde_json::to_value(&entities).unwrap();
+    let frame = lighting2d::extract(&entities).unwrap();
+    assert_eq!(frame.ambient_count, [0.1, 0.1, 0.1, 1.]);
+    assert_eq!(frame.counts, [4, 1, 0, 0]);
+    assert_eq!(frame.lights[0].position_radius, [5., 6., 5., 0.]);
+    assert_eq!(frame.lights[0].masks_layers, [4., 2., -32768., 32767.]);
+    assert_eq!(frame.edges[0].mask, [2, 0, 0, 0]);
+    assert!((frame.edges[0].endpoints[2] - 5.).abs() < 0.00001);
+    assert!((frame.edges[0].endpoints[3] - 8.).abs() < 0.00001);
+    assert_eq!(
+        sprites::quads(&entities).unwrap()[0].instance.lighting,
+        [1., 4., 7., 0.]
+    );
+    assert_eq!(before, serde_json::to_value(&entities).unwrap());
+    assert!(old.get("light2d_receiver").is_none());
+    assert_eq!(std::mem::size_of::<lighting2d::Uniforms>(), 4512);
+}
+
+#[test]
+fn lighting2d_raw_admission_rejects_budget_geometry_and_tilt() {
+    let mut lamp = sprite_entity("lamp", 0, 0.);
+    lamp.sprite = None;
+    lamp.light2d = Some(engine_model::Light2dDefinition::default());
+    assert!(lighting2d::extract(&vec![lamp.clone(); 9]).is_err());
+    lamp.rotation = glam::Quat::from_rotation_x(0.2).to_array();
+    assert!(lighting2d::extract(std::slice::from_ref(&lamp)).is_err());
+    lamp.rotation = [0., 0., 0., 1.];
+    lamp.light2d.as_mut().unwrap().enabled = false;
+    assert!(lighting2d::extract(&vec![lamp.clone(); 9]).is_ok());
+    lamp.light2d_receiver = Some(engine_model::Light2dReceiver::default());
+    assert!(lighting2d::extract(&[lamp]).is_err());
+}
+
+#[test]
+fn lighting2d_rejects_duplicate_ambient_and_polygon_overflow_without_mutating_input() {
+    let mut entity = sprite_entity("occluder", 0, 0.);
+    entity.sprite = None;
+    entity.light2d_environment = Some(engine_model::Light2dEnvironment::default());
+    assert!(lighting2d::extract(&[entity.clone(), entity.clone()]).is_err());
+    entity.light2d_environment = None;
+    entity.light2d_occluder = Some(engine_model::Light2dOccluder {
+        vertices: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+        mask: 1,
+        enabled: true,
+    });
+    let mut entities = vec![entity.clone(); 32];
+    assert_eq!(
+        lighting2d::extract(&entities).unwrap().counts,
+        [128, 32, 0, 0]
+    );
+    entities.push(entity.clone());
+    let before = serde_json::to_value(&entities).unwrap();
+    assert!(lighting2d::extract(&entities).is_err());
+    assert_eq!(serde_json::to_value(&entities).unwrap(), before);
+    entity.light2d_occluder.as_mut().unwrap().vertices[1] = [10000., 0.];
+    entity.scale = [1000., 1000., 1.];
+    assert!(lighting2d::extract(&[entity]).is_err());
 }

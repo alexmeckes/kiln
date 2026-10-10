@@ -12,9 +12,20 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    def end_headers(self):
+        # Acceptance must exercise rebuilt modules, never heuristically cached
+        # fixture JavaScript or an earlier Wasm artifact from this local server.
+        self.send_header('Cache-Control', 'no-store')
+        super().end_headers()
+
     def translate_path(self, path):
         name = path.split('?', 1)[0]
         fixtures = {
+            "/ui-controls-capabilities.html": ROOT / "scripts/fixtures/ui-controls-capabilities.html",
+            "/ui-controls-capabilities.mjs": ROOT / "scripts/fixtures/ui-controls-capabilities.mjs",
+            "/ui-controls.scene.json": ROOT / "scripts/fixtures/ui-controls.scene.json",
+            '/lighting2d-capabilities.html': ROOT / 'scripts/fixtures/lighting2d-capabilities.html',
+            '/lighting2d-capabilities.mjs': ROOT / 'scripts/fixtures/lighting2d-capabilities.mjs',
             '/prefab-capabilities.html': ROOT / 'scripts/fixtures/prefab-capabilities.html',
             '/prefab-capabilities.mjs': ROOT / 'scripts/fixtures/prefab-capabilities.mjs',
             '/prefab-composition-native.json': ROOT / 'target/prefab-composition-native.json',

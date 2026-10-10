@@ -32,7 +32,7 @@ impl Harness {
     pub fn button(&mut self, name: &str) {
         self.step(InputState {
             actions: [(name.into(), 1.)].into(),
-        });
+         messages: Vec::new(),});
         self.idle(1);
     }
     pub fn click(&mut self, cell: GridCell) {
@@ -44,7 +44,7 @@ impl Harness {
                 ("pointer_press".into(), 1.),
             ]
             .into(),
-        });
+         messages: Vec::new(),});
         self.idle(1);
     }
     pub fn bot_action(&mut self) {

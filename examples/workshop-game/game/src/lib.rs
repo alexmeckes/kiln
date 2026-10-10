@@ -301,7 +301,7 @@ mod tests {
                 ("aim".into(), aim),
                 ("launch".into(), if launch { 1. } else { 0. }),
             ]),
-        }
+         messages: Vec::new(),}
     }
     #[test]
     fn a_delivery_updates_custom_state_ui_and_audio() {

@@ -71,6 +71,7 @@ fn builder() -> EngineBuilder {
 fn input(name: &str) -> InputState {
     InputState {
         actions: BTreeMap::from([(name.into(), 1.)]),
+        messages: Vec::new(),
     }
 }
 #[test]

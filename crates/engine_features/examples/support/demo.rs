@@ -72,5 +72,6 @@ pub fn scene(builder: &EngineBuilder, looped: bool) -> Result<Scene, String> {
 pub fn input(action: &str) -> InputState {
     InputState {
         actions: std::collections::BTreeMap::from([(action.into(), 1.)]),
+        messages: Vec::new(),
     }
 }

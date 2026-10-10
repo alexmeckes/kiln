@@ -126,6 +126,7 @@ fn travel(session: &mut WorldSession) {
     session
         .step(InputState {
             actions: BTreeMap::from([("travel".into(), 1.)]),
+            messages: Vec::new(),
         })
         .unwrap();
     assert_eq!(session.status().phase, SessionPhase::Prepared);
@@ -242,6 +243,7 @@ fn progress_capture_does_not_choose_a_policy_for_pending_world_transition() {
     session
         .step(InputState {
             actions: BTreeMap::from([("travel".into(), 1.)]),
+            messages: Vec::new(),
         })
         .unwrap();
     assert_eq!(
@@ -262,6 +264,7 @@ fn session_profiling_preserves_transition_and_save_history() {
     for transition in 0..4 {
         let input = InputState {
             actions: BTreeMap::from([("travel".into(), 1.)]),
+            messages: Vec::new(),
         };
         ordinary.step(input.clone()).unwrap();
         let (result, profile) = measured.step_profiled(input, &mut clock);
@@ -328,6 +331,7 @@ fn gameplay_requests_freeze_and_transfer_only_session_resources_before_startup()
     game.step(InputState::default()).unwrap();
     game.step(InputState {
         actions: BTreeMap::from([("travel".into(), 1.)]),
+        messages: Vec::new(),
     })
     .unwrap();
     let source = game.snapshot().unwrap();
@@ -595,6 +599,7 @@ fn traced_steps_and_startup_free_rehydration_preserve_complete_session_history()
     for _ in 0..3 {
         let input = InputState {
             actions: BTreeMap::from([("travel".into(), 1.)]),
+            messages: Vec::new(),
         };
         original.step(input.clone()).unwrap();
         let (result, trace) = observed.step_traced(input);
