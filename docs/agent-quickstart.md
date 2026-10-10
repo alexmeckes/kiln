@@ -60,6 +60,7 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | `engine_behavior` | Inspect typed command/condition capabilities and prepare authored state machines with original guards; see [behaviors](behaviors.md) |
 | `engine_ui_layout` | Inspect resolved rectangles, focus order, typed control values and locale resolution without applying device edits; see [UI](ui.md) and [controls](ui-controls.md) |
 | `engine_sequence`, `engine_audio`, `engine_material` | Inspect and prepare property sequences, audio intent and portable material programs through their shared operations; see [sequences](sequences.md), [audio](audio.md) and [materials](material-programs.md) |
+| `engine_effects`, `engine_trails` | Inspect and prepare guarded particle emitters and ribbon trails, including isolated previews; see [particle effects](particles.md), [shaped emission](vfx-expansion.md), [trail runtime](trails.md) and [trail authoring](trails-authoring.md) |
 | `engine_progress` | Inspect saves, prepare guarded migrations and verify isolated fresh-entry reconstruction without changing live games or save slots; see [progress saves](progress-saves.md) |
 | `engine_sprites`, `engine_tiles` | Inspect and prepare sprite/level-map edits, including resolved terrain neighbors; see [sprites](sprites.md) and [tilesets](tilesets.md) |
 | `engine_world` | Validate a scene graph and discover its pinned scene bundle, revisions and destinations; see [world guide](worlds.md) |
