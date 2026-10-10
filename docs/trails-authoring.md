@@ -96,5 +96,11 @@ live world are stepped, and source locks are released before isolated execution.
 The browser `preview_trails_json` binding uses this same Rust preview; drawing its
 strips cannot advance the trail clock.
 
+Use [sequence preparation](sequences.md#discover-prepare-and-preview) to author
+trail timing alongside property tracks, audio and particles. Its typed `trail`
+cues use the emitter UUID and a `play`, `pause`, `stop`, `restart` or `break`
+control. Sequence preview retains complete scene context and rejects nonzero
+saved trail clocks; it does not use this page's isolated motion stimulus.
+
 See [trail runtime and rendering](trails.md) for pause/drain/restart semantics,
 world/local ownership, save invariants and rendering limits.

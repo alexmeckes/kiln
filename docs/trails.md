@@ -94,6 +94,12 @@ follows the newest motion. One-point strips remain state but render no geometry.
 
 Typed Rust controls return `Result<(), String>` and run before `features.trails`:
 `play_trail`, `pause_trail`, `stop_trail`, `restart_trail`, and `break_trail`.
+
+[Scene sequences](sequences.md) expose the same five controls as typed `trail`
+cues. Cues run before trail sampling and never record points themselves. Forward
+seeking delivers controls in order, then the next real update samples only the
+final pose; suppressed scrubbing delivers no controls. Sequence completion does
+not implicitly stop an emitter.
 The builtin [behavior commands](behaviors.md) below take no arguments. Omit
 `target` to control the behavior owner, or use a binding name from the behavior's
 explicit entity table; a raw UUID is not a call target. Controls change state only;
@@ -103,9 +109,9 @@ they never sample or change a transform.
 | --- | --- | --- |
 | Play | `trails.play` | Resume playing and emitting, preserving both clocks/history; resume from pause/stop starts a new strip. Already active play is idempotent. |
 | Pause | `trails.pause` | Freeze ages and emission phase; preserve emission intent and mark the next sample as a new strip. Local points still follow the owner. |
-| Stop | `trails.stop` | Keep aging/draining existing points, freeze emission phase, mark the next sample as a new strip. |
+| Stop | `trails.stop` | Start or continue aging/draining existing points, including from pause; freeze emission phase and mark the next sample as a new strip. |
 | Break | `trails.break` | Mark the next accepted sample as a new strip without enabling playback or consuming a serial. |
-| Restart | `trails.restart` | Validate the complete current source/frames, bind its hash, clear history/counters/clocks, increment generation, and begin playing/emitting. |
+| Restart | `trails.restart` | Validate the complete current source/frames, bind its hash, clear history/counters/clocks, and begin playing/emitting. First admission uses generation 0; restarting an existing state increments its generation. |
 
 Source changes require restart. Reconciliation initializes new emitters but does
 not advance time, record samples or silently reset existing history. A complete

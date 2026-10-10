@@ -1,5 +1,7 @@
 #[path = "support/sequence.rs"]
 mod fixture;
+#[path = "support/sequence_trails.rs"]
+mod sequence_trails;
 use engine_features::sequence::*;
 use serde_json::{Value, json};
 
@@ -60,7 +62,8 @@ fn run() -> Result<Value, String> {
         "catalog":engine.catalog(), "frames":frames, "checkpoint":checkpoint,
         "continued":continued, "paused_checkpoint":paused_checkpoint, "paused":paused,
         "scrubbed":scrubbed,"delivered":delivered,"section":section,"skipped":skipped,
-        "preview":preview.snapshot()?, "checkpoint_roundtrip":true
+        "preview":preview.snapshot()?, "checkpoint_roundtrip":true,
+        "trails":sequence_trails::report()?
     }))
 }
 

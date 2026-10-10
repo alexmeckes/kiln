@@ -1,7 +1,7 @@
 # Scene sequences
 
 `engine.sequence@1` coordinates typed property tracks on stable entity UUIDs,
-named timeline sections, audio cues, particle bursts and gameplay markers. It is
+named timeline sections, audio cues, particle bursts, trail controls and gameplay markers. It is
 generic engine data; game decisions remain in the game's plugin. Skeletal
 animation retains its separate pose and root-motion contracts.
 
@@ -103,9 +103,21 @@ simulation from the candidate is not equivalent to this isolated preview.
 The complete scene remains as visual context. All sequence tracks receive their
 initial sample, then only the selected sequence plays; other sequence clocks stay
 paused. Its cue recipients retain configured mixer music or emitter autoplay.
-Unreferenced emitters, mixers and legacy audio sources are paused. This still
+Unreferenced particle/trail emitters, mixers and legacy audio sources are paused. This still
 initializes feature state on the detached copy; it does not initialize only the
 selected component or mutate the original authored source.
+
+The preview starts at world tick zero. Retained trail history with nonzero
+admission, age, emission or birth clocks is rejected; use a source-only authored
+scene for a fresh preview. Compatible tick-zero trail state and its generation
+remain intact. The preview never clears incompatible sequence or trail state to
+make a candidate pass. Its checkpoint binds the requested sequence owner, so
+restoring cannot switch selection to another sequence.
+
+Only sequence property tracks move targets in this preview. It does not run rig
+solvers, physics or game movement; a frozen target in visual context is not a
+preview of solved character motion. Trail sampling runs once after the selected
+sequence and uses the resulting transforms.
 
 ## Bounds and ownership
 
@@ -130,6 +142,21 @@ particle intent systems, preserve cue ordering and do not depend on device
 completion. The audio and particle guides define their admission and capacity
 behavior.
 
+Trail cues select one of five typed controls on an existing
+`engine.trail_emitter@1` entity:
+
+```json
+{"tick":12,"action":{"kind":"trail","entity_id":"<emitter UUID>","control":"play"}}
+```
+
+`control` is `play`, `pause`, `stop`, `restart` or `break`, with the same
+[trail control semantics](trails.md#controls-and-source-changes) as Rust and
+behavior commands. A trail cue changes playback flags or resets history; it never
+records a point. Pausing or finishing the sequence does not implicitly stop the
+trail. Author a `stop` cue to drain existing points, or `pause` to freeze their
+ages. Cue targets and their sample-target dependencies remain live references,
+including while a sequence is paused or completed.
+
 Material program targets use `surface.parameter` and an explicit `parameter`
 name. That parameter must already have an authored override on `engine.surface@1`
 so its runtime type is unambiguous. Project admission also checks the override
@@ -150,7 +177,7 @@ Game plugins call the public `engine_features` controls before
 - `seek_sequence(world, owner, tick, policy)` moves within the selected interval.
   `skip_sequence(world, owner, policy)` samples its end.
 
-`SequenceSeekCues::Suppress` scrubs without sound, particle or marker cues.
+`SequenceSeekCues::Suppress` scrubs without sound, particle, trail or marker cues.
 `DeliverForward` delivers the open/closed interval `(old_tick, destination_tick]`
 and rejects a backwards seek. Normal entry cues, including tick-zero cues, are
 deferred to the first playing fixed tick. Looping delivers the end before the
@@ -162,6 +189,19 @@ Separate sequence owners execute in stable UUID order. A forward seek preflights
 the full crossed particle-cue batch, including already queued requests; more than
 32 pending bursts or 8,192 requested particles is rejected before sampling or
 emitting cues. Use suppressed scrubbing or deliver smaller ranges across ticks.
+
+Trail restart capacity is also checked across the complete cue batch before
+property writes. Every restart increments an existing state's generation; the
+first restart of an emitter without state creates generation zero. Multiple
+same-tick controls retain authored order, including end-before-start cues at a
+loop boundary.
+
+A forward seek can deliver trail controls at several sequence positions, but
+only the next actual trail update records the final solved pose. It does not
+invent intermediate samples or age history by the skipped range. Suppressed
+scrubbing does not add a break or reset trail history; an author must request
+that explicitly. Later controls in the normal schedule take precedence, so a
+sequence play cue can resume a trail paused by an earlier behavior command.
 
 These queue checks do not make every runtime helper transactional. A typed plugin
 setter or a particle birth frame can fail after earlier track writes or cues.
@@ -177,8 +217,10 @@ Read `last_sequence_cues(world)` in a game system scheduled after
 `features.sequence`. Its checkpointed `SequenceCueFrame` resource,
 `engine.sequence_cues@1`, retains ordered typed deliveries containing `owner`,
 `cue_index`, `sequence_tick`, `cycle` and the complete cue `action`. Select marker
-actions to drive gameplay; audio and particle actions have already entered their
-own normal intent systems and must not be dispatched a second time.
+actions to drive gameplay; audio, particle and trail actions have already entered
+their normal consumers and must not be dispatched a second time. Saved cue frames
+are historical receipts: restore does not replay them or require their past
+targets to remain alive once the authored references have been removed.
 
 Only consume a frame when `frame.tick == world.tick()` inside a scheduled system.
 The frame records the producer tick; after a completed engine step, observation
@@ -186,6 +228,11 @@ sees `frame.tick == engine.tick() - 1` for a frame produced by that step. A fram
 may remain from an earlier tick when no new cues were delivered, so its presence
 alone is not a new delivery. Each game consumer owns its own scheduling policy;
 reading the frame does not drain it.
+
+The cue frame is a scene-scoped resource. Base-scene travel resets it, while
+closed persistent entity groups retain their sequence/trail playback components.
+Additive layer removal retains the frame as history. Neither path replays saved
+cue actions; read-only transition preparation changes neither state nor receipts.
 
 The shared frame admits at most 16,384 deliveries per producer tick, including
 explicit seeks and normal playback across all sequences. Delivery batches check
@@ -271,8 +318,8 @@ The focused engine checks are:
 
 ```sh
 cargo test -p engine_core --test extensions --locked
-cargo test -p engine_features --test sequence --test sequence_targets --locked
-cargo test -p engine_runtime --test sequence_preview --locked
+cargo test -p engine_features --test sequence --test sequence_targets --test sequence_trails --locked
+cargo test -p engine_runtime --test sequence_preview --test sequence_trails_preview --test scene_layers_sequence_trails --locked
 node crates/engine_features/examples/verify_sequence.mjs
 ```
 
@@ -282,6 +329,19 @@ CLI and Wasm, use `scripts/serve-render-capabilities.py --port 4192 --web web`
 and the `/sequence-capabilities.html` fixture with `backend=webgpu` and
 `backend=webgl`. It verifies rendered property changes, DOM UI, ordered intent and
 checkpoint continuation without creating an audio device.
+
+Trail cue rendering uses a separate fixture. With matching native CLI and Wasm
+builds, regenerate its Rust observations and run both backends:
+
+```sh
+node crates/engine_features/examples/verify_trails.mjs
+node scripts/check-trails-browser.mjs --output test-results/NEW-SEQUENCE-TRAIL-RUN
+```
+
+This checks sequence-controlled start/pause/break/drain/restart pixels, isolated
+preview phases and restored rendering against the fresh Rust fixture. The older
+`sequence-capabilities.html` property fixture does not establish this trail scope.
+See the [script prerequisites](../scripts/README.md#trails-and-ribbon-effects).
 
 Recorded build hashes, commands, browser scope and known limits are in
 [sequence acceptance](sequences-acceptance.json).

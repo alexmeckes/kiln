@@ -111,6 +111,15 @@ async function start() {
         simulation.free();
       }
     },
+    async sequencePreview({ scene, owner, ticks }) {
+      renderer.set_camera(JSON.stringify(camera));
+      const simulation = WasmSimulation.sequence_preview(JSON.stringify(scene), owner, ticks, 17);
+      try {
+        return await draw(simulation);
+      } finally {
+        simulation.free();
+      }
+    },
     async detached({ strips, view }) {
       renderer.set_camera(JSON.stringify(view || camera));
       renderer.draw_trails_preview_json(JSON.stringify(strips));
@@ -123,14 +132,23 @@ async function start() {
         (point) => point && [Math.round(point[0] * width), Math.round(point[1] * height)],
       );
     },
-    async save({ scene, start, end }) {
-      const simulation = new WasmSimulation(JSON.stringify(scene), 17);
+    async save({ scene, start, end, sequenceOwner }) {
+      const simulation = sequenceOwner
+        ? WasmSimulation.sequence_preview(JSON.stringify(scene), sequenceOwner, 0, 17)
+        : new WasmSimulation(JSON.stringify(scene), 17);
       let restored;
       try {
         simulation.action_step(start, input);
-        const saved = simulation.save_game('Ribbon browser continuation');
         const before = simulation.checkpoint_json();
-        restored = simulation.saved_candidate(saved);
+        if (sequenceOwner) {
+          // Preview instances deliberately reject game-save admission. Restore
+          // into another preview carrying the exact same immutable owner.
+          restored = WasmSimulation.sequence_preview(JSON.stringify(scene), sequenceOwner, 0, 17);
+          restored.restore_checkpoint(before);
+        } else {
+          const saved = simulation.save_game('Ribbon browser continuation');
+          restored = simulation.saved_candidate(saved);
+        }
         if (before !== restored.checkpoint_json())
           throw new Error('Trail save admission changed checkpoint');
         for (let tick = start; tick < end; tick++) {
@@ -138,7 +156,8 @@ async function start() {
           restored.action_step(1, input);
           if (
             simulation.state_json() !== restored.state_json() ||
-            simulation.checkpoint_json() !== restored.checkpoint_json()
+            simulation.checkpoint_json() !== restored.checkpoint_json() ||
+            simulation.trails_json() !== restored.trails_json()
           ) {
             throw new Error(`Trail continuation diverged at tick ${tick + 1}`);
           }
@@ -149,6 +168,7 @@ async function start() {
           start_tick: start,
           end_tick: end,
           renderer_recreated: true,
+          restore_route: sequenceOwner ? 'preview_checkpoint' : 'game_save',
           after: await draw(restored),
         };
       } finally {

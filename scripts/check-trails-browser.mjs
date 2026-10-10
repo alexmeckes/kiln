@@ -24,10 +24,11 @@ const native = JSON.parse(fixtureBytes);
 assert.equal(native.ok, true);
 const fixture = native.result.browser_fixture;
 assert.ok(
-  fixture?.live?.cases?.length && fixture.preview?.strips,
+  fixture?.live?.cases?.length && fixture.preview?.strips && fixture.sequence?.browser_fixture,
   'Regenerate the Rust trails report',
 );
 const live = fixture.live;
+const sequence = fixture.sequence.browser_fixture;
 const moduleBytes = await readFile(resolve(root, 'scripts/fixtures/trails-browser.mjs'));
 const wasmBytes = await readFile(resolve(web, 'pkg/engine_web_bg.wasm'));
 const bindingsBytes = await readFile(resolve(web, 'pkg/engine_web.js'));
@@ -65,7 +66,7 @@ const environment = {
   exposure: 1,
 };
 const report = {
-  format: 'trails-browser-v1',
+  format: 'trails-browser-v2',
   started_at: new Date().toISOString(),
   passed: false,
   native_fixture: fixturePath,
@@ -78,7 +79,7 @@ const report = {
   backends,
   software_forced: options.has('software'),
   scope:
-    'Rust exact preview/live projections; real connected/tapered/textured ribbon pixels; mixed XY and 3D ordering, opaque depth, hidden owners, local/world frames, named views with reported HDR mode, immutable draw and exact save continuation after renderer recreation.',
+    'Rust exact preview/live projections; real connected/tapered/textured ribbon pixels; mixed XY and 3D ordering, opaque depth, hidden owners, local/world frames, named views with reported HDR mode; typed sequence trail cues in ordinary and isolated playback; immutable draw and exact pending-entry, paused and draining save continuation after renderer recreation.',
   runs: [],
 };
 const persist = () =>
@@ -186,6 +187,115 @@ async function capture(page, run, name, observation, points = [[-3, 0, 0]], scre
   );
   run.captures.push({ name, image, image_sha256: hash(bytes), state, positions, pixels });
   return pixels;
+}
+
+function sequenceObservation(result) {
+  const entities = result.checkpoint.scene.entities;
+  return {
+    tick: result.checkpoint.tick,
+    trail: entities[sequence.emitter].components['engine.trail_state@1'],
+    sequence: entities[sequence.owner].components['engine.sequence_state@1'],
+    cues: result.checkpoint.resources['engine.sequence_cues@1'],
+    strips: result.strips,
+    other_trail: entities[sequence.other_emitter].components['engine.trail_state@1'],
+    ambient_trail: entities[sequence.ambient_emitter].components['engine.trail_state@1'],
+  };
+}
+
+async function verifySequenceTrails(page, run, check, background, references, backendStates) {
+  const completeFrames = new Map();
+  for (const mode of ['live', 'preview']) {
+    const phases = new Map();
+    for (const sample of sequence.cases) {
+      const result = await page.evaluate(
+        async ({ mode, scene, owner, ticks }) => {
+          if (mode === 'preview') return window.trailLab.sequencePreview({ scene, owner, ticks });
+          return window.trailLab.render({ scene, ticks });
+        },
+        { mode, scene: sequence.scene, owner: sequence.owner, ticks: sample.ticks },
+      );
+      const observation = sequenceObservation(result);
+      assert.deepEqual(observation, sample[mode]);
+      assert.equal(result.immutable_draw, true);
+      if ([0, 1, 38, 40, 76].includes(sample.ticks)) {
+        check(
+          `${mode} tick ${sample.ticks} emits no stale ribbon geometry`,
+          result.renderer.trails.vertex_count === 0,
+        );
+      }
+      phases.set(sample.ticks, observation);
+      completeFrames.set(`${mode}-${sample.ticks}`, result);
+      const key = `sequence-${mode}-${sample.ticks}`;
+      const hashes = [result.state_sha256, result.checkpoint_sha256];
+      if (backendStates.has(key)) assert.deepEqual(hashes, backendStates.get(key));
+      else backendStates.set(key, hashes);
+      const pixels = await capture(
+        page,
+        run,
+        key,
+        result,
+        sample.probes.map((probe) => probe.position),
+      );
+      for (const [index, probe] of sample.probes.entries()) {
+        check(
+          `${key} ${probe.visible ? 'retains visible history' : 'leaves expected gap clear'} ${index}`,
+          close(pixels[index], probe.visible ? references.blue : background),
+          { world: probe.position, pixel: pixels[index] },
+        );
+      }
+      check(`${key} matches native clocks, cue receipts, strips and immutable draw`, true);
+    }
+    for (const [pause, later] of [
+      [8, 13],
+      [48, 51],
+    ]) {
+      assert.deepEqual(phases.get(pause).trail, phases.get(later).trail);
+      assert.deepEqual(phases.get(pause).strips, phases.get(later).strips);
+      check(`${mode} pause ${pause} freezes complete trail history through tick ${later}`, true);
+    }
+    assert.equal(phases.get(0).trail.points.length, 0);
+    assert.equal(phases.get(38).trail.points.length, 0);
+    assert.equal(phases.get(40).trail.generation, 1);
+    assert.equal(phases.get(40).trail.points.length, 1);
+    assert.equal(phases.get(46).trail.points[0].serial, 0);
+    assert.equal(phases.get(76).trail.points.length, 0);
+    check(`${mode} starts empty, drains, restarts a fresh generation and drains again`, true);
+
+    for (const range of sequence.saves) {
+      const saved = await page.evaluate((request) => window.trailLab.save(request), {
+        scene: sequence.scene,
+        start: range.start,
+        end: range.end,
+        sequenceOwner: mode === 'preview' ? sequence.owner : null,
+      });
+      const expected = completeFrames.get(`${mode}-${range.end}`);
+      assert.ok(expected, 'Save endpoint requires an independently uninterrupted reference');
+      assert.deepEqual(saved.after.state, expected.state);
+      assert.deepEqual(saved.after.checkpoint, expected.checkpoint);
+      assert.deepEqual(saved.after.strips, expected.strips);
+      assert.equal(saved.restore_route, mode === 'preview' ? 'preview_checkpoint' : 'game_save');
+      const endpoint = sequence.cases.find((sample) => sample.ticks === range.end);
+      assert.ok(endpoint, 'Save endpoint requires authored pixel probes');
+      const pixels = await capture(
+        page,
+        run,
+        `sequence-${mode}-save-${range.start}-${range.end}`,
+        saved,
+        endpoint.probes.map((probe) => probe.position),
+      );
+      for (const [index, probe] of endpoint.probes.entries()) {
+        check(
+          `${mode} recreated renderer at ${range.end} preserves endpoint pixel ${index}`,
+          close(pixels[index], probe.visible ? references.blue : background),
+          { world: probe.position, pixel: pixels[index], visible: probe.visible },
+        );
+      }
+      check(
+        `${mode} saved continuation ${range.start}..${range.end} preserves complete state and strips`,
+        saved.renderer_recreated && saved.after.immutable_draw,
+      );
+    }
+  }
 }
 let browser;
 const backendStates = new Map();
@@ -515,6 +625,7 @@ try {
         state_sha256: saved.after.state_sha256,
         checkpoint_sha256: saved.after.checkpoint_sha256,
       };
+      await verifySequenceTrails(page, run, check, background, references, backendStates);
       assert.deepEqual(run.errors, []);
       assert.deepEqual(run.request_failures, []);
       run.passed = true;

@@ -623,7 +623,8 @@ impl Plugin for FeaturesPlugin {
             .writes(sequence::SEQUENCE_STATE)
             .writes(AUDIO_MIXER_STATE)
             .writes(sequence::SEQUENCE_CUES)
-            .writes(PARTICLE_STATE);
+            .writes(PARTICLE_STATE)
+            .writes(TRAIL_STATE);
         let target_components = builder
             .extension::<sequence_targets::SequenceTargetRegistry>()
             .ok_or("Missing sequence target registry")?

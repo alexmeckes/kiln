@@ -110,6 +110,18 @@ pub struct SequenceCue {
     pub action: SequenceCueKind,
 }
 
+/// Trail intent only. Cues never synthesize sampled points at skipped timeline
+/// positions; the trail system records the final solved pose on its actual tick.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SequenceTrailControl {
+    Play,
+    Pause,
+    Stop,
+    Restart,
+    Break,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SequenceCueKind {
@@ -130,12 +142,16 @@ pub enum SequenceCueKind {
         #[serde(default)]
         position: Option<[f32; 3]>,
     },
+    Trail {
+        entity_id: String,
+        control: SequenceTrailControl,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum SequenceSeekCues {
-    /// Scrubbing never produces audio, particles or gameplay markers.
+    /// Scrubbing never produces audio, particles, trail controls or gameplay markers.
     #[default]
     Suppress,
     /// Deliver cues in (old, destination], only for a forward seek.
@@ -195,7 +211,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         validate_sequence_cues,
     )?;
     builder.register_component::<Sequence>(SEQUENCE, json!({
-        "description":"Reusable fixed-tick scene sequence. Properties have one sequence owner. Tracks override captured initial values with explicit weights; they never accumulate sampled values. Cues run before particle/audio resolution, in tick then authored order.",
+        "description":"Reusable fixed-tick scene sequence. Properties have one sequence owner. Tracks override captured initial values with explicit weights; they never accumulate sampled values. Cues run before particle/audio/trail resolution, in tick then authored order. Trail controls change intent/history only; the trail consumer samples once at the final solved pose, never at skipped cue positions.",
         "entity_references":entity_references,
         "cue_stream":{"resource":SEQUENCE_CUES,"maximum_per_tick":MAX_SEQUENCE_DELIVERIES,"consumer":"Read after features.sequence and filter frame.tick == world.tick(); retained older frames are history, while GameEvent is diagnostic only"},
         "limits":{"sequences":MAX_SEQUENCES,"tracks":MAX_SEQUENCE_TRACKS,"keys":MAX_SEQUENCE_KEYS,"cues":MAX_SEQUENCE_CUES,"sections":32,"duration_ticks":MAX_SEQUENCE_DURATION},
@@ -204,7 +220,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "autoplay":"boolean default true", "looped":"boolean default false",
             "tracks":"array {target:{entity_id:UUID,property:registered name,parameter?:string},keys:[{tick,value:{type:scalar|vec2|vec3|vec4|quaternion,value:number|array},easing?:linear|step|ease_in|ease_out|smooth_step}],weight?:0..1}; unique target, first key tick0, increasing ticks",
             "sections":"map name -> {start_tick,end_tick}; bounded nonempty ranges, overlapping sections permitted",
-            "cues":"array {tick,action:{kind:marker,name} | {kind:audio,entity_id,cue,gain?:0..4,position?:world XYZ} | {kind:particles,entity_id,count:1..8192,position?:world XYZ}}; same-tick source order is significant"
+            "cues":"array {tick,action:{kind:marker,name} | {kind:audio,entity_id,cue,gain?:0..4,position?:world XYZ} | {kind:particles,entity_id,count:1..8192,position?:world XYZ} | {kind:trail,entity_id,control:play|pause|stop|restart|break}}; same-tick source order is significant; restart clears trail history and increments an existing generation"
         }
     }), validate_sequence)?;
     builder.register_component::<SequenceState>(SEQUENCE_STATE, json!({

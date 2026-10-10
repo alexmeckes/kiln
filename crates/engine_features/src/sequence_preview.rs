@@ -6,8 +6,38 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PreviewSelection {
     owner: String,
+}
+
+fn selection_name(selection: &PreviewSelection) -> Result<String, String> {
+    Ok(format!(
+        "engine.sequence_preview_selection.{}@1",
+        engine_core::canonical_hash(selection)?
+    ))
+}
+
+fn validate_selection(selection: &PreviewSelection) -> Result<(), String> {
+    if uuid::Uuid::parse_str(&selection.owner).is_ok_and(|id| id.to_string() == selection.owner) {
+        Ok(())
+    } else {
+        Err("Invalid sequence preview owner".into())
+    }
+}
+
+fn validate_selection_world(world: &EngineWorld) -> Result<(), String> {
+    let selection = world
+        .resource::<PreviewSelection>()
+        .ok_or("Missing preview selection")?;
+    validate_selection(selection)?;
+    // Registration names are immutable catalog data. Checkpoint payloads cannot
+    // select another owner by changing this resource and re-signing the checksum.
+    world.resource_json(&selection_name(selection)?)?;
+    if world.get::<crate::Sequence>(&selection.owner).is_none() {
+        return Err("Sequence preview owner has no sequence".into());
+    }
+    Ok(())
 }
 
 /// Construct and advance an isolated sequence preview. Callers own asset admission
@@ -30,17 +60,10 @@ pub fn preview_sequence(
         return Err("Sequence preview owner has no sequence".into());
     }
     let mut builder = builder.for_preview();
-    builder.register_resource(
-        "engine.sequence_preview_selection@1",
-        PreviewSelection {
-            owner: owner.into(),
-        },
-        |selection| {
-            uuid::Uuid::parse_str(&selection.owner)
-                .map(|_| ())
-                .map_err(|_| "Invalid sequence preview owner".into())
-        },
-    )?;
+    let selection = PreviewSelection {
+        owner: owner.into(),
+    };
+    builder.register_resource(&selection_name(&selection)?, selection, validate_selection)?;
     builder.add_startup_system(
         SystemDescriptor::new("sequence_preview.initialize"),
         initialize,
@@ -53,6 +76,16 @@ pub fn preview_sequence(
 }
 
 fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    validate_selection_world(world)?;
+    // Complete model admission has already validated every source/state pair.
+    // This fresh experiment starts at tick zero; never erase retained history to
+    // disguise incompatible clocks or reset an existing generation counter.
+    for id in world.query::<crate::TrailState>() {
+        let state = world.get::<crate::TrailState>(&id).unwrap();
+        if state.admitted_tick != 0 || state.elapsed_ticks != 0 || state.emission_ticks != 0 {
+            return Err("Fresh sequence preview rejects retained nonzero trail clocks".into());
+        }
+    }
     crate::sequence::initialize(world, context)?;
     for id in world.query::<crate::sequence::Sequence>() {
         crate::sequence::pause_sequence(world, &id)?;
@@ -61,6 +94,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
     crate::audio::initialize(world, context)?;
     crate::audio_mixer::initialize(world, context)?;
     crate::particles::initialize(world, context)?;
+    crate::trails::initialize(world, context)?;
     crate::ui::update(world, context)?;
     let owner = world
         .resource::<PreviewSelection>()
@@ -72,6 +106,7 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
         .ok_or("Missing preview sequence")?;
     let mut mixers = BTreeSet::new();
     let mut emitters = BTreeSet::new();
+    let mut trails = BTreeSet::new();
     for cue in &source.cues {
         match &cue.action {
             crate::sequence::SequenceCueKind::Audio { entity_id, .. } => {
@@ -79,6 +114,9 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
             }
             crate::sequence::SequenceCueKind::Particles { entity_id, .. } => {
                 emitters.insert(entity_id.clone());
+            }
+            crate::sequence::SequenceCueKind::Trail { entity_id, .. } => {
+                trails.insert(entity_id.clone());
             }
             crate::sequence::SequenceCueKind::Marker { .. } => {}
         }
@@ -99,10 +137,16 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
             crate::pause_particles(world, &id)?;
         }
     }
+    for id in world.query::<crate::TrailEmitter>() {
+        if !trails.contains(&id) {
+            crate::pause_trail(world, &id)?;
+        }
+    }
     crate::sequence::play_sequence(world, &owner)
 }
 
 fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
+    validate_selection_world(world)?;
     let owner = world
         .resource::<PreviewSelection>()
         .ok_or("Missing preview selection")?
@@ -115,13 +159,16 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
     crate::audio::update(world, context)?;
     crate::audio_mixer::update(world, context)?;
     crate::particles::update(world, context)?;
+    crate::trails::update(world, context)?;
     crate::ui::update(world, context)
 }
 
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    validate_selection_world(world)?;
     crate::sequence::validate_world(world)?;
     crate::camera::validate_world(world)?;
     crate::audio::validate_world(world)?;
     crate::audio_mixer::validate_world(world)?;
-    crate::particles::validate_world(world)
+    crate::particles::validate_world(world)?;
+    crate::trails::validate_world(world)
 }

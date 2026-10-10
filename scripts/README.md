@@ -107,8 +107,9 @@ entity while verifying the source stays frozen during candidate preparation.
 ## Scene sequence verification
 
 `node crates/engine_features/examples/verify_sequence.mjs` compares complete native/Wasm
-catalogs, snapshots, checkpoints, control results and isolated previews. After a
-matching CLI/Wasm build, serve `scripts/serve-render-capabilities.py --port 4192 --web web`
+catalogs, snapshots, checkpoints, control results and isolated previews. Its shared
+trail-cue fixture includes all five controls, seek ordering, pending entry and
+paused/draining continuation. After a matching CLI/Wasm build, serve `scripts/serve-render-capabilities.py --port 4192 --web web`
 and open `/sequence-capabilities.html?backend=webgpu` (then `backend=webgl`) using
 the supported browser tools. The engine-only fixture checks 2D/3D property pixel
 changes, DOM UI, cue intent, ownership rejection and saved continuation. It creates
@@ -157,8 +158,10 @@ render strips and saved continuation. It also checks the shared isolated preview
 stimulus; JavaScript does not duplicate its simulation. Outputs are generated
 under `target/` and must be regenerated after simulation changes.
 
-After fresh native CLI and Wasm builds, use
+After fresh native CLI and Wasm builds, regenerate the verifier output above, then use
 `node scripts/check-trails-browser.mjs --output test-results/NEW-TRAIL-RUN` for
-real WebGPU and WebGL ribbon pixels, ordering and immutable draw checks. The helper
-serves only static fixtures on an ephemeral loopback port, never port 4180, and
+real WebGPU and WebGL ribbon pixels, ordering and immutable draw checks. It also
+compares sequence-controlled live and isolated-preview phases to Rust observations,
+checks visible pause/break/drain/restart behavior, and restores both game saves and
+same-owner preview checkpoints. The helper serves only static fixtures on an ephemeral loopback port, never port 4180, and
 opens no audio device. See [trails](../docs/trails.md) for geometry and preview bounds.

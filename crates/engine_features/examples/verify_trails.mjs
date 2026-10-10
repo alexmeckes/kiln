@@ -49,12 +49,15 @@ assert.deepEqual(wasm, native);
 assert.equal(native.result.checkpoint_roundtrip, true);
 assert.equal(native.result.observation_read_only, true);
 assert.equal(native.result.cases.length, 2);
+assert.equal(native.result.browser_fixture.sequence.all_five_controls, true);
+assert.equal(native.result.browser_fixture.sequence.checkpoint_roundtrip, true);
 const report = {
   ok: true,
   comparison:
-    'Entire native/Wasm snapshots, checkpoints, world/local history, clock accounting, controls, trims, projection, isolated motion preview and saved continuation',
+    'Entire native/Wasm snapshots, checkpoints, world/local history, clock accounting, controls, trims, projection, isolated motion preview, typed sequence trail cues and saved continuation',
   preview_points: native.result.browser_fixture.preview.state.points.length,
   preview_strips: native.result.browser_fixture.preview.strips.length,
+  sequence_frames: native.result.browser_fixture.sequence.frames.length,
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });
 for (const [name, value] of [

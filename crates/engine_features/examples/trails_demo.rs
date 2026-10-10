@@ -2,6 +2,8 @@
 mod browser_live;
 #[path = "support/trails.rs"]
 mod demo;
+#[path = "support/sequence_trails.rs"]
+mod sequence_trails;
 use engine_core::InputState;
 use engine_features::*;
 use serde_json::{Value, json};
@@ -124,7 +126,8 @@ fn run() -> Result<Value, String> {
     Ok(
         json!({"cases":cases,"checkpoint_roundtrip":true,"observation_read_only":true,
         "preview_checkpoint":preview_checkpoint,"preview_after":preview_after,
-        "browser_fixture":{"scene":scene,"emitter":demo::EMITTER,"request":request,"preview":preview,"live":browser_live::fixture()?}}),
+        "browser_fixture":{"scene":scene,"emitter":demo::EMITTER,"request":request,"preview":preview,"live":browser_live::fixture()?,
+        "sequence":sequence_trails::report()?}}),
     )
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]

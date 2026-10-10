@@ -107,8 +107,9 @@ control and reviewed captures from both desktop browser backends.
 [Scene sequences](sequences.md) add registered typed properties across stable-ID entities,
 including transforms, materials and shader parameters, lights, cameras and UI.
 Parallel tracks use explicit easing and captured-base weights; named sections,
-looping, pause, seek and skip share checkpointed playback. Ordered audio, particle
-and marker cues have explicit seek policies. CLI/HTTP/MCP discovery and preparation
+looping, pause, seek and skip share checkpointed playback. Ordered audio, particle,
+trail and marker cues have explicit seek policies. Trail cues control
+play/pause/drain/break/restart without inventing intermediate history on seeks. CLI/HTTP/MCP discovery and preparation
 return original publication guards; detached Wasm previews omit game callbacks.
 Declared property ownership rejects physical movement and competing writers.
 This is bounded property sequencing, without nested timelines, automatic camera

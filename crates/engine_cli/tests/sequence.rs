@@ -522,3 +522,152 @@ fn preparation_rechecks_dormant_cue_asset_integrity() {
     assert_eq!(error.code, "asset_corrupt");
     assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), before);
 }
+
+#[test]
+fn trail_cue_candidates_preserve_guards_and_reject_wrong_recipients() {
+    let (directory, project) = fixture();
+    let observed = project.inspect(SCENE).unwrap();
+    apply(
+        &project,
+        &observed,
+        json!([{
+            "op":"component.add","document_id":observed["document_id"],"entity_id":OTHER,
+            "component":engine_features::TRAIL_EMITTER,"value":{"sample_target":TARGET}
+        }]),
+        "add-trail-recipient",
+    );
+    let observed = sequence(&project, json!({"action":"inspect","scene":SCENE}));
+    let mut source = candidate();
+    source["cues"] =
+        json!([{"tick":0,"action":{"kind":"trail","entity_id":OTHER,"control":"play"}}]);
+    let mut request = prepared_request(&observed, "preview");
+    request["candidate"] = source.clone();
+    let original = fs::read(directory.path().join(SCENE)).unwrap();
+    let preview = sequence(&project, request.clone());
+    assert_eq!(preview["preview"]["executed"], false);
+    assert_eq!(
+        preview["preview"]["candidate_scene"]["entities"][OTHER]["components"]
+            [engine_features::TRAIL_EMITTER]["sample_target"],
+        TARGET
+    );
+    assert_eq!(preview["document_revision"], observed["document_revision"]);
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), original);
+    for wrong in [TARGET, "ca120000-0000-4000-8000-000000000099"] {
+        let mut invalid = request.clone();
+        invalid["candidate"]["cues"][0]["action"]["entity_id"] = json!(wrong);
+        assert_eq!(
+            project
+                .sequence(serde_json::from_value(invalid).unwrap())
+                .unwrap_err()
+                .code,
+            "sequence_candidate_invalid"
+        );
+    }
+    apply(
+        &project,
+        &preview,
+        preview["operations"].clone(),
+        "publish-trail-sequence",
+    );
+    assert_eq!(
+        project
+            .sequence(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "sequence_conflict"
+    );
+}
+
+#[test]
+fn sequence_candidate_cannot_rebind_retained_source_state_before_preview() {
+    use engine_features::{
+        SEQUENCE_STATE, Sequence, SequenceState, SequenceValue, sequence_source_hash,
+    };
+    let (directory, project) = fixture();
+    let observed = sequence(&project, json!({"action":"inspect","scene":SCENE}));
+    let source: Sequence = serde_json::from_value(candidate()).unwrap();
+    let state = SequenceState {
+        source_hash: sequence_source_hash(&source).unwrap(),
+        playing: true,
+        position_ticks: 0,
+        cycles: 0,
+        section: None,
+        weight: 1.,
+        bases: vec![SequenceValue::Vec3([0., 0., 0.])],
+        entry_pending: true,
+        delivered_cues: 0,
+    };
+    apply(
+        &project,
+        &observed,
+        json!([
+            {"op":"component.add","document_id":observed["document_id"],"entity_id":OWNER,"component":SEQUENCE,"value":source},
+            {"op":"component.add","document_id":observed["document_id"],"entity_id":OWNER,"component":SEQUENCE_STATE,"value":state}
+        ]),
+        "publish-source-bound-sequence-state",
+    );
+    let observed = sequence(&project, json!({"action":"inspect","scene":SCENE}));
+    let original = fs::read(directory.path().join(SCENE)).unwrap();
+    for action in ["prepare", "preview"] {
+        let request = prepared_request(&observed, action);
+        assert_eq!(sequence(&project, request.clone())["operations"], json!([]));
+        let mut changed = request;
+        changed["candidate"]["duration_ticks"] = json!(61);
+        let error = project
+            .sequence(serde_json::from_value(changed).unwrap())
+            .unwrap_err();
+        assert_eq!(error.code, "sequence_candidate_invalid");
+        assert!(
+            error.details["diagnostics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["code"] == "sequence_source_state")
+        );
+    }
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), original);
+}
+
+#[test]
+fn trail_cue_preparation_checks_dormant_texture_bytes_before_preview_isolation() {
+    let (directory, project) = fixture();
+    let imported = project
+        .import_asset(include_bytes!(
+            "../../../examples/engine-lab/content/box.png"
+        ))
+        .unwrap();
+    let observed = project.inspect(SCENE).unwrap();
+    apply(
+        &project,
+        &observed,
+        json!([{
+            "op":"component.add","document_id":observed["document_id"],"entity_id":OTHER,
+            "component":engine_features::TRAIL_EMITTER,
+            "value":{"autoplay":false,"sample_target":TARGET,"texture":imported["asset_id"]}
+        }]),
+        "add-textured-trail-recipient",
+    );
+    let observed = sequence(&project, json!({"action":"inspect","scene":SCENE}));
+    let mut request = prepared_request(&observed, "preview");
+    request["candidate"]["cues"] =
+        json!([{"tick":0,"action":{"kind":"trail","entity_id":OTHER,"control":"play"}}]);
+    assert_eq!(
+        sequence(&project, request.clone())["preview"]["executed"],
+        false
+    );
+    let original = fs::read(directory.path().join(SCENE)).unwrap();
+    let asset = imported["asset_id"].as_str().unwrap();
+    fs::write(
+        directory.path().join(format!("assets/{asset}.png")),
+        b"corrupt",
+    )
+    .unwrap();
+    assert_eq!(
+        project
+            .sequence(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "asset_corrupt"
+    );
+    assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), original);
+}

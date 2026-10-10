@@ -1,6 +1,8 @@
 use super::*;
 use crate::sequence_targets::SequenceTargetRegistry;
-use crate::{AUDIO_MIXER, AudioMixer, PARTICLE_EMITTER, ParticleEmitter};
+use crate::{
+    AUDIO_MIXER, AudioMixer, PARTICLE_EMITTER, ParticleEmitter, TRAIL_EMITTER, TrailEmitter,
+};
 use engine_core::EngineWorld;
 use engine_model::{Diagnostic, Scene};
 use std::collections::BTreeSet;
@@ -118,6 +120,9 @@ fn validate_cue_action(action: &SequenceCueKind) -> Result<(), String> {
         {
             return Err("Sequence particle cues require entity UUID, count 1..8192 and optional bounded world position".into());
         }
+        SequenceCueKind::Trail { entity_id, .. } if !uuid(entity_id) => {
+            return Err("Sequence trail cues require a canonical entity UUID".into());
+        }
         _ => {}
     }
     Ok(())
@@ -177,6 +182,9 @@ pub(super) fn validate_source_state(
     source: &Sequence,
     state: &SequenceState,
 ) -> Result<(), String> {
+    // Controls and late trusted edits can reach this helper before whole-world
+    // admission. Validate the source before indexing its first track keys.
+    validate_sequence(source)?;
     validate_sequence_state(state)?;
     let (start, end) = bounds(source, state)?;
     if state.source_hash != sequence_source_hash(source)?
@@ -229,6 +237,16 @@ fn validate_cue_scene(scene: &Scene, cue: &SequenceCue) -> Result<(), String> {
             serde_json::from_value::<ParticleEmitter>(source.clone()).map_err(|e| e.to_string())?;
             Ok(())
         }
+        SequenceCueKind::Trail { entity_id, .. } => {
+            let value = scene
+                .entities
+                .get(entity_id)
+                .and_then(|entity| entity.components.get(TRAIL_EMITTER))
+                .ok_or("Sequence trail cue requires an emitter on its target entity")?;
+            let source: TrailEmitter =
+                serde_json::from_value(value.clone()).map_err(|error| error.to_string())?;
+            crate::validate_trail_emitter(&source)
+        }
     }
 }
 
@@ -253,6 +271,16 @@ pub(crate) fn validate_scene(scene: &Scene, targets: &SequenceTargetRegistry) ->
         };
         if validate_sequence(&source).is_err() {
             continue;
+        }
+        if let Some(value) = entity.components.get(SEQUENCE_STATE)
+            && let Ok(state) = serde_json::from_value::<SequenceState>(value.clone())
+            && let Err(error) = validate_source_state(&source, &state)
+        {
+            errors.push(Diagnostic::new(
+                "sequence_source_state",
+                format!("/entities/{id}/components/{SEQUENCE_STATE}"),
+                error,
+            ));
         }
         for (index, track) in source.tracks.iter().enumerate() {
             let path = format!("/entities/{id}/components/{SEQUENCE}/tracks/{index}");

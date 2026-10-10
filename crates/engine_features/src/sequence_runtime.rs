@@ -154,6 +154,7 @@ pub fn set_sequence_weight(world: &mut EngineWorld, id: &str, weight: f32) -> Re
 
 /// Suppressed scrubbing is the default. Forward delivery samples every crossed
 /// cue's own property frame, so a skipped particle burst retains its source pose.
+/// Trail cues change intent only; their consumer later samples one final pose.
 /// Backward delivery is rejected; callers must explicitly choose suppression.
 pub fn seek_sequence(
     world: &mut EngineWorld,
@@ -251,19 +252,45 @@ fn dispatch(world: &mut EngineWorld, id: &str, cue: &SequenceCue) -> Result<(), 
                 &count.to_string(),
             );
         }
+        SequenceCueKind::Trail { entity_id, control } => {
+            let name = match control {
+                SequenceTrailControl::Play => {
+                    crate::play_trail(world, entity_id)?;
+                    "play"
+                }
+                SequenceTrailControl::Pause => {
+                    crate::pause_trail(world, entity_id)?;
+                    "pause"
+                }
+                SequenceTrailControl::Stop => {
+                    crate::stop_trail(world, entity_id)?;
+                    "stop"
+                }
+                SequenceTrailControl::Restart => {
+                    crate::restart_trail(world, entity_id)?;
+                    "restart"
+                }
+                SequenceTrailControl::Break => {
+                    crate::break_trail(world, entity_id)?;
+                    "break"
+                }
+            };
+            world.emit("sequence.trail", id, Some(entity_id), name);
+        }
     }
     Ok(())
 }
 
 /// A forward seek may traverse many cues in one command. Check the existing
-/// particle queue and complete delivery batch before changing output or clocks.
-/// This preserves the particle subsystem's bounded intent contract.
+/// particle queue, trail generations and complete delivery batch before changing
+/// output or clocks. Normal playback shares this check across every owner.
 fn preflight_cues<'a>(
     world: &EngineWorld,
     cues: impl Iterator<Item = &'a SequenceCue>,
     delivered: u64,
 ) -> Result<(), String> {
     let mut particles = std::collections::BTreeMap::<&str, (usize, u64)>::new();
+    let mut trail_restarts = std::collections::BTreeMap::<&str, u32>::new();
     let mut count = 0u64;
     for cue in cues {
         count += 1;
@@ -274,6 +301,18 @@ fn preflight_cues<'a>(
             let entry = particles.entry(entity_id).or_default();
             entry.0 += 1;
             entry.1 += u64::from(*count);
+        }
+        if let SequenceCueKind::Trail { entity_id, control } = &cue.action {
+            let source = world
+                .get::<crate::TrailEmitter>(entity_id)
+                .ok_or("Sequence trail cue target is missing")?;
+            crate::validate_trail_emitter(source)?;
+            if *control == SequenceTrailControl::Restart {
+                let count = trail_restarts.entry(entity_id).or_default();
+                *count = count
+                    .checked_add(1)
+                    .ok_or("Sequence trail restart count exhausted")?;
+            }
         }
     }
     if delivered
@@ -290,6 +329,16 @@ fn preflight_cues<'a>(
     };
     if retained as u64 + count > MAX_SEQUENCE_DELIVERIES as u64 {
         return Err("Sequence cue frame exceeds 16384 deliveries in one tick; split commands across ticks or suppress seek cues".into());
+    }
+    for (id, restarts) in trail_restarts {
+        if let Some(state) = world.get::<crate::TrailState>(id)
+            && state.generation.checked_add(restarts).is_none()
+        {
+            return Err("Sequence trail cues would exhaust the target generation counter".into());
+        }
+        // Without state, the first restart begins at generation zero. Even if
+        // an earlier non-restart control initializes it, the bounded delivery
+        // batch is at most 16384 increments and cannot exhaust a fresh u32.
     }
     for (id, (bursts, count)) in particles {
         let source = world
@@ -377,6 +426,10 @@ fn planned_cues<'a>(
     source: &'a Sequence,
     state: Option<&SequenceState>,
 ) -> Result<Vec<&'a SequenceCue>, String> {
+    match state {
+        Some(state) => validation::validate_source_state(source, state)?,
+        None => validate_sequence(source)?,
+    }
     if !state.map_or(source.autoplay, |state| state.playing) {
         return Ok(Vec::new());
     }

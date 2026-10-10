@@ -86,7 +86,11 @@ movement receipts.
 and ordered cues. Sequence owners remain exclusive while paused or finished.
 Register custom adapters before FeaturesPlugin; descriptors and declared write paths
 participate in identity. Controls belong before `features.sequence`; cues run before
-audio/particle consumers. Preview replaces game callbacks with an isolated schedule.
+audio/particle/trail consumers. Trail cues control flags/history but never sample
+points; forward seeks sample only on the next real trail update. Preflight restart
+capacity across the complete cue batch before property writes. Preview replaces
+game callbacks with an isolated schedule and binds its selected owner on restore;
+its fresh clock rejects retained nonzero trail clocks rather than clearing them.
 `docs/root-motion.md` defines translation and optional Y-axis turn extraction. Root-motion deltas are
 read-only intent: one scheduled consumer converts/applies them to its movement
 system. The extractor never writes the rig owner's physical transform.
