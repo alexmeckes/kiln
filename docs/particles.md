@@ -26,8 +26,14 @@ public `ParticleEmitter::default()` values. This small impact preset is complete
   "velocity_min": [-2, 1, -2],
   "velocity_max": [2, 4, 2],
   "acceleration": [0, -9.8, 0],
-  "size": [{"time": 0, "value": 0.12}, {"time": 1, "value": 0}],
-  "color": [{"time": 0, "value": [1, 0.5, 0.1, 1]}, {"time": 1, "value": [1, 0.1, 0, 0]}],
+  "size": [
+    { "time": 0, "value": 0.12 },
+    { "time": 1, "value": 0 }
+  ],
+  "color": [
+    { "time": 0, "value": [1, 0.5, 0.1, 1] },
+    { "time": 1, "value": [1, 0.1, 0, 0] }
+  ],
   "rotation": [0, 6.283185],
   "angular_velocity": [-3, 3],
   "texture": null,
@@ -42,8 +48,10 @@ not a physics solver or trajectory constraint. Use zero Z velocity/acceleration
 for a planar effect. `layer` participates in 2D ordering. Both dimensions use the
 same deterministic simulation and linear RGBA curves.
 
-Spawn position and velocity distributions are axis-aligned ranges in the
-emitter's local frame. Each birth captures the current full composed affine
+Spawn position and velocity distributions default to axis-aligned ranges in the
+emitter's local frame. Optional disk/sphere position shapes, cone velocity and
+authored timed bursts are described in [shaped emission](vfx-expansion.md).
+Each birth captures the current full composed affine
 matrix, including parent rotation and scale. World-space simulation retains
 that captured frame; later emitter motion cannot move an existing world
 particle. Local simulation follows the emitter's current hierarchy. Acceleration
@@ -54,8 +62,7 @@ velocity use radians and radians/second.
 A texture is an ordinary content-addressed PNG/JPEG atlas:
 
 ```json
-{"asset": "<64 lowercase hex digits>", "columns": 4, "rows": 2,
- "frame_ticks": 3, "looped": false}
+{ "asset": "<64 lowercase hex digits>", "columns": 4, "rows": 2, "frame_ticks": 3, "looped": false }
 ```
 
 Frames advance left-to-right, then top-to-bottom. The first frame appears at
@@ -81,13 +88,13 @@ resumes a paused clock without enabling continuous emission. A world-point
 override is converted through the emitter's inverse matrix for local mode;
 later parent motion then carries the effect normally.
 
-| Control | Result |
-| --- | --- |
-| `play_particles` | Resume the clock and enable the authored continuous rate. |
-| `pause_particles` | Freeze birth age, rate remainder and pending commands. Local particles still follow their transform hierarchy. |
-| `stop_particles` | Disable continuous emission, discard pending commands and let live particles age out. |
-| `restart_particles` | Clear live/pending births and counters, reset private sampling, increment generation, and start the authored burst/rate. |
-| `emit_particles` | Queue an explicit count and origin; enable the particle clock. |
+| Control             | Result                                                                                                                                            |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `play_particles`    | Resume the clock and enable the authored schedule and continuous rate.                                                                            |
+| `pause_particles`   | Freeze birth age, rate remainder and pending commands. Local particles still follow their transform hierarchy.                                    |
+| `stop_particles`    | Disable scheduled/continuous emission, discard pending commands and let live particles age out.                                                   |
+| `restart_particles` | Clear live/pending births and counters, reset private sampling and both clocks, increment generation, and start the authored burst/schedule/rate. |
+| `emit_particles`    | Queue an explicit count and origin; enable the particle clock.                                                                                    |
 
 Autoplay queues the authored burst at initialization. It is admitted on the first
 particle update. Existing particles age and expire before that update admits
@@ -125,14 +132,20 @@ The shared operation is available as `engine effects --project ROOT --request
 REQUEST.json`, MCP `engine_effects` and `POST /api/effects`. Inspect with:
 
 ```json
-{"action":"inspect","scene":"scenes/main.scene.json"}
+{ "action": "inspect", "scene": "scenes/main.scene.json" }
 ```
 
 Preview an observed emitter with:
 
 ```json
-{"action":"preview","scene":"scenes/main.scene.json",
- "emitter":"99000000-0000-4000-8000-000000000001","ticks":24,"seed":37,"burst":24}
+{
+  "action": "preview",
+  "scene": "scenes/main.scene.json",
+  "emitter": "99000000-0000-4000-8000-000000000001",
+  "ticks": 24,
+  "seed": 37,
+  "burst": 24
+}
 ```
 
 A `candidate` supplies a complete replacement emitter component. Candidate preview
@@ -156,7 +169,7 @@ without serializing every birth. Studio editor sources report `initialized:false
 until a running simulation initializes their pools. Full checkpoints retain all
 birth records. Renderer capabilities report culling, batches and buffer capacity.
 
-State exposes `playing`, `emitting`, `generation`, `elapsed_ticks`,
+State exposes `playing`, `emitting`, `generation`, `elapsed_ticks`, `emission_ticks`,
 `rate_remainder`, `next_serial`, `emitted`, `dropped`, `expired`, live births and
 pending commands. `dropped` means requests rejected by emitter capacity when
 processed. A pending-command overflow returns an explicit error before adding
@@ -184,23 +197,23 @@ Birth frames are explicit historical inputs. Restore checks their admissibility;
 it does not authenticate past game events or reconstruct past parent motion.
 Checksums detect corruption, not hostile forged game history.
 
-| Bound | Limit |
-| --- | --- |
-| Emitters in one world | 64 |
-| Reserved particles per emitter | 1–2,048 |
-| Sum of reserved capacities | 8,192 |
-| Pending commands per emitter | 32 bursts / 8,192 requested births |
-| Continuous rate | 0–12,000 particles/second |
-| Lifetime | 1–3,600 ticks |
-| Size and color curves | 2–16 increasing keys, including 0 and 1 |
-| Atlas grid | 1–64 columns and rows |
-| Atlas frame duration | 1–3,600 ticks |
-| Preview | One emitter, 0–600 ticks |
-| Emission serial | `u32`; exhaustion returns an error, never wraps |
+| Bound                          | Limit                                           |
+| ------------------------------ | ----------------------------------------------- |
+| Emitters in one world          | 64                                              |
+| Reserved particles per emitter | 1–2,048                                         |
+| Sum of reserved capacities     | 8,192                                           |
+| Pending commands per emitter   | 32 bursts / 8,192 requested births              |
+| Continuous rate                | 0–12,000 particles/second                       |
+| Lifetime                       | 1–3,600 ticks                                   |
+| Size and color curves          | 2–16 increasing keys, including 0 and 1         |
+| Atlas grid                     | 1–64 columns and rows                           |
+| Atlas frame duration           | 1–3,600 ticks                                   |
+| Preview                        | One emitter, 0–600 ticks                        |
+| Emission serial                | `u32`; exhaustion returns an error, never wraps |
 
 Capacity is reserved per emitter: one pool cannot steal another pool's slots.
-Admission processes pending commands in their original order, then continuous
-emission. Scene validation rejects overcommitted reservations. Authored positions
+Admission processes pending commands in their original order, then the scheduled
+burst, then continuous emission. Scene validation rejects overcommitted reservations. Authored positions
 are bounded to ±1,000, velocity/acceleration to ±100, sizes to 0–100 and RGBA to
 0–1. Frames must be finite invertible affine matrices bounded to ±100,000;
 presentation positions are bounded to ±10,000,000.
@@ -213,6 +226,7 @@ lighting/shadows, GPU simulation or cross-build save migration.
 
 ```sh
 cargo test -p engine_features --test particles --locked
+cargo test -p engine_features --test particles_shapes --locked
 node crates/engine_features/examples/verify_particles.mjs
 cargo run --release -p engine_features --example particles_bench --locked
 ```

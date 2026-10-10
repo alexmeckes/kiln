@@ -6,12 +6,16 @@ pub(super) fn initial_state(
     source: &ParticleEmitter,
     generation: u32,
 ) -> Result<ParticleState, String> {
+    // A trusted system may mutate a freshly spawned typed source before its
+    // first particle update. Reject it before hashing or schedule arithmetic.
+    validate_particle_emitter(source)?;
     Ok(ParticleState {
         source_hash: particle_source_hash(source)?,
         playing: true,
         emitting: source.autoplay,
         generation,
         elapsed_ticks: 0,
+        emission_ticks: 0,
         rate_remainder: 0,
         next_serial: 0,
         emitted: 0,
@@ -112,7 +116,8 @@ pub fn pause_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> 
     state.playing = false;
     world.insert(id, state)
 }
-/// Stop continuous production and discard queued commands; existing particles drain.
+/// Stop scheduled/continuous production and discard queued commands. Existing
+/// particles drain; a later play resumes the retained emission schedule clock.
 pub fn stop_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;
     let mut state = world.get::<ParticleState>(id).unwrap().clone();
@@ -180,6 +185,34 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             spawn(&source, &mut state, burst, context.tick + 1)?;
         }
         if state.emitting {
+            // Explicit commands retain their captured frames and admit first.
+            // Authored timeline births capture the frame on their scheduled tick,
+            // followed by continuous emission. Dropped births consume serials too.
+            let schedule_tick = source
+                .burst_period_ticks
+                .map_or(state.emission_ticks, |period| {
+                    state.emission_ticks % u64::from(period)
+                });
+            if let Some(burst) = source
+                .timed_bursts
+                .iter()
+                .find(|burst| u64::from(burst.tick) == schedule_tick)
+            {
+                spawn(
+                    &source,
+                    &mut state,
+                    ParticleBurst {
+                        count: burst.count,
+                        birth_frame: birth_frame(world, &id, &source, None)?,
+                    },
+                    context.tick + 1,
+                )?;
+            }
+            state.emission_ticks = state
+                .emission_ticks
+                .checked_add(1)
+                .filter(|tick| *tick <= engine_core::MAX_TICK)
+                .ok_or("Particle emission clock exhausted")?;
             state.rate_remainder += source.rate_per_second;
             let count = state.rate_remainder / 60;
             state.rate_remainder %= 60;

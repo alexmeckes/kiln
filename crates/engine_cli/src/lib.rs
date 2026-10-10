@@ -110,7 +110,7 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
-    /// Inspect or prepare named tile maps without building or writing.
+    /// Inspect, prepare or preview named tile maps without building or writing.
     Tiles {
         #[arg(long, default_value = ".")]
         project: PathBuf,
@@ -491,6 +491,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "assets.list",
                 "tiles.inspect",
                 "tiles.prepare",
+                "tiles.preview",
                 "progress.catalog",
                 "progress.inspect",
                 "progress.prepare",

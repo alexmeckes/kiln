@@ -12,6 +12,7 @@ mod queries;
 mod simulation;
 mod state;
 mod tiles;
+mod top_down;
 mod types;
 mod validation;
 
@@ -29,6 +30,7 @@ pub use queries::{
 };
 pub use simulation::{apply_impulse, apply_impulse_at_point, set_velocity};
 pub use tiles::*;
+pub use top_down::*;
 pub use types::*;
 
 use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
@@ -40,6 +42,7 @@ impl Plugin for Physics2dTypesPlugin {
         types::register(builder)?;
         joints::register(builder)?;
         character::register(builder)?;
+        top_down::register(builder)?;
         tiles::register(builder)?;
         platform::register(builder)?;
         builder
@@ -69,6 +72,8 @@ impl Plugin for Physics2dPlugin {
                 .writes(JOINT_STATE2D)
                 .reads(COLLIDER2D)
                 .reads(TILE_COLLIDER2D)
+                .reads(TOP_DOWN_CONTROLLER2D)
+                .writes(TOP_DOWN_MOTOR2D)
                 .reads(CHARACTER_CONTROLLER2D)
                 .reads(CHARACTER_PLATFORM2D)
                 .writes(CHARACTER_MOTOR2D)
@@ -83,6 +88,8 @@ impl Plugin for Physics2dPlugin {
             .writes(JOINT_STATE2D)
             .reads(COLLIDER2D)
             .reads(TILE_COLLIDER2D)
+            .reads(TOP_DOWN_CONTROLLER2D)
+            .writes(TOP_DOWN_MOTOR2D)
             .reads(CHARACTER_CONTROLLER2D)
             .reads(CHARACTER_PLATFORM2D)
             .writes(CHARACTER_MOTOR2D)

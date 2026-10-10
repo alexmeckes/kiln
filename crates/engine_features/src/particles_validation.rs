@@ -29,6 +29,8 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
     {
         return Err("Particle capacity must be 1..2048, rate 0..12000/s, burst 0..8192".into());
     }
+    validate_shapes(source)?;
+    validate_timed_bursts(source)?;
     if source.lifetime_ticks[0] == 0
         || source.lifetime_ticks[0] > source.lifetime_ticks[1]
         || source.lifetime_ticks[1] > MAX_PARTICLE_LIFETIME
@@ -76,6 +78,94 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
     }
     Ok(())
 }
+
+fn validate_shapes(source: &ParticleEmitter) -> Result<(), String> {
+    let defaults = ParticleEmitter::default();
+    match source.shape {
+        ParticleShape::Box => {}
+        ParticleShape::Disk {
+            inner_radius,
+            outer_radius,
+        }
+        | ParticleShape::Sphere {
+            inner_radius,
+            outer_radius,
+        } => {
+            if !inner_radius.is_finite()
+                || !outer_radius.is_finite()
+                || !(0.0..=1000.).contains(&inner_radius)
+                || !(inner_radius..=1000.).contains(&outer_radius)
+            {
+                return Err(
+                    "Particle shape radii must be finite and ordered within 0..1000".into(),
+                );
+            }
+            if source.position_min != defaults.position_min
+                || source.position_max != defaults.position_max
+            {
+                return Err("Disk/sphere particle shapes require default position_min/max; move the emitter transform to offset the shape".into());
+            }
+        }
+    }
+    if let ParticleVelocityShape::Cone {
+        axis,
+        half_angle_radians,
+        speed,
+    } = source.velocity_shape
+    {
+        if !vector_bounded(&axis, 1.)
+            || glam::Vec3::from_array(axis).length_squared() < 0.000001
+            || !half_angle_radians.is_finite()
+            || !(0.0..=std::f32::consts::PI).contains(&half_angle_radians)
+            || !range(&speed[..1], &speed[1..], 100.)
+            || speed[0] < 0.
+        {
+            return Err("Particle cone requires a nonzero axis (components -1..1, length at least 0.001), half angle 0..pi and ordered speed 0..100".into());
+        }
+        if source.velocity_min != defaults.velocity_min
+            || source.velocity_max != defaults.velocity_max
+        {
+            return Err("Cone particle velocity requires default velocity_min/max; use cone speed and axis for velocity".into());
+        }
+    }
+    Ok(())
+}
+
+fn validate_timed_bursts(source: &ParticleEmitter) -> Result<(), String> {
+    if source.timed_bursts.len() > MAX_PARTICLE_TIMED_BURSTS
+        || source.timed_bursts.iter().any(|burst| {
+            burst.tick >= MAX_PARTICLE_BURST_PERIOD
+                || burst.count == 0
+                || burst.count > MAX_WORLD_PARTICLES
+        })
+        || source
+            .timed_bursts
+            .windows(2)
+            .any(|pair| pair[0].tick >= pair[1].tick)
+        || source
+            .timed_bursts
+            .iter()
+            .map(|burst| u64::from(burst.count))
+            .sum::<u64>()
+            > u64::from(MAX_WORLD_PARTICLES)
+    {
+        return Err("Particle timed bursts require at most 32 strictly increasing ticks within 0..3599, counts 1..8192 and sum at most 8192".into());
+    }
+    if let Some(period) = source.burst_period_ticks
+        && (period == 0
+            || period > MAX_PARTICLE_BURST_PERIOD
+            || source
+                .timed_bursts
+                .last()
+                .is_none_or(|burst| burst.tick >= period))
+    {
+        return Err(
+            "Particle burst period must be 1..3600 and exceed the last tick of a nonempty schedule"
+                .into(),
+        );
+    }
+    Ok(())
+}
 pub(super) fn validate_frame(frame: &[[f32; 4]; 4]) -> Result<(), String> {
     if frame
         .iter()
@@ -100,6 +190,7 @@ pub(super) fn validate_frame(frame: &[[f32; 4]; 4]) -> Result<(), String> {
 pub fn validate_particle_state(state: &ParticleState) -> Result<(), String> {
     if !crate::asset_id(&state.source_hash)
         || state.elapsed_ticks > engine_core::MAX_TICK
+        || state.emission_ticks > state.elapsed_ticks
         || state.rate_remainder >= 60
         || state.particles.len() > MAX_PARTICLES_PER_EMITTER as usize
         || state.pending.len() > MAX_PARTICLE_BURSTS
@@ -198,6 +289,58 @@ pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+/// The emission clock accounts for every automatic request, including capacity
+/// drops. Manual/startup bursts may increase serials but cannot reduce this lower
+/// bound. This checks arithmetic consistency, not historical command provenance.
+fn validate_emission_accounting(
+    source: &ParticleEmitter,
+    state: &ParticleState,
+) -> Result<(), String> {
+    let rate = u64::from(source.rate_per_second);
+    let remainder_numerator = (state.emission_ticks % 60) * rate;
+    if u64::from(state.rate_remainder) != remainder_numerator % 60 {
+        return Err("Particle emission clock disagrees with continuous-rate remainder".into());
+    }
+    let exhausted = || "Particle automatic births exceed the serial counter domain".to_owned();
+    // Divide the clock before multiplying. Checked arithmetic also covers the
+    // repeating schedule at MAX_TICK, where a valid source can exceed u64 births.
+    let continuous = (state.emission_ticks / 60)
+        .checked_mul(rate)
+        .and_then(|whole| whole.checked_add(remainder_numerator / 60))
+        .ok_or_else(exhausted)?;
+    let (cycles, prefix_ticks) =
+        source
+            .burst_period_ticks
+            .map_or((0, state.emission_ticks), |period| {
+                (
+                    state.emission_ticks / u64::from(period),
+                    state.emission_ticks % u64::from(period),
+                )
+            });
+    let per_cycle: u64 = source
+        .timed_bursts
+        .iter()
+        .map(|burst| u64::from(burst.count))
+        .sum();
+    let prefix: u64 = source
+        .timed_bursts
+        .iter()
+        .filter(|burst| u64::from(burst.tick) < prefix_ticks)
+        .map(|burst| u64::from(burst.count))
+        .sum();
+    let automatic = cycles
+        .checked_mul(per_cycle)
+        .and_then(|complete| complete.checked_add(prefix))
+        .and_then(|scheduled| scheduled.checked_add(continuous))
+        .ok_or_else(exhausted)?;
+    if automatic > u64::from(state.next_serial) {
+        return Err(
+            "Particle serial counter is smaller than source-derived automatic births".into(),
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     validate_population(world)?;
     for id in world.query::<ParticleState>() {
@@ -213,6 +356,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Particle source, reserved capacity or clock disagrees with world".into());
         }
+        validate_emission_accounting(source, state)?;
         let local_frame = if source.space == ParticleSpace::Local {
             world.world_matrix(&id)?
         } else {

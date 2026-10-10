@@ -265,6 +265,7 @@ impl Plugin for BehaviorPlugin {
             "features.sequence",
             "features.rig",
             "features.sprite_animation",
+            "features.tile_animation",
             "physics.step",
             "physics2d.step",
             "features.animation_machine",

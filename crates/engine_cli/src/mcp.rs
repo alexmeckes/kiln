@@ -445,7 +445,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_tiles",
-            "Inspect named tile maps or prepare bounded paint, fill, rectangle and room stamp edits. Returns original guards, complete visual/collision projection and exact apply operations. Current application required; never builds, writes or runs startup. Persist all returned operations together with guarded apply/transact.",
+            "Inspect named tile maps, prepare bounded paint/fill/rectangle/stamp edits, or preview fixed-tick tile animation in isolation. Returns original guards, complete visual/collision projection and exact apply operations; sampled preview frames are never source projections. Current application required; never builds, writes or runs startup. Persist all returned operations together with guarded apply/transact.",
             json!({"request":crate::tiles::request_schema()}),
             vec!["request"],
             true,

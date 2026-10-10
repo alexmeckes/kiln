@@ -1032,6 +1032,7 @@ dependencies = [
  "engine_core",
  "engine_model",
  "glam 0.30.10",
+ "libm",
  "serde",
  "serde_json",
  "sha2",

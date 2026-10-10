@@ -36,6 +36,7 @@ pub mod sequence;
 pub mod sequence_preview;
 pub mod sequence_targets;
 pub mod sprite_animation;
+pub mod tile_animation;
 pub mod tiles;
 pub mod ui;
 pub mod ui_control;
@@ -72,6 +73,7 @@ pub use scene_layers::*;
 pub use sequence::*;
 use serde_json::{Value, json};
 pub use sprite_animation::*;
+pub use tile_animation::*;
 pub use tiles::*;
 pub use ui::*;
 pub use ui_control::*;
@@ -371,6 +373,7 @@ impl Plugin for FeaturesTypesPlugin {
         sprite_animation::register(builder)?;
         behavior_animation::register(builder)?;
         tiles::register(builder)?;
+        tile_animation::register(builder)?;
         audio_mixer::register(builder)?;
         world::register(builder)?;
         scene_layers::register(builder)?;
@@ -584,6 +587,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(ANIMATION_STATE)
                 .writes(PARTICLE_STATE)
                 .writes(SPRITE_ANIMATION_STATE)
+                .writes(TILE_ANIMATION_STATE)
                 .writes(AUDIO_STATE)
                 .writes(AUDIO_MIXER_STATE)
                 .writes(RIG_STATE)
@@ -747,6 +751,12 @@ impl Plugin for FeaturesPlugin {
                 .writes(SPRITE_ANIMATION_STATE),
             sprite_animation::update,
         )?;
+        builder.add_system(
+            SystemDescriptor::new("features.tile_animation")
+                .reads(LEVEL_MAP)
+                .writes(TILE_ANIMATION_STATE),
+            tile_animation::update,
+        )?;
         builder.add_reconcile_system(
             SystemDescriptor::new("features.reconcile")
                 .writes(ANIMATION_OBSERVATIONS)
@@ -758,6 +768,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(FOOT_PLANT_STATE)
                 .writes(JOINT_CONSTRAINT_STATE)
                 .writes(SPRITE_ANIMATION_STATE)
+                .writes(TILE_ANIMATION_STATE)
                 .writes(PARTICLE_STATE)
                 .writes(AUDIO_STATE)
                 .writes(AUDIO_MIXER_STATE)
@@ -788,6 +799,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     audio_mixer::validate_world(world)?;
     particles::validate_world(world)?;
     sprite_animation::validate_world(world)?;
+    tile_animation::validate_world(world)?;
     behavior_animation::validate_world(world)?;
     ui_widgets::validate_world(world)?;
     ui_locale::validate_world(world)?;
@@ -815,6 +827,7 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     audio_mixer::initialize(world, context)?;
     particles::initialize(world, context)?;
     sprite_animation::initialize(world, context)?;
+    tile_animation::initialize(world, context)?;
     for id in world.query::<UiElement>() {
         if world.get::<UiState>(&id).is_some() {
             continue;

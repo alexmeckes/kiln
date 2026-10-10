@@ -36,6 +36,145 @@ fn fixture() -> (tempfile::TempDir, Project) {
 fn preview() -> Value {
     json!({"action":"preview","scene":"scene.json","emitter":EMITTER,"ticks":12,"seed":7})
 }
+
+#[test]
+fn shaped_schedule_preview_preserves_candidate_and_only_overrides_startup_burst() {
+    let (directory, project) = fixture();
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    let observed = project
+        .effects(serde_json::from_value(json!({"action":"inspect","scene":"scene.json"})).unwrap())
+        .unwrap();
+    let candidate = json!({
+        "capacity":32, "seed":37, "burst":9,
+        "shape":{"kind":"disk","inner_radius":1,"outer_radius":1},
+        "velocity_shape":{"kind":"cone","axis":[0,1,0],"half_angle_radians":0,"speed":[0,0]},
+        "timed_bursts":[{"tick":0,"count":3},{"tick":2,"count":2}],
+        "burst_period_ticks":4, "lifetime_ticks":[60,60]
+    });
+    let request = json!({"action":"preview","scene":"scene.json","emitter":EMITTER,
+        "ticks":3,"burst":0,"seed":7,"candidate":candidate,
+        "document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"]});
+    let result = project
+        .effects(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(result["document_revision"], observed["document_revision"]);
+    assert_eq!(result["validation_catalog"], observed["validation_catalog"]);
+    assert_eq!(result["candidate_component"][PARTICLE_EMITTER]["seed"], 37);
+    assert_eq!(result["candidate_component"][PARTICLE_EMITTER]["burst"], 9);
+    assert_eq!(
+        result["candidate_component"][PARTICLE_EMITTER]["timed_bursts"],
+        candidate["timed_bursts"]
+    );
+    assert_eq!(result["preview"]["state"]["emission_ticks"], 3);
+    assert_eq!(result["preview"]["instances"].as_array().unwrap().len(), 5);
+    assert_eq!(result["preview"]["state"]["dropped"], 0);
+    assert_eq!(http(directory.path(), &request)["result"], result);
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+    let mut scene: Value = serde_json::from_slice(&before).unwrap();
+    scene["entities"][EMITTER]["components"][PARTICLE_EMITTER] =
+        result["candidate_component"][PARTICLE_EMITTER].clone();
+    let receipt = apply(&project, &result, scene.clone(), "publish-shaped-effect").unwrap();
+    assert_eq!(
+        apply(&project, &result, scene, "publish-shaped-effect").unwrap(),
+        receipt
+    );
+    assert_eq!(
+        project
+            .effects(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "effects_conflict"
+    );
+}
+
+#[test]
+fn shaped_preview_rejects_conflicting_box_authority_and_invalid_schedules() {
+    let (directory, project) = fixture();
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    let observed = project.inspect("scene.json").unwrap();
+    for candidate in [
+        json!({"shape":{"kind":"sphere","inner_radius":0,"outer_radius":1},"position_min":[-1,0,0]}),
+        json!({"timed_bursts":[{"tick":2,"count":1},{"tick":1,"count":1}]}),
+        json!({"timed_bursts":[{"tick":2,"count":1}],"burst_period_ticks":2}),
+        json!({"velocity_shape":{"kind":"cone","axis":[0,0,0],"half_angle_radians":0.5,"speed":[1,2]}}),
+    ] {
+        let request = json!({"action":"preview","scene":"scene.json","emitter":EMITTER,"ticks":1,
+            "candidate":candidate,"document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"]});
+        assert_eq!(
+            project
+                .effects(serde_json::from_value(request).unwrap())
+                .unwrap_err()
+                .code,
+            "effects_unsupported"
+        );
+    }
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn shaped_preview_respects_selected_scene_policy_without_game_startup() {
+    fn application() -> Result<engine_core::EngineBuilder, String> {
+        let mut builder = engine_core::EngineBuilder::new();
+        builder.add_plugin(engine_features::FeaturesPlugin)?;
+        builder.add_startup_system(
+            engine_core::SystemDescriptor::new("game.must_not_start"),
+            |_, _| Err("Effects authoring must not start the game".into()),
+        )?;
+        builder
+            .model_registry_mut()
+            .register_scene_validator("game.effect_policy", |scene| {
+                if scene.entities.values().any(|entity| {
+                    entity
+                        .components
+                        .get(PARTICLE_EMITTER)
+                        .is_some_and(|effect| {
+                            effect["burst_period_ticks"]
+                                .as_u64()
+                                .is_some_and(|period| period < 10)
+                        })
+                }) {
+                    vec![engine_model::Diagnostic::new(
+                        "game.effect_policy",
+                        "/entities",
+                        "This game requires at least ten ticks between schedules",
+                    )]
+                } else {
+                    vec![]
+                }
+            })?;
+        Ok(builder)
+    }
+    engine_runtime::install_application(application).unwrap();
+    let (_directory, project) = fixture();
+    let observed = project.inspect("scene.json").unwrap();
+    let mut request = json!({"action":"preview","scene":"scene.json","emitter":EMITTER,"ticks":2,
+        "document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"],
+        "candidate":{"shape":{"kind":"sphere","inner_radius":0,"outer_radius":1},
+            "timed_bursts":[{"tick":0,"count":2}],"burst_period_ticks":10}});
+    assert!(
+        project
+            .effects(serde_json::from_value(request.clone()).unwrap())
+            .is_ok()
+    );
+    request["candidate"]["burst_period_ticks"] = json!(5);
+    let error = project
+        .effects(serde_json::from_value(request).unwrap())
+        .unwrap_err();
+    assert_eq!(error.code, "effects_unsupported");
+    assert!(
+        error.details["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "game.effect_policy")
+    );
+}
 fn http(directory: &std::path::Path, request: &Value) -> Value {
     let server = ProjectService::bind(directory, directory, 0).unwrap();
     let address = server.address();

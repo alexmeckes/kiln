@@ -28,6 +28,11 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
         .values()
         .filter(|e| e.components.contains_key(crate::CHARACTER_CONTROLLER2D))
         .count();
+    let top_down_count = scene
+        .entities
+        .values()
+        .filter(|entity| entity.components.contains_key(crate::TOP_DOWN_CONTROLLER2D))
+        .count();
     let tile_cells: usize = scene
         .entities
         .values()
@@ -39,11 +44,14 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
         })
         .map(Vec::len)
         .sum();
-    if characters > crate::MAX_CHARACTERS2D || tile_cells > crate::MAX_SCENE_TILE_CELLS2D {
+    if characters > crate::MAX_CHARACTERS2D
+        || top_down_count > crate::MAX_TOP_DOWN_MOTORS2D
+        || tile_cells > crate::MAX_SCENE_TILE_CELLS2D
+    {
         errors.push(Diagnostic::new(
             "physics2d_capacity",
             "/entities",
-            "At most64 characters and16384 tile cells per scene",
+            "At most 64 platformer characters, 64 top-down motors and 16384 tile cells per scene",
         ));
     }
     for (id, entity) in &scene.entities {
@@ -54,6 +62,8 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             crate::CHARACTER_CONTROLLER2D,
             crate::CHARACTER_MOTOR2D,
             crate::CHARACTER_PLATFORM2D,
+            crate::TOP_DOWN_CONTROLLER2D,
+            crate::TOP_DOWN_MOTOR2D,
         ]
         .iter()
         .any(|key| entity.components.contains_key(*key))
@@ -169,6 +179,29 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             }
             let character = entity.components.get(crate::CHARACTER_CONTROLLER2D);
             let motor = entity.components.get(crate::CHARACTER_MOTOR2D);
+            let top_down: Option<crate::TopDownController2d> = entity
+                .components
+                .get(crate::TOP_DOWN_CONTROLLER2D)
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            let top_down_motor: Option<crate::TopDownMotor2d> = entity
+                .components
+                .get(crate::TOP_DOWN_MOTOR2D)
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(|error| error.to_string())?;
+            crate::top_down::validate_membership(
+                &top_down,
+                &top_down_motor,
+                character.is_some()
+                    || motor.is_some()
+                    || entity.components.contains_key(crate::CHARACTER_PLATFORM2D)
+                    || entity.components.contains_key(crate::TILE_COLLIDER2D),
+            )?;
+            if let Some(config) = &top_down {
+                crate::top_down::validate_geometry(config, &body, &collider, &pose)?;
+            }
             if entity.components.contains_key(crate::CHARACTER_PLATFORM2D) {
                 if entity.components.contains_key(crate::TILE_COLLIDER2D)
                     || character.is_some()

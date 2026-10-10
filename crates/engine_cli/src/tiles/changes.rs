@@ -53,6 +53,21 @@ fn same_cell_presentation(before: &LevelMap, after: &LevelMap) -> bool {
         && before.filter == after.filter
 }
 
+/// Only the animation selected by the resolved terrain frame affects this cell.
+/// Unused clips remain validated source, but do not inflate changed-cell evidence.
+fn cell_animation<'a>(
+    map: Option<&'a LevelMap>,
+    cell: Option<&ResolvedTileCell>,
+) -> Option<(&'a engine_features::TileAnimationClip, bool)> {
+    let map = map?;
+    let frame = cell?.frame?;
+    map.tileset
+        .frame_animations
+        .iter()
+        .find(|animation| animation.base_frame == frame)
+        .map(|animation| (&animation.clip, map.animation_autoplay))
+}
+
 pub(super) fn cell_changes(
     original: Option<&LevelMap>,
     candidate: &LevelMap,
@@ -85,11 +100,15 @@ pub(super) fn cell_changes(
     for ((y, x), CellVersions { before, after }) in coordinates {
         let old = before.as_ref();
         let new = after.as_ref();
+        let animation_changed =
+            cell_animation(original, old) != cell_animation(Some(candidate), new);
         let source_changed = old.map(|cell| &cell.tile) != new.map(|cell| &cell.tile)
-            || cell_definition(original, old) != cell_definition(Some(candidate), new);
+            || cell_definition(original, old) != cell_definition(Some(candidate), new)
+            || animation_changed;
         let old_frame = old.and_then(|cell| cell.frame);
         let new_frame = new.and_then(|cell| cell.frame);
         let visual_changed = old_frame != new_frame
+            || animation_changed
             || ((old_frame.is_some() || new_frame.is_some()) && !same_presentation);
         let old_solid = old.is_some_and(|cell| cell.solid);
         let new_solid = new.is_some_and(|cell| cell.solid);

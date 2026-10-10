@@ -5,7 +5,7 @@ use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-v4";
+pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-top-down-v5";
 type Pair = (String, String);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -23,6 +23,8 @@ pub(crate) struct BodyLink {
     pub character: Option<crate::CharacterController2d>,
     pub motor: Option<crate::CharacterMotor2d>,
     pub platform: Option<crate::CharacterPlatform2d>,
+    pub top_down: Option<crate::TopDownController2d>,
+    pub top_down_motor: Option<crate::TopDownMotor2d>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -90,8 +92,8 @@ mod world_bytes {
         postcard::from_bytes(&bytes).map_err(serde::de::Error::custom)
     }
 }
-pub(crate) fn body_kind(config: &RigidBody2d, character: bool) -> RigidBodyType {
-    if character {
+pub(crate) fn body_kind(config: &RigidBody2d, swept_motor: bool) -> RigidBodyType {
+    if swept_motor {
         return RigidBodyType::KinematicPositionBased;
     }
     match config.kind {
@@ -152,6 +154,23 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
         }
         if link.character.is_some() != link.motor.is_some() {
             return Err("2D character state membership mismatch".into());
+        }
+        crate::top_down::validate_membership(
+            &link.top_down,
+            &link.top_down_motor,
+            link.character.is_some()
+                || link.motor.is_some()
+                || link.platform.is_some()
+                || link.tiles.is_some(),
+        )?;
+        if let Some(config) = &link.top_down {
+            crate::top_down::validate_geometry(
+                config,
+                &link.config,
+                &link.collider_config,
+                &link.world_template,
+            )?;
+            crate::top_down::validate_motor(link.top_down_motor.as_ref().unwrap())?;
         }
         if link.platform.is_some() {
             if link.tiles.is_some() || link.character.is_some() || link.motor.is_some() {
@@ -253,7 +272,11 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             || (body.rotation().length_squared() - 1.).abs() > 0.001
             || body.linvel().to_array() != link.config.velocity
             || body.angvel() != link.config.angular_velocity
-            || body.body_type() != body_kind(&link.config, link.character.is_some())
+            || body.body_type()
+                != body_kind(
+                    &link.config,
+                    link.character.is_some() || link.top_down.is_some(),
+                )
             || body.locked_axes() != locked_axes(&link.config)
             || body.gravity_scale() != link.config.gravity_scale
             || body.linear_damping() != 0.
@@ -340,6 +363,14 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             .links
             .get(&id)
             .ok_or("2D physics checkpoint entity mismatch")?;
+        if let Some(receipt) = link
+            .top_down_motor
+            .as_ref()
+            .and_then(|motor| motor.receipt.as_ref())
+            && (receipt.tick >= world.tick() || receipt.hits.iter().any(|hit| hit == &id))
+        {
+            return Err("Top-down receipt clock or collision identity is inconsistent with the restored world".into());
+        }
         if world.get::<RigidBody2d>(&id) != Some(&link.config)
             || world.get::<Collider2d>(&id) != Some(&link.collider_config)
             || world.get::<Transform>(&id) != Some(&link.last_local)
@@ -347,6 +378,8 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             || world.get::<crate::CharacterController2d>(&id) != link.character.as_ref()
             || world.get::<crate::CharacterMotor2d>(&id) != link.motor.as_ref()
             || world.get::<crate::CharacterPlatform2d>(&id) != link.platform.as_ref()
+            || world.get::<crate::TopDownController2d>(&id) != link.top_down.as_ref()
+            || world.get::<crate::TopDownMotor2d>(&id) != link.top_down_motor.as_ref()
             || geometry::parent(world, &id)? != link.parent_matrix
         {
             return Err("2D physics checkpoint components disagree; schedule pose/config edits before physics2d.step".into());

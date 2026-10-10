@@ -206,6 +206,7 @@ fn producer(world: &EngineWorld, id: &str, sprite: bool) -> AnimationProducer {
 /// Install alongside the other builtin capabilities. Every write delegates to
 /// its subsystem's existing control API, preserving its ownership and sampling.
 pub fn register_animation_behaviors(registry: &mut BehaviorRegistry) -> Result<(), String> {
+    super::tiles::register(registry)?;
     use BehaviorValueType::{Bool, Integer, Text};
     let sprite_selection = descriptor(
         "sprite.set_clip",

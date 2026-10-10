@@ -123,6 +123,11 @@ World-space births capture their frame; local births follow the current hierarch
 Candidate previews require original scene/catalog guards. Rendering and preview
 inspection never step the live game, and dormant atlas assets still ship in exports.
 
+`docs/vfx-expansion.md` defines shaped births and fixed-tick burst schedules.
+Validate newly admitted emitters before sampling. The emission clock advances
+only while emitting; preserve its relation to the age clock and legacy sampler
+lanes. Preview burst overrides affect startup births, not authored schedules.
+
 `docs/sprites.md` defines named rectangular frames and fixed-tick sprite clips.
 Playback projects into presentation; never overwrite authored Sprite UVs/pivots
 with sampled frames. Game clip decisions run before `features.sprite_animation`.
@@ -134,6 +139,11 @@ game startup. New map ownership requires an otherwise unowned destination entity
 Terrain rules select frames from the same semantic source grid; they do not change
 solid flags or tags. Keep rule validation, neighbor resolution and projection in
 Rust, shared by runtime and authoring.
+
+`docs/animated-tiles.md` defines shared integer map clocks and one frame
+substitution after terrain resolution. Sampled tile frames never overwrite the
+authored visual/collision projection. Detached previews omit ownership and
+physics; publish the separate complete candidate operations with original guards.
 
 `docs/audio.md` defines deterministic cues, bus envelopes, ducking and synchronized
 music. Game requests run before `features.audio_mixer`; Web Audio only renders

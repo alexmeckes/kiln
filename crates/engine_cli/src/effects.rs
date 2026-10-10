@@ -78,6 +78,9 @@ impl Project {
             "capacity_per_emitter": engine_features::MAX_PARTICLES_PER_EMITTER,
             "world_capacity": engine_features::MAX_WORLD_PARTICLES,
             "preview_ticks": 600,
+            "timed_bursts": engine_features::MAX_PARTICLE_TIMED_BURSTS,
+            "burst_period_ticks": engine_features::MAX_PARTICLE_BURST_PERIOD,
+            "scheduled_particles_per_period": engine_features::MAX_WORLD_PARTICLES,
         });
         match request {
             EffectsRequest::Inspect { emitter, .. } => {
@@ -92,7 +95,9 @@ impl Project {
                         .collect(),
                 };
                 if ids.len() > engine_features::MAX_PARTICLE_EMITTERS {
-                    return Err(effect_error("At most64 particle emitters may be inspected"));
+                    return Err(effect_error(
+                        "At most 64 particle emitters may be inspected",
+                    ));
                 }
                 let emitters = ids.into_iter().map(|id| {
                     let source = observed_emitter(&loaded.model, &id)?;
@@ -148,6 +153,16 @@ impl Project {
                     .unwrap()
                     .components
                     .insert(PARTICLE_EMITTER.into(), component.clone());
+                // An isolated preview strips game components only after selected
+                // application policy has admitted the complete authored candidate.
+                let diagnostics = source.validate_with_registry(&registry);
+                if !diagnostics.is_empty() {
+                    return Err(CliError::new(
+                        "effects_unsupported",
+                        "Selected application does not admit the complete candidate effect scene",
+                        json!({"diagnostics": diagnostics}),
+                    ));
+                }
                 // All source locks are released before any runtime callbacks.
                 let preview =
                     engine_features::preview_particles(&source, &emitter, seed, ticks, burst)
@@ -173,10 +188,10 @@ pub fn request_schema() -> Value {
         {"type":"object","additionalProperties":false,"required":["action","scene","emitter","ticks"],"dependentRequired":{"candidate":["document_revision","validation_catalog"]},"properties":{
             "action":{"const":"preview"},"scene":scene,"emitter":emitter,"ticks":{"type":"integer","minimum":0,"maximum":600},
             "seed":{"type":"integer","minimum":0,"maximum":u32::MAX,"description":"Preview-only emitter seed override; gameplay random state is never used"},
-            "burst":{"type":"integer","minimum":0,"maximum":engine_features::MAX_WORLD_PARTICLES,"description":"Preview-only startup burst override; zero suppresses it"},
+            "burst":{"type":"integer","minimum":0,"maximum":engine_features::MAX_WORLD_PARTICLES,"description":"Preview-only startup burst override; zero suppresses startup births while authored timed_bursts still run"},
             "document_revision":{"type":"string","description":"Original source observation; required with candidate"},
             "validation_catalog":{"type":"string","description":"Original application catalog; required with candidate"},
-            "candidate":{"type":"object","description":"Complete candidate engine.particle_emitter@1 component using its registered schema. Omitted fields use component defaults. Requires both original observation guards. Returned separately from preview-only overrides."}
+            "candidate":{"type":"object","description":"Complete candidate engine.particle_emitter@1 component using its registered schema, including tagged box/disk/sphere shape, box/cone velocity_shape and bounded timed_bursts with optional burst_period_ticks. Omitted fields use component defaults. Shaped distributions reject nondefault inactive box ranges. Requires both original observation guards. Returned separately from preview-only overrides."}
         }}
     ]})
 }

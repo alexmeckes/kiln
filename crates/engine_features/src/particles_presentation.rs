@@ -46,20 +46,8 @@ pub(super) fn particle_position(
     local_frame: Mat4,
 ) -> Result<Vec3, String> {
     let frame = Mat4::from_cols_array_2d(&particle.birth_frame);
-    let sample_vector = |first_lane: u32, min: [f32; 3], max: [f32; 3]| {
-        Vec3::from_array(std::array::from_fn(|axis| {
-            runtime::sample_range(
-                source,
-                particle.serial,
-                first_lane + axis as u32,
-                min[axis],
-                max[axis],
-            )
-        }))
-    };
-    let start = frame.transform_point3(sample_vector(1, source.position_min, source.position_max));
-    let velocity =
-        frame.transform_vector3(sample_vector(4, source.velocity_min, source.velocity_max));
+    let start = frame.transform_point3(sampling::position(source, particle.serial));
+    let velocity = frame.transform_vector3(sampling::velocity(source, particle.serial));
     let time = particle.age_ticks as f32 / 60.;
     let position = local_frame.transform_point3(
         start + velocity * time + Vec3::from_array(source.acceleration) * (0.5 * time * time),

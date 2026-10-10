@@ -8,6 +8,8 @@ use std::{
     time::Duration,
 };
 const MAP: &str = "b0000000-0000-4000-8000-000000000001";
+#[path = "tiles/animated.rs"]
+mod animated;
 fn apply(
     project: &Project,
     observation: &Value,

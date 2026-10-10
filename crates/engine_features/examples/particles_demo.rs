@@ -61,9 +61,96 @@ fn run() -> Result<Value, String> {
         return Err("Paused particle checkpoint continuation changed".into());
     }
     let preview = preview_particles(&scene, demo::EMITTER, Some(19), 45, Some(100))?;
+    let shaped_schedules = shaped_schedules()?;
     Ok(
-        json!({"catalog":run.catalog(),"frames":frames,"checkpoint":checkpoint,"after":expected,"particles":expected_particles,"paused_checkpoint":paused_checkpoint,"paused":paused,"preview":preview,"observation_read_only":true,"checkpoint_roundtrip":true}),
+        json!({"catalog":run.catalog(),"frames":frames,"checkpoint":checkpoint,"after":expected,"particles":expected_particles,"paused_checkpoint":paused_checkpoint,"paused":paused,"preview":preview,"shaped_schedules":shaped_schedules,"observation_read_only":true,"checkpoint_roundtrip":true}),
     )
+}
+
+fn shaped_schedules() -> Result<Vec<Value>, String> {
+    let mut results = Vec::new();
+    for (shape, half_angle_radians, space) in [
+        (
+            ParticleShape::Disk {
+                inner_radius: 0.2,
+                outer_radius: 1.,
+            },
+            0.,
+            ParticleSpace::Local,
+        ),
+        (
+            ParticleShape::Sphere {
+                inner_radius: 0.2,
+                outer_radius: 1.,
+            },
+            0.7,
+            ParticleSpace::World,
+        ),
+        (
+            ParticleShape::Sphere {
+                inner_radius: 1.,
+                outer_radius: 1.,
+            },
+            std::f32::consts::PI,
+            ParticleSpace::Local,
+        ),
+        (
+            ParticleShape::Disk {
+                inner_radius: 0.,
+                outer_radius: 0.,
+            },
+            1.1,
+            ParticleSpace::World,
+        ),
+    ] {
+        let source = ParticleEmitter {
+            autoplay: true,
+            capacity: 16,
+            burst: 2,
+            rate_per_second: 31,
+            lifetime_ticks: [3, 9],
+            shape,
+            space,
+            velocity_shape: ParticleVelocityShape::Cone {
+                axis: [0.3, -0.4, 0.5],
+                half_angle_radians,
+                speed: [1., 4.],
+            },
+            timed_bursts: vec![
+                ParticleTimedBurst { tick: 0, count: 4 },
+                ParticleTimedBurst { tick: 2, count: 2 },
+            ],
+            burst_period_ticks: Some(4),
+            ..Default::default()
+        };
+        let scene = demo::scene(source);
+        let mut run = demo::builder()?.build(scene.clone(), 7)?;
+        let mut frames = Vec::new();
+        for action in ["", "burst", "pause", "", "play", "move", "stop", "", "play"] {
+            run.step(if action.is_empty() {
+                InputState::default()
+            } else {
+                demo::input(action)
+            })?;
+            frames.push(
+                json!({"snapshot":run.snapshot()?,"particles":extract_particles(run.world())?}),
+            );
+        }
+        let checkpoint = run.checkpoint()?;
+        run.advance(17, InputState::default())?;
+        let expected = run.checkpoint()?;
+        let particles = extract_particles(run.world())?;
+        run.restore(checkpoint.clone())?;
+        run.advance(17, InputState::default())?;
+        if run.checkpoint()? != expected || extract_particles(run.world())? != particles {
+            return Err("Shaped scheduled particle continuation changed".into());
+        }
+        results.push(json!({
+            "frames":frames,"checkpoint":checkpoint,"after":expected,"particles":particles,
+            "preview":preview_particles(&scene,demo::EMITTER,Some(29),17,Some(0))?
+        }));
+    }
+    Ok(results)
 }
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen::prelude::wasm_bindgen)]
 pub fn run_particles_demo() -> String {

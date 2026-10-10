@@ -1,6 +1,6 @@
 use crate::{
     BodyKind2d, CharacterController2d, CharacterMotor2d, CharacterPlatform2d, Collider2d,
-    Physics2dSettings, RigidBody2d, TileCollider2d, geometry,
+    Physics2dSettings, RigidBody2d, TileCollider2d, TopDownController2d, TopDownMotor2d, geometry,
     state::{self, BodyLink, PhysicsState},
 };
 use engine_core::{EngineWorld, TickContext, Transform};
@@ -11,9 +11,11 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     crate::joints::validate_world(world)?;
     let body_ids = world.query::<RigidBody2d>();
     let characters = world.query::<CharacterController2d>();
+    let top_down_ids = world.query::<TopDownController2d>();
     let tile_ids = world.query::<TileCollider2d>();
     if body_ids.len() > crate::MAX_BODIES2D
         || characters.len() > crate::MAX_CHARACTERS2D
+        || top_down_ids.len() > crate::MAX_TOP_DOWN_MOTORS2D
         || tile_ids
             .iter()
             .map(|id| world.get::<TileCollider2d>(id).unwrap().cells.len())
@@ -25,6 +27,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     for id in characters
         .iter()
         .chain(tile_ids.iter())
+        .chain(top_down_ids.iter())
+        .chain(world.query::<TopDownMotor2d>().iter())
         .chain(world.query::<CharacterMotor2d>().iter())
         .chain(world.query::<CharacterPlatform2d>().iter())
     {
@@ -63,6 +67,25 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         let character = world.get::<CharacterController2d>(&id).cloned();
         let motor = world.get::<CharacterMotor2d>(&id).cloned();
         let platform = world.get::<CharacterPlatform2d>(&id).cloned();
+        let top_down = world.get::<TopDownController2d>(&id).cloned();
+        let top_down_motor = world.get::<TopDownMotor2d>(&id).cloned();
+        crate::top_down::validate_membership(
+            &top_down,
+            &top_down_motor,
+            character.is_some() || motor.is_some() || platform.is_some() || tiles.is_some(),
+        )?;
+        if let Some(control) = &top_down {
+            crate::top_down::validate_geometry(control, &config, &collider, &transform)?;
+            crate::top_down::validate_motor(top_down_motor.as_ref().unwrap())?;
+            if previous.is_some_and(|link| {
+                link.top_down.is_some() && link.config.velocity != config.velocity
+            }) {
+                return Err(
+                    "Use TopDownMotor2d intent instead of editing top-down rigid-body velocity"
+                        .into(),
+                );
+            }
+        }
         if character.is_some() != motor.is_some() {
             return Err("2D character controller and motor require each other".into());
         }
@@ -84,7 +107,18 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             crate::platform::validate_geometry(&config, &collider, &transform)?;
         }
         desired.push((
-            id, local, parent, transform, config, collider, tiles, character, motor, platform,
+            id,
+            local,
+            parent,
+            transform,
+            config,
+            collider,
+            tiles,
+            character,
+            motor,
+            platform,
+            top_down,
+            top_down_motor,
         ));
     }
     let ids: BTreeSet<_> = desired.iter().map(|(id, ..)| id.clone()).collect();
@@ -101,8 +135,20 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         let old = state.links.remove(&id).unwrap();
         state.world.remove_body(old.body);
     }
-    for (id, local, parent, transform, config, collider, tiles, character, motor, platform) in
-        desired
+    for (
+        id,
+        local,
+        parent,
+        transform,
+        config,
+        collider,
+        tiles,
+        character,
+        motor,
+        platform,
+        top_down,
+        top_down_motor,
+    ) in desired
     {
         let previous = state.links.get(&id);
         let rebuild = previous.is_none_or(|l| {
@@ -114,6 +160,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || l.tiles != tiles
                 || l.platform != platform
                 || l.character.is_some() != character.is_some()
+                || l.top_down.is_some() != top_down.is_some()
                 || l.world_template.scale != transform.scale
         });
         let pose_changed =
@@ -127,13 +174,16 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             if let Some(old) = state.links.remove(&id) {
                 state.world.remove_body(old.body);
             }
-            let body = RigidBodyBuilder::new(state::body_kind(&config, character.is_some()))
-                .pose(pose)
-                .linvel(Vector::from_array(config.velocity))
-                .angvel(config.angular_velocity)
-                .locked_axes(state::locked_axes(&config))
-                .gravity_scale(config.gravity_scale)
-                .ccd_enabled(true);
+            let body = RigidBodyBuilder::new(state::body_kind(
+                &config,
+                character.is_some() || top_down.is_some(),
+            ))
+            .pose(pose)
+            .linvel(Vector::from_array(config.velocity))
+            .angvel(config.angular_velocity)
+            .locked_axes(state::locked_axes(&config))
+            .gravity_scale(config.gravity_scale)
+            .ccd_enabled(true);
             let shape = geometry::collision_shape(&collider, &transform, tiles.as_ref())?
                 .mass(config.mass)
                 .friction(collider.friction)
@@ -156,24 +206,35 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                     character,
                     motor,
                     platform,
+                    top_down,
+                    top_down_motor,
                 },
             );
         } else {
             let link = state.links.get_mut(&id).unwrap();
-            let body = &mut state.world.bodies[link.body];
-            if pose_changed {
-                body.set_position(geometry::pose(&transform), true);
-            }
-            if link.config.velocity != config.velocity {
-                body.set_linvel(Vector::from_array(config.velocity), true);
-            }
-            if link.config.angular_velocity != config.angular_velocity {
-                body.set_angvel(config.angular_velocity, true);
+            // Rapier's mutable indexing marks a body modified even when no setter
+            // runs. A no-op layer reconciliation must preserve exact solver bytes.
+            if pose_changed
+                || link.config.velocity != config.velocity
+                || link.config.angular_velocity != config.angular_velocity
+            {
+                let body = &mut state.world.bodies[link.body];
+                if pose_changed {
+                    body.set_position(geometry::pose(&transform), true);
+                }
+                if link.config.velocity != config.velocity {
+                    body.set_linvel(Vector::from_array(config.velocity), true);
+                }
+                if link.config.angular_velocity != config.angular_velocity {
+                    body.set_angvel(config.angular_velocity, true);
+                }
             }
             link.tiles = tiles;
             link.character = character;
             link.motor = motor;
             link.platform = platform;
+            link.top_down = top_down;
+            link.top_down_motor = top_down_motor;
             link.config = config;
             link.last_local = local;
             link.parent_matrix = parent;
@@ -191,10 +252,19 @@ fn publish(world: &mut EngineWorld) -> Result<(), String> {
             (id, motor)
         })
         .collect();
+    let top_down_motors: std::collections::BTreeMap<_, _> = world
+        .query::<TopDownMotor2d>()
+        .into_iter()
+        .map(|id| {
+            let motor = world.get::<TopDownMotor2d>(&id).unwrap().clone();
+            (id, motor)
+        })
+        .collect();
     let state = world.resource_mut::<PhysicsState>().unwrap();
     let mut updates = Vec::with_capacity(state.links.len());
     for (id, link) in &mut state.links {
         link.motor = motors.get(id).cloned();
+        link.top_down_motor = top_down_motors.get(id).cloned();
         let body = &state.world.bodies[link.body];
         link.last_local =
             geometry::local_from_pose(body.position(), &link.world_template, link.parent_matrix);
@@ -257,6 +327,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
     crate::character::step(world, context)?;
+    crate::top_down::step(world, context)?;
     let mut events = Vec::new();
     {
         let state = world.resource_mut::<PhysicsState>().unwrap();
@@ -279,6 +350,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         state.contacts = contacts;
         state.sensors = sensors;
     }
+    crate::top_down::complete(world)?;
     publish(world)?;
     crate::joints_backend::publish_status(world)?;
     for (kind, (a, b)) in events {
@@ -295,6 +367,9 @@ pub fn set_velocity(
 ) -> Result<(), String> {
     if world.get::<CharacterController2d>(id).is_some() {
         return Err("Use CharacterMotor2d to control character velocity".into());
+    }
+    if world.get::<TopDownController2d>(id).is_some() {
+        return Err("Use TopDownMotor2d to control top-down velocity".into());
     }
     let mut body = world
         .get::<RigidBody2d>(id)

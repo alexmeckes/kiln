@@ -1,6 +1,7 @@
 //! Typed playback controls and lossless, bounded animation occurrences for behaviors.
 pub(crate) mod observations;
 mod registry;
+mod tiles;
 
 pub use observations::{
     ANIMATION_OBSERVATIONS, AnimationObservationFrame, AnimationObservationStream,

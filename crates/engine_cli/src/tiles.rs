@@ -2,7 +2,12 @@
 //! exact guarded source/projection operations; apply/transact owns persistence.
 //! `changes` compares resolved cells; `schema` owns discovery metadata.
 //! Keep dispatch, observation, guard checks and validation order together here.
-use crate::{CliError, authoring::component_change_operations, project::Project, wire_value};
+use crate::{
+    CliError,
+    authoring::{AuthoringObservation, component_change_operations},
+    project::Project,
+    wire_value,
+};
 use engine_features::{LEVEL_DERIVED_COMPONENTS, LEVEL_MAP, LevelMap, ResolvedTileCell, TileEdit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,6 +25,15 @@ pub enum TilesRequest {
         #[serde(default)]
         map: Option<String>,
     },
+    Preview {
+        scene: String,
+        map: String,
+        ticks: u32,
+        document_revision: String,
+        validation_catalog: String,
+        #[serde(default)]
+        candidate: Option<Box<LevelMap>>,
+    },
     Prepare {
         scene: String,
         map: String,
@@ -34,7 +48,9 @@ pub enum TilesRequest {
 impl TilesRequest {
     fn scene(&self) -> &str {
         match self {
-            Self::Inspect { scene, .. } | Self::Prepare { scene, .. } => scene,
+            Self::Inspect { scene, .. }
+            | Self::Prepare { scene, .. }
+            | Self::Preview { scene, .. } => scene,
         }
     }
 }
@@ -46,6 +62,18 @@ struct InspectedMap {
     component: LevelMap,
     summary: engine_features::LevelMapSummary,
     resolved_cells: Vec<ResolvedTileCell>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    animation_cells: Vec<engine_features::TileAnimationCell>,
+}
+
+/// Both preparation and detached preview validate one complete candidate against
+/// the original observation. Preview output is never a persistable projection.
+struct TilePreparation {
+    map: String,
+    document_revision: String,
+    validation_catalog: String,
+    candidate: Option<Box<LevelMap>>,
+    edits: Vec<TileEdit>,
 }
 
 fn tile_error(error: engine_features::TileDiagnostic) -> CliError {
@@ -84,6 +112,9 @@ impl Project {
             "map_axis": 128,
             "scene_maps": engine_features::MAX_LEVEL_MAPS,
             "edits": 256,
+            "preview_ticks": 600,
+            "frame_animations": engine_features::MAX_TILE_ANIMATIONS,
+            "animation_steps": engine_features::MAX_TILE_ANIMATION_STEPS,
             "tile_definitions": 256,
             "stamps": 64,
             "stamp_cells": 16384,
@@ -110,12 +141,19 @@ impl Project {
                             engine_features::level_map_summary(&component).map_err(tile_error)?;
                         let resolved_cells =
                             engine_features::resolve_level_map(&component).map_err(tile_error)?;
+                        let animation_cells = if component.tileset.frame_animations.is_empty() {
+                            Vec::new()
+                        } else {
+                            engine_features::sample_tile_animation(&component, 0)
+                                .map_err(crate::runtime_error)?
+                        };
                         Ok(InspectedMap {
                             label: loaded.model.entities[&id].label.clone(),
                             id,
                             component,
                             summary,
                             resolved_cells,
+                            animation_cells,
                         })
                     })
                     .collect::<Result<Vec<_>, CliError>>()?;
@@ -129,107 +167,165 @@ impl Project {
                 edits,
                 ..
             } => {
-                if let Some(details) =
-                    loaded.guard_conflict(Some(&document_revision), Some(&validation_catalog))
-                {
-                    return Err(CliError::new(
-                        "tiles_conflict",
-                        "Preparation guards no longer match the observed scene/application; inspect and reconsider the edit",
-                        details,
-                    ));
-                }
-                let original_entity = loaded.model.entities.get(&map).ok_or_else(|| {
-                    CliError::new(
-                        "tiles_entity_missing",
-                        "Map preparation requires an existing destination entity",
-                        json!({"entity":map}),
-                    )
-                })?;
-                // Adding source ownership must not silently convert an existing
-                // independent renderer or moving body into generated fixed tiles.
-                if !original_entity.components.contains_key(LEVEL_MAP) {
-                    let conflicts: Vec<_> = LEVEL_DERIVED_COMPONENTS
-                        .iter()
-                        .filter(|name| original_entity.components.contains_key(**name))
-                        .collect();
-                    if !conflicts.is_empty() {
-                        return Err(CliError::new(
-                            "tiles_ownership_conflict",
-                            "New map ownership requires an entity without independently authored tile or physics components; remove or relocate them explicitly first",
-                            json!({"entity":map,"components":conflicts}),
-                        ));
-                    }
-                }
-                let source = match candidate {
-                    Some(value) => *value,
-                    None => observed_map(&loaded.model, &map)?,
-                };
-                let candidate =
-                    engine_features::prepare_level_map(&source, &edits).map_err(tile_error)?;
-                let original = original_entity
-                    .components
-                    .contains_key(LEVEL_MAP)
-                    .then(|| observed_map(&loaded.model, &map))
-                    .transpose()?;
-                let resolved_cells =
-                    engine_features::resolve_level_map(&candidate).map_err(tile_error)?;
-                let changes = cell_changes(original.as_ref(), &candidate, &resolved_cells)?;
-                let components =
-                    engine_features::level_map_components(&candidate).map_err(tile_error)?;
-                let mut scene = loaded.model.clone();
-                let entity = scene.entities.get_mut(&map).unwrap();
-                let mut operations = vec![];
-                let mut removed = vec![];
-                for name in std::iter::once(LEVEL_MAP).chain(LEVEL_DERIVED_COMPONENTS) {
-                    let original = original_entity.components.get(name);
-                    let candidate = components.get(name);
-                    operations.extend(component_change_operations(
-                        &loaded.document_id,
-                        &map,
-                        name,
-                        original,
+                self.prepare_tiles(
+                    &loaded,
+                    TilePreparation {
+                        map,
+                        document_revision,
+                        validation_catalog,
                         candidate,
-                    )?);
-                    match candidate {
-                        Some(new) => {
-                            entity.components.insert(name.into(), new.clone());
-                        }
-                        None if original.is_some() => {
-                            removed.push(name);
-                            entity.components.remove(name);
-                        }
-                        None => {}
-                    }
-                }
-                validate_candidate_bytes(&scene)?;
-                let registry =
-                    engine_runtime::application_registry().map_err(crate::runtime_error)?;
-                let diagnostics = scene.validate_with_registry(&registry);
-                if !diagnostics.is_empty() {
-                    return Err(CliError::new(
-                        "tiles_unsupported",
-                        "Selected application does not admit the complete candidate map scene",
-                        json!({"diagnostics":diagnostics}),
-                    ));
-                }
-                {
-                    let _guard = self.observation_guard()?;
-                    self.validate_assets(&scene)?;
-                }
-                result["entity"] = json!(map);
-                result["candidate_component"] = json!({LEVEL_MAP:candidate});
-                result["candidate_components"] = json!(components);
-                result["remove_components"] = json!(removed);
-                result["operations"] = json!(operations);
-                result["summary"] = wire_value(
-                    &engine_features::level_map_summary(&candidate).map_err(tile_error)?,
+                        edits,
+                    },
+                    None,
+                    &mut result,
                 )?;
-                result["preview"] = json!({"scene":scene});
-                result["resolved_cells"] = wire_value(&resolved_cells)?;
-                result["changes"] = wire_value(&changes)?;
+            }
+            TilesRequest::Preview {
+                map,
+                ticks,
+                document_revision,
+                validation_catalog,
+                candidate,
+                ..
+            } => {
+                self.prepare_tiles(
+                    &loaded,
+                    TilePreparation {
+                        map,
+                        document_revision,
+                        validation_catalog,
+                        candidate,
+                        edits: Vec::new(),
+                    },
+                    Some(ticks),
+                    &mut result,
+                )?;
             }
         }
         Ok(result)
+    }
+
+    fn prepare_tiles(
+        &self,
+        loaded: &AuthoringObservation,
+        request: TilePreparation,
+        preview_ticks: Option<u32>,
+        result: &mut Value,
+    ) -> Result<(), CliError> {
+        let TilePreparation {
+            map,
+            document_revision,
+            validation_catalog,
+            candidate,
+            edits,
+        } = request;
+        if let Some(details) =
+            loaded.guard_conflict(Some(&document_revision), Some(&validation_catalog))
+        {
+            return Err(CliError::new(
+                "tiles_conflict",
+                "Preparation guards no longer match the observed scene/application; inspect and reconsider the edit",
+                details,
+            ));
+        }
+        if preview_ticks.is_some_and(|ticks| ticks > 600) {
+            return Err(CliError::new(
+                "tiles_invalid",
+                "Tile animation preview is bounded to 600 ticks",
+                json!({}),
+            ));
+        }
+        let original_entity = loaded.model.entities.get(&map).ok_or_else(|| {
+            CliError::new(
+                "tiles_entity_missing",
+                "Map preparation requires an existing destination entity",
+                json!({"entity":map}),
+            )
+        })?;
+        // Adding source ownership must not silently convert an existing
+        // independent renderer or moving body into generated fixed tiles.
+        if !original_entity.components.contains_key(LEVEL_MAP) {
+            let conflicts: Vec<_> = LEVEL_DERIVED_COMPONENTS
+                .iter()
+                .filter(|name| original_entity.components.contains_key(**name))
+                .collect();
+            if !conflicts.is_empty() {
+                return Err(CliError::new(
+                    "tiles_ownership_conflict",
+                    "New map ownership requires an entity without independently authored tile or physics components; remove or relocate them explicitly first",
+                    json!({"entity":map,"components":conflicts}),
+                ));
+            }
+        }
+        let source = match candidate {
+            Some(value) => *value,
+            None => observed_map(&loaded.model, &map)?,
+        };
+        let candidate = engine_features::prepare_level_map(&source, &edits).map_err(tile_error)?;
+        let original = original_entity
+            .components
+            .contains_key(LEVEL_MAP)
+            .then(|| observed_map(&loaded.model, &map))
+            .transpose()?;
+        let resolved_cells = engine_features::resolve_level_map(&candidate).map_err(tile_error)?;
+        let changes = cell_changes(original.as_ref(), &candidate, &resolved_cells)?;
+        let components = engine_features::level_map_components(&candidate).map_err(tile_error)?;
+        let mut scene = loaded.model.clone();
+        let entity = scene.entities.get_mut(&map).unwrap();
+        let mut operations = vec![];
+        let mut removed = vec![];
+        for name in std::iter::once(LEVEL_MAP).chain(LEVEL_DERIVED_COMPONENTS) {
+            let original = original_entity.components.get(name);
+            let candidate = components.get(name);
+            operations.extend(component_change_operations(
+                &loaded.document_id,
+                &map,
+                name,
+                original,
+                candidate,
+            )?);
+            match candidate {
+                Some(new) => {
+                    entity.components.insert(name.into(), new.clone());
+                }
+                None if original.is_some() => {
+                    removed.push(name);
+                    entity.components.remove(name);
+                }
+                None => {}
+            }
+        }
+        validate_candidate_bytes(&scene)?;
+        let registry = engine_runtime::application_registry().map_err(crate::runtime_error)?;
+        let diagnostics = scene.validate_with_registry(&registry);
+        if !diagnostics.is_empty() {
+            return Err(CliError::new(
+                "tiles_unsupported",
+                "Selected application does not admit the complete candidate map scene",
+                json!({"diagnostics":diagnostics}),
+            ));
+        }
+        {
+            let _guard = self.observation_guard()?;
+            self.validate_assets(&scene)?;
+        }
+        result["entity"] = json!(map);
+        result["candidate_component"] = json!({LEVEL_MAP:candidate});
+        result["candidate_components"] = json!(components);
+        result["remove_components"] = json!(removed);
+        result["operations"] = json!(operations);
+        result["summary"] =
+            wire_value(&engine_features::level_map_summary(&candidate).map_err(tile_error)?)?;
+        result["preview"] = match preview_ticks {
+            Some(ticks) => wire_value(
+                &engine_features::preview_tile_animation(&scene, &map, ticks)
+                    .map_err(crate::runtime_error)?,
+            )?,
+            None => json!({"scene":scene}),
+        };
+        result["resolved_cells"] = wire_value(&resolved_cells)?;
+        result["changes"] = wire_value(&changes)?;
+        Ok(())
     }
 }
 

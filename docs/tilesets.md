@@ -19,6 +19,11 @@ Painting, filling and stamps therefore work on the same source grid, while
 preparation updates the complete visual/collision projection. There is no second
 terrain grid or separate editable array of generated variants.
 
+Optional [animated tiles](animated-tiles.md) add integer-clock frame sequences
+after terrain resolution. The authored tilemap keeps its resolved base frames;
+sampled frames belong only to presentation. Use guarded `engine tiles` requests
+with `action: "preview"` to inspect a private sample without game startup.
+
 ## Source and ownership
 
 ```json

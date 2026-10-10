@@ -45,6 +45,9 @@ pub struct Tileset {
     pub atlas_columns: u32,
     pub atlas_rows: u32,
     pub tiles: BTreeMap<String, TileDefinition>,
+    /// Explicit unique base frames. Animation follows terrain resolution.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frame_animations: Vec<crate::TileFrameAnimation>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -67,6 +70,14 @@ pub struct LevelMap {
     pub tint: [f32; 4],
     #[serde(default = "nearest")]
     pub filter: String,
+    #[serde(default = "enabled", skip_serializing_if = "is_enabled")]
+    pub animation_autoplay: bool,
+}
+fn enabled() -> bool {
+    true
+}
+fn is_enabled(value: &bool) -> bool {
+    *value
 }
 fn white() -> [f32; 4] {
     [1.; 4]
@@ -157,6 +168,7 @@ pub fn validate_level_map(map: &LevelMap) -> Result<(), TileDiagnostic> {
             None,
         ));
     }
+    crate::tile_animation::validate_definitions(map)?;
     for (name, tile) in &map.tileset.tiles {
         let path = format!("/tileset/tiles/{name}");
         if !name_valid(name)
@@ -340,14 +352,15 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "requires":["engine.transform3d@1","engine.tilemap@1"],
         "description":"Named reusable tileset, row-major map and room stamps. Top-left local origin; +X right, -Y down. Owns tilemap and optional fixed 2D collision components; edits must regenerate the complete projection with engine tiles prepare.",
         "fields":{
-            "tileset":{"texture":"texture asset SHA-256","atlas_columns":"1..256","atlas_rows":"1..256","tiles":"1..256 identifier keys -> {frame: atlas index, solid: boolean, collision?: {kind:polygon,vertices:3..8 strictly convex counterclockwise points X0..1,Y-1..0}|{kind:one_way_top}, tags: up to16 unique identifiers, terrain?: {group: identifier, mode: cardinal|blob, frames: complete canonical decimal mask -> atlas frame}}. Collision override requires solid:true; absent means full cell. One-way maps must remain world-upright; ordinary physics/rays still see full occupied cells."},
+            "tileset":{"texture":"texture asset SHA-256","atlas_columns":"1..256","atlas_rows":"1..256","tiles":"1..256 identifier keys -> {frame: atlas index, solid: boolean, collision?: {kind:polygon,vertices:3..8 strictly convex counterclockwise points X0..1,Y-1..0}|{kind:one_way_top}, tags: up to16 unique identifiers, terrain?: {group: identifier, mode: cardinal|blob, frames: complete canonical decimal mask -> atlas frame}}. Collision override requires solid:true; absent means full cell. One-way maps must remain world-upright; ordinary physics/rays still see full occupied cells.","frame_animations":crate::tile_animation::tile_frame_animations_schema()},
             "size":{"type":"integer_array","length":2,"minimum":1,"maximum":128},
             "cell_size":{"type":"number_array","length":2,"minimum":0.01,"maximum":100},
             "cells":{"type":"array","max_length":MAX_LEVEL_CELLS,"items":"named tile or null, complete row-major rectangle"},
             "stamps":{"type":"object","max_properties":64,"description":"identifier -> {size:[width,height],cells:[named tile|null]}; at most16384 total cells"},
             "layer":{"type":"integer","minimum":-10000,"maximum":10000,"default":0},
             "tint":{"type":"number_array","length":4,"minimum":0,"maximum":1,"default":[1,1,1,1]},
-            "filter":{"enum":["nearest","linear"],"default":"nearest"}
+            "filter":{"enum":["nearest","linear"],"default":"nearest"},
+            "animation_autoplay":{"type":"boolean","default":true,"description":"Initial shared tile-animation clock playback; existing clocks require explicit runtime controls."}
         },
         "terrain_rules":{
             "connection":"Only terrain-annotated definitions with equal group connect; semantic names and modes may differ. Empty, outside and manual cells disconnect. Frame resolution never changes cells, solid flags or tags.",

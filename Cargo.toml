@@ -36,6 +36,7 @@ bevy_ecs = { version = "=0.19.1", default-features = false, features = ["std"] }
 # Snapshot/presentation math must take the same arithmetic path on native and
 # Wasm. Architecture-selected SIMD reductions and platform libm differ by ULPs.
 glam = { version = "=0.30.10", features = ["scalar-math", "libm"] }
+libm = "=0.2.16"
 bytemuck = { version = "1", features = ["derive"] }
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl"] }
 wasm-bindgen = "=0.2.129"

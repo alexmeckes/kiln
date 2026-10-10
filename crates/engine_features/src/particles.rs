@@ -11,6 +11,8 @@ mod presentation;
 mod preview;
 #[path = "particles_runtime.rs"]
 mod runtime;
+#[path = "particles_sampling.rs"]
+mod sampling;
 #[path = "particles_validation.rs"]
 mod validation;
 pub use presentation::{extract_particles, particle_texture_ids};
@@ -29,6 +31,49 @@ pub const MAX_PARTICLES_PER_EMITTER: u32 = 2048;
 pub const MAX_WORLD_PARTICLES: u32 = 8192;
 pub const MAX_PARTICLE_BURSTS: usize = 32;
 pub const MAX_PARTICLE_LIFETIME: u32 = 3600;
+pub const MAX_PARTICLE_TIMED_BURSTS: usize = 32;
+pub const MAX_PARTICLE_BURST_PERIOD: u32 = 3600;
+
+/// Emitter-local birth positions. Shaped distributions require the legacy
+/// position ranges to retain their defaults so there is only one authority.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ParticleShape {
+    #[default]
+    Box,
+    /// Uniform area in the local XY plane; equal radii produce a ring.
+    Disk {
+        inner_radius: f32,
+        outer_radius: f32,
+    },
+    /// Uniform volume; equal radii produce a spherical surface.
+    Sphere {
+        inner_radius: f32,
+        outer_radius: f32,
+    },
+}
+
+/// Emitter-local birth velocities. Cone sampling is uniform in solid angle and
+/// independent of the position shape; speed is uniform within the given range.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ParticleVelocityShape {
+    #[default]
+    Box,
+    Cone {
+        axis: [f32; 3],
+        half_angle_radians: f32,
+        speed: [f32; 2],
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleTimedBurst {
+    /// Zero-based emitting update, or offset within a repeating period.
+    pub tick: u32,
+    pub count: u32,
+}
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -86,9 +131,14 @@ pub struct ParticleEmitter {
     /// Integer particles/second. A checkpointed integer remainder resolves 60 Hz.
     pub rate_per_second: u32,
     pub burst: u32,
+    pub timed_bursts: Vec<ParticleTimedBurst>,
+    /// None plays the timed schedule once per restart; Some repeats it.
+    pub burst_period_ticks: Option<u32>,
     pub lifetime_ticks: [u32; 2],
+    pub shape: ParticleShape,
     pub position_min: [f32; 3],
     pub position_max: [f32; 3],
+    pub velocity_shape: ParticleVelocityShape,
     pub velocity_min: [f32; 3],
     pub velocity_max: [f32; 3],
     /// World axes for world simulation, emitter-local axes for local simulation.
@@ -111,9 +161,13 @@ impl Default for ParticleEmitter {
             dimension: ParticleDimension::Billboard,
             rate_per_second: 0,
             burst: 0,
+            timed_bursts: Vec::new(),
+            burst_period_ticks: None,
             lifetime_ticks: [30, 60],
+            shape: ParticleShape::Box,
             position_min: [0.; 3],
             position_max: [0.; 3],
+            velocity_shape: ParticleVelocityShape::Box,
             velocity_min: [-1., 0., -1.],
             velocity_max: [1., 2., 1.],
             acceleration: [0., -9.8, 0.],
@@ -172,6 +226,9 @@ pub struct ParticleState {
     pub emitting: bool,
     pub generation: u32,
     pub elapsed_ticks: u64,
+    /// Advances only while emitting. Pause freezes both clocks; stop drains
+    /// particles while retaining this schedule cursor for a later play command.
+    pub emission_ticks: u64,
     pub rate_remainder: u32,
     pub next_serial: u32,
     pub emitted: u64,
@@ -212,8 +269,12 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "dimension":{"enum":["xy","billboard"],"default":"billboard"},
             "rate_per_second":{"type":"integer","minimum":0,"maximum":12000,"default":0},
             "burst":{"type":"integer","minimum":0,"maximum":MAX_WORLD_PARTICLES,"default":0},
+            "timed_bursts":{"type":"array","max_length":MAX_PARTICLE_TIMED_BURSTS,"default":[],"items":{"tick":"strictly increasing 0..3599 emitting updates","count":"1..8192"},"sum_counts_maximum":MAX_WORLD_PARTICLES},
+            "burst_period_ticks":{"type":"integer_or_null","minimum":1,"maximum":MAX_PARTICLE_BURST_PERIOD,"default":null,"description":"Repeat timed bursts; must exceed the last scheduled tick. Null plays once per restart."},
             "lifetime_ticks":{"type":"integer_array","length":2,"minimum":1,"maximum":MAX_PARTICLE_LIFETIME},
+            "shape":{"tag":"kind","default":{"kind":"box"},"variants":{"box":"uses position_min/max","disk":{"inner_radius":"0..1000","outer_radius":"inner_radius..1000","plane":"local XY","distribution":"uniform area"},"sphere":{"inner_radius":"0..1000","outer_radius":"inner_radius..1000","distribution":"uniform volume"}},"description":"Disk and sphere require default position_min/max; equal radii produce a ring or spherical surface."},
             "position_min":{"type":"number_array","length":3},"position_max":{"type":"number_array","length":3},
+            "velocity_shape":{"tag":"kind","default":{"kind":"box"},"variants":{"box":"uses velocity_min/max","cone":{"axis":"components -1..1, length at least 0.001, normalized at sampling","half_angle_radians":"0..pi","speed":"ordered 0..100 range"}},"description":"Cone requires default velocity_min/max and samples uniform solid angle independently of the position shape."},
             "velocity_min":{"type":"number_array","length":3},"velocity_max":{"type":"number_array","length":3},
             "acceleration":{"type":"number_array","length":3},
             "size":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"0..100 world metres"}},
@@ -236,8 +297,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     )?;
     builder.register_component::<ParticleState>(PARTICLE_STATE,json!({
         "scope":"runtime","requires":[PARTICLE_EMITTER],
-        "description":"Complete emitter clock, private counter-sampled births, pending commands and saturation receipts. Source changes require restart_particles; birth inputs are explicit historical checkpoint data.",
-        "counters":"next_serial = emitted + dropped; emitted = expired + live; restart begins a new generation"
+        "description":"Complete particle-age and emission-only schedule clocks, private counter-sampled births, pending commands and saturation receipts. Source changes require restart_particles; birth inputs are explicit historical checkpoint data.",
+        "counters":"next_serial = emitted + dropped; emitted = expired + live; emission_ticks determines continuous rate_remainder and a source-derived automatic birth lower bound on next_serial; restart begins a new generation"
     }),validate_particle_state)?;
     builder
         .model_registry_mut()

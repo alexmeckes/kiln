@@ -15,7 +15,7 @@ pub fn request_schema() -> Value {
         "description": "Existing entity UUID; candidate may initialize a new map on that entity"
     });
     json!({
-        "description": "Read-only named tile preparation. Terrain cells retain semantic tile names; the shared resolver selects frames from complete cardinal/blob rules and recomputes affected neighbors. Persist all returned operations with the original guards.",
+        "description": "Read-only named tile preparation and isolated animation sampling. Terrain resolution selects base frames before fixed-tick animation. Persist complete returned source/projection operations with the original guards; sampled preview frames are presentation only.",
         "x-response": response_schema(),
         "oneOf": [
             {
@@ -36,6 +36,21 @@ pub fn request_schema() -> Value {
                     "validation_catalog": {"type": "string"},
                     "candidate": candidate_schema(),
                     "edits": edits_schema()
+                }
+            },
+            {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["action", "scene", "map", "ticks", "document_revision", "validation_catalog"],
+                "properties": {
+                    "action": {"const": "preview"},
+                    "scene": scene,
+                    "map": map,
+                    "ticks": {"type": "integer", "minimum": 0, "maximum": 600,
+                        "description": "Private sample clock, independent of authored autoplay; never steps live gameplay"},
+                    "document_revision": {"type": "string"},
+                    "validation_catalog": {"type": "string"},
+                    "candidate": candidate_schema()
                 }
             }
         ]
@@ -99,9 +114,11 @@ fn candidate_schema() -> Value {
         "type": "object",
         "description": "Optional complete engine.level_map@1 replacement using its registered schema; source for subsequent edits. Tile definitions may add terrain or collision overrides while retaining their required manual frame, solid flag and tags.",
         "properties": {
+            "animation_autoplay": {"type":"boolean", "default":true},
             "tileset": {
                 "type": "object",
                 "properties": {
+                    "frame_animations": engine_features::tile_frame_animations_schema(),
                     "tiles": {
                         "type": "object",
                         "additionalProperties": {
@@ -225,11 +242,11 @@ fn cell_changes_schema() -> Value {
                         "after": endpoint,
                         "source_changed": {
                             "type": "boolean",
-                            "description": "Selected tile, its definition, or map bounds changed"
+                            "description": "Selected tile, definition, selected animation/autoplay or map bounds changed"
                         },
                         "visual_changed": {
                             "type": "boolean",
-                            "description": "Resolved frame or occupied-cell texture, atlas, geometry, tint, layer or filter changed"
+                            "description": "Resolved frame, selected animation/autoplay or occupied-cell texture, atlas, geometry, tint, layer or filter changed"
                         },
                         "solid_changed": {
                             "type": "boolean",
@@ -254,7 +271,10 @@ fn response_schema() -> Value {
     });
     json!({
         "description": "Additional fields in ordinary guarded tile responses. Inspection admits at most 16 maps and 16384 total cells; preparation compares at most 8192 coordinates from two bounded maps.",
-        "inspect": {"maps": {"resolved_cells": resolved_cells}},
-        "prepare": {"resolved_cells": resolved_cells, "changes": cell_changes_schema()}
+        "inspect": {"maps": {"resolved_cells": resolved_cells,
+            "animation_cells":"Present for animated maps; complete row-major samples at tick zero include base_frame, frame and optional animation step/cycles/finished evidence"}},
+        "prepare": {"resolved_cells": resolved_cells, "changes": cell_changes_schema()},
+        "preview": {"resolved_cells":resolved_cells, "changes":cell_changes_schema(),
+            "preview":"Detached static sampled scene, state, cells and presentation. Physics, source ownership and game components are stripped; persist candidate_components/operations instead. Original guards remain authoritative."}
     })
 }

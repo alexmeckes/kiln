@@ -79,6 +79,16 @@ const report = {
     exact_public_queries: true,
     exact_complete_state: true,
   },
+  top_down: {
+    assertions: native.result.top_down.assertions,
+    trials: native.result.top_down.trials.map((trial) => ({
+      kind: trial.kind,
+      checkpoint_tick: trial.checkpoint.tick,
+      continuation_tick: trial.final_checkpoint.tick,
+      restored_ticks: trial.restored_ticks,
+    })),
+    exact_complete_state: true,
+  },
   geometry_queries: {
     shape_casts: native.result.geometry_queries.casts.length,
     initial_overlap: native.result.geometry_queries.initial_overlap.started_overlapping,

@@ -60,6 +60,7 @@ fn map(mode: TerrainMode) -> LevelMap {
                     },
                 ),
             ]),
+            frame_animations: Vec::new(),
         },
         size: [3, 3],
         cell_size: [1., 1.],
@@ -68,6 +69,7 @@ fn map(mode: TerrainMode) -> LevelMap {
         layer: 0,
         tint: [1.; 4],
         filter: "nearest".into(),
+        animation_autoplay: true,
     }
 }
 

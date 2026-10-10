@@ -1,5 +1,6 @@
 // Run from any directory: node crates/engine_features/examples/verify_particles.mjs
-// Exercises pooled particles, private seed sampling, saturation, pause, curves and atlases and exact restore through native and Wasm.
+// Exercises pooled particles, private sampling, shapes, timed bursts, saturation,
+// pause, curves, atlases and exact restore through native and Wasm.
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -49,15 +50,17 @@ assert.equal(native.ok, true);
 assert.deepEqual(wasm, native);
 assert.equal(native.result.observation_read_only, true);
 assert.equal(native.result.checkpoint_roundtrip, true);
+assert.equal(native.result.shaped_schedules.length, 4);
 const result = {
   ok: true,
   comparison:
-    'entire native/Wasm result including catalog, complete snapshots and checkpoints, private sampling, pooled births, hierarchy motion, pause, atlas/curve rendering, saturation and isolated preview',
+    'entire native/Wasm result including catalog, complete snapshots and checkpoints, private sampling, disk/sphere/cone shapes, timed bursts, pooled births, hierarchy motion, pause/stop/play, atlas/curve rendering, saturation and isolated preview',
   checkpoint_roundtrip: native.result.checkpoint_roundtrip,
   observation_read_only: native.result.observation_read_only,
   live: native.result.particles.length,
   preview_peak_live: native.result.preview.peak_live,
   preview_dropped: native.result.preview.state.dropped,
+  shaped_schedule_cases: native.result.shaped_schedules.length,
 };
 mkdirSync(resolve(root, 'target'), { recursive: true });
 writeFileSync(resolve(root, 'target/particles-native.json'), JSON.stringify(native));

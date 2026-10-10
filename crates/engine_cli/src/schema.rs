@@ -99,7 +99,9 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
         }
         "navigation" => "Inspect, prepare or query static navigation surfaces and routes.",
         "effects" => "Inspect and preview isolated particle emitters and candidate effects.",
-        "tiles" => "Inspect and prepare semantic level maps, terrain rules and tile edits.",
+        "tiles" => {
+            "Inspect, prepare and preview semantic level maps, terrain rules and animated tiles."
+        }
         "sprites" => "Inspect and preview named sprite frames and animation clips.",
         "audio" => "Inspect and preview sound cues, mixer buses and adaptive music.",
         "behavior" => {
