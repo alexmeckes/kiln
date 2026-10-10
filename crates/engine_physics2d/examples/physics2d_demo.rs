@@ -6,6 +6,8 @@ mod geometry_queries;
 mod mechanisms;
 #[path = "support/movement.rs"]
 mod movement;
+#[path = "support/navigation2d.rs"]
+mod navigation2d;
 #[path = "support/platforms.rs"]
 mod platforms;
 #[path = "support/surfaces.rs"]
@@ -50,7 +52,7 @@ pub fn run_physics2d_demo() -> String {
             return Err("2D conformance did not exercise collision and sensor events".into());
         }
         Ok(
-            serde_json::json!({"catalog":run.catalog(),"samples":samples,"continuation":final_state,"continuation_checkpoint":run.checkpoint()?,"checkpoint_roundtrip":true,"movement":run_movement()?,"platforms":platforms::run_conformance()?,"mechanisms":mechanisms::run_conformance()?,"tile_surfaces":surfaces::run_conformance()?,"geometry_queries":geometry_queries::run_conformance()?,"top_down":top_down::run_conformance()?}),
+            serde_json::json!({"catalog":run.catalog(),"samples":samples,"continuation":final_state,"continuation_checkpoint":run.checkpoint()?,"checkpoint_roundtrip":true,"movement":run_movement()?,"platforms":platforms::run_conformance()?,"mechanisms":mechanisms::run_conformance()?,"tile_surfaces":surfaces::run_conformance()?,"geometry_queries":geometry_queries::run_conformance()?,"top_down":top_down::run_conformance()?,"navigation2d":navigation2d::run_conformance()?}),
         )
     };
     match execute() {

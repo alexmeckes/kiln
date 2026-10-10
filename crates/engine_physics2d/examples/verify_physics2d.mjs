@@ -81,11 +81,22 @@ const report = {
   },
   top_down: {
     assertions: native.result.top_down.assertions,
+    one_shot_restored_ticks: native.result.top_down.one_shot.restored_ticks,
     trials: native.result.top_down.trials.map((trial) => ({
       kind: trial.kind,
       checkpoint_tick: trial.checkpoint.tick,
       continuation_tick: trial.final_checkpoint.tick,
       restored_ticks: trial.restored_ticks,
+    })),
+    exact_complete_state: true,
+  },
+  navigation2d: {
+    assertions: native.result.navigation2d.assertions,
+    trials: native.result.navigation2d.trials.map(({ kind, trial }) => ({
+      kind,
+      checkpoint_tick: trial.checkpoint.tick,
+      restored_ticks: trial.restored_ticks,
+      continuation_tick: trial.final_checkpoint.tick,
     })),
     exact_complete_state: true,
   },

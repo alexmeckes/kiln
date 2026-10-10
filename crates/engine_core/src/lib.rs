@@ -1121,6 +1121,28 @@ impl EngineWorld {
         self.ecs.entity_mut(entity).insert(value);
         Ok(())
     }
+    /// Remove one registered typed component without despawning its entity.
+    /// As with insert, systems may coordinate several edits before the engine
+    /// validates the complete world at the tick/admission boundary. Callers must
+    /// also release dependent subsystem authority and update required bindings.
+    /// Returns false for an absent component; unknown entities/types are errors.
+    pub fn remove_component<T: Component>(&mut self, id: &str) -> Result<bool, String> {
+        if !self
+            .registry
+            .components
+            .values()
+            .any(|binding| binding.ty == TypeId::of::<T>())
+        {
+            return Err("Unregistered component Rust type".into());
+        }
+        let entity = self.entities.get(id).ok_or("Unknown entity")?.entity;
+        if self.ecs.get::<T>(entity).is_none() {
+            return Ok(false);
+        }
+        self.ecs.entity_mut(entity).remove::<T>();
+        self.mark_presentation_discontinuity();
+        Ok(true)
+    }
     pub fn spawn(&mut self, id: &str, entity: EntityDef) -> Result<(), String> {
         self.spawn_batch(BTreeMap::from([(id.to_owned(), entity)]))
     }

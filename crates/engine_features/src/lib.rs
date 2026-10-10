@@ -15,6 +15,7 @@ pub mod ik;
 pub mod input;
 pub mod morph_animation;
 pub mod navigation;
+pub mod navigation2d;
 mod navigation_links;
 mod navigation_mesh_prepare;
 pub mod pose_constraints;
@@ -64,6 +65,7 @@ pub use input::*;
 pub use morph_animation::*;
 pub use navigation::*;
 pub use navigation_prepare::*;
+pub use navigation2d::*;
 pub use particles::*;
 pub use pose_constraints::*;
 pub use prefab::*;
@@ -458,14 +460,8 @@ impl Plugin for FeaturesTypesPlugin {
             }),
             validate_prefab_composition_link,
         )?;
-        builder.register_component::<GridMap>(GRID_MAP, json!({
-            "description": "Bounded four-neighbor grid; zero terrain cost blocks travel and line of sight.",
-            "fields": {
-                "width": {"type":"integer","minimum":1,"maximum":256},
-                "height": {"type":"integer","minimum":1,"maximum":256},
-                "costs": {"type":"integer_array","minimum":0,"maximum":1000,"max_length":16384}
-            }
-        }), validate_grid)?;
+        builder.register_component::<GridMap>(GRID_MAP, grid_map_schema(), validate_grid)?;
+        navigation2d::register(builder)?;
         builder.register_component::<GridOccupant>(
             GRID_OCCUPANT,
             json!({

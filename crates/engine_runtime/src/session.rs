@@ -350,7 +350,16 @@ impl WorldSession {
                 engine_physics2d::Physics2dPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                crate::gameplay_behavior_registry()
+                    .and_then(|registry| registry.install(&mut builder))
+                    .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 FeaturesPlugin
+                    .build(&mut builder)
+                    .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                engine_physics::PhysicsBehaviorPlugin
+                    .build(&mut builder)
+                    .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                engine_physics2d::Physics2dBehaviorPlugin
                     .build(&mut builder)
                     .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 // A dormant layer may be the first source of navigation agents.
@@ -363,6 +372,17 @@ impl WorldSession {
                         .any(|entity| entity.components.contains_key(engine_physics::NAV_AGENT))
                 }) {
                     engine_physics::PhysicsNavigationPlugin
+                        .build(&mut builder)
+                        .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
+                }
+                if bundle.scenes.values().any(|scene| {
+                    scene.entities.values().any(|entity| {
+                        entity
+                            .components
+                            .contains_key(engine_physics2d::NAVIGATION_AGENT2D)
+                    })
+                }) {
+                    engine_physics2d::PhysicsNavigation2dPlugin
                         .build(&mut builder)
                         .map_err(|error| SessionError::new("session_factory", error, json!({})))?;
                 }

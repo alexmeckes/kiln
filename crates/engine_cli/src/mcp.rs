@@ -244,6 +244,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_navigation2d" => self.project.navigation2d(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_character" => self.project.character(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -517,6 +521,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_navigation",
             "Inspect, prepare or route on static 3D navigation. Current application required; never builds, recovers, writes scenes or executes startup. Preparation returns an observed guarded candidate; route reports projection and search failures explicitly.",
             json!({"request":crate::navigation::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_navigation2d",
+            "Inspect explicit XY grids, prepare complete grid/frame candidates, or query conservative clearance-aware routes. Current application required; preparation and route queries retain original document/catalog guards. Read-only, no startup or live physics. Publish exact prepared operations through guarded apply/transact.",
+            json!({"request":crate::navigation2d::request_schema()}),
             vec!["request"],
             true,
         ),

@@ -1,5 +1,6 @@
 //! Top-down XY movement has no up direction, gravity, stairs or support carry.
-//! Controls are held world-space velocity; the solver publishes a separate receipt.
+//! Controls are world-space velocity, held by default or explicitly submitted for
+//! one tick. The solver consumes one-tick intent and publishes a separate receipt.
 use crate::{BodyKind2d, Collider2d, ColliderShape2d, RigidBody2d, types::bounded};
 use engine_core::{Component, EngineBuilder, EngineWorld, Transform};
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,14 @@ pub const TOP_DOWN_CONTROLLER2D: &str = "engine.top_down_controller2d@1";
 pub const TOP_DOWN_MOTOR2D: &str = "engine.top_down_motor2d@1";
 pub const MAX_TOP_DOWN_MOTORS2D: usize = 64;
 pub const MAX_TOP_DOWN_SLIDES2D: usize = 8;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TopDownIntentMode2d {
+    #[default]
+    Held,
+    Once,
+}
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -41,6 +50,8 @@ impl Default for TopDownController2d {
 #[serde(deny_unknown_fields)]
 pub struct TopDownReceipt2d {
     pub tick: u64,
+    /// The mode physics actually consumed, before one-tick controls were cleared.
+    pub intent_mode: TopDownIntentMode2d,
     pub start_position: [f32; 2],
     pub end_position: [f32; 2],
     /// Speed-limited desired movement for this tick, before collision sliding.
@@ -61,6 +72,7 @@ pub struct TopDownReceipt2d {
 pub struct TopDownMotor2d {
     /// Held intent, in world XY meters/second; write before `physics2d.step`.
     pub desired_velocity: [f32; 2],
+    pub intent_mode: TopDownIntentMode2d,
     /// Absent until the first movement step. Zero-delta reconciliation retains it.
     pub receipt: Option<TopDownReceipt2d>,
 }
@@ -71,6 +83,26 @@ pub fn set_top_down_velocity(
     id: &str,
     velocity: [f32; 2],
 ) -> Result<(), String> {
+    set_intent(world, id, velocity, TopDownIntentMode2d::Held)
+}
+
+/// Submit XY velocity for exactly one physics tick. Physics clears the control
+/// before publication, even when collision prevents all movement. A queued command
+/// survives save/restore and zero-delta reconciliation until that tick executes.
+pub fn submit_top_down_velocity_once(
+    world: &mut EngineWorld,
+    id: &str,
+    velocity: [f32; 2],
+) -> Result<(), String> {
+    set_intent(world, id, velocity, TopDownIntentMode2d::Once)
+}
+
+fn set_intent(
+    world: &mut EngineWorld,
+    id: &str,
+    velocity: [f32; 2],
+    mode: TopDownIntentMode2d,
+) -> Result<(), String> {
     if world.get::<TopDownController2d>(id).is_none() {
         return Err("Top-down velocity requires TopDownController2d".into());
     }
@@ -79,7 +111,16 @@ pub fn set_top_down_velocity(
         .ok_or("Top-down velocity requires TopDownMotor2d")?
         .clone();
     motor.desired_velocity = velocity;
+    motor.intent_mode = mode;
     world.insert(id, motor)
+}
+
+pub(crate) fn requested_translation(
+    config: &TopDownController2d,
+    velocity: [f32; 2],
+    dt: f32,
+) -> [f32; 2] {
+    (glam::Vec2::from_array(velocity).clamp_length_max(config.max_speed) * dt).to_array()
 }
 
 pub(crate) fn validate_controller(config: &TopDownController2d) -> Result<(), String> {
@@ -198,11 +239,13 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }), validate_controller)?;
     builder.register_component::<TopDownMotor2d>(TOP_DOWN_MOTOR2D, json!({
         "requires":[TOP_DOWN_CONTROLLER2D],
-        "description":"Held world XY desired_velocity before physics2d.step; zero explicitly stops. Receipt is the completed tick's speed-limited requested and actual solver displacement, collision UUIDs, initial-overlap and slide-budget outcomes. Intent and receipt are checkpointed independently.",
+        "description":"World XY desired_velocity before physics2d.step. Held by default; Once is consumed and cleared inside physics before publication. Receipt records observed mode, requested and actual displacement, collision UUIDs, initial-overlap and slide-budget outcomes.",
         "fields":{
             "desired_velocity":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000,"default":[0,0]},
+            "intent_mode":{"enum":["held","once"],"default":"held"},
             "receipt":{"type":["object","null"],"default":null,"fields":{
                 "tick":{"type":"integer","minimum":0,"maximum":engine_core::MAX_TICK - 1},
+                "intent_mode":{"enum":["held","once"]},
                 "start_position":{"type":"number_array","length":2,"minimum":-100000,"maximum":100000},
                 "end_position":{"type":"number_array","length":2,"minimum":-100000,"maximum":100000},
                 "requested_translation":{"type":"number_array","length":2,"minimum":-2,"maximum":2},

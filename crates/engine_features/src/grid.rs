@@ -3,6 +3,7 @@
 use engine_core::Component;
 use engine_model::{Diagnostic, Scene};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 
@@ -10,6 +11,22 @@ pub const GRID_MAP: &str = "engine.grid_map@1";
 pub const GRID_OCCUPANT: &str = "engine.grid_occupant@1";
 pub type GridCell = [u16; 2];
 pub const MAX_GRID_CELLS: usize = 16_384;
+
+/// Shared full JSON Schema for registered discovery and guarded authoring.
+/// Exact dimensions×costs length and total cell capacity remain typed validation.
+pub fn grid_map_schema() -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "required":["width","height","costs"],
+        "description":"Bounded four-neighbor weighted grid. Zero terrain cost blocks travel/sight. Row-major costs length must equal width*height, with at most 16384 cells.",
+        "properties":{
+            "width":{"type":"integer", "minimum":1, "maximum":256},
+            "height":{"type":"integer", "minimum":1, "maximum":256},
+            "costs":{"type":"array", "minItems":1, "maxItems":MAX_GRID_CELLS,
+                "items":{"type":"integer", "minimum":0, "maximum":1000}}
+        }
+    })
+}
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]

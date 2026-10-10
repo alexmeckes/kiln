@@ -120,10 +120,14 @@ fn move_circle(
         shape,
         start,
     } = circle;
-    let velocity = Vector::from_array(motor.desired_velocity).clamp_length_max(config.max_speed);
-    let requested = velocity * context.dt;
+    let requested = Vector::from_array(super::requested_translation(
+        config,
+        motor.desired_velocity,
+        context.dt,
+    ));
     let mut receipt = TopDownReceipt2d {
         tick: context.tick,
+        intent_mode: motor.intent_mode,
         start_position: start.translation.to_array(),
         end_position: start.translation.to_array(),
         requested_translation: requested.to_array(),
@@ -267,6 +271,10 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
                 .unwrap()
                 .pose = destination;
             motor.receipt = Some(receipt);
+            if motor.intent_mode == super::TopDownIntentMode2d::Once {
+                motor.desired_velocity = [0.; 2];
+                motor.intent_mode = super::TopDownIntentMode2d::Held;
+            }
             updates.push((id, motor));
         }
     }

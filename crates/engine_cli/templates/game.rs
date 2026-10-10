@@ -17,6 +17,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     // Entity arguments use behavior bindings, so prefab/world remapping stays safe.
     let mut behaviors = engine_features::BehaviorRegistry::builtin();
     engine_physics::register_navigation_behaviors(&mut behaviors)?;
+    engine_physics2d::register_navigation2d_behaviors(&mut behaviors)?;
     engine_physics::register_physics_behaviors(&mut behaviors)?;
     engine_physics2d::register_physics2d_behaviors(&mut behaviors)?;
     behaviors.install(&mut builder)?;
@@ -24,6 +25,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     builder.add_plugin(engine_physics2d::Physics2dPlugin)?;
     builder.add_plugin(engine_features::FeaturesPlugin)?;
     builder.add_plugin(engine_physics::PhysicsNavigationPlugin)?;
+    builder.add_plugin(engine_physics2d::PhysicsNavigation2dPlugin)?;
     builder.add_plugin(engine_physics::PhysicsBehaviorPlugin)?;
     builder.add_plugin(engine_physics2d::Physics2dBehaviorPlugin)?;
     builder.register_component::<Counter>(

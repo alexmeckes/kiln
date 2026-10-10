@@ -15,8 +15,8 @@ struct OperationContract {
 fn contracts() -> Vec<OperationContract> {
     use crate::{
         asset_pipeline, audio, behavior, changes, character, collider, debug, discovery, effects,
-        material, navigation, profile, progress, query, scenario, sequence, sprites, store, tiles,
-        transaction, ui, world,
+        material, navigation, navigation2d, profile, progress, query, scenario, sequence, sprites,
+        store, tiles, transaction, ui, world,
     };
     let legacy = [
         (
@@ -34,6 +34,11 @@ fn contracts() -> Vec<OperationContract> {
             "navigation",
             "navigation_schema",
             navigation::request_schema,
+        ),
+        (
+            "navigation2d",
+            "navigation2d_schema",
+            navigation2d::request_schema,
         ),
         ("effects", "effects_schema", effects::request_schema),
         ("tiles", "tiles_schema", tiles::request_schema),
@@ -98,6 +103,9 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
             "Inspect static imported assets and prepare guarded convex, compound or triangle collision."
         }
         "navigation" => "Inspect, prepare or query static navigation surfaces and routes.",
+        "navigation2d" => {
+            "Inspect or prepare guarded XY grids and query bounded clearance-aware routes."
+        }
         "effects" => "Inspect and preview isolated particle emitters and candidate effects.",
         "tiles" => {
             "Inspect, prepare and preview semantic level maps, terrain rules and animated tiles."

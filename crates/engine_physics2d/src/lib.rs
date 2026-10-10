@@ -7,6 +7,7 @@ mod character;
 mod geometry;
 mod joints;
 mod joints_backend;
+mod navigation2d;
 mod platform;
 mod queries;
 mod simulation;
@@ -22,6 +23,7 @@ pub use behavior_interaction::{
 };
 pub use character::*;
 pub use joints::*;
+pub use navigation2d::*;
 pub use platform::*;
 pub use queries::{
     MAX_OVERLAP_RESULTS2D, MAX_QUERY_EXCLUSIONS2D, OverlapQuery2d, OverlapResult2d, QueryFilter2d,
@@ -43,6 +45,7 @@ impl Plugin for Physics2dTypesPlugin {
         joints::register(builder)?;
         character::register(builder)?;
         top_down::register(builder)?;
+        navigation2d::register(builder)?;
         tiles::register(builder)?;
         platform::register(builder)?;
         builder

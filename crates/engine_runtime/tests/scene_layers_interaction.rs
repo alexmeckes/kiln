@@ -101,6 +101,19 @@ fn additive_loading_preserves_pending_physics_edges_in_both_dimensions() {
 }
 
 #[test]
+fn generic_bundle_factory_installs_declared_physics_behavior_capabilities() {
+    for planar in [false, true] {
+        // Exercise the public generic composition, not this test's custom
+        // builder. Dormant/current world members share one capability registry.
+        let mut session = WorldSession::new(bundle(planar), 19).unwrap();
+        session.step(InputState::default()).unwrap();
+        assert_eq!(active(&session), "waiting");
+        session.step(InputState::default()).unwrap();
+        assert_eq!(active(&session), "entered");
+    }
+}
+
+#[test]
 fn replacement_travel_resets_local_physics_frames_and_restores_the_new_boundary_exactly() {
     for planar in [false, true] {
         let source = bundle(planar);

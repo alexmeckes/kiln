@@ -1254,6 +1254,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "navigation" => {
             project.navigation(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "navigation2d" => {
+            project.navigation2d(serde_json::from_value(args).map_err(crate::serialization_error)?)
+        }
         "character" => {
             project.character(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }

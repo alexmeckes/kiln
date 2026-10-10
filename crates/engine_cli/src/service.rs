@@ -301,6 +301,9 @@ impl ProjectService {
             ("POST", "/api/navigation") => {
                 Ok(Reply::Json(self.project.navigation(read_json(request)?)?))
             }
+            ("POST", "/api/navigation2d") => {
+                Ok(Reply::Json(self.project.navigation2d(read_json(request)?)?))
+            }
             ("POST", "/api/character") => {
                 Ok(Reply::Json(self.project.character(read_json(request)?)?))
             }

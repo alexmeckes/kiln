@@ -18,7 +18,7 @@ Put these components together on an entity:
   `skin_width` (0.001–0.2 world meters and at most one quarter of world diameter),
   `max_slide_iterations` (1–8, default 4).
 - `engine.top_down_motor2d@1`: `desired_velocity: [x,y]`, optionally omitted for
-  zero. Leave `receipt` absent/null in authored scenes.
+  zero, and `intent_mode: "held"` by default. Leave `receipt` absent/null in authored scenes.
 
 At most 64 top-down motors may exist alongside the existing 64 platformer
 characters and 2,048 total physics bodies. A top-down entity cannot also own a
@@ -30,6 +30,12 @@ Call `set_top_down_velocity(world, entity, [x,y])` or edit the typed motor befor
 save/restore. Write zero to stop. Input components accept finite axes within
 ±1,000 m/s; the controller clamps vector magnitude to `max_speed`, so diagonal
 movement does not gain speed. Ordinary `set_velocity` rejects top-down actors.
+For one-tick control, use `submit_top_down_velocity_once(world, entity, [x,y])`
+or set `intent_mode: "once"`. Physics records that mode in the receipt, then clears
+intent to zero/held before publishing its cache, even when collision blocks all
+movement. A queued once command survives save/restore and zero-time reconciliation;
+it is consumed by the next physical tick. Replacing it with held zero cancels it.
+
 Only `physics2d.step` moves their bodies. Post-step control edits fail completed
 world consistency validation.
 
@@ -53,6 +59,7 @@ The typed `TopDownReceipt2d` records:
 
 - Completed simulation `tick`, world `start_position` and actual solver
   `end_position`.
+- Observed `intent_mode`, preserving whether physics consumed held or once intent.
 - Speed-limited `requested_translation` and actual `applied_translation` in
   world meters. The applied value includes floating-point position rounding.
 - `blocked` when geometric obstruction reduced movement, initial overlap stopped
@@ -94,5 +101,5 @@ node crates/engine_physics2d/examples/verify_physics2d.mjs
 The existing exact physics proof now includes seven top-down trials, each with
 32 restored continuation ticks. It compares complete native/Wasm outputs,
 including solver bytes, snapshots and receipts, without normalization/tolerances.
-Navigation routing and behavior commands are follow-up integrations; this motor
-slice does not itself provide a path planner.
+[Continuous Navigation2D following](navigation2d-following.md) connects explicit XY
+grids to this motor through one-tick commands and completed physical receipts.

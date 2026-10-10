@@ -201,6 +201,14 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
             )?;
             if let Some(config) = &top_down {
                 crate::top_down::validate_geometry(config, &body, &collider, &pose)?;
+                if entity.components.contains_key(crate::NAVIGATION_AGENT2D) {
+                    engine_features::validate_navigation_profile2d(
+                        &engine_features::NavigationProfile2d {
+                            radius: pose.scale[0] * 0.5,
+                            skin_width: config.skin_width,
+                        },
+                    )?;
+                }
             }
             if entity.components.contains_key(crate::CHARACTER_PLATFORM2D) {
                 if entity.components.contains_key(crate::TILE_COLLIDER2D)

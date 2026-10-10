@@ -238,6 +238,29 @@ pub fn run_conformance() -> Result<Value, String> {
         trials.push(json!({"kind":kind,"initial":initial,"checkpoint":checkpoint,"final_snapshot":run.snapshot()?,"final_checkpoint":run.checkpoint()?,"restored_ticks":32}));
     }
     Ok(
-        json!({"trials":trials,"checkpoint_roundtrip":true,"assertions":["isotropic XY sliding", "solid one-way geometry", "sensor and mutual mask filtering", "held intent and explicit stop", "uniform parent scale", "initial overlap receipt", "exact restored continuation"]}),
+        json!({"trials":trials,"one_shot":one_shot()?,"checkpoint_roundtrip":true,"assertions":["isotropic XY sliding", "solid one-way geometry", "sensor and mutual mask filtering", "held intent and explicit stop", "uniform parent scale", "initial overlap receipt", "exact restored continuation"]}),
     )
+}
+
+fn one_shot() -> Result<Value, String> {
+    let mut source = scene();
+    source.entities.remove(WALL);
+    let run = builder()?.build(source.clone(), 27)?;
+    let mut queued =
+        run.edited_candidate(|world| submit_top_down_velocity_once(world, PLAYER, [12., 0.]))?;
+    let saved = queued.checkpoint()?;
+    let mut restored = builder()?.restore_checkpoint(source, saved.clone())?;
+    let mut samples = Vec::new();
+    for _ in 0..5 {
+        queued.step(InputState::default())?;
+        restored.step(InputState::default())?;
+        if queued.checkpoint()? != restored.checkpoint()? {
+            return Err("Queued one-shot top-down restore mismatch".into());
+        }
+        samples.push(json!({"snapshot":queued.snapshot()?,"checkpoint":queued.checkpoint()?}));
+    }
+    if receipt(&queued).applied_translation != [0.; 2] || receipt(&queued).end_position[0] == 0. {
+        return Err("Top-down one-shot intent failed to move exactly one tick".into());
+    }
+    Ok(json!({"queued_checkpoint":saved,"samples":samples,"restored_ticks":5}))
 }

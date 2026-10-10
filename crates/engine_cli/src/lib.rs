@@ -16,6 +16,7 @@ pub mod export;
 pub mod material;
 pub mod mcp;
 pub mod navigation;
+pub mod navigation2d;
 pub mod profile;
 pub mod progress;
 pub mod project;
@@ -147,6 +148,13 @@ pub enum Command {
     },
     /// Inspect, prepare or query bounded static navigation without building or writing.
     Navigation {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Inspect or prepare guarded XY navigation grids and clearance-aware routes.
+    Navigation2d {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -518,6 +526,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "navigation.prepare_triangles",
                 "navigation.prepare_asset",
                 "navigation.route",
+                "navigation2d.inspect",
+                "navigation2d.prepare",
+                "navigation2d.route",
                 "character.inspect",
                 "character.prepare",
                 "character.retarget",
@@ -631,6 +642,11 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,
         ),
+        Command::Navigation2d { project, request } => project::Project::open(&project)?
+            .navigation2d(
+                serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                    .map_err(serialization_error)?,
+            ),
         Command::Character { project, request } => project::Project::open(&project)?.character(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,

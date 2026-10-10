@@ -114,6 +114,17 @@ Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
 cannot share displacement authority; physical blockers do not silently edit a mesh.
 
+`docs/navigation2d.md`, `docs/navigation2d-following.md` and
+`docs/navigation2d-authoring.md` define explicit world-XY weighted grids, conservative
+clearance, physical circle followers and guarded preparation. Grid rows advance +Y
+from the minimum corner; never silently reinterpret LevelMap's -Y frame. Followers
+derive clearance from composed physical radius and skin. One-shot motor intent is
+consumed inside physics before backend publication; completion reads its matching
+receipt and never writes motor intent. Preserve request identity, scene-scoped
+ownership and exact zero-delta history. Use explicit release for a manual handoff;
+historical route and hit UUIDs are provenance, while an agent's grid is a live
+entity reference. No implicit collider bake, dynamic carving or platformer routing.
+
 ### Effects, sprites, maps and audio
 
 `docs/particles.md` defines bounded pooled effects and isolated previews. Game

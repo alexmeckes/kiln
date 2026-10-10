@@ -268,6 +268,7 @@ impl Plugin for BehaviorPlugin {
             "features.tile_animation",
             "physics.step",
             "physics2d.step",
+            "navigation2d.follow",
             "features.animation_machine",
             "features.animation_blend",
             "features.audio_mixer",

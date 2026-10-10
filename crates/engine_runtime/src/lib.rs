@@ -7,6 +7,7 @@ pub use engine_core::{
 use engine_core::{Engine, EngineBuilder, Plugin};
 use engine_model::{ComponentRegistry, Diagnostic, Scene};
 pub use engine_physics::{NavigationAgent, NavigationAgentState, navigation_agent_foot};
+pub use engine_physics2d::{NavigationAgent2d, NavigationAgentState2d};
 pub use game_arena::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -60,13 +61,14 @@ pub fn application_behavior_registry() -> Result<engine_features::behavior::Beha
     gameplay_behavior_registry()
 }
 
-/// Builtin feature controls plus optional 3D navigation and 2D/3D interaction
+/// Builtin feature controls plus optional 2D/3D navigation and interaction
 /// adapters. Install before FeaturesPlugin; install the matching physics and
 /// observation plugins to execute their capabilities. Custom factories remain
 /// authoritative and may register a smaller set instead.
 pub fn gameplay_behavior_registry() -> Result<engine_features::behavior::BehaviorRegistry, String> {
     let mut registry = engine_features::behavior::BehaviorRegistry::builtin();
     engine_physics::register_navigation_behaviors(&mut registry)?;
+    engine_physics2d::register_navigation2d_behaviors(&mut registry)?;
     engine_physics::register_physics_behaviors(&mut registry)?;
     engine_physics2d::register_physics2d_behaviors(&mut registry)?;
     Ok(registry)
@@ -162,6 +164,7 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
     engine_physics::PhysicsBehaviorPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dBehaviorPlugin.build(&mut builder)?;
     engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
+    engine_physics2d::PhysicsNavigation2dPlugin.build(&mut builder)?;
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
     Ok(builder.catalog())
 }
@@ -262,6 +265,13 @@ impl Simulation {
             .any(|entity| entity.components.contains_key(engine_physics::NAV_AGENT))
         {
             engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
+        }
+        if scene.entities.values().any(|entity| {
+            entity
+                .components
+                .contains_key(engine_physics2d::NAVIGATION_AGENT2D)
+        }) {
+            engine_physics2d::PhysicsNavigation2dPlugin.build(&mut builder)?;
         }
         Ok(builder)
     }

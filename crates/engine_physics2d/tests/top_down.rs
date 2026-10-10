@@ -320,3 +320,55 @@ fn historical_hits_survive_obstacle_removal_without_creating_entity_ownership() 
             .is_none()
     );
 }
+
+#[test]
+fn queued_once_survives_restore_and_is_consumed_before_completed_publication() {
+    let mut source = scene();
+    source.entities.remove(WALL);
+    let run = builder().unwrap().build(source.clone(), 1).unwrap();
+    let mut queued = run
+        .edited_candidate(|world| submit_top_down_velocity_once(world, PLAYER, [12., 0.]))
+        .unwrap();
+    assert_eq!(
+        queued
+            .world()
+            .get::<TopDownMotor2d>(PLAYER)
+            .unwrap()
+            .intent_mode,
+        TopDownIntentMode2d::Once
+    );
+    let mut restored = builder()
+        .unwrap()
+        .restore_checkpoint(source, queued.checkpoint().unwrap())
+        .unwrap();
+    queued.step(InputState::default()).unwrap();
+    restored.step(InputState::default()).unwrap();
+    assert_eq!(queued.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    assert_eq!(receipt(&queued).intent_mode, TopDownIntentMode2d::Once);
+    assert_eq!(
+        queued
+            .world()
+            .get::<TopDownMotor2d>(PLAYER)
+            .unwrap()
+            .desired_velocity,
+        [0.; 2]
+    );
+    let endpoint = receipt(&queued).end_position;
+    queued.advance(5, InputState::default()).unwrap();
+    assert_eq!(receipt(&queued).end_position, endpoint);
+    assert_eq!(receipt(&queued).intent_mode, TopDownIntentMode2d::Held);
+}
+
+#[test]
+fn queued_once_can_be_cancelled_before_the_physical_tick() {
+    let run = builder().unwrap().build(scene(), 1).unwrap();
+    let queued = run
+        .edited_candidate(|world| submit_top_down_velocity_once(world, PLAYER, [12., 0.]))
+        .unwrap();
+    let mut stopped = queued
+        .edited_candidate(|world| set_top_down_velocity(world, PLAYER, [0.; 2]))
+        .unwrap();
+    stopped.step(InputState::default()).unwrap();
+    assert_eq!(receipt(&stopped).requested_translation, [0.; 2]);
+    assert_eq!(receipt(&stopped).end_position, [0.; 2]);
+}
