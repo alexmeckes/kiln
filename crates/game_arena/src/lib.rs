@@ -751,6 +751,24 @@ mod tests {
     }
 
     #[test]
+    fn startup_role_classification_preserves_authored_visibility() {
+        let mut scene = sample_scene();
+        let entity = scene.entities.values_mut().next().unwrap();
+        entity.components.insert(
+            "engine.presentation@1".into(),
+            json!({"active":false,"role":"authored"}),
+        );
+
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(ArenaTypesPlugin).unwrap();
+        let engine = builder.build(scene, 7).unwrap();
+        let presentation = engine.presentation_ref().first().unwrap();
+
+        assert!(!presentation.active);
+        assert_eq!(presentation.role, "decoration");
+    }
+
+    #[test]
     fn future_arena_asset_declarations_cannot_be_silently_discarded() {
         let mut catalog = engine_model::default_registry().catalog();
         catalog["components"]["game.player@1"]["asset_references"] = json!([{
@@ -1211,6 +1229,11 @@ fn validate_authored(kind: &str, value: &impl Serialize) -> Result<(), String> {
 }
 fn decorate(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.ids() {
+        // Arena owns role classification, but visibility is an authored
+        // presentation choice. Startup must not reactivate intentionally hidden entities.
+        let active = world
+            .get::<Presentation>(&id)
+            .is_none_or(|value| value.active);
         let role = if world.get::<PlayerConfig>(&id).is_some() {
             "player"
         } else if world.get::<EnemyConfig>(&id).is_some() {
@@ -1225,7 +1248,7 @@ fn decorate(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
         world.insert(
             &id,
             Presentation {
-                active: true,
+                active,
                 role: role.into(),
             },
         )?;

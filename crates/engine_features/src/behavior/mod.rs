@@ -273,6 +273,7 @@ impl Plugin for BehaviorPlugin {
             "features.animation_blend",
             "features.audio_mixer",
             "features.particles",
+            "features.trails",
             "features.ui",
         ] {
             if catalog["systems"]

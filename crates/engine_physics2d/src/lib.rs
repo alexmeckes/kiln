@@ -110,6 +110,18 @@ impl Plugin for Physics2dPlugin {
         {
             step_descriptor = step_descriptor.after("features.behavior");
         }
+        // Features can be installed first. Trail samples must observe the
+        // completed physical transform regardless of plugin registration order.
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "features.trails")
+            })
+        {
+            step_descriptor = step_descriptor.before("features.trails");
+        }
         builder.add_system(step_descriptor, simulation::step)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("physics2d.reconcile")

@@ -133,6 +133,7 @@ pub(super) fn frame<'a>(
 pub(super) enum TransparentItem {
     Mesh(usize),
     Particle(usize),
+    Trail(usize),
 }
 
 /// Both mesh primitive centers and particle centers use the same camera view
@@ -150,14 +151,15 @@ pub(super) fn sort_transparent(entries: &mut [TransparentEntry<'_>]) {
         b.depth
             .total_cmp(&a.depth)
             .then_with(|| a.entity.cmp(b.entity))
-            .then_with(|| match (a.item, b.item) {
-                (TransparentItem::Mesh(_), TransparentItem::Particle(_)) => {
-                    std::cmp::Ordering::Less
-                }
-                (TransparentItem::Particle(_), TransparentItem::Mesh(_)) => {
-                    std::cmp::Ordering::Greater
-                }
-                _ => a.index.cmp(&b.index),
-            })
+            .then_with(|| transparent_kind(a.item).cmp(&transparent_kind(b.item)))
+            .then_with(|| a.index.cmp(&b.index))
     });
+}
+
+fn transparent_kind(item: TransparentItem) -> u8 {
+    match item {
+        TransparentItem::Mesh(_) => 0,
+        TransparentItem::Particle(_) => 1,
+        TransparentItem::Trail(_) => 2,
+    }
 }

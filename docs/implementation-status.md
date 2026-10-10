@@ -44,9 +44,19 @@ with deterministic admission order.
 The renderer combines XY particles with sprite ordering and camera-facing particles
 with transparent meshes, using alpha/additive blending and opaque depth. CLI/MCP/HTTP
 and Studio share isolated guarded candidate previews. Both games own their event
-triggers. The bounded milestone excludes particle collision, ribbons, GPU compute
+triggers. The bounded milestone excludes particle collision, particle-attached trails, GPU compute
 simulation, volumetrics and per-pixel order-independent transparency. See the
 [particle contracts](particles.md) and [acceptance evidence](particles-acceptance.json).
+
+Separate fixed-tick trails retain bounded local/world point histories, explicit
+breaks, width/color curves and whole-image ribbon UVs. Typed behavior controls,
+source-bound save validation and guarded CLI/MCP/HTTP preparation/preview share the
+same Rust implementation. History samples after animation and physical movement;
+rendering receives immutable points and extrudes shared-edge ribbons per camera.
+Sharp/short turns narrow the join, and near reversals or camera-parallel segments
+split deterministically. These trails are unlit and have no collision, arbitrary
+material programs, soft depth fading or GPU simulation. See [trails](trails.md).
+
 
 ## Implemented architecture
 

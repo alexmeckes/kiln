@@ -29,6 +29,7 @@ pub mod sprites;
 pub mod store;
 pub mod tiles;
 pub mod toolchain;
+pub mod trails;
 pub mod transaction;
 pub mod ui;
 pub mod world;
@@ -127,6 +128,13 @@ pub enum Command {
     },
     /// Inspect or preview one isolated particle effect without running game startup.
     Effects {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    /// Inspect, prepare or preview guarded trail history without game startup.
+    Trails {
         #[arg(long, default_value = ".")]
         project: PathBuf,
         #[arg(long)]
@@ -516,6 +524,9 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "sprites.preview",
                 "effects.inspect",
                 "effects.preview",
+                "trails.inspect",
+                "trails.prepare",
+                "trails.preview",
                 "material.inspect",
                 "material.prepare",
                 "material.preview",
@@ -627,6 +638,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 .map_err(serialization_error)?,
         ),
         Command::Effects { project, request } => project::Project::open(&project)?.effects(
+            serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
+                .map_err(serialization_error)?,
+        ),
+        Command::Trails { project, request } => project::Project::open(&project)?.trails(
             serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(serialization_error)?,
         ),

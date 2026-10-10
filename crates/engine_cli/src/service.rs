@@ -292,6 +292,7 @@ impl ProjectService {
             }
             ("POST", "/api/sprites") => Ok(Reply::Json(self.project.sprites(read_json(request)?)?)),
             ("POST", "/api/effects") => Ok(Reply::Json(self.project.effects(read_json(request)?)?)),
+            ("POST", "/api/trails") => Ok(Reply::Json(self.project.trails(read_json(request)?)?)),
             ("POST", "/api/material") => {
                 Ok(Reply::Json(self.project.material(read_json(request)?)?))
             }

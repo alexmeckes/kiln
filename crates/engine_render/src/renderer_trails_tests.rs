@@ -1,0 +1,305 @@
+//! Geometry and ordering tests use immutable feature projections, with no GPU or clock.
+use super::{camera::Camera, particles, sprites, trails};
+use engine_features::{ParticleBlend, TrailDimension, TrailRenderPoint, TrailRenderStrip};
+use glam::Vec3;
+use std::collections::BTreeSet;
+
+const OWNER: &str = "00000000-0000-4000-8000-000000000001";
+
+fn camera() -> Camera {
+    Camera {
+        flat_2d: true,
+        yaw: 0.,
+        pitch: 0.,
+        perspective: false,
+        ortho_height: 20.,
+        ..Default::default()
+    }
+}
+fn strip(points: &[[f32; 3]]) -> TrailRenderStrip {
+    TrailRenderStrip {
+        emitter: OWNER.into(),
+        strip_serial: 0,
+        dimension: TrailDimension::Xy,
+        texture: None,
+        blend: ParticleBlend::Alpha,
+        layer: 0,
+        points: points
+            .iter()
+            .enumerate()
+            .map(|(index, position)| TrailRenderPoint {
+                serial: index as u32,
+                position: *position,
+                width: 1.,
+                color: [1., 0., 0., 0.5],
+                u: index as f32 / (points.len() - 1).max(1) as f32,
+            })
+            .collect(),
+    }
+}
+fn point(vertex: &trails::Vertex) -> Vec3 {
+    Vec3::from_array(vertex.position)
+}
+
+fn cross_section(frame: &trails::Frame<'_>, chunk: usize, u: f32) -> [trails::Vertex; 2] {
+    let chunk = &frame.chunks[chunk];
+    let vertices = &frame.vertices[chunk.start as usize..chunk.end as usize];
+    [0., 1.].map(|side| {
+        *vertices
+            .iter()
+            .find(|vertex| vertex.uv == [u, side])
+            .expect("segment retains both endpoint vertices")
+    })
+}
+fn assert_valid_xy_triangles(frame: &trails::Frame<'_>) {
+    for triangle in frame.vertices.as_chunks::<3>().0 {
+        let area = (point(&triangle[1]) - point(&triangle[0]))
+            .cross(point(&triangle[2]) - point(&triangle[0]))
+            .z;
+        assert!(area >= 0., "inverted segment triangle: {triangle:?}");
+    }
+}
+
+#[test]
+fn connected_taper_preserves_exact_shared_positions_colors_and_uvs() {
+    let mut source = strip(&[[-3., 0., 0.], [0., 0., 0.], [0., 3., 0.]]);
+    source.points[0].width = 2.;
+    source.points[1].width = 1.;
+    source.points[2].width = 0.;
+    source.points[1].color = [0., 1., 0., 0.5];
+    source.points[2].color = [0., 0., 1., 0.];
+    let sources = [source];
+    let before = serde_json::to_value(&sources).unwrap();
+    let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+    assert_eq!(frame.chunks.len(), 2);
+    assert_eq!(frame.vertices.len(), 12);
+    assert_eq!(frame.vertices[5], frame.vertices[6]);
+    assert_eq!(frame.vertices[2], frame.vertices[7]);
+    assert_eq!(frame.vertices[5].uv, [0.5, 0.]);
+    assert_eq!(frame.vertices[2].uv, [0.5, 1.]);
+    assert_eq!(frame.vertices[5].color, sources[0].points[1].color);
+    assert_eq!(
+        point(&frame.vertices[0]).distance(point(&frame.vertices[1])),
+        2.
+    );
+    assert_eq!(point(&frame.vertices[8]), point(&frame.vertices[11]));
+    assert_eq!(serde_json::to_value(&sources).unwrap(), before);
+}
+
+#[test]
+fn short_wide_corners_narrow_without_bow_ties_or_overlapping_join_triangles() {
+    let mut source = strip(&[[-0.1, 0., 0.], [0., 0., 0.], [0., 0.1, 0.], [0.1, 0.1, 0.]]);
+    for point in &mut source.points {
+        point.width = 10.;
+    }
+    let sources = [source];
+    let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+    assert_eq!(frame.chunks.len(), 3);
+    assert_eq!(frame.vertices.len(), 18);
+    assert_valid_xy_triangles(&frame);
+    let first_join = cross_section(&frame, 0, sources[0].points[1].u);
+    let offset = point(&first_join[0]);
+    assert!(offset.x.abs() <= 0.051 && offset.y.abs() <= 0.051);
+    assert_eq!(first_join, cross_section(&frame, 1, sources[0].points[1].u));
+    assert_eq!(
+        cross_section(&frame, 1, sources[0].points[2].u),
+        cross_section(&frame, 2, sources[0].points[2].u)
+    );
+}
+
+#[test]
+fn sharp_miters_have_a_fixed_bound_and_reversals_split_without_nan() {
+    for end in [[-4., 0.2, 0.], [-4., 0., 0.], [0., 0., 0.]] {
+        let sources = [strip(&[[-4., 0., 0.], [0., 0., 0.], end])];
+        let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+        assert!(!frame.vertices.is_empty());
+        assert!(
+            frame
+                .vertices
+                .iter()
+                .all(|vertex| vertex.position.iter().all(|x| x.is_finite()))
+        );
+        for vertex in frame.vertices.iter().filter(|vertex| vertex.uv[0] == 0.5) {
+            assert!(point(vertex).length() <= 1.00001);
+        }
+        if end == [-4., 0., 0.] {
+            assert_eq!(frame.statistics.split_joins, 1);
+        }
+        if end == [0., 0., 0.] {
+            assert_eq!(frame.statistics.degenerate_segments, 1);
+        }
+    }
+}
+
+#[test]
+fn camera_parallel_segments_do_not_bridge_to_a_later_valid_segment() {
+    let mut source = strip(&[[0., 0., -3.], [0., 0., 0.], [3., 0., 0.]]);
+    source.dimension = TrailDimension::Billboard;
+    let sources = [source];
+    let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+    assert_eq!(frame.statistics.degenerate_segments, 1);
+    assert_eq!(frame.chunks.len(), 1);
+    assert!(frame.vertices.iter().all(|vertex| vertex.uv[0] >= 0.5));
+    let moved = Camera {
+        flat_2d: false,
+        yaw: 0.7,
+        pitch: 0.4,
+        ..camera()
+    };
+    let different = trails::frame(&sources, &moved, 1., &BTreeSet::new()).unwrap();
+    assert_eq!(different.chunks.len(), 2);
+    assert_ne!(frame.vertices, different.vertices);
+}
+
+#[test]
+fn partial_frustum_and_hidden_owners_preserve_source_data() {
+    let sources = [strip(&[[-30., 0., 0.], [0., 0., 0.]])];
+    let before = serde_json::to_value(&sources).unwrap();
+    let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+    assert_eq!(frame.chunks.len(), 1);
+    let hidden = trails::frame(&sources, &camera(), 1., &BTreeSet::from([OWNER])).unwrap();
+    assert!(hidden.chunks.is_empty());
+    assert_eq!(hidden.statistics.hidden_strips, 1);
+    assert_eq!(hidden.statistics.culled_segments, 0);
+    assert_eq!(serde_json::to_value(&sources).unwrap(), before);
+}
+
+#[test]
+fn detached_admission_rejects_invalid_hidden_points_and_duplicate_identities() {
+    let original = strip(&[[0., 0., 0.], [1., 0., 0.]]);
+    for change in 0..7 {
+        let mut source = original.clone();
+        match change {
+            0 => source.points[0].width = f32::NAN,
+            1 => source.points[0].position[0] = 10_000_001.,
+            2 => source.points[1].serial = 0,
+            3 => source.points[0].u = 2.,
+            4 => source.points[0].color[0] = -0.1,
+            5 => source.texture = Some("not-an-asset".into()),
+            _ => source.emitter = "not-a-uuid".into(),
+        }
+        assert!(trails::frame(&[source], &camera(), 1., &BTreeSet::from([OWNER])).is_err());
+    }
+    assert!(
+        trails::frame(
+            &[original.clone(), original],
+            &camera(),
+            1.,
+            &BTreeSet::new()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn all_strips_share_the_per_owner_budget_and_geometry_has_an_exact_global_bound() {
+    let mut sources = Vec::new();
+    for owner in 0..32 {
+        let positions: Vec<_> = (0..128)
+            .map(|index| [-6. + index as f32 * 0.09, owner as f32 * 0.01, 0.])
+            .collect();
+        let mut source = strip(&positions);
+        source.emitter = format!("00000000-0000-4000-8000-{owner:012x}");
+        sources.push(source);
+    }
+    let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+    assert_eq!(frame.vertices.len(), trails::MAX_VERTICES);
+    assert_eq!(frame.statistics.points, trails::MAX_POINTS);
+    let mut extra = strip(&[[0., 0., 0.]]);
+    extra.emitter = sources[0].emitter.clone();
+    extra.strip_serial = 128;
+    extra.points[0].serial = 128;
+    sources.push(extra);
+    assert!(trails::frame(&sources, &camera(), 1., &BTreeSet::new()).is_err());
+}
+
+#[test]
+fn xy_merge_breaks_compatible_sprite_batches_at_each_intervening_ribbon() {
+    let entities = [
+        super::sprite_entity("back", -1, 0.),
+        super::sprite_entity("front", 1, 0.),
+    ];
+    let quads = sprites::quads(&entities).unwrap();
+    let sources = [strip(&[[-1., 0., 0.], [1., 0., 0.]])];
+    let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+    let draws = trails::xy_draws(&quads, &frame.chunks);
+    assert_eq!(draws.len(), 3);
+    assert!(matches!(draws[0], trails::XyDraw::Quads(batch) if batch.start == 0 && batch.end == 1));
+    assert!(matches!(draws[1], trails::XyDraw::Trail(batch) if batch.start == 0 && batch.end == 6));
+    assert!(matches!(draws[2], trails::XyDraw::Quads(batch) if batch.start == 1 && batch.end == 2));
+}
+
+#[test]
+fn transparent_trails_share_depth_order_and_preserve_legacy_exact_ties() {
+    use particles::{TransparentEntry as Entry, TransparentItem as Item};
+    let mut entries = [
+        Entry {
+            depth: 5.,
+            entity: OWNER,
+            index: 0,
+            item: Item::Trail(0),
+        },
+        Entry {
+            depth: 5.,
+            entity: OWNER,
+            index: 2,
+            item: Item::Particle(0),
+        },
+        Entry {
+            depth: 5.,
+            entity: OWNER,
+            index: 3,
+            item: Item::Mesh(0),
+        },
+        Entry {
+            depth: 8.,
+            entity: OWNER,
+            index: 1,
+            item: Item::Trail(1),
+        },
+    ];
+    particles::sort_transparent(&mut entries);
+    assert_eq!(
+        entries.map(|entry| entry.item),
+        [
+            Item::Trail(1),
+            Item::Mesh(0),
+            Item::Particle(0),
+            Item::Trail(0)
+        ]
+    );
+}
+
+#[test]
+fn depth_slanted_turns_use_projected_lengths_for_short_corner_narrowing() {
+    let mut source = strip(&[[-1., 0., 0.], [0., 0., 100.], [0., 1., 200.]]);
+    for point in &mut source.points {
+        point.width = 10.;
+    }
+    let sources = [source];
+    let camera = Camera {
+        distance: 1000.,
+        ..camera()
+    };
+    let frame = trails::frame(&sources, &camera, 1., &BTreeSet::new()).unwrap();
+    assert_eq!(frame.chunks.len(), 2);
+    assert_eq!(frame.statistics.degenerate_segments, 0);
+    assert_valid_xy_triangles(&frame);
+    let shared = cross_section(&frame, 0, 0.5);
+    let offset = point(&shared[0]) - Vec3::new(0., 0., 100.);
+    assert!(offset.x.abs() <= 0.501 && offset.y.abs() <= 0.501);
+    assert_eq!(shared, cross_section(&frame, 1, 0.5));
+}
+
+#[test]
+fn adjacent_increasing_ranges_batch_without_merging_across_another_draw() {
+    let sources = [strip(&[[-3., 0., 0.], [0., 0., 0.], [3., 0., 0.]])];
+    let frame = trails::frame(&sources, &camera(), 1., &BTreeSet::new()).unwrap();
+    let draws = trails::xy_draws(&[], &frame.chunks);
+    assert_eq!(draws.len(), 1);
+    assert!(
+        matches!(draws[0], trails::XyDraw::Trail(batch) if batch.start == 0 && batch.end == 12)
+    );
+    let mut descending = trails::Batch::new(&frame.chunks[1]);
+    assert!(!descending.append(&frame.chunks[0]));
+}

@@ -136,7 +136,7 @@ Each guide documents the actual contract, bounds and verification route.
 | Animation | GLB rigs/clips, controllers, blend spaces, override/additive layers, root motion, retargeting, two-bone IK, morphs and property sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Modifiers](docs/animation-modifiers.md) · [Sequences](docs/sequences.md) |
 | Rendering | PBR materials, shadows, LOD, picking, named camera targets, HDR/post-processing and portable fragment programs | [Capabilities](docs/render-capabilities.md) · [Materials](docs/materials-lighting.md) · [Extensions](docs/renderer-extensibility.md) |
 | UI and input | Responsive layout, measured rich text, focus, virtual controls, typed form values and explicit locale catalogs | [UI](docs/ui.md) · [Controls/localization](docs/ui-controls.md) |
-| Effects and audio | Pooled particles, shaped emission, timed bursts, atlas flipbooks, overlapping cues, bus fades/ducking and synchronized music | [Particles](docs/particles.md) · [Emission](docs/vfx-expansion.md) · [Audio](docs/audio.md) |
+| Effects and audio | Pooled particles, shaped emission, timed bursts, textured trails/ribbons, atlas flipbooks, overlapping cues, bus fades/ducking and synchronized music | [Particles](docs/particles.md) · [Emission](docs/vfx-expansion.md) · [Trails](docs/trails.md) · [Trail authoring](docs/trails-authoring.md) · [Audio](docs/audio.md) |
 | Content and worlds | Reviewed asset reimport, nested prefabs/variants/parameters, additive layers, region streaming, travel and campaign saves | [Assets](docs/asset-pipeline.md) · [Prefabs](docs/prefab-composition.md) · [Worlds](docs/worlds.md) |
 
 These are bounded systems, not a claim of full Godot parity. Current limits

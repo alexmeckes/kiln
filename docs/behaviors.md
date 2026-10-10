@@ -151,30 +151,42 @@ factories opt in explicitly; discovery always reports the selected factory.
 | Adapter | Commands | Conditions |
 | --- | --- | --- |
 | 3D navigation | `navigation.move_to` with numeric world-space `x`, `y`, `z`; `navigation.cancel` | `navigation.pending`, `following`, `arrived`, `blocked`, `failed`, `cancelled` |
+| Top-down 2D navigation | `navigation2d.move_to` with numeric world-space `x`, `y`; `navigation2d.cancel` | `navigation2d.pending`, `following`, `arrived`, `blocked`, `failed`, `cancelled` |
 | 2D/3D interactions | None; the solver owns contacts | `physics.sensor_touching`, `sensor_entered`, `sensor_exited`, `contact_touching`, `contact_entered`, `contact_exited`; corresponding `physics2d.*` names |
 | Sprite playback | `sprite.set_clip` with `clip`, `restart`; `sprite.play`, `pause`, `restart` | `sprite.clip`, `playing`, `finished`, `marker`, `looped`, `finished_event` |
+| Animated tiles | `tiles.play`, `pause`, `restart`; `tiles.seek` with integer `position_ticks` | None |
 | Rig playback | `rig.set_clip` with `clip`, `restart`, integer `fade_ticks`; `rig.play`, `pause`, `restart` | `rig.clip`, `playing`, `finished`, `marker`, `looped`, `finished_event` |
 | Animation controllers | Existing `animation.bool`, `animation.number`, plus `animation.text` | `animation.controller_state` |
+| Trails | `trails.play`, `pause`, `stop`, `restart`, `break` | None |
 
 All table abbreviations retain their row's namespace. Discover exact argument
 names/types rather than inferring optional defaults: every declared argument is
 required. Clip comparisons and completion conditions take `clip`; marker conditions
-also take `marker`. Playback conditions take no arguments.
+also take `marker`. Playback conditions and trail commands take no arguments.
+The [animated-tile controls](animated-tiles.md) operate on the level map's shared
+clock; `tiles.play`, `pause`, and `restart` also take no arguments.
 
-Navigation commands submit intent through the existing 3D capsule follower and
-preserve its authored enabled setting.
+`navigation.*` commands submit intent through the [3D capsule follower](navigation.md).
+`navigation2d.*` commands use the [world XY grid and swept-circle follower](navigation2d-following.md).
+Both preserve the follower's authored enabled setting; physics owns displacement.
 Every explicit command increments a request revision, including another request
 for the same goal. Prior arrival/failure is hidden while that request is pending.
-`inspect_navigation_request` exposes submitted and sampled revisions, the latest
-explicit request kind (`move_to` or `cancel`), destination, status and reason.
-Legacy Rust policy edits that clear a destination do not claim an explicit cancel. Conditions refer to the follower's latest request, not a private
-ticket retained by each caller. Multiple owners targeting one follower share and
-replace its policy in deterministic owner order; normally give a follower one
-behavior owner. `failed` includes blocked and unreachable outcomes; `blocked`
-selects physical blocking specifically. Cancellation removes route intent while
-preserving the capsule's existing airborne/gravity behavior. It does not teleport,
-zero physical state or take displacement authority from a root-motion consumer.
-These adapters do not add a 2D pathfinder.
+`inspect_navigation_request` and `inspect_navigation2d_request` expose submitted
+and sampled revisions, the latest explicit request kind (`move_to` or `cancel`),
+destination, pending state, status and reason. Direct policy edits that clear a
+destination do not claim an explicit cancel. Conditions refer to the follower's
+latest request, not a private ticket retained by each caller. Multiple owners
+targeting one follower share and replace its policy in deterministic owner order;
+normally give a follower one behavior owner. `failed` includes blocked and
+unreachable outcomes; inspect the retained reason to distinguish routing failure,
+retry exhaustion and physical obstruction.
+
+3D cancellation preserves the capsule's existing airborne/gravity behavior and
+cannot take displacement authority from a root-motion consumer. 2D cancellation
+clears future route movement and queued motor intent. The 2D follower routes over
+an explicit static grid with conservative radius-plus-skin clearance; use
+[guarded grid authoring](navigation2d-authoring.md) to prepare that source. It does
+not plan platformer jumps, support/drop motion or moving-obstacle avoidance.
 
 Interaction conditions use the target binding (or owner) and an explicit second
 entity argument:
@@ -224,11 +236,19 @@ Standalone blend graphs have no authoritative clip event source and reject named
 clip/completion conditions (their overall playing state remains inspectable). Existing pose blending, root-motion
 extraction and physical displacement ownership remain in their subsystems.
 
-To compose an independent factory:
+Trail commands delegate to the [typed trail controls](trails.md#controls-and-source-changes)
+before `features.trails` samples the current tick. Pause freezes history, stop
+drains it, and restart clears history and binds the current source. Named bindings
+select an emitter; omitting `target` selects the behavior owner. These commands
+never move the sampled point. Use [trail authoring](trails-authoring.md) to prepare
+sources and isolated previews without executing live behavior commands.
+
+To compose an independent factory, matching the scaffold's registration order:
 
 ```rust
 let mut behaviors = engine_features::BehaviorRegistry::builtin();
 engine_physics::register_navigation_behaviors(&mut behaviors)?;
+engine_physics2d::register_navigation2d_behaviors(&mut behaviors)?;
 engine_physics::register_physics_behaviors(&mut behaviors)?;
 engine_physics2d::register_physics2d_behaviors(&mut behaviors)?;
 behaviors.install(&mut builder)?;
@@ -236,28 +256,31 @@ builder.add_plugin(engine_physics::PhysicsPlugin)?;
 builder.add_plugin(engine_physics2d::Physics2dPlugin)?;
 builder.add_plugin(engine_features::FeaturesPlugin)?;
 builder.add_plugin(engine_physics::PhysicsNavigationPlugin)?;
+builder.add_plugin(engine_physics2d::PhysicsNavigation2dPlugin)?;
 builder.add_plugin(engine_physics::PhysicsBehaviorPlugin)?;
 builder.add_plugin(engine_physics2d::Physics2dBehaviorPlugin)?;
 ```
 
 `engine_runtime::gameplay_behavior_registry()` returns the same combined registry
 for factories already depending on the runtime crate. Feature-only factories get
-sprite/rig/controller adapters in `BehaviorRegistry::builtin()`. Keep physics
-capabilities and their corresponding runtime plugins paired. Authoring-only builders
-can use `PhysicsBehaviorTypesPlugin` / `Physics2dBehaviorTypesPlugin` after feature
-and physics types to validate subscriptions without running a solver.
+sprite/rig/controller and trail adapters in `BehaviorRegistry::builtin()`. Keep
+physics capabilities and their corresponding runtime plugins paired. Authoring-only
+builders can use `PhysicsBehaviorTypesPlugin` / `Physics2dBehaviorTypesPlugin`
+after feature and physics types to validate subscriptions without running a solver.
 
 ## Capabilities and authority
 
 `BehaviorRegistry::builtin().descriptors()` returns discoverable command and
 condition contracts. Builtin commands control sequences, particle playback/bursts,
-nonspatial audio cues, sprite/rig playback, typed animation and behavior
-parameters, named broadcasts and UI locales. Builtin conditions compare typed
-scalars, inspect animation/sequence playback and inspect toggle/numeric/text UI values.
+trail playback/history, nonspatial audio cues, sprite/rig playback, animated tiles, typed animation
+and behavior parameters, named broadcasts and UI locales. Builtin conditions compare
+typed scalars, inspect animation/sequence playback and inspect toggle/numeric/text
+UI values.
 
 Behavior runs after typed widget/locale input consumers and before UI resolution,
-sequence, animation decisions/playback, physics, mixer and particle consumers. Widget edits can
-therefore drive an authored behavior and update its locale during the same tick.
+sequence, animation decisions/playback, navigation followers, physics, mixer,
+particle and trail consumers. Widget edits can therefore drive an authored behavior
+and update its locale during the same tick.
 Sequence markers are deliberately observed from the preceding producer tick.
 
 All commands call existing public subsystem controls. Sequences retain exclusive
@@ -337,3 +360,8 @@ tests. `node crates/engine_runtime/examples/verify_behavior_integrations.mjs` bu
 one engine-only fixture for native and Wasm and compares the complete result,
 including request state, producer observations and saved continuation. This helper
 writes its reports under `target/`; it does not run a browser or render audio.
+
+`cargo test -p engine_features --test trails_behavior --locked` drives all five
+trail commands through named bindings and verifies exact restored continuation.
+The [2D follower checks](navigation2d-following.md#behavior-capabilities-and-checks)
+and [trail checks](trails.md#verification) cover their separate native/Wasm fixtures.

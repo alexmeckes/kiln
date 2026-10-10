@@ -148,3 +148,17 @@ unlit content and read-only rendering. Use task-owned ports; port 4180 remains
 reserved. The [UI controls guide](../docs/ui-controls.md) defines the real DOM
 fixture and input checks. Retain new reports under an unused `test-results/`
 directory; earlier screenshots do not verify a later build.
+
+## Trails and ribbon effects
+
+`node crates/engine_features/examples/verify_trails.mjs` builds the native/Wasm
+trail fixture and compares complete snapshots, catalogs, source-bound histories,
+render strips and saved continuation. It also checks the shared isolated preview
+stimulus; JavaScript does not duplicate its simulation. Outputs are generated
+under `target/` and must be regenerated after simulation changes.
+
+After fresh native CLI and Wasm builds, use
+`node scripts/check-trails-browser.mjs --output test-results/NEW-TRAIL-RUN` for
+real WebGPU and WebGL ribbon pixels, ordering and immutable draw checks. The helper
+serves only static fixtures on an ephemeral loopback port, never port 4180, and
+opens no audio device. See [trails](../docs/trails.md) for geometry and preview bounds.

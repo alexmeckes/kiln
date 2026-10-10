@@ -1242,6 +1242,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         "sprites" => {
             project.sprites(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
+        "trails" => {
+            project.trails(serde_json::from_value(args).map_err(crate::serialization_error)?)
+        }
         "effects" => {
             project.effects(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }

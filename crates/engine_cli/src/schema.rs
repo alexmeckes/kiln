@@ -16,7 +16,7 @@ fn contracts() -> Vec<OperationContract> {
     use crate::{
         asset_pipeline, audio, behavior, changes, character, collider, debug, discovery, effects,
         material, navigation, navigation2d, profile, progress, query, scenario, sequence, sprites,
-        store, tiles, transaction, ui, world,
+        store, tiles, trails, transaction, ui, world,
     };
     let legacy = [
         (
@@ -41,6 +41,7 @@ fn contracts() -> Vec<OperationContract> {
             navigation2d::request_schema,
         ),
         ("effects", "effects_schema", effects::request_schema),
+        ("trails", "trails_schema", trails::request_schema),
         ("tiles", "tiles_schema", tiles::request_schema),
         ("sprites", "sprites_schema", sprites::request_schema),
         ("audio", "audio_schema", audio::request_schema),
@@ -107,6 +108,7 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
             "Inspect or prepare guarded XY grids and query bounded clearance-aware routes."
         }
         "effects" => "Inspect and preview isolated particle emitters and candidate effects.",
+        "trails" => "Inspect, prepare and preview guarded trail histories and ribbons.",
         "tiles" => {
             "Inspect, prepare and preview semantic level maps, terrain rules and animated tiles."
         }

@@ -71,7 +71,8 @@ pub const COLLIDER: &str = "engine.collider@1";
 pub const PHYSICS_STATE: &str = "engine.physics.state@1";
 pub const PHYSICS_SETTINGS: &str = "engine.physics.settings@1";
 const MAX_BODIES: usize = 2048;
-const BACKEND: &str = "rapier3d-0.36.0-f32-enhanced-determinism-postcard7-convex-compound-groups";
+const BACKEND: &str =
+    "rapier3d-0.36.0-f32-enhanced-determinism-postcard8-convex-compound-groups-noop-reconcile";
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -469,6 +470,18 @@ impl Plugin for PhysicsPlugin {
         {
             step_descriptor = step_descriptor.after("features.behavior");
         }
+        // Features can be installed first. Trail samples must observe the
+        // completed physical transform regardless of plugin registration order.
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "features.trails")
+            })
+        {
+            step_descriptor = step_descriptor.before("features.trails");
+        }
         builder.add_system(step_descriptor, step)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("physics.reconcile")
@@ -791,16 +804,20 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             );
         } else {
             let link = physics.links.get_mut(&id).unwrap();
-            let body = &mut physics.world.bodies[link.body];
-            if transform != link.last_transform {
-                if config.kind == "kinematic" && !character {
-                    body.set_next_kinematic_position(pose(&transform));
-                } else {
-                    body.set_position(pose(&transform), true);
+            // Rapier's mutable indexing queues a body as modified even when no
+            // setter runs. Preserve complete solver state during a no-op edit.
+            if transform != link.last_transform || config.velocity != link.config.velocity {
+                let body = &mut physics.world.bodies[link.body];
+                if transform != link.last_transform {
+                    if config.kind == "kinematic" && !character {
+                        body.set_next_kinematic_position(pose(&transform));
+                    } else {
+                        body.set_position(pose(&transform), true);
+                    }
                 }
-            }
-            if config.velocity != link.config.velocity {
-                body.set_linvel(Vector::from_array(config.velocity), true);
+                if config.velocity != link.config.velocity {
+                    body.set_linvel(Vector::from_array(config.velocity), true);
+                }
             }
             link.config = config;
             link.last_transform = transform;
@@ -1132,6 +1149,43 @@ mod tests {
             run.snapshot().unwrap().state_hash,
             restored.snapshot().unwrap().state_hash
         );
+    }
+    #[test]
+    fn no_op_reconciliation_preserves_solver_bytes_and_continued_motion() {
+        for phase in ["initial", "active", "contact", "sleeping"] {
+            let mut run = engine();
+            let mut reached = phase == "initial";
+            for _ in 0..600 {
+                if reached {
+                    break;
+                }
+                run.step(InputState::default()).unwrap();
+                let physics = run.world().resource::<PhysicsState>().unwrap();
+                let sleeping = physics.world.bodies[physics.links[BALL].body].is_sleeping();
+                reached = match phase {
+                    "active" => !sleeping && physics.contacts.is_empty(),
+                    "contact" => !sleeping && !physics.contacts.is_empty(),
+                    "sleeping" => sleeping && !physics.contacts.is_empty(),
+                    _ => unreachable!(),
+                };
+            }
+            assert!(reached, "Fixture never reached {phase} physics");
+            let before = run.checkpoint().unwrap();
+            let mut candidate = run.edited_candidate(|_| Ok(())).unwrap();
+            assert_eq!(candidate.checkpoint().unwrap(), before, "{phase}");
+            candidate = candidate.edited_candidate(|_| Ok(())).unwrap();
+            assert_eq!(candidate.checkpoint().unwrap(), before, "Repeated {phase}");
+            for _ in 0..60 {
+                run.step(InputState::default()).unwrap();
+                candidate.step(InputState::default()).unwrap();
+                assert_eq!(
+                    candidate.checkpoint().unwrap(),
+                    run.checkpoint().unwrap(),
+                    "Continued {phase} at tick {}",
+                    run.tick()
+                );
+            }
+        }
     }
     #[test]
     fn sensor_events_do_not_block_falling_bodies() {

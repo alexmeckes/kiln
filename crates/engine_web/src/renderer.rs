@@ -171,6 +171,11 @@ impl ArenaRenderer {
         self.renderer.draw_particles_preview_json(json)
     }
 
+    /// Draw immutable, detached Rust trail presentation without a live runtime.
+    pub fn draw_trails_preview_json(&mut self, json: &str) -> Result<(), JsValue> {
+        self.renderer.draw_trails_preview_json(json)
+    }
+
     pub fn frame_scene(&mut self, simulation: &WasmSimulation) {
         let engine = simulation.simulation().engine();
         self.renderer.frame_scene(
@@ -251,7 +256,7 @@ impl ArenaRenderer {
         let engine = simulation.simulation().engine();
         self.renderer.render_asset_ids(
             engine.presentation_ref(),
-            engine_features::particle_texture_ids(engine.world()),
+            effect_texture_ids(engine.world()),
         )
     }
 
@@ -259,7 +264,7 @@ impl ArenaRenderer {
         let engine = simulation.simulation().engine();
         self.renderer.missing_textures(
             engine.presentation_ref(),
-            engine_features::particle_texture_ids(engine.world()),
+            effect_texture_ids(engine.world()),
         )
     }
 
@@ -314,8 +319,9 @@ impl ArenaRenderer {
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
         let particles = engine_features::extract_particles(engine.world()).map_err(error)?;
+        let trails = engine_features::extract_trails(engine.world()).map_err(error)?;
         self.renderer
-            .draw_entities(engine.presentation_ref(), &particles)?;
+            .draw_entities_with_trails(engine.presentation_ref(), &particles, &trails)?;
         self.last_interpolation_alpha = 1.;
         Ok(())
     }
@@ -335,8 +341,20 @@ impl ArenaRenderer {
             .entities(engine, alpha)
             .map_err(error)?;
         let particles = engine_features::extract_particles(engine.world()).map_err(error)?;
-        self.renderer.draw_entities(&entities, &particles)?;
+        let trails = engine_features::extract_trails(engine.world()).map_err(error)?;
+        self.renderer
+            .draw_entities_with_trails(&entities, &particles, &trails)?;
         self.last_interpolation_alpha = alpha;
         Ok(())
     }
+}
+
+/// Authored texture declarations include dormant emitters. Admission and cache
+/// retention must not depend on whether an effect happens to be drawing now.
+fn effect_texture_ids(world: &engine_core::EngineWorld) -> Vec<String> {
+    let mut ids = engine_features::particle_texture_ids(world);
+    ids.extend(engine_features::trail_texture_ids(world));
+    ids.sort();
+    ids.dedup();
+    ids
 }

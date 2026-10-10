@@ -45,6 +45,10 @@ mod sprites_gpu;
 mod texture;
 #[path = "renderer_texture_gpu.rs"]
 mod texture_gpu;
+#[path = "renderer_trails.rs"]
+mod trails;
+#[path = "renderer_trails_gpu.rs"]
+mod trails_gpu;
 use camera::Camera;
 #[path = "renderer_transform.rs"]
 mod transform;
@@ -207,6 +211,7 @@ struct Batch {
 enum TransparentDraw<'a> {
     Mesh(usize),
     Particles(sprites::QuadBatch<'a>),
+    Trail(trails::Batch<'a>),
 }
 
 struct ScenePipelines {
@@ -217,6 +222,10 @@ struct ScenePipelines {
     additive_particles: wgpu::RenderPipeline,
     sprites: wgpu::RenderPipeline,
     additive_sprites: wgpu::RenderPipeline,
+    trails: wgpu::RenderPipeline,
+    additive_trails: wgpu::RenderPipeline,
+    trails_xy: wgpu::RenderPipeline,
+    additive_trails_xy: wgpu::RenderPipeline,
 }
 
 pub struct SceneRenderer {
@@ -235,6 +244,11 @@ pub struct SceneRenderer {
     particle_culled: usize,
     particle_hidden: usize,
     particle_batch_count: usize,
+    trail_buffer: wgpu::Buffer,
+    trail_capacity: usize,
+    trail_statistics: trails::Statistics,
+    trail_vertex_count: usize,
+    trail_batch_count: usize,
     white_sprite: wgpu::BindGroup,
     lighting2d_buffer: wgpu::Buffer,
     lighting2d_counts: [usize; 3],
@@ -566,7 +580,27 @@ impl SceneRenderer {
                 ],
                 immediate_size: 0,
             });
+        let make_trails = |format, depth_test, additive| {
+            trails_gpu::pipeline(
+                &device,
+                trails_gpu::Layouts {
+                    camera: &camera_layout,
+                    texture: &texture_layout,
+                    material: &material_layout,
+                },
+                trails_gpu::Configuration {
+                    depth_test,
+                    additive,
+                    format,
+                    program: &default_program,
+                },
+            )
+        };
         let make_scene = |format| ScenePipelines {
+            trails: make_trails(format, true, false),
+            additive_trails: make_trails(format, true, true),
+            trails_xy: make_trails(format, false, false),
+            additive_trails_xy: make_trails(format, false, true),
             sprites: sprites_gpu::pipeline(
                 &device,
                 sprites_gpu::Layouts {
@@ -653,6 +687,8 @@ impl SceneRenderer {
         );
         let overlay_pipeline =
             line_pipeline(&device, &shader, &simple_layout, post::DISPLAY_FORMAT, true);
+        let trail_capacity = 256;
+        let trail_buffer = trails_gpu::vertex_buffer(&device, trail_capacity);
         let particle_capacity = 256;
         let particle_buffer = sprites_gpu::instance_buffer(&device, particle_capacity);
         let white_sprite = texture_gpu::bind(
@@ -742,6 +778,11 @@ impl SceneRenderer {
             particle_culled: 0,
             particle_hidden: 0,
             particle_batch_count: 0,
+            trail_buffer,
+            trail_capacity,
+            trail_statistics: Default::default(),
+            trail_vertex_count: 0,
+            trail_batch_count: 0,
             white_sprite,
             lighting2d_buffer,
             lighting2d_counts: [0; 3],
@@ -854,6 +895,22 @@ impl SceneRenderer {
             "billboard_order":"shared blended-mesh camera depth far-to-near, entity UUID, primitive/particle serial",
             "depth":"billboards test opaque depth and never write depth; XY shares 2D overlay composition",
             "limits":"center sorting does not solve intersecting transparency; no particle shadows or picking"
+        });
+        value["trails"] = serde_json::json!({
+            "strip_count": self.trail_statistics.strips, "point_count": self.trail_statistics.points,
+            "visible_strips": self.trail_statistics.visible_strips, "hidden_strips": self.trail_statistics.hidden_strips,
+            "culled_segments": self.trail_statistics.culled_segments, "degenerate_segments": self.trail_statistics.degenerate_segments,
+            "split_joins": self.trail_statistics.split_joins, "vertex_count": self.trail_vertex_count,
+            "draw_count": self.trail_batch_count, "vertex_capacity": self.trail_capacity,
+            "vertex_buffer_bytes": self.trail_capacity * std::mem::size_of::<trails::Vertex>(),
+            "maximum_emitters": trails::MAX_EMITTERS, "maximum_points_per_emitter": trails::MAX_POINTS_PER_EMITTER,
+            "maximum_points": trails::MAX_POINTS, "maximum_vertices": trails::MAX_VERTICES,
+            "geometry": "shared-edge clamped miter, at most twice local half-width; short corners narrow; butt caps",
+            "clock": "immutable completed fixed-tick projection; extrusion never samples history",
+            "material": "unlit linear RGBA, whole sRGB texture, linear clamp mip zero; alpha or additive",
+            "xy_order": "shared sprite layer, world Z, emitter UUID, primitive kind, point serial",
+            "billboard_order": "shared mesh/particle depth far-to-near, UUID, primitive kind, point serial",
+            "limits": "view-degenerate segments split; intersecting transparency uses approximate center sorting; no lights, shadows or picking"
         });
         value["lighting2d"] = serde_json::json!({
             "maximum_lights":engine_model::MAX_LIGHTS2D,
@@ -1800,6 +1857,15 @@ impl SceneRenderer {
     /// Draw a detached, bounded authoring preview through the game quad path.
     /// A dedicated renderer/canvas keeps its camera and GPU cache independent.
     /// This method has no simulation reference and cannot advance effect clocks.
+    /// Detached projection only: this method has no simulation or source authority.
+    pub fn draw_trails_preview_json(&mut self, json: &str) -> Result<(), JsValue> {
+        if json.len() > 2_000_000 {
+            return Err(error("Trail preview JSON exceeds 2 MB"));
+        }
+        let strips: Vec<engine_features::TrailRenderStrip> =
+            serde_json::from_str(json).map_err(error)?;
+        self.draw_entities_with_trails(&[], &[], &strips)
+    }
     pub fn draw_particles_preview_json(&mut self, json: &str) -> Result<(), JsValue> {
         if json.len() > 2 * 1024 * 1024 {
             return Err(error("Particle preview exceeds 2 MiB"));
@@ -2286,6 +2352,14 @@ impl SceneRenderer {
         entities: &[RenderEntity],
         particles: &[engine_features::ParticleRenderInstance],
     ) -> Result<(), JsValue> {
+        self.draw_entities_with_trails(entities, particles, &[])
+    }
+    pub fn draw_entities_with_trails(
+        &mut self,
+        entities: &[RenderEntity],
+        particles: &[engine_features::ParticleRenderInstance],
+        trails: &[engine_features::TrailRenderStrip],
+    ) -> Result<(), JsValue> {
         let config = self.selected_render_config(entities)?;
         let key = post::key(&config, [self.config.width, self.config.height]);
         let prepared = self
@@ -2315,7 +2389,7 @@ impl SceneRenderer {
                 self.gizmos = false;
                 self.update_camera();
                 let before = self.post_pass_count;
-                self.draw_view(entities, particles, target, &prepared.config.post)?;
+                self.draw_view(entities, particles, trails, target, &prepared.config.post)?;
                 self.view_receipts.push(serde_json::json!({
                     "id": view.id,
                     "size": view.size,
@@ -2333,6 +2407,7 @@ impl SceneRenderer {
             self.draw_view(
                 entities,
                 particles,
+                trails,
                 &prepared.primary,
                 &prepared.config.post,
             )?;
@@ -2552,10 +2627,34 @@ impl SceneRenderer {
             }
         }
     }
+    fn draw_trail_batch(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        chunk: &trails::Batch<'_>,
+        material: &MaterialKey,
+    ) {
+        let pipelines = self.scene_pipelines();
+        let pipeline = match (chunk.dimension, chunk.additive) {
+            (engine_features::TrailDimension::Xy, false) => &pipelines.trails_xy,
+            (engine_features::TrailDimension::Xy, true) => &pipelines.additive_trails_xy,
+            (engine_features::TrailDimension::Billboard, false) => &pipelines.trails,
+            (engine_features::TrailDimension::Billboard, true) => &pipelines.additive_trails,
+        };
+        let texture = chunk
+            .texture
+            .map_or(&self.white_sprite, |id| &self.textures[id].sprite_linear);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.camera_group, &[]);
+        pass.set_bind_group(1, texture, &[]);
+        pass.set_bind_group(2, &self.materials[material], &[]);
+        pass.set_vertex_buffer(0, self.trail_buffer.slice(..));
+        pass.draw(chunk.start..chunk.end, 0..1);
+    }
     fn draw_view(
         &mut self,
         entities: &[RenderEntity],
         particle_instances: &[engine_features::ParticleRenderInstance],
+        trail_strips: &[engine_features::TrailRenderStrip],
         target: &post::Target,
         settings: &engine_model::PostProcessSettings,
     ) -> Result<(), JsValue> {
@@ -2579,6 +2678,29 @@ impl SceneRenderer {
             &hidden_emitters,
         )
         .map_err(error)?;
+        let trail_frame =
+            trails::frame(trail_strips, &self.camera, self.aspect(), &hidden_emitters)
+                .map_err(error)?;
+        for chunk in &trail_frame.chunks {
+            if let Some(texture) = chunk.texture
+                && !self.textures.contains_key(texture)
+            {
+                return Err(error(format!("Trail texture {texture} is not loaded")));
+            }
+        }
+        self.trail_vertex_count = trail_frame.vertices.len();
+        self.trail_statistics = trail_frame.statistics;
+        if trail_frame.vertices.len() > self.trail_capacity {
+            self.trail_capacity = trail_frame.vertices.len().next_power_of_two();
+            self.trail_buffer = trails_gpu::vertex_buffer(&self.device, self.trail_capacity);
+        }
+        if !trail_frame.vertices.is_empty() {
+            self.queue.write_buffer(
+                &self.trail_buffer,
+                0,
+                bytemuck::cast_slice(&trail_frame.vertices),
+            );
+        }
         self.particle_count = particle_instances.len();
         self.particle_culled = particle_frame.culled;
         self.particle_hidden = particle_frame.hidden;
@@ -2594,7 +2716,14 @@ impl SceneRenderer {
                 return Err(error(format!("Quad texture {texture} is not loaded")));
             }
         }
-        let sprite_batches = sprites::batches(&sprite_quads);
+        let xy_draws = trails::xy_draws(&sprite_quads, &trail_frame.chunks);
+        let sprite_batches: Vec<_> = xy_draws
+            .iter()
+            .filter_map(|draw| match draw {
+                trails::XyDraw::Quads(batch) => Some(*batch),
+                trails::XyDraw::Trail(_) => None,
+            })
+            .collect();
         self.sprite_count = sprite_quads.len() as u32;
         self.sprite_batch_count = sprite_batches.len() as u32;
         if sprite_quads.len() > self.sprite_capacity {
@@ -2836,11 +2965,33 @@ impl SceneRenderer {
                 item: particles::TransparentItem::Particle(index),
             });
         }
+        for (index, chunk) in trail_frame
+            .chunks
+            .iter()
+            .enumerate()
+            .filter(|(_, chunk)| chunk.dimension == engine_features::TrailDimension::Billboard)
+        {
+            transparent_order.push(particles::TransparentEntry {
+                depth: chunk.depth,
+                entity: chunk.entity,
+                index: chunk.serial,
+                item: particles::TransparentItem::Trail(index),
+            });
+        }
         particles::sort_transparent(&mut transparent_order);
         let mut transparent_draws: Vec<TransparentDraw<'_>> = Vec::new();
         let mut billboard_instances = Vec::with_capacity(particle_frame.billboards.len());
         for entry in transparent_order {
             match entry.item {
+                particles::TransparentItem::Trail(index) => {
+                    let chunk = &trail_frame.chunks[index];
+                    if let Some(TransparentDraw::Trail(last)) = transparent_draws.last_mut()
+                        && last.append(chunk)
+                    {
+                        continue;
+                    }
+                    transparent_draws.push(TransparentDraw::Trail(trails::Batch::new(chunk)));
+                }
                 particles::TransparentItem::Mesh(index) => {
                     transparent_draws.push(TransparentDraw::Mesh(index))
                 }
@@ -2866,6 +3017,14 @@ impl SceneRenderer {
                 }
             }
         }
+        self.trail_batch_count = transparent_draws
+            .iter()
+            .filter(|draw| matches!(draw, TransparentDraw::Trail(_)))
+            .count()
+            + xy_draws
+                .iter()
+                .filter(|draw| matches!(draw, trails::XyDraw::Trail(_)))
+                .count();
         self.particle_batch_count = transparent_draws
             .iter()
             .filter(|draw| matches!(draw, TransparentDraw::Particles(_)))
@@ -3098,6 +3257,9 @@ impl SceneRenderer {
             }
             for draw in transparent_draws {
                 match draw {
+                    TransparentDraw::Trail(batch) => {
+                        self.draw_trail_batch(&mut pass, &batch, &particle_material);
+                    }
                     TransparentDraw::Mesh(index) => {
                         self.draw_mesh_batch(&mut pass, &batches[index], &skin_bindings)
                     }
@@ -3115,14 +3277,23 @@ impl SceneRenderer {
                     }
                 }
             }
-            for (batch, material) in sprite_batches.iter().zip(&sprite_materials) {
+            let mut sprite_material_index = 0;
+            for draw in xy_draws {
+                let trails::XyDraw::Quads(batch) = draw else {
+                    if let trails::XyDraw::Trail(batch) = draw {
+                        self.draw_trail_batch(&mut pass, &batch, &particle_material);
+                    }
+                    continue;
+                };
+                let material = &sprite_materials[sprite_material_index];
+                sprite_material_index += 1;
                 pass.set_pipeline(if batch.additive {
                     &self.scene_pipelines().additive_sprites
                 } else {
                     &self.scene_pipelines().sprites
                 });
                 pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.set_bind_group(1, self.quad_texture(batch), &[]);
+                pass.set_bind_group(1, self.quad_texture(&batch), &[]);
                 pass.set_bind_group(2, &self.materials[material], &[]);
                 if let Some(id) = &material.program {
                     let programs = self.programs.borrow();

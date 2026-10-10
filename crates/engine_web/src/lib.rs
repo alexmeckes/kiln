@@ -43,6 +43,24 @@ pub fn default_scene_json() -> Result<String, JsValue> {
     serde_json::to_string_pretty(&sample_scene()).map_err(error)
 }
 
+/// Bounded detached trail preview using the same Rust stimulus and history as
+/// native authoring. No selected-game startup or live simulation is executed.
+#[wasm_bindgen]
+pub fn preview_trails_json(
+    scene_json: &str,
+    emitter: &str,
+    request_json: &str,
+) -> Result<String, JsValue> {
+    initialize();
+    let scene = engine_runtime::parse_scene(scene_json).map_err(scene_error)?;
+    let request = engine_model::parse_unique_json(request_json, 65_536).map_err(error)?;
+    let request: engine_features::TrailPreviewRequest =
+        serde_json::from_value(request).map_err(error)?;
+    let preview = engine_features::preview_trails(&scene, emitter, &request).map_err(error)?;
+    let value = serde_json::to_value(preview).map_err(error)?;
+    serde_json::to_string(&value).map_err(error)
+}
+
 #[wasm_bindgen]
 pub struct WasmSimulation {
     runtime: BrowserRuntime,
@@ -318,6 +336,23 @@ impl WasmSimulation {
     /// pools, stepping the runtime or populating presentation caches.
     pub fn particles_state_json(&self) -> Result<String, JsValue> {
         let view = particles::observe(self.simulation().engine()).map_err(error)?;
+        serde_json::to_string(&view).map_err(error)
+    }
+
+    /// Immutable complete ribbon presentation. Float transport matches native
+    /// JSON Value observations exactly; drawing and inspection never step history.
+    pub fn trails_json(&self) -> Result<String, JsValue> {
+        let strips =
+            engine_features::extract_trails(self.simulation().engine().world()).map_err(error)?;
+        let value = serde_json::to_value(strips).map_err(error)?;
+        serde_json::to_string(&value).map_err(error)
+    }
+
+    /// Compact trail source/clock/counter observations without copying histories
+    /// or advancing the runtime. Full history remains available in checkpoints.
+    pub fn trails_state_json(&self) -> Result<String, JsValue> {
+        let view =
+            engine_features::inspect_trails(self.simulation().engine().world()).map_err(error)?;
         serde_json::to_string(&view).map_err(error)
     }
 

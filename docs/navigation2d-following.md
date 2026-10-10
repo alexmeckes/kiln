@@ -26,12 +26,16 @@ bundled runtime installs the bridge when a composed world contains
 }
 ```
 
+This example starts with a destination and speed 4. When omitted, `destination`
+defaults to `null` and `speed` to 2; the other policy settings use their defaults.
+Supply a valid grid UUID before admission.
+
 `grid` references an entity containing `GridMap` and `NavigationGrid2d`. The frame
 uses minimum world XY origin, +X columns and +Y rows, independent of its owner's
 transform. The map must represent the intended navigable space; colliders and
 `GridOccupant` do not silently carve or modify it.
 
-Speed is positive, at most 100 m/s and no greater than the motor's `max_speed`.
+Speed is 0.01–100 m/s and no greater than the motor's `max_speed`.
 Arrival radius is 0.001–1 world meters. Timing settings are 1–3,600 ticks, and
 `max_replans` is 0–16 automatic retries per explicit request. At most 64 followers,
 16 grids and 16,384 total navigation cells are supported. Each follower may exclude
@@ -42,12 +46,13 @@ Use `move_navigation2d_to(world, id, [x,y])` and `cancel_navigation2d(world, id)
 before `navigation2d.follow`. Both return a monotonically increasing request
 revision. A fresh same-goal request retries immediately and resets its automatic
 replan budget. Re-enabling a disabled follower starts a fresh planning activation
-with a new retry budget while preserving its explicit request revision. Direct authored policy edits remain observable but can wait for
-`replan_interval_ticks`; stale policy never continues moving while waiting.
+with a new retry budget while preserving its explicit request revision. Direct
+authored policy edits remain observable but can wait for `replan_interval_ticks`;
+stale policy never continues moving while waiting.
 
-The runtime state component is `engine.navigation_agent_state2d@1`. Inspect it or
-call `inspect_navigation2d_request` for request identity, pending state, typed
-status/reason, route/cursor, bounded counters, sampled input and actual motion.
+Call `inspect_navigation2d_request` for compact request identity, pending state,
+destination and typed status/reason. Inspect `engine.navigation_agent_state2d@1`
+for the full route/cursor, bounded counters, sampled input and actual motion.
 A direct destination clear does not fabricate an explicit cancel request.
 
 ## Clearance, progress and collision

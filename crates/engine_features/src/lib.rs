@@ -39,6 +39,7 @@ pub mod sequence_targets;
 pub mod sprite_animation;
 pub mod tile_animation;
 pub mod tiles;
+pub mod trails;
 pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
@@ -77,6 +78,7 @@ use serde_json::{Value, json};
 pub use sprite_animation::*;
 pub use tile_animation::*;
 pub use tiles::*;
+pub use trails::*;
 pub use ui::*;
 pub use ui_control::*;
 pub use ui_layout::*;
@@ -372,6 +374,7 @@ impl Plugin for FeaturesTypesPlugin {
         camera::register(builder)?;
         navigation::register(builder)?;
         particles::register(builder)?;
+        trails::register(builder)?;
         sprite_animation::register(builder)?;
         behavior_animation::register(builder)?;
         tiles::register(builder)?;
@@ -582,6 +585,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(ANIMATION_OBSERVATIONS)
                 .writes(ANIMATION_STATE)
                 .writes(PARTICLE_STATE)
+                .writes(TRAIL_STATE)
                 .writes(SPRITE_ANIMATION_STATE)
                 .writes(TILE_ANIMATION_STATE)
                 .writes(AUDIO_STATE)
@@ -613,6 +617,7 @@ impl Plugin for FeaturesPlugin {
             .before("features.audio")
             .before("features.audio_mixer")
             .before("features.particles")
+            .before("features.trails")
             .before("features.ui")
             .reads(sequence::SEQUENCE)
             .writes(sequence::SEQUENCE_STATE)
@@ -740,6 +745,24 @@ impl Plugin for FeaturesPlugin {
             particles = particles.after("physics.step");
         }
         builder.add_system(particles, particles::update)?;
+        // Trail history observes completed pose and movement. Reciprocal edges
+        // in each physics plugin cover the opposite plugin installation order.
+        let mut trails = SystemDescriptor::new("features.trails")
+            .after("features.rig")
+            .after("features.animation_blend")
+            .after("features.sequence")
+            .reads(TRAIL_EMITTER)
+            .reads("engine.transform3d@1")
+            .writes(TRAIL_STATE);
+        for step in ["physics.step", "physics2d.step"] {
+            if builder.catalog()["systems"]
+                .as_array()
+                .is_some_and(|systems| systems.iter().any(|system| system["name"] == step))
+            {
+                trails = trails.after(step);
+            }
+        }
+        builder.add_system(trails, trails::update)?;
         builder.add_system(
             SystemDescriptor::new("features.sprite_animation")
                 .writes(ANIMATION_OBSERVATIONS)
@@ -766,6 +789,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(SPRITE_ANIMATION_STATE)
                 .writes(TILE_ANIMATION_STATE)
                 .writes(PARTICLE_STATE)
+                .writes(TRAIL_STATE)
                 .writes(AUDIO_STATE)
                 .writes(AUDIO_MIXER_STATE)
                 .writes(UI_STATE),
@@ -794,6 +818,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     audio::validate_world(world)?;
     audio_mixer::validate_world(world)?;
     particles::validate_world(world)?;
+    trails::validate_world(world)?;
     sprite_animation::validate_world(world)?;
     tile_animation::validate_world(world)?;
     behavior_animation::validate_world(world)?;
@@ -822,6 +847,7 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     audio::initialize(world, context)?;
     audio_mixer::initialize(world, context)?;
     particles::initialize(world, context)?;
+    trails::initialize(world, context)?;
     sprite_animation::initialize(world, context)?;
     tile_animation::initialize(world, context)?;
     for id in world.query::<UiElement>() {

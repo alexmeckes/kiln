@@ -139,6 +139,15 @@ Validate newly admitted emitters before sampling. The emission clock advances
 only while emitting; preserve its relation to the age clock and legacy sampler
 lanes. Preview burst overrides affect startup births, not authored schedules.
 
+`docs/trails.md` defines bounded fixed-tick point histories and read-only ribbon
+presentation. Sample after solved rig and physical movement; controls run before
+`features.trails`. World points retain birth positions; local points follow the
+owner and need relative target motion. Pausing freezes age; stopping drains;
+resuming starts a new strip. Only explicit restart binds changed live sources.
+Keep clocks, retained serial suffixes and strip breaks valid on restore. Candidate
+previews preserve original guards and validate the complete selected application
+before isolation; preview motion never becomes authored component data.
+
 `docs/sprites.md` defines named rectangular frames and fixed-tick sprite clips.
 Playback projects into presentation; never overwrite authored Sprite UVs/pivots
 with sampled frames. Game clip decisions run before `features.sprite_animation`.

@@ -3,7 +3,13 @@
 Use `engine navigation2d --project ROOT --request REQUEST.json`, MCP
 `engine_navigation2d`, or `POST /api/navigation2d`. All three call
 `Project::navigation2d` and return the same structured result. Discover its full
-request schema with `engine discover` or `engine schema` (`navigation2d_schema`).
+request schema with `engine schema` (`navigation2d_schema`), or send this request
+to `engine discover --project ROOT --request REQUEST.json`:
+
+```json
+{"operation":"get","kind":"operation","name":"navigation2d"}
+```
+
 The selected application must already be current; these operations never compile,
 run startup, step physics, or modify an authored file.
 

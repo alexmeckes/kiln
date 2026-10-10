@@ -25,6 +25,11 @@ pub(super) fn sprite(program: &str) -> String {
         &format!("{program}\n{SANITIZE}"),
     )
 }
+/// Ribbons share the unlit sprite fragment path while supplying their own
+/// sampled world-space triangle vertices rather than affine quad instances.
+pub(super) fn trail(program: &str) -> String {
+    format!("{}\n{}", sprite(program), include_str!("trails.wgsl"))
+}
 const SANITIZE: &str = r#"
 // Fragment arithmetic may overflow despite finite authored parameters. Keep
 // outputs bounded before they enter lighting or half-float attachments.

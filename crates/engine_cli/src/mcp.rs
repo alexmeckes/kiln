@@ -232,6 +232,10 @@ impl McpAdapter {
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
             ),
+            "engine_trails" => self.project.trails(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_material" => self.project.material(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -500,6 +504,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_effects",
             "Inspect authored particle emitters or run a bounded isolated preview. Returns original scene/catalog guards and deterministic state, render instances and saturation counters. Requires a current application; never starts gameplay, builds or writes. Persist candidate components with guarded apply/transact.",
             json!({"request":crate::effects::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_trails",
+            "Inspect bounded trail contracts, prepare complete guarded candidates, or preview Rust-driven motion and immutable ribbons. Requires current application and original scene/catalog guards for prepare/preview; never builds, writes, starts gameplay or steps a live game. Publish exact returned operations through guarded apply/transact.",
+            json!({"request":crate::trails::request_schema()}),
             vec!["request"],
             true,
         ),

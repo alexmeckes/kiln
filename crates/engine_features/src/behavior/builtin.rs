@@ -154,6 +154,7 @@ pub(super) fn registry() -> BehaviorRegistry {
     let mut registry = BehaviorRegistry::default();
     register_sequence_commands(&mut registry);
     register_particle_commands(&mut registry);
+    register_trail_commands(&mut registry);
     register_audio_commands(&mut registry);
     register_animation_commands(&mut registry);
     crate::register_animation_behaviors(&mut registry)
@@ -262,6 +263,34 @@ fn register_particle_commands(registry: &mut BehaviorRegistry) {
                 },
             )
             .unwrap();
+    }
+}
+
+fn register_trail_commands(registry: &mut BehaviorRegistry) {
+    // Controls delegate to the typed transport. They never sample history or
+    // write transforms; the ordered trail consumer owns those fixed-tick reads.
+    for (name, control) in [
+        (
+            "trails.play",
+            crate::play_trail as fn(&mut engine_core::EngineWorld, &str) -> Result<(), String>,
+        ),
+        ("trails.pause", crate::pause_trail),
+        ("trails.stop", crate::stop_trail),
+        ("trails.restart", crate::restart_trail),
+        ("trails.break", crate::break_trail),
+    ] {
+        registry.register_command(
+            descriptor(
+                name,
+                "Control bounded trail history through its typed transport. Play resumes with a break; pause freezes; stop drains; restart clears and binds current source; break disconnects the next sample.",
+                Some(crate::TRAIL_EMITTER),
+                &[],
+                &[crate::TRAIL_STATE],
+            ),
+            |_: &Empty| Ok(()),
+            |_, _, _: &Empty| Ok(()),
+            move |world, id, _: &Empty, _| control(world, id),
+        ).expect("Builtin trail behavior descriptors must be valid");
     }
 }
 

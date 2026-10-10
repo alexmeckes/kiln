@@ -35,6 +35,10 @@ mod skin;
 mod sprites;
 #[path = "renderer_texture.rs"]
 mod texture;
+#[path = "renderer_trails.rs"]
+mod trails;
+#[path = "renderer_trails_tests.rs"]
+mod trails_tests;
 #[path = "renderer_transform.rs"]
 mod transform;
 use glam::Vec3;
@@ -72,6 +76,7 @@ fn shader_validates_and_translates_every_entrypoint_to_webgl() {
     for source in [
         program_shader::mesh(&default).as_str(),
         program_shader::sprite(&default).as_str(),
+        program_shader::trail(&default).as_str(),
         include_str!("present.wgsl"),
         include_str!("post.wgsl"),
     ] {
