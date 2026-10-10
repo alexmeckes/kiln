@@ -414,9 +414,15 @@ fn load_decision(project: &Project, id: &str) -> Result<StoredDecision, CliError
     let mut paths = BTreeSet::new();
     for document in &receipt.documents {
         document::path(project, &document.path)?;
+        // Archived prefab dependencies retain absence guards through retries
+        // and recovery. This exception never permits an absent write decision.
+        let absent_prefab_read =
+            document::kind(&document.path)? == DocumentKind::Prefab && !document.write;
         if !paths.insert(&document.path)
             || Uuid::parse_str(&document.document_id).is_err()
-            || (document.before_revision.is_none() && document.after_revision.is_none())
+            || (document.before_revision.is_none()
+                && document.after_revision.is_none()
+                && !absent_prefab_read)
             || (!document.write && document.before_revision != document.after_revision)
             || (document::kind(&document.path)? == DocumentKind::Prefab && document.write)
             || (document::kind(&document.path)? != DocumentKind::Scene

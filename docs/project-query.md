@@ -75,6 +75,12 @@ Omitting `fields` returns identity/ownership metadata with an empty field list.
 Ownership is `local`, `prefab_source`, `prefab_instance_anchor` or
 `prefab_instance_member`. Source metadata identifies the template UUID, semantic
 prefab revision and template-local entity UUID; anchors have no source entity.
+Composed sources expose their resolved inherited/nested entities with
+`projection: "resolved_prefab"` and `effective_entity_id`. A missing root-local
+entity has `source_entity_id: null`; the returned row is not a direct source-edit
+path. Follow `provenance_operation: "prefab.inspect"` to inspect field origins and
+typed parameter contracts. Composition anchors also expose their pinned root.
+See [prefab composition](prefab-composition.md).
 Instance records identify their anchor UUID, instance UUID and authored source
 path. If the template source is inventoried, its current document path and exact
 revision are included separately. These are explicit link observations, not a

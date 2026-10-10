@@ -1,10 +1,11 @@
 # Tested prefab rollouts
 
-`change.prepare_prefab_rebase` prepares every scene instance linked to one
-explicit prefab source as one immutable change. Agents supply a compact intent
+`change.prepare_prefab_rebase` prepares every scene instance whose current or
+recorded dependency closure includes one explicit prefab source as one immutable
+change. Agents supply a compact intent
 and an original project observation; the engine derives the complete scene
 writes and read guards. It preserves placement, stable entity IDs, anchor
-components and explicit instance overrides. Any conflicting instance rejects the
+components, named instance parameters and explicit instance overrides. Any conflicting instance rejects the
 whole preparation.
 
 The operation uses the existing `Project::change`, CLI `engine change`, MCP
@@ -46,20 +47,39 @@ Legacy projects without a manifest must provide fixed cases explicitly. Test
 shapes and budgets are the same as ordinary [change preparation](changes.md).
 
 The source path must exactly match a discovered canonical `.prefab.json` path.
-Selection covers all scene anchors whose authored `link.source` equals that
-path, including inactive scenes. No label matching, inferred ownership, partial
-selection or automatic nested-prefab propagation occurs. The source's template
-UUID must agree with each link.
+Selection covers direct scene anchors and top-level composed instances whose
+current or recorded pinned closure includes that path, including inactive scenes.
+A removed dependency still matches its recorded closure so its former consumers
+are included. Nested entities form one ownership group under their top-level
+instance; they are not independently rebased. No label matching, inferred
+ownership or partial selection occurs. Each instance root retains its template
+UUID; a nested dependency does not become the instance root.
 Links with that same template UUID but a different or missing source are
 ambiguous provenance and block preparation. This includes historical path aliases;
 the operation never silently normalizes them, skips them or adopts unlinked data.
 
 Preparation checks every matched instance, including those already on the
 current template revision. For older instances it reads the archived baseline,
-verifies its semantic hash and template identity, and applies the existing pure
-rebase algorithm. Generated children must still match the old expansion plus
+verifies its semantic hash and template identity, and applies the pure rebase
+algorithm. Composed instances reconstruct their old root source and its exact
+pinned closure from immutable source archives. Named parameter arguments bind to
+the new source's parameter definitions; explicit instance overrides apply after
+those arguments. Removed parameters, incompatible bindings and invalid argument
+values reject the complete proposal. Generated children must still match the old expansion plus
 their explicit overrides. Untracked edits are conflicts; preparation never
 converts them into overrides or discards them.
+
+Pins are explicit. Updating `prefabs/door.prefab.json` does not change the door
+revision pinned by `prefabs/room.prefab.json`, or by a variant based on that room.
+To adopt the new door, explicitly update the room's source reference; to adopt
+the new room in a variant, update that variant's base reference. Observe the
+project again after these source decisions, then prepare the scene rollout.
+Selection is dependency-aware, but it does not rewrite source documents or chase
+latest dependency revisions. If the selected child changed while all matched
+parents retain their old pins, preparation returns
+`change_prefab_noop` with reason `pinned_dependencies_unchanged`, a bounded report
+and the pin policy. Direct already-current flat instances retain the
+`already_current` reason.
 
 The engine derives all read guards and world roots from the complete original
 inventory. A concurrent edit or newly discovered document invalidates that
@@ -71,7 +91,14 @@ validator. Scenes with no changes are read dependencies, not writes.
 The result is the ordinary `candidate_id`, with a `prefab_rebase` report that
 identifies the exact source revision, semantic template revision, matched,
 rebased and current instance counts, affected scenes and per-instance entity
-changes. The compact report includes up to 32 complete instance rows within a
+changes. Each row also identifies the root source and its previous/current
+semantic revision, whether selection came from the direct source or the
+current/recorded dependency closure, parameter/dependency counts, and the selected
+dependency's previous/current pins. `overrides` counts explicit instance overrides,
+excluding parameter-generated writes. For historical composed roots,
+`previous_document_revision` is null: the verified `previous_source_revision`
+and complete recorded closure identify the semantic baseline, without claiming
+the archive retained the original source file's whitespace. The compact report includes up to 32 complete instance rows within a
 64 KiB row budget, with explicit omission
 metadata and a hash of the complete report. An evaluation `bundle` retains the
 full report alongside the exact resolved scene writes and before/after inputs.
@@ -116,22 +143,24 @@ candidate. Repair the ownership/source problem, observe again, and reconsider
 the rollout. Never refresh an old observation blindly.
 
 The source inventory retains its 64-document/64 MiB limits. A rollout allows at
-most 256 matched instances; historical baselines have a separate cumulative
-64 MiB budget, and the full derivation report is capped at 1 MiB. At most 32
+most 256 matched instances; unique prefab source and historical baseline reads share a cumulative
+64 MiB preparation budget, and the full derivation report is capped at 1 MiB. At most 32
 conflicts are included in a failure reply, with omitted
 counts disclosed. Resolved writes retain the normal 8 MiB preparation request
 bound and all transaction and artifact limits. No matches and an entirely
 current, verified selection return explicit no-op errors instead of creating a
 meaningless candidate.
 
-Instances are rebased in deterministic scene-path and UUID order. Each rebase
-validates its resulting scene. A change that requires several temporarily
-invalid intermediate expansions can therefore be rejected even if a manually
-assembled final scene would be valid. This conservative contract does not
-reorder operations or weaken validation to find an accepted result.
+Instances are rebased in deterministic scene-path and UUID order. Each expansion
+checks its source, generated ownership, overrides and collision constraints.
+Whole-scene structural, declared-reference and asset validation runs after all
+independent roots have been replaced. Intermediate mixed generations are never
+published or evaluated. Any conflict rejects the complete proposal.
 
-This feature does not edit prefab sources, propagate nested templates, infer
-custom entity references, compile candidate Rust or migrate live game state.
+This feature does not edit prefab sources, automatically repin dependencies,
+infer custom entity references, compile candidate Rust or migrate live game state.
+Source updates and tested scene publication remain separate guarded decisions;
+grouped scene undo does not revert earlier source repins.
 
 ## Verification
 
@@ -142,7 +171,9 @@ python3 scripts/check-prefab-changes.py --output NEW_DIRECTORY --cache-from exam
 ```
 
 The tests exercise override and identity preservation, archive integrity,
-complete-selection conflicts, stale observations, transport parity, fixed native
+complete-selection conflicts, transitive selection, explicit-pin no-ops,
+removed dependency selection, parameter/override preservation, stale observations,
+transport parity, fixed native
 evidence, exact publication retries and grouped undo.
 
 The [acceptance record](prefab-changes-acceptance.json) separates the full CLI

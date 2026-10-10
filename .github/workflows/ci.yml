@@ -113,6 +113,7 @@ jobs:
       - run: node crates/engine_features/examples/verify_sprite_animation.mjs
       - run: node crates/engine_features/examples/verify_audio_mixer.mjs
       - run: node crates/engine_features/examples/verify_sequence.mjs
+      - run: node crates/engine_features/examples/verify_prefab_composition.mjs
       - run: node crates/engine_features/examples/verify_rig_camera.mjs
       - run: node crates/engine_features/examples/verify_animation_blend.mjs
       - run: node crates/engine_features/examples/verify_controller_conformance.mjs

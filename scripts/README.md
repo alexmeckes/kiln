@@ -100,3 +100,17 @@ and open `/sequence-capabilities.html?backend=webgpu` (then `backend=webgl`) usi
 the supported browser tools. The engine-only fixture checks 2D/3D property pixel
 changes, DOM UI, cue intent, ownership rejection and saved continuation. It creates
 no audio device and does not write a project. Native tests alone are not GPU proof.
+
+## Prefab composition verification
+
+`node crates/engine_features/examples/verify_prefab_composition.mjs` compares the
+complete native/Wasm resolution, provenance, parameter updates, snapshots and saved
+continuation of nested 2D/3D variants. It writes the generated browser input to
+`target/prefab-composition-native.json`; regenerate it after source changes.
+After matching CLI/Wasm builds, use the same read-only server on a task-owned port
+and open `/prefab-capabilities.html?backend=webgpu` and `backend=webgl` with the
+supported browser tools. The fixture checks actual parameter-driven pixel changes,
+stable entity IDs, one owning anchor, explicit override precedence and read-only
+rendering through the existing editor admission path. It creates no audio device.
+See [composition contracts](../docs/prefab-composition.md); the browser checks do
+not establish authoring guards or runtime continuation, which have separate tests.

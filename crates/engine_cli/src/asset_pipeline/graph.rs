@@ -10,7 +10,7 @@ use crate::{
     store::{SceneStore, digest, read_bounded},
     transaction::{DocumentGuard, MAX_DOCUMENTS, MAX_SOURCE_BYTES},
 };
-use engine_features::{PREFAB_INSTANCE, PrefabLink};
+use engine_features::{PREFAB_INSTANCE, PrefabLink, PrefabSource, prefab_source_revision};
 use engine_model::Scene;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -44,8 +44,10 @@ pub(crate) struct AssetGraph {
     pub inventory_hash: String,
     pub read_set: BTreeMap<String, DocumentGuard>,
     pub scenes: BTreeMap<String, Scene>,
-    /// Source templates are authored documents, separate from runnable scenes.
+    /// Effective source projections include inherited and nested entities. The
+    /// source document itself remains available separately for provenance.
     pub prefabs: BTreeMap<String, Scene>,
+    pub prefab_sources: BTreeMap<String, PrefabSource>,
     pub dependencies: Vec<AssetDependency>,
     pub world_roots: Vec<String>,
 }
@@ -75,6 +77,7 @@ pub(crate) fn observe(project: &Project) -> Result<AssetGraph, CliError> {
         read_set: BTreeMap::new(),
         scenes: BTreeMap::new(),
         prefabs: BTreeMap::new(),
+        prefab_sources: BTreeMap::new(),
         dependencies: Vec::new(),
         world_roots: Vec::new(),
     };
@@ -125,14 +128,11 @@ pub(crate) fn observe(project: &Project) -> Result<AssetGraph, CliError> {
             let bytes = read_bounded(&path, engine_model::MAX_JSON_BYTES as u64)?;
             let revision = digest(&bytes);
             if relative.ends_with(".prefab.json") {
-                let scene = parse_template(&relative, &bytes)?;
-                (
-                    scene.id.clone(),
-                    revision,
-                    Some(scene),
-                    "prefab",
-                    bytes.len(),
-                )
+                let source = crate::content::composition::parse_source_bytes(&bytes)
+                    .map_err(|error| document_error(&relative, error))?;
+                let id = source.id.clone();
+                graph.prefab_sources.insert(relative.clone(), source);
+                (id, revision, None, "prefab", bytes.len())
             } else {
                 let id = super::validate_record_bytes(&bytes)
                     .map_err(|error| document_error(&relative, error))?;
@@ -162,14 +162,10 @@ pub(crate) fn observe(project: &Project) -> Result<AssetGraph, CliError> {
                 &scene,
                 &mut graph.dependencies,
             )?;
-            if document_kind == "scene" {
-                if crate::world::has_world(&scene) {
-                    graph.world_roots.push(relative.clone());
-                }
-                graph.scenes.insert(relative.clone(), scene);
-            } else {
-                graph.prefabs.insert(relative.clone(), scene);
+            if crate::world::has_world(&scene) {
+                graph.world_roots.push(relative.clone());
             }
+            graph.scenes.insert(relative.clone(), scene);
         }
         graph.read_set.insert(
             relative,
@@ -178,6 +174,50 @@ pub(crate) fn observe(project: &Project) -> Result<AssetGraph, CliError> {
                 revision: Some(revision),
             },
         );
+    }
+    // Resolve only after observing all live documents. Immutable dependency pins
+    // may select historical sources, but every live path still participates in
+    // the inventory guard. Re-reading a changed file cannot silently mix epochs.
+    let mut resolver = crate::content::composition::PrefabResolver::new(project);
+    for (path, source) in &graph.prefab_sources {
+        let loaded = resolver
+            .current(path)
+            .map_err(|error| document_error(path, error))?;
+        for (dependency, guard) in &loaded.guards {
+            if guard.revision.is_none() && !graph.read_set.contains_key(dependency) {
+                if graph.read_set.len() >= MAX_DOCUMENTS {
+                    return Err(invalid(
+                        "asset_inventory_limit",
+                        "Prefab dependency guards exceed 64 documents",
+                        limits(),
+                    ));
+                }
+                graph.read_set.insert(dependency.clone(), guard.clone());
+            }
+        }
+        let source_revision = prefab_source_revision(source).map_err(crate::runtime_error)?;
+        if loaded.source_revision != source_revision
+            || loaded.guards.iter().any(|(dependency, guard)| {
+                graph.read_set.get(dependency).is_none_or(|observed| {
+                    observed.document_id != guard.document_id || observed.revision != guard.revision
+                })
+            })
+        {
+            return Err(invalid(
+                "asset_inventory_changed",
+                "Prefab dependencies changed during observation; observe again",
+                json!({"path":path}),
+            ));
+        }
+        let template = loaded.resolved.template;
+        let scene = Scene {
+            schema_version: template.schema_version,
+            id: template.id,
+            label: template.label,
+            entities: template.entities,
+        };
+        append_dependencies(&registry, path, "prefab", &scene, &mut graph.dependencies)?;
+        graph.prefabs.insert(path.clone(), scene);
     }
     check_world_members(&graph)?;
     graph.inventory_hash =
@@ -213,39 +253,6 @@ fn document_error(path: &str, cause: CliError) -> CliError {
         json!({"path":path,"cause_code":cause.code.chars().take(128).collect::<String>(),
             "cause_message":cause.message.chars().take(1024).collect::<String>(),"diagnostics":diagnostics}),
     )
-}
-
-fn parse_template(relative: &str, bytes: &[u8]) -> Result<Scene, CliError> {
-    let text = std::str::from_utf8(bytes).map_err(|error| {
-        document_error(
-            relative,
-            CliError::new("invalid_prefab", error.to_string(), json!({})),
-        )
-    })?;
-    let scene = engine_runtime::parse_scene(text).map_err(|diagnostics| {
-        document_error(
-            relative,
-            CliError::new(
-                "invalid_prefab",
-                "Prefab validation failed",
-                json!({"diagnostics":diagnostics}),
-            ),
-        )
-    })?;
-    if scene.entities.is_empty()
-        || scene.entities.len() > 4095
-        || scene
-            .entities
-            .values()
-            .any(|entity| entity.components.contains_key(PREFAB_INSTANCE))
-    {
-        return Err(invalid(
-            "asset_inventory_invalid_document",
-            "Prefab templates require 1..4095 entities without nested prefab links",
-            json!({"path":relative}),
-        ));
-    }
-    Ok(scene)
 }
 
 fn append_dependencies(

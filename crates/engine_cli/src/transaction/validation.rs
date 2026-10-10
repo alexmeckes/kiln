@@ -215,7 +215,12 @@ fn stage_documents(
             .get(relative)
             .cloned()
             .unwrap_or_else(|| before.clone());
-        if before.is_none() && after.is_none() {
+        // A pinned prefab may resolve from history while its live path is
+        // absent. Keep that absence in the durable read set so later creation
+        // conflicts just like a changed file. Only prefab reads admit this form.
+        let absent_prefab_read =
+            document::kind(relative)? == DocumentKind::Prefab && !writes.contains_key(relative);
+        if before.is_none() && after.is_none() && !absent_prefab_read {
             return Err(CliError::new(
                 "document_scope",
                 "An absent guard must create its document",
@@ -295,6 +300,11 @@ pub(super) fn validate_overlay_with_assets(
     let mut scenes = BTreeMap::<String, Scene>::new();
     let mut identities = BTreeMap::new();
     let mut roots: BTreeSet<String> = requested_roots.iter().cloned().collect();
+    let guarded: BTreeMap<_, _> = documents
+        .iter()
+        .map(|document| (document.path.as_str(), document))
+        .collect();
+    let mut prefab_resolver = crate::content::composition::PrefabResolver::new(project);
     for document in documents {
         if let Some(bytes) = &document.after {
             let actual = document::validate_bytes(&document.path, bytes)?;
@@ -310,13 +320,39 @@ pub(super) fn validate_overlay_with_assets(
             if kind == DocumentKind::AssetRecipe {
                 continue;
             }
+            if kind == DocumentKind::Prefab {
+                let loaded = prefab_resolver.current(&document.path)?;
+                for (path, guard) in &loaded.guards {
+                    let consumed = guarded.get(path.as_str()).ok_or_else(|| {
+                        CliError::new(
+                            "read_set_incomplete",
+                            "Every consumed prefab dependency requires its original document guard",
+                            json!({"prefab":document.path,"dependency":path}),
+                        )
+                    })?;
+                    if consumed.document_id != guard.document_id
+                        || revision(&consumed.after) != guard.revision
+                    {
+                        return Err(CliError::new(
+                            "revision_conflict",
+                            "Prefab dependency changed while validating the transaction",
+                            json!({"prefab":document.path,"dependency":path}),
+                        ));
+                    }
+                }
+                let template = loaded.resolved.template;
+                validate_assets(&Scene {
+                    schema_version: template.schema_version,
+                    id: template.id,
+                    label: template.label,
+                    entities: template.entities,
+                })?;
+                continue;
+            }
             let loaded = load_scene(bytes.clone())?;
             // Import preparation resolves its proposed immutable blob from an
             // in-memory override. The same resolver checks prefab dependencies.
             validate_assets(&loaded.model)?;
-            if kind == DocumentKind::Prefab {
-                continue;
-            }
             if crate::world::has_world(&loaded.model) {
                 roots.insert(document.path.clone());
             }

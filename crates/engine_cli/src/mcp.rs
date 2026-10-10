@@ -641,14 +641,24 @@ pub fn tool_definitions() -> Vec<Value> {
             })
         })
         .collect();
-    for operation in ["list", "put", "capture", "instantiate", "rebase"] {
+    for operation in [
+        "list",
+        "inspect",
+        "prepare",
+        "preview",
+        "put",
+        "capture",
+        "instantiate",
+        "rebase",
+        "set_parameters",
+    ] {
         tools.push(json!({
             "name": format!("engine_prefab_{operation}"),
             "description": format!("Prefab {operation}; persistent writes require request_id and explicit revision guards"),
             "inputSchema": crate::content::prefab_operation_schema(operation),
             "annotations": {
-                "readOnlyHint": operation=="list",
-                "destructiveHint": operation!="list",
+                "readOnlyHint": (["list", "inspect", "prepare", "preview"].contains(&operation)),
+                "destructiveHint": !["list", "inspect", "prepare", "preview"].contains(&operation),
                 "openWorldHint": false
             }
         }));

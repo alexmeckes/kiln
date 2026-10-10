@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Reusable prefab assemblies</title>
+<style>
+  body {
+    margin: 0;
+    background: #101923;
+    color: #dae7ef;
+    font: 14px system-ui;
+  }
+  header {
+    padding: 14px 20px;
+  }
+  h1 {
+    margin: 0 0 8px;
+    font-size: 20px;
+  }
+  button {
+    margin: 3px;
+    padding: 7px 10px;
+  }
+  canvas {
+    display: block;
+    width: 800px;
+    height: 500px;
+    max-width: 100%;
+  }
+  pre {
+    white-space: pre-wrap;
+    padding: 10px 20px;
+    margin: 0;
+  }
+</style>
+<header>
+  <h1>Nested prefabs — isolated public API verification</h1>
+  <p>One pinned variant, two reusable modules, explicit instance parameters.</p>
+  <div id="controls"></div>
+</header>
+<div style="position: relative; width: 800px; height: 500px">
+  <canvas id="canvas" width="800" height="500"></canvas>
+  <div id="ui" style="position: absolute; inset: 0"></div>
+</div>
+<pre id="result">Initializing…</pre>
+<script type="module" src="/prefab-capabilities.mjs"></script>

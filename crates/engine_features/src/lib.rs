@@ -430,6 +430,20 @@ impl Plugin for FeaturesTypesPlugin {
                 }
             }
         }),validate_prefab_link)?;
+        builder.register_component::<PrefabCompositionLink>(
+            PREFAB_COMPOSITION,
+            json!({
+                "requires":[PREFAB_INSTANCE],
+                "description":"Pinned prefab source closure and named parameter intent. Local override identities stay in source space; the prefab link owns expanded entities.",
+                "fields":{
+                    "root":{"type":"object"},
+                    "dependencies":{"type":"array","max_length":MAX_PREFAB_SOURCES},
+                    "parameters":{"type":"object"},
+                    "overrides":{"type":"array","max_length":1024}
+                }
+            }),
+            validate_prefab_composition_link,
+        )?;
         builder.register_component::<GridMap>(GRID_MAP, json!({
             "description": "Bounded four-neighbor grid; zero terrain cost blocks travel and line of sight.",
             "fields": {
@@ -503,6 +517,21 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                 "prefab_anchor_identity",
                 &path,
                 "Prefab instance_id must equal its anchor entity ID",
+            ));
+        }
+        if let Some(value) = entity.components.get(PREFAB_COMPOSITION)
+            && let Ok(composition) = serde_json::from_value::<PrefabCompositionLink>(value.clone())
+            && entity
+                .components
+                .get(PREFAB_INSTANCE)
+                .and_then(|link| link.get("source"))
+                .and_then(Value::as_str)
+                != Some(composition.root.path.as_str())
+        {
+            errors.push(Diagnostic::new(
+                "prefab_composition_source",
+                &path,
+                "Composition source must match its prefab instance source",
             ));
         }
         if entity.components.contains_key(UI) {

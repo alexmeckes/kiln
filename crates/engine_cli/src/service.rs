@@ -257,7 +257,18 @@ impl ProjectService {
             )),
             ("POST", route) if route.starts_with("/api/prefabs/") => {
                 let operation = route.trim_start_matches("/api/prefabs/");
-                if !["put", "capture", "instantiate", "rebase"].contains(&operation) {
+                if ![
+                    "inspect",
+                    "prepare",
+                    "preview",
+                    "put",
+                    "capture",
+                    "instantiate",
+                    "rebase",
+                    "set_parameters",
+                ]
+                .contains(&operation)
+                {
                     return Err(CliError::new(
                         "not_found",
                         "Unknown prefab operation",

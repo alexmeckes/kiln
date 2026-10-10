@@ -92,6 +92,17 @@ This is bounded property sequencing, without nested timelines, automatic camera
 cuts, arbitrary component mutation or blending between competing sequence owners.
 See [recorded sequence acceptance](sequences-acceptance.json) for verification scope.
 
+[Prefab composition](prefab-composition.md) adds bounded nesting, single-parent
+variants, typed named parameters and field provenance. Sources pin their complete
+dependency closure; explicit parent repinning and scene rollout remain separate.
+Flattened ownership preserves stable entity identities and legacy flat revisions.
+Read-only CLI/MCP/HTTP inspection and preparation return exact publication guards;
+queries expose inherited content as resolved projections. Dependency-aware tested
+rollouts retain parameters and overrides, reject untracked edits, and report
+unchanged pins explicitly. This excludes a visual variant editor, automatic
+repinning, atomic source-and-scene publication and scripted parameter expressions.
+See [composition acceptance](prefab-composition-acceptance.json) for current evidence.
+
 [Animation modifiers](animation-modifiers.md) add explicit conditioned multi-leaf
 event streams with deterministic marker merging; physics-independent sampled
 world foot locks over two-bone IK; ordered aim, copy-rotation and rest-relative

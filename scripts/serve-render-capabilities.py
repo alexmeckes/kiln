@@ -15,6 +15,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path):
         name = path.split('?', 1)[0]
         fixtures = {
+            '/prefab-capabilities.html': ROOT / 'scripts/fixtures/prefab-capabilities.html',
+            '/prefab-capabilities.mjs': ROOT / 'scripts/fixtures/prefab-capabilities.mjs',
+            '/prefab-composition-native.json': ROOT / 'target/prefab-composition-native.json',
             '/sequence-capabilities.html': ROOT / 'scripts/fixtures/sequence-capabilities.html',
             '/sequence-capabilities.mjs': ROOT / 'scripts/fixtures/sequence-capabilities.mjs',
             '/render-extensibility.html': ROOT / 'scripts/fixtures/render-extensibility.html',

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
+mod composition;
+pub use composition::*;
 pub const PREFAB_INSTANCE: &str = "engine.prefab_instance@1";
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -147,7 +149,9 @@ pub fn validate_prefab_link(link: &PrefabLink) -> Result<(), String> {
             PrefabOverride::SetLabel { entity, .. } => (entity, None, None),
         };
         if !id(entity)
-            || component.is_some_and(|c| c.is_empty() || c.len() > 128 || c == PREFAB_INSTANCE)
+            || component.is_some_and(|c| {
+                c.is_empty() || c.len() > 128 || c == PREFAB_INSTANCE || c == PREFAB_COMPOSITION
+            })
             || path.is_some_and(|p| p.len() > 512 || (!p.is_empty() && !p.starts_with('/')))
         {
             return Err("Invalid prefab override target/component/pointer".into());
@@ -297,11 +301,9 @@ pub fn expand_prefab(
             "Template requires1..4095 entities; one slot is reserved for the instance anchor",
         ));
     }
-    if template
-        .entities
-        .values()
-        .any(|e| e.components.contains_key(PREFAB_INSTANCE))
-    {
+    if template.entities.values().any(|e| {
+        e.components.contains_key(PREFAB_INSTANCE) || e.components.contains_key(PREFAB_COMPOSITION)
+    }) {
         return Err(error(
             "nested_prefab",
             "/entities",
@@ -399,6 +401,22 @@ pub fn expand_prefab(
     })
 }
 pub fn rebase_prefab(
+    old: &PrefabTemplate,
+    new: &PrefabTemplate,
+    scene: &Scene,
+    instance_id: &str,
+    registry: &ComponentRegistry,
+) -> Result<Scene, Vec<Diagnostic>> {
+    let result = rebase_prefab_candidate(old, new, scene, instance_id, registry)?;
+    let errors = result.validate_with_registry(registry);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(result)
+}
+/// Produce one replacement inside a coordinated rollout. The caller must
+/// validate the complete final scene after replacing every affected instance.
+pub fn rebase_prefab_candidate(
     old: &PrefabTemplate,
     new: &PrefabTemplate,
     scene: &Scene,
@@ -513,9 +531,5 @@ pub fn rebase_prefab(
     );
     result.entities.insert(instance_id.into(), preserved_anchor);
     result.entities.extend(expanded.entities);
-    let errors = result.validate_with_registry(registry);
-    if !errors.is_empty() {
-        return Err(errors);
-    }
     Ok(result)
 }

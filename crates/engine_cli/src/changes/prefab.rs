@@ -1,21 +1,24 @@
-//! Read-only derivation of one observed prefab's complete scene rollout.
+//! Read-only derivation of one observed prefab dependency's complete scene rollout.
 //! Archives authenticate generated baselines; only explicit scene writes leave
 //! this module. Later evaluation and publication never read the archives again.
 use crate::{
     CliError,
     asset_pipeline::graph,
+    content::composition::PrefabResolver,
     project::{Project, confined_path, relative_string},
     query::{ProjectObservation, require_observation},
     store::{digest, read_bounded},
     transaction::DocumentGuard,
 };
 use engine_features::{
-    PREFAB_INSTANCE, PrefabLink, PrefabTemplate, prefab_revision, rebase_prefab,
+    PREFAB_COMPOSITION, PREFAB_INSTANCE, PrefabCompositionLink, PrefabLink, PrefabSourceReference,
+    PrefabTemplate, ResolvedPrefab, prefab_revision, rebase_prefab_candidate,
+    rebase_resolved_prefab_candidate,
 };
 use engine_model::{ComponentRegistry, Diagnostic, Scene};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 
 const MAX_INSTANCES: usize = 256;
 const MAX_RETAINED_ROWS: usize = 32;
@@ -27,7 +30,7 @@ pub(super) fn limits() -> Value {
     json!({"instances":MAX_INSTANCES,"summary_instances":MAX_RETAINED_ROWS,
         "conflicts":MAX_RETAINED_ROWS,"archive_bytes":MAX_ARCHIVE_BYTES,
         "report_bytes":MAX_FULL_REPORT_BYTES,"summary_instance_bytes":MAX_SUMMARY_INSTANCE_BYTES,
-        "scope":"all scene instances linked to one observed source; explicit overrides preserved; any conflict rejects the complete preparation"})
+        "scope":"all scene instances whose current or recorded source closure includes one observed source; explicit pins, parameters and overrides preserved; any conflict rejects the complete preparation"})
 }
 
 #[derive(Debug)]
@@ -58,8 +61,28 @@ struct InstanceReport {
     scene: String,
     instance_id: String,
     previous_template_revision: String,
-    previous_document_revision: String,
+    previous_document_revision: Option<String>,
     template_revision: String,
+    // Historical candidate hashes include this report. Absent composition-era
+    // fields must remain absent when old reports are decoded and serialized.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    root_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_source_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selection: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dependencies_before: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dependencies_after: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_dependency_revisions_before: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    selected_dependency_revisions_after: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parameters: Option<usize>,
     status: String,
     // Counts describe generated children, excluding the preserved instance anchor.
     entities_before: usize,
@@ -119,15 +142,22 @@ pub(super) fn prepare(
             json!({"source":source}),
         ));
     }
-    let target = template(&graph.prefabs[source]);
-    let target_revision = prefab_revision(&target);
+    let registry = engine_runtime::application_registry().map_err(crate::runtime_error)?;
+    let mut resolver = PrefabResolver::from_sources(project, &graph.prefab_sources)?;
+    let selected = resolver.current(source)?.resolved;
+    let target_revision = prefab_revision(&selected.template);
     let source_revision = graph.read_set[source]
         .revision
         .as_ref()
         .expect("inventoried prefab exists");
-    let registry = engine_runtime::application_registry().map_err(crate::runtime_error)?;
     let mut conflicts = Conflicts::default();
-    let matches = find_instances(&graph.scenes, source, &target.id, &mut conflicts)?;
+    let matches = find_instances(
+        &graph,
+        source,
+        &selected.template.id,
+        &mut resolver,
+        &mut conflicts,
+    )?;
     if matches.is_empty() {
         conflicts.require_empty(source)?;
         return Err(noop(source, "no_instances"));
@@ -136,30 +166,70 @@ pub(super) fn prepare(
     let mut archives = Archives::default();
     let mut candidates = BTreeMap::new();
     let mut instances = Vec::new();
-    for (scene_path, instance_id, link) in &matches {
-        // Current instances still pass through rebase: this verifies generated
-        // children and catches local edits instead of treating revision as proof.
-        let (old, old_document_revision) = if link.template_revision == target_revision {
-            (&target, source_revision)
+    for matched in &matches {
+        let scene_path = &matched.scene;
+        let instance_id = &matched.instance_id;
+        let link = &matched.link;
+        // Recorded source pins reconstruct the previous base. Looking up the
+        // latest child here would silently rewrite the comparison baseline.
+        let (old, old_document_revision) = if let Some(metadata) = &matched.metadata {
+            match resolver.revision(&metadata.root.path, &metadata.root.revision) {
+                Ok(loaded) => (loaded.resolved, None),
+                Err(error) if error.code == "prefab_limit" => return Err(limit(&error.message)),
+                Err(error) => {
+                    conflicts.push(scene_path, instance_id, Cause::error(&error));
+                    continue;
+                }
+            }
+        } else if link.template_revision == prefab_revision(&matched.current.template) {
+            (
+                matched.current.as_ref().clone(),
+                graph.read_set[&matched.current.root.path].revision.clone(),
+            )
         } else {
             match archives.get(project.root(), &link.template_revision, &registry)? {
-                Ok(archive) => (&archive.template, &archive.document_revision),
+                Ok(archive) => (
+                    legacy_resolved(&archive.template, &matched.current.root.path),
+                    Some(archive.document_revision.clone()),
+                ),
                 Err(cause) => {
                     conflicts.push(scene_path, instance_id, cause.clone());
                     continue;
                 }
             }
         };
+        if archives.bytes.saturating_add(resolver.read_bytes()) > MAX_ARCHIVE_BYTES {
+            return Err(limit(
+                "Unique prefab source and archive reads exceed the 64 MiB preparation budget",
+            ));
+        }
         let before = candidates
             .get(scene_path)
             .unwrap_or(&graph.scenes[scene_path]);
-        match rebase_prefab(old, &target, before, instance_id, &registry) {
+        // Keep the historical flat wire format for ordinary flat instances.
+        // Composed sources retain separate parameter and explicit-override intent.
+        let composed = matched.metadata.is_some()
+            || graph.prefab_sources[&matched.current.root.path]
+                .composition
+                .is_some();
+        let rebased = if composed {
+            rebase_resolved_prefab_candidate(&old, &matched.current, before, instance_id, &registry)
+        } else {
+            rebase_prefab_candidate(
+                &old.template,
+                &matched.current.template,
+                before,
+                instance_id,
+                &registry,
+            )
+        };
+        match rebased {
             Ok(after) => {
                 instances.push(instance_report(
-                    scene_path,
-                    instance_id,
-                    link,
-                    old_document_revision,
+                    matched,
+                    source,
+                    &old,
+                    &old_document_revision,
                     before,
                     &after,
                 )?);
@@ -172,10 +242,18 @@ pub(super) fn prepare(
             }
         }
     }
-    // Rebase validates each scene structurally. Asset admission also checks
-    // newly inherited fields, including references declared by game plugins.
+    if archives.bytes.saturating_add(resolver.read_bytes()) > MAX_ARCHIVE_BYTES {
+        return Err(limit(
+            "Unique prefab source and archive reads exceed the 64 MiB preparation budget",
+        ));
+    }
+    // Validate each completed scene once, after every independent root has been
+    // replaced. Intermediate mixed generations are not publication candidates.
     let catalog = registry.catalog();
     for (path, scene) in &candidates {
+        for diagnostic in scene.validate_with_registry(&registry) {
+            conflicts.push(path, "", Cause::diagnostic(&diagnostic));
+        }
         reject_removed_references(path, &graph.scenes[path], scene, &catalog, &mut conflicts);
         if let Err(cause) = project.validate_assets(scene) {
             conflicts.push(path, "", Cause::error(&cause));
@@ -190,16 +268,13 @@ pub(super) fn prepare(
             writes.insert(path, Some(scene));
         }
     }
-    if writes.is_empty() {
-        return Err(noop(source, "already_current"));
-    }
     let current_instances = instances
         .iter()
         .filter(|row| row.status == "current")
         .count();
     let report = PrefabRebaseReport {
         source: source.into(),
-        template_id: target.id,
+        template_id: selected.template.id,
         source_document_revision: source_revision.clone(),
         template_revision: target_revision,
         matched_instances: matches.len(),
@@ -215,6 +290,28 @@ pub(super) fn prepare(
     {
         return Err(limit("Prefab rollout report exceeds 1 MiB"));
     }
+    if writes.is_empty() {
+        let retained_old_pin = matches.iter().any(|matched| {
+            matched.current.dependencies.iter().any(|reference| {
+                reference.path == source && reference.revision != selected.root.revision
+            })
+        });
+        let mut error = noop(
+            source,
+            if retained_old_pin {
+                "pinned_dependencies_unchanged"
+            } else {
+                "already_current"
+            },
+        );
+        error.details["prefab_rebase"] = report.summary();
+        if retained_old_pin {
+            error.details["pin_policy"] = json!(
+                "Dependency revisions remain pinned until the owning source explicitly changes its reference; updating a child source does not update parent pins"
+            );
+        }
+        return Err(error);
+    }
     Ok(PreparedPrefabRebase {
         read_set: graph.read_set,
         writes,
@@ -223,51 +320,125 @@ pub(super) fn prepare(
     })
 }
 
+struct MatchedInstance {
+    scene: String,
+    instance_id: String,
+    link: PrefabLink,
+    metadata: Option<PrefabCompositionLink>,
+    current: Arc<ResolvedPrefab>,
+    selection: String,
+}
+
 fn find_instances(
-    scenes: &BTreeMap<String, Scene>,
+    graph: &graph::AssetGraph,
     source: &str,
     template_id: &str,
+    resolver: &mut PrefabResolver<'_>,
     conflicts: &mut Conflicts,
-) -> Result<Vec<(String, String, PrefabLink)>, CliError> {
+) -> Result<Vec<MatchedInstance>, CliError> {
     let mut matches = Vec::new();
-    for (path, scene) in scenes {
+    let mut current_roots = BTreeMap::new();
+    for (path, scene) in &graph.scenes {
         for (id, entity) in &scene.entities {
             let Some(value) = entity.components.get(PREFAB_INSTANCE) else {
                 continue;
             };
             let link: PrefabLink =
                 serde_json::from_value(value.clone()).map_err(crate::serialization_error)?;
-            if link.source.as_deref() == Some(source) {
+            let metadata: Option<PrefabCompositionLink> = entity
+                .components
+                .get(PREFAB_COMPOSITION)
+                .map(|value| serde_json::from_value(value.clone()))
+                .transpose()
+                .map_err(crate::serialization_error)?;
+            let root_path = link.source.as_deref();
+            let direct = root_path == Some(source);
+            let recorded = metadata.as_ref().is_some_and(|metadata| {
+                metadata
+                    .dependencies
+                    .iter()
+                    .any(|reference| reference.path == source)
+            });
+            let current = if let Some(root) =
+                root_path.filter(|root| graph.prefab_sources.contains_key(*root))
+            {
+                if !current_roots.contains_key(root) {
+                    current_roots
+                        .insert(root.to_owned(), Arc::new(resolver.current(root)?.resolved));
+                }
+                current_roots.get(root)
+            } else {
+                None
+            };
+            let inherited = current.is_some_and(|resolved| {
+                resolved
+                    .dependencies
+                    .iter()
+                    .any(|reference| reference.path == source)
+            });
+            if direct || recorded || inherited {
                 if matches.len() == MAX_INSTANCES {
                     return Err(limit("Prefab rollout matches more than 256 instances"));
                 }
-                matches.push((path.clone(), id.clone(), link));
-            } else if link.template_id == template_id {
-                // Older instantiate callers could store an aliased source. A
-                // UUID is evidence of ambiguity, never permission to retarget it.
-                conflicts.push(
-                    path,
-                    id,
-                    Cause::diagnostic(&Diagnostic::new(
-                        "ambiguous_prefab_source",
+                let Some(current) = current else {
+                    conflicts.push(path, id, Cause::diagnostic(&Diagnostic::new("missing_prefab_source",
                         format!("/entities/{id}/components/{PREFAB_INSTANCE}/source"),
-                        "This template's instance has a missing or different source; repair its provenance explicitly before a complete rollout",
-                    )),
-                );
+                        "A matched instance's root source is missing from the observed inventory")));
+                    continue;
+                };
+                matches.push(MatchedInstance {
+                    scene: path.clone(),
+                    instance_id: id.clone(),
+                    link,
+                    metadata,
+                    current: current.clone(),
+                    selection: if direct {
+                        "direct"
+                    } else if recorded && inherited {
+                        "recorded_and_current_dependency"
+                    } else if recorded {
+                        "recorded_dependency"
+                    } else {
+                        "current_dependency"
+                    }
+                    .into(),
+                });
+            } else if link.template_id == template_id {
+                // UUID equality detects ambiguity; it never grants permission
+                // to adopt another path or repair missing provenance silently.
+                conflicts.push(path,id,Cause::diagnostic(&Diagnostic::new("ambiguous_prefab_source",
+                    format!("/entities/{id}/components/{PREFAB_INSTANCE}/source"),
+                    "This template's instance has a missing or different source; repair its provenance explicitly before a complete rollout")));
             }
         }
     }
     Ok(matches)
 }
 
+fn legacy_resolved(template: &PrefabTemplate, path: &str) -> ResolvedPrefab {
+    let root = PrefabSourceReference {
+        path: path.into(),
+        revision: prefab_revision(template),
+    };
+    ResolvedPrefab {
+        template: template.clone(),
+        dependencies: vec![root.clone()],
+        root,
+        parameters: BTreeMap::new(),
+        provenance: BTreeMap::new(),
+    }
+}
+
 fn instance_report(
-    scene_path: &str,
-    id: &str,
-    before_link: &PrefabLink,
-    old_document_revision: &str,
+    matched: &MatchedInstance,
+    selected_source: &str,
+    previous: &ResolvedPrefab,
+    old_document_revision: &Option<String>,
     before: &Scene,
     after: &Scene,
 ) -> Result<InstanceReport, CliError> {
+    let id = &matched.instance_id;
+    let before_link = &matched.link;
     let after_link: PrefabLink =
         serde_json::from_value(after.entities[id].components[PREFAB_INSTANCE].clone())
             .map_err(crate::serialization_error)?;
@@ -284,16 +455,41 @@ fn instance_report(
             changed += 1;
         }
     }
+    let anchor_changed = engine_core::canonical_hash(&before.entities[id])
+        .map_err(crate::runtime_error)?
+        != engine_core::canonical_hash(&after.entities[id]).map_err(crate::runtime_error)?;
+    let revisions = |resolved: &ResolvedPrefab| {
+        resolved
+            .dependencies
+            .iter()
+            .filter(|reference| reference.path == selected_source)
+            .map(|reference| reference.revision.clone())
+            .collect()
+    };
     Ok(InstanceReport {
-        scene: scene_path.into(),
-        instance_id: id.into(),
+        scene: matched.scene.clone(),
+        instance_id: id.clone(),
         previous_template_revision: before_link.template_revision.clone(),
-        previous_document_revision: old_document_revision.into(),
+        previous_document_revision: old_document_revision.clone(),
         template_revision: after_link.template_revision.clone(),
-        status: if before_link.template_revision == after_link.template_revision {
-            "current"
-        } else {
+        root_source: Some(matched.current.root.path.clone()),
+        previous_source_revision: Some(previous.root.revision.clone()),
+        source_revision: Some(matched.current.root.revision.clone()),
+        selection: Some(matched.selection.clone()),
+        dependencies_before: Some(previous.dependencies.len()),
+        dependencies_after: Some(matched.current.dependencies.len()),
+        selected_dependency_revisions_before: Some(revisions(previous)),
+        selected_dependency_revisions_after: Some(revisions(&matched.current)),
+        parameters: Some(
+            matched
+                .metadata
+                .as_ref()
+                .map_or(0, |metadata| metadata.parameters.len()),
+        ),
+        status: if anchor_changed || old != new || changed > 0 {
             "rebased"
+        } else {
+            "current"
         }
         .into(),
         entities_before: old.len(),
@@ -301,10 +497,13 @@ fn instance_report(
         entities_added: new.keys().filter(|id| !old.contains_key(*id)).count(),
         entities_removed: old.keys().filter(|id| !new.contains_key(*id)).count(),
         entities_changed: changed,
-        overrides: before_link.overrides.len(),
-        anchor_changed: engine_core::canonical_hash(&before.entities[id])
-            .map_err(crate::runtime_error)?
-            != engine_core::canonical_hash(&after.entities[id]).map_err(crate::runtime_error)?,
+        overrides: matched
+            .metadata
+            .as_ref()
+            .map_or(before_link.overrides.len(), |metadata| {
+                metadata.overrides.len()
+            }),
+        anchor_changed,
     })
 }
 

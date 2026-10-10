@@ -254,11 +254,12 @@ running the pinned suite and publishing the group.
 
 The engine is under active development. [Implementation status](docs/implementation-status.md)
 is the capability reference, including exact native/Wasm, browser and desktop
-acceptance scope. Recent additions include [scene sequences](docs/sequences.md),
+acceptance scope. Recent additions include [nested prefabs, variants and typed parameters](docs/prefab-composition.md),
+[scene sequences](docs/sequences.md),
 [connected terrain](docs/tilesets.md),
 [2D character platforms](docs/platforms2d.md), [animation controllers](docs/animation-blending.md),
 [retargeting](docs/retargeting.md) and [two-bone IK](docs/ik.md). Full-body IK,
-nested prefab variants, procedural terrain, arbitrary full-checkpoint migration
+procedural terrain, arbitrary full-checkpoint migration
 and physical mobile performance gates remain ahead. See the [adversarial review](docs/adversarial-review.md)
 for the broader acceptance gates.
 

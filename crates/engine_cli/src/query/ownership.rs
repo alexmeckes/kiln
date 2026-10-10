@@ -2,7 +2,7 @@
 //! inherited. Local edits and overrides remain ordinary authored values.
 use super::{DocumentKind, error};
 use crate::{CliError, asset_pipeline::graph::AssetGraph};
-use engine_features::{PREFAB_INSTANCE, PrefabLink};
+use engine_features::{PREFAB_COMPOSITION, PREFAB_INSTANCE, PrefabLink, prefab_source_revision};
 use engine_model::Scene;
 use serde_json::{Value, json};
 
@@ -14,9 +14,26 @@ pub(super) fn describe(
     entity_id: &str,
 ) -> Result<Value, CliError> {
     if kind == DocumentKind::Prefab {
-        return Ok(json!({"kind":"prefab_source","source_prefab_id":scene.id,
+        let mut ownership = json!({"kind":"prefab_source","source_prefab_id":scene.id,
             "source_prefab_revision":scene.revision(),"source_entity_id":entity_id,
-            "source_document_path":path,"source_document_revision":graph.read_set[path].revision}));
+            "source_document_path":path,"source_document_revision":graph.read_set[path].revision});
+        if let Some(source) = graph
+            .prefab_sources
+            .get(path)
+            .filter(|source| source.composition.is_some())
+        {
+            ownership["projection"] = json!("resolved_prefab");
+            ownership["effective_entity_id"] = json!(entity_id);
+            ownership["source_entity_id"] = if source.entities.contains_key(entity_id) {
+                json!(entity_id)
+            } else {
+                Value::Null
+            };
+            ownership["source_revision"] =
+                json!(prefab_source_revision(source).map_err(crate::runtime_error)?);
+            ownership["provenance_operation"] = json!("prefab.inspect");
+        }
+        return Ok(ownership);
     }
     let mut ownership: Option<Value> = None;
     for (anchor_id, entity) in &scene.entities {
@@ -53,6 +70,10 @@ pub(super) fn describe(
         if let Some((source_path, _)) = source {
             claim["source_document_path"] = json!(source_path);
             claim["source_document_revision"] = json!(graph.read_set[source_path].revision);
+        }
+        if let Some(composition) = entity.components.get(PREFAB_COMPOSITION) {
+            claim["composition_root"] = composition["root"].clone();
+            claim["provenance_operation"] = json!("prefab.inspect");
         }
         ownership = Some(claim);
     }

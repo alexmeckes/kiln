@@ -63,7 +63,11 @@ The asset authoring operation additionally validates its source hash, dependency
 inventory and generated scene changes. This transaction layer does not compile
 recipes or copy source files.
 
-Mixed read sets may include existing `.prefab.json` dependencies. Their template
+Mixed read sets may include `.prefab.json` dependencies. A dependency pinned in a
+composed source may resolve from verified history while its live path is absent;
+retain its explicit null-revision read guard through publication, retry and undo.
+Every consumed live dependency in a composed closure requires its original exact
+guard, including unchanged sources and these absent paths. Their resolved template
 UUID, exact bytes, current component validation and referenced assets are checked.
 Prefab sources are always unchanged read dependencies: even an identical prefab
 write is rejected. They remain managed by the prefab authoring API. World

@@ -467,16 +467,34 @@ fn rollout_request_schema_rejects_caller_supplied_writes_and_incomplete_requests
 fn legacy_source_aliases_cannot_silently_exclude_a_linked_instance() {
     let fixture = Fixture::new();
     let alias_instance = "a2000000-0000-4000-8000-000000000004";
-    // The existing prefab API accepts this path spelling and retains it in the
-    // link. Exact-source rollout must disclose the ambiguity, not update a subset.
+    // New composed contracts require canonical paths. Historical flat links
+    // still need complete-selection diagnostics instead of silent exclusion.
+    let rejected_alias = cli(
+        fixture.root(),
+        &["prefab", "instantiate"],
+        &json!({"request_id":"new-alias-instance","scene":SCENES[1],
+            "expected_revision":fixture.inspect(1)["document_revision"],
+            "source":"prefabs//marker.prefab.json",
+            "instance":{"id":alias_instance,"template_id":TEMPLATE}}),
+    );
+    assert_eq!(rejected_alias["ok"], false);
     result(cli(
         fixture.root(),
         &["prefab", "instantiate"],
         &json!({"request_id":"legacy-alias-instance","scene":SCENES[1],
             "expected_revision":fixture.inspect(1)["document_revision"],
-            "source":"prefabs//marker.prefab.json",
+            "source":SOURCE,
             "instance":{"id":alias_instance,"template_id":TEMPLATE}}),
     ));
+    let path = fixture.root().join(SCENES[1]);
+    let mut historical: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let components = historical["entities"][alias_instance]["components"]
+        .as_object_mut()
+        .unwrap();
+    components.remove("engine.prefab_composition@1");
+    components.get_mut("engine.prefab_instance@1").unwrap()["source"] =
+        json!("prefabs//marker.prefab.json");
+    fs::write(path, serde_json::to_vec_pretty(&historical).unwrap()).unwrap();
     let before = fixture.source_bytes();
     let rejected = fixture.change(&fixture.prepare_request("ambiguous-source-rollout"));
     assert_eq!(rejected["error"]["code"], "change_prefab_conflict");
@@ -489,4 +507,146 @@ fn legacy_source_aliases_cannot_silently_exclude_a_linked_instance() {
                 && conflict["instance_id"] == alias_instance)
     );
     assert_eq!(fixture.source_bytes(), before);
+}
+
+fn put_composed_source(fixture: &Fixture, path: &str, candidate: Value, request_id: &str) -> Value {
+    let inspection = result(cli(
+        fixture.root(),
+        &["prefab", "inspect"],
+        &json!({"source":path,"candidate":candidate}),
+    ));
+    result(cli(
+        fixture.root(),
+        &["prefab", "put"],
+        &json!({
+            "request_id":request_id,"path":path,"expected_revision":inspection["observation"]["source_revision"],
+            "template":candidate,"observation":inspection["observation"]
+        }),
+    ))
+}
+
+#[test]
+fn composed_consumers_publish_exact_evaluated_writes_and_guard_live_dependency_changes() {
+    const ROOM: &str = "prefabs/room.prefab.json";
+    const ROOM_ID: &str = "a3000000-0000-4000-8000-000000000001";
+    const SLOT: &str = "a3000000-0000-4000-8000-000000000002";
+    let fixture = Fixture::new();
+    let revision = result(cli(
+        fixture.root(),
+        &["prefab", "inspect"],
+        &json!({"source":SOURCE}),
+    ))["source_revision"]
+        .clone();
+    let mut room = json!({"schema_version":1,"id":ROOM_ID,"label":"Nested room","entities":{},
+        "composition":{"nested":[{"id":SLOT,"source":{"path":SOURCE,"revision":revision}}],
+            "parameters":{"height":{"kind":"number","default":1,"bindings":[{
+                "entity":SLOT,"component":TRANSFORM,"path":"/translation/1"}]}}}});
+    put_composed_source(&fixture, ROOM, room.clone(), "put-nested-room");
+    let mut nested_children = Vec::new();
+    for (index, path) in SCENES.iter().enumerate() {
+        let observation = result(cli(
+            fixture.root(),
+            &["prefab", "inspect"],
+            &json!({"source":ROOM}),
+        ))["observation"]
+            .clone();
+        let instance = format!("a4000000-0000-4000-8000-{:012x}", index + 1);
+        let receipt = result(cli(
+            fixture.root(),
+            &["prefab", "instantiate"],
+            &json!({
+                "request_id":format!("nested-room-{index}"),"scene":path,"expected_revision":fixture.inspect(index)["document_revision"],
+                "source":ROOM,"instance":{"id":instance,"template_id":ROOM_ID,"overrides":[{
+                    "op":"set_label","entity":SLOT,"label":"Explicit nested slot"}]},
+                "parameters":{"height":7},"observation":observation
+            }),
+        ));
+        let local = engine_features::prefab_entity_id(TEMPLATE, SLOT, CHILD).unwrap();
+        nested_children.push(
+            receipt["prefab"]["entity_map"][local]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    let mut next_child = template(true);
+    next_child["entities"][CHILD]["components"][TRANSFORM]["translation"][1] = json!(3);
+    fixture.put("new-child-for-rooms", next_child.clone());
+    room["composition"]["nested"][0]["source"]["revision"] = result(cli(
+        fixture.root(),
+        &["prefab", "inspect"],
+        &json!({"source":SOURCE}),
+    ))["source_revision"]
+        .clone();
+    put_composed_source(&fixture, ROOM, room, "repin-room-child");
+    let before = fixture.source_bytes();
+    let cases: Vec<_> = SCENES.iter().enumerate().map(|(index,path)| json!({
+        "name":format!("nested-{index}"),"scenario":{"path":path,"ticks":1,"assertions":[
+            {"path":format!("/scene/entities/{}/components/{TRANSFORM}/translation/1",fixture.children[index]),"op":"eq","value":3},
+            {"path":format!("/scene/entities/{}/components/{TRANSFORM}/translation/1",nested_children[index]),"op":"eq","value":3}
+        ]}
+    })).collect();
+    let request = json!({"operation":"prepare_prefab_rebase","request_id":"prepare-composed-rollout",
+        "observation":fixture.observation(),"source":SOURCE,"cases":cases});
+    let candidate = result(fixture.change(&request));
+    assert_eq!(candidate["prefab_rebase"]["matched_instances"], 4);
+    assert_eq!(candidate["prefab_rebase"]["changed_scenes"], 2);
+    let evaluated = result(fixture.change(
+        &json!({"operation":"evaluate","request_id":"evaluate-composed-rollout",
+        "candidate_id":candidate["candidate_id"]}),
+    ));
+    assert_eq!(evaluated["passed"], true, "{evaluated}");
+    let publish = json!({"operation":"publish","request_id":"publish-composed-rollout",
+        "candidate_id":candidate["candidate_id"],"evaluation_id":evaluated["evaluation_id"]});
+    let published = result(fixture.change(&publish));
+    assert_eq!(result(fixture.change(&publish)), published);
+    assert_eq!(
+        result(fixture.change(&request)),
+        candidate,
+        "Prepare retries retain original source closure and writes"
+    );
+    for index in 0..2 {
+        let scene = &fixture.inspect(index)["scene"];
+        let instance = format!("a4000000-0000-4000-8000-{:012x}", index + 1);
+        let metadata = &scene["entities"][&instance]["components"]["engine.prefab_composition@1"];
+        assert_eq!(metadata["parameters"], json!({"height":7}));
+        assert_eq!(metadata["overrides"].as_array().unwrap().len(), 1);
+    }
+    let guards = result(cli(
+        fixture.root(),
+        &["query"],
+        &json!({"operation":"guards","observation":fixture.observation()}),
+    ));
+    let undo = result(cli(
+        fixture.root(),
+        &["transact"],
+        &json!({"operation":"undo","request_id":"undo-composed-rollout",
+        "transaction_id":published["transaction"]["transaction_id"],"validation_catalog":guards["validation_catalog"],
+        "read_set":guards["read_set"],"world_roots":guards["world_roots"]}),
+    ));
+    assert_eq!(undo["status"], "committed");
+    assert_eq!(fixture.source_bytes(), before);
+
+    let mut stale_request = request;
+    stale_request["request_id"] = json!("prepare-composed-stale");
+    stale_request["observation"] = fixture.observation();
+    let stale = result(fixture.change(&stale_request));
+    let evaluated = result(fixture.change(
+        &json!({"operation":"evaluate","request_id":"evaluate-composed-stale",
+        "candidate_id":stale["candidate_id"]}),
+    ));
+    next_child["label"] = json!("Changed while parent remains pinned");
+    fixture.put("dependency-change-after-evaluation", next_child);
+    let unchanged_scenes: Vec<_> = SCENES
+        .iter()
+        .map(|path| fs::read(fixture.root().join(path)).unwrap())
+        .collect();
+    let rejected = fixture.change(
+        &json!({"operation":"publish","request_id":"publish-composed-stale",
+        "candidate_id":stale["candidate_id"],"evaluation_id":evaluated["evaluation_id"]}),
+    );
+    assert_eq!(rejected["error"]["code"], "stale_query_observation");
+    for (path, before) in SCENES.iter().zip(unchanged_scenes) {
+        assert_eq!(fs::read(fixture.root().join(path)).unwrap(), before);
+    }
 }

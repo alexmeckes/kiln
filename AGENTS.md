@@ -25,6 +25,15 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 
 ## Domain contracts
 
+`docs/prefab-composition.md` defines nested sources, single-parent variants and typed
+instance parameters. Source semantic revisions pin dependency content; exact file
+revisions guard observations. Never silently repin a changed dependency. Preserve
+source-local, flattened-local and expanded entity identities separately, and keep
+named arguments distinct from explicit overrides. Preparation is read-only; use
+its original complete source/scene guards for publication, including absence guards
+for dependencies resolved from history. Source updates and scene rollouts remain
+separate decisions.
+
 ### Assets and characters
 
 `docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.

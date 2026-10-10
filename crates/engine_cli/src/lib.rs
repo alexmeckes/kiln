@@ -239,7 +239,7 @@ pub enum Command {
     },
     /// Discover or mutate reusable prefab sources and instances.
     Prefab {
-        #[arg(value_parser = ["list", "put", "capture", "instantiate", "rebase"])]
+        #[arg(value_parser = ["list", "inspect", "prepare", "preview", "put", "capture", "instantiate", "rebase", "set_parameters"])]
         operation: String,
         #[arg(long, default_value = ".")]
         project: PathBuf,
@@ -521,6 +521,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "dev",
                 "test",
                 "prefab.list",
+                "prefab.inspect",
+                "prefab.prepare",
+                "prefab.preview",
+                "prefab.set_parameters",
                 "prefab.put",
                 "prefab.capture",
                 "prefab.instantiate",

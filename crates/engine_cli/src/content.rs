@@ -1,6 +1,9 @@
 //! Guarded prefab sources, immutable versions, and recoverable operation decisions.
 //! Advisory locks coordinate engine clients; uncontrolled filesystem writers can
 //! still race paths. Recovery rejects third values rather than overwriting them.
+pub(crate) mod composition;
+mod composition_authoring;
+
 use crate::{
     CliError,
     project::{MAX_PROJECT_FILES, Project, confined_path},
@@ -11,7 +14,7 @@ use crate::{
 };
 use engine_features::{
     PREFAB_INSTANCE, PrefabExpansion, PrefabInstance, PrefabLink, PrefabTemplate, expand_prefab,
-    prefab_revision, rebase_prefab,
+    prefab_revision,
 };
 use engine_model::{Diagnostic, Scene};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -30,7 +33,9 @@ struct Put {
     request_id: String,
     path: String,
     expected_revision: Option<String>,
-    template: PrefabTemplate,
+    template: engine_features::PrefabSource,
+    #[serde(default)]
+    observation: Option<composition_authoring::PrefabObservation>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,6 +57,10 @@ struct Instantiate {
     expected_revision: String,
     source: String,
     instance: PrefabInstance,
+    #[serde(default)]
+    parameters: BTreeMap<String, Value>,
+    #[serde(default)]
+    observation: Option<composition_authoring::PrefabObservation>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -61,6 +70,8 @@ struct Rebase {
     expected_revision: String,
     source: String,
     instance_id: String,
+    #[serde(default)]
+    observation: Option<composition_authoring::PrefabObservation>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", deny_unknown_fields)]
@@ -296,28 +307,26 @@ fn archive(history: &Path, template: &PrefabTemplate) -> Result<(), CliError> {
         atomic_write_new(&path, &bytes)
     }
 }
-fn summary(path: &str, template: &PrefabTemplate) -> Value {
-    json!({"path":path,"id":template.id,"label":template.label,"revision":prefab_revision(template),"entity_count":template.entities.len(),"template":template})
-}
 fn source_plan(
     project: &Project,
     history: &Path,
     path: &str,
     expected: Option<&str>,
-    template: PrefabTemplate,
+    source: engine_features::PrefabSource,
 ) -> Result<Plan, CliError> {
-    validate_template(project, &template)?;
+    let mut resolver = composition::PrefabResolver::new(project);
+    let loaded = resolver.candidate(path, source)?;
+    validate_template(project, &loaded.resolved.template)?;
     let full = prefab_path(project, path, true)?;
     let before = if regular(&full, true)? {
-        let old = read_template(&full)?;
-        let revision = prefab_revision(&old);
-        if expected != Some(revision.as_str()) {
+        let old = resolver.current(path)?;
+        if expected != Some(old.source_revision.as_str()) {
             return Err(conflict(
                 "Prefab source revision changed",
-                json!({"expected":expected,"actual":revision}),
+                json!({"expected":expected,"actual":old.source_revision}),
             ));
         }
-        archive(history, &old)?;
+        composition::archive_prefab(history, &old)?;
         Some(digest(&read_bounded(&full, MAX_DOCUMENT_BYTES)?))
     } else {
         if expected.is_some() {
@@ -328,14 +337,17 @@ fn source_plan(
         }
         None
     };
-    archive(history, &template)?;
-    let bytes = String::from_utf8(template_bytes(&template)?).expect("UTF8 JSON");
+    composition::archive_prefab(history, &loaded)?;
+    let bytes = String::from_utf8(
+        serde_json::to_vec_pretty(&loaded.source).map_err(crate::serialization_error)?,
+    )
+    .expect("UTF8 JSON");
     Ok(Plan::Source {
         path: path.into(),
         before,
         after: digest(bytes.as_bytes()),
         bytes,
-        metadata: summary(path, &template),
+        metadata: composition_authoring::summary(path, &loaded),
     })
 }
 fn scene_guard(store: &SceneStore, expected: &str) -> Result<crate::store::LoadedScene, CliError> {
@@ -419,6 +431,9 @@ fn capture_template(project: &Project, args: &Capture) -> Result<PrefabTemplate,
     for id in &selected {
         let mut entity = loaded.model.entities[id].clone();
         entity.components.remove(PREFAB_INSTANCE);
+        entity
+            .components
+            .remove(engine_features::PREFAB_COMPOSITION);
         if entity
             .parent
             .as_ref()
@@ -550,8 +565,8 @@ fn list(project: &Project) -> Result<Value, CliError> {
                     .unwrap()
                     .to_string_lossy()
                     .replace('\\', "/");
-                match read_template(&entry.path()) {
-                    Ok(template) => prefabs.push(summary(&path, &template)),
+                match composition::load_prefab(project, &path) {
+                    Ok(loaded) => prefabs.push(composition_authoring::summary(&path, &loaded)),
                     Err(error) => prefabs.push(json!({"path":path,"error":error})),
                 }
                 if prefabs.len() > 256 {
@@ -569,6 +584,9 @@ fn list(project: &Project) -> Result<Value, CliError> {
 }
 impl Project {
     pub fn prefab_operation(&self, operation: &str, args: Value) -> Result<Value, CliError> {
+        if ["inspect", "prepare", "preview"].contains(&operation) {
+            return composition_authoring::read_operation(self, operation, args);
+        }
         if let Some(result) = crate::toolchain::dispatch(
             self.root(),
             "prefab",
@@ -648,9 +666,11 @@ impl Project {
             }
             record
         } else {
+            composition_authoring::validate_observation(self, &args)?;
             let plan = match operation {
                 "put" => {
                     let request: Put = parse(args)?;
+                    let _ = &request.observation;
                     source_plan(
                         self,
                         &history,
@@ -667,24 +687,38 @@ impl Project {
                         &history,
                         &request.path,
                         request.expected_revision.as_deref(),
-                        template,
+                        template.into(),
                     )?
                 }
                 "instantiate" => {
                     let mut request: Instantiate = parse(args)?;
-                    let source = prefab_path(self, &request.source, false)?;
-                    let template = read_template(&source)?;
-                    validate_template(self, &template)?;
-                    archive(&history, &template)?;
+                    let _ = &request.observation;
+                    let source = composition::load_prefab(self, &request.source)?;
+                    validate_template(self, &source.resolved.template)?;
+                    composition::archive_prefab(&history, &source)?;
                     request.instance.source = Some(request.source.clone());
                     let store = SceneStore::open(&self.scene_path(&request.scene)?)?;
                     let loaded = scene_guard(&store, &request.expected_revision)?;
-                    let expanded = expand_prefab(
-                        &template,
-                        &request.instance,
-                        &engine_runtime::application_registry().map_err(crate::runtime_error)?,
-                    )
-                    .map_err(validation)?;
+                    let expanded =
+                        if source.source.composition.is_some() || !request.parameters.is_empty() {
+                            engine_features::expand_resolved_prefab(
+                                &source.resolved,
+                                &request.instance,
+                                &request.parameters,
+                                &engine_runtime::application_registry()
+                                    .map_err(crate::runtime_error)?,
+                            )
+                            .map_err(validation)?
+                            .expansion
+                        } else {
+                            expand_prefab(
+                                &source.resolved.template,
+                                &request.instance,
+                                &engine_runtime::application_registry()
+                                    .map_err(crate::runtime_error)?,
+                            )
+                            .map_err(validation)?
+                        };
                     let PrefabExpansion {
                         root_id,
                         template_revision,
@@ -712,10 +746,10 @@ impl Project {
                 }
                 "rebase" => {
                     let request: Rebase = parse(args)?;
-                    let source = prefab_path(self, &request.source, false)?;
-                    let new = read_template(&source)?;
-                    validate_template(self, &new)?;
-                    archive(&history, &new)?;
+                    let _ = &request.observation;
+                    let new = composition::load_prefab(self, &request.source)?;
+                    validate_template(self, &new.resolved.template)?;
+                    composition::archive_prefab(&history, &new)?;
                     let store = SceneStore::open(&self.scene_path(&request.scene)?)?;
                     let loaded = scene_guard(&store, &request.expected_revision)?;
                     let link: PrefabLink = serde_json::from_value(
@@ -741,36 +775,26 @@ impl Project {
                             json!({"source":link.source}),
                         ));
                     }
-                    let old_path = history.join(format!("{}.json", link.template_revision));
-                    let old = read_template(&old_path)?;
-                    if prefab_revision(&old) != link.template_revision {
-                        return Err(CliError::new(
-                            "prefab_archive_corrupt",
-                            "Archived template digest mismatch",
-                            json!({}),
-                        ));
-                    }
-                    let scene = rebase_prefab(
-                        &old,
+                    let scene = composition_authoring::rebase_scene(
+                        self,
                         &new,
                         &loaded.model,
                         &request.instance_id,
-                        &engine_runtime::application_registry().map_err(crate::runtime_error)?,
-                    )
-                    .map_err(validation)?;
+                    )?;
                     self.validate_assets(&scene)?;
                     scene_plan(
                         &request.scene,
                         &request.request_id,
                         &loaded,
                         scene,
-                        json!({"source":request.source,"root_id":request.instance_id,"template_revision":prefab_revision(&new)}),
+                        json!({"source":request.source,"root_id":request.instance_id,"template_revision":prefab_revision(&new.resolved.template)}),
                     )?
                 }
+                "set_parameters" => composition_authoring::parameter_plan(self, &history, args)?,
                 _ => {
                     return Err(CliError::new(
                         "unknown_prefab_operation",
-                        "Expected list, put, capture, instantiate, or rebase",
+                        "Expected list, inspect, prepare, preview, put, capture, instantiate, rebase, or set_parameters",
                         json!({"operation":operation}),
                     ));
                 }
@@ -799,7 +823,7 @@ pub fn prefab_operation_schema(operation: &str) -> Value {
     let revision = json!({"type":"string","pattern":"^[0-9a-f]{64}$"});
     let id = json!({"type":"string","format":"uuid"});
     let entity = json!({"type":"object","additionalProperties":false,"required":["label","parent","components"],"properties":{"label":{"type":"string"},"parent":{"type":["string","null"],"format":"uuid"},"components":{"type":"object"}}});
-    let template = json!({"type":"object","additionalProperties":false,"required":["schema_version","id","label","entities"],"properties":{"schema_version":{"const":1},"id":id,"label":string,"entities":{"type":"object","minProperties":1,"maxProperties":4095,"additionalProperties":entity}}});
+    let mut template = json!({"type":"object","additionalProperties":false,"required":["schema_version","id","label","entities"],"properties":{"schema_version":{"const":1},"id":id,"label":string,"entities":{"type":"object","minProperties":1,"maxProperties":4095,"additionalProperties":entity}}});
     let transform = json!({"type":"object","additionalProperties":false,"required":["translation","rotation","scale"],"properties":{"translation":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},"rotation":{"type":"array","minItems":4,"maxItems":4,"items":{"type":"number"}},"scale":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}}}});
     let overrides = json!({"type":"array","maxItems":1024,"items":{"oneOf":[
         {"type":"object","additionalProperties":false,"required":["op","entity","component","path","value"],"properties":{"op":{"const":"set_property"},"entity":id,"component":string,"path":{"type":"string"},"value":{}}},
@@ -808,6 +832,12 @@ pub fn prefab_operation_schema(operation: &str) -> Value {
         {"type":"object","additionalProperties":false,"required":["op","entity","label"],"properties":{"op":{"const":"set_label"},"entity":id,"label":string}}
     ]}});
     let instance = json!({"type":"object","additionalProperties":false,"required":["id","template_id"],"properties":{"id":id,"template_id":id,"parent":{"type":["string","null"]},"transform":transform,"source":{"type":["string","null"]},"overrides":overrides}});
+    template["properties"]["composition"] =
+        composition_authoring::composition_schema(&overrides, &transform);
+    template["properties"]["entities"]["minProperties"] = json!(0);
+    if ["inspect", "prepare", "preview"].contains(&operation) {
+        return composition_authoring::read_schema(operation, &template, &instance);
+    }
     let mut properties = serde_json::Map::new();
     let required: Vec<&str> = match operation {
         "list" => vec![],
@@ -829,6 +859,14 @@ pub fn prefab_operation_schema(operation: &str) -> Value {
             "source",
             "instance",
         ],
+        "set_parameters" => vec![
+            "request_id",
+            "scene",
+            "expected_revision",
+            "source",
+            "instance_id",
+            "parameters",
+        ],
         "rebase" => vec![
             "request_id",
             "scene",
@@ -843,6 +881,7 @@ pub fn prefab_operation_schema(operation: &str) -> Value {
             (*field).into(),
             match *field {
                 "template" => template.clone(),
+                "parameters" => json!({"type":"object","maxProperties":64}),
                 "instance" => instance.clone(),
                 "template_id" | "instance_id" => id.clone(),
                 "entity_ids" => json!({"type":"array","minItems":1,"maxItems":4095,"items":id}),
@@ -853,6 +892,18 @@ pub fn prefab_operation_schema(operation: &str) -> Value {
                 "request_id" => json!({"type":"string","minLength":1,"maxLength":256}),
                 _ => string.clone(),
             },
+        );
+    }
+    if ["put", "instantiate", "rebase", "set_parameters"].contains(&operation) {
+        properties.insert(
+            "observation".into(),
+            composition_authoring::observation_schema(),
+        );
+    }
+    if operation == "instantiate" {
+        properties.insert(
+            "parameters".into(),
+            json!({"type":"object","maxProperties":64}),
         );
     }
     json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
