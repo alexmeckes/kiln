@@ -1,9 +1,13 @@
 # Rust Web Game Engine
 
-A Rust game engine for coding agents and human collaborators. Build independent
-2D and 3D games with a fixed-tick simulation, typed gameplay plugins, WebGPU/WebGL2
-rendering, and a browser Studio. Export to the web or an optional Windows/macOS
-player shell.
+A Rust game engine built around a complete game-development loop: a coding agent
+can understand a project, implement gameplay, inspect the running game, reproduce
+failures, and ship a playable build. A human supplies creative direction, edits
+the same project in a browser Studio, and judges how the game feels.
+
+Build independent 2D and 3D games with a fixed-tick simulation, typed gameplay
+plugins and WebGPU/WebGL2 rendering. Export to the web or an optional
+Windows/macOS player shell.
 
 Agents author through structured CLI, MCP and HTTP operations: discover a
 contract, prepare an edit, test it, and publish with the original revision guards.
@@ -22,13 +26,40 @@ This is an actively developed engine. The [design](docs/design.md) describes the
 larger direction; [implementation status](docs/implementation-status.md) is the
 reference for shipped contracts and their verification scope.
 
+## What we are building
+
+The core product is an engine whose authoring and verification tools are usable
+directly by coding agents, with the same operations available to human creators.
+Rendering, physics and content tools support that complete workflow.
+
+- **One project, shared tools.** CLI, MCP, HTTP and Studio use the same Rust
+  project operations. Scenes and assets have stable identities; edits carry
+  revision guards so concurrent work cannot silently overwrite newer changes.
+- **Inspectable, reproducible gameplay.** Typed contracts, controlled stepping,
+  scenarios, traces and checkpoints let an agent test a claim and reproduce a
+  failure before publishing a change. Native/Wasm comparisons and real browser
+  checks cover different parts of that evidence.
+- **Reusable engine, independent games.** The engine owns generic systems and
+  authoring contracts. Each game owns its rules in a separate Rust crate, compiled
+  from the same application factory for native tests and browser play.
+- **Self-contained delivery.** Exported games run without Studio, an engine
+  service, an agent or model credentials. The web is the primary runtime;
+  optional desktop shells wrap the same player.
+
+The [design](docs/design.md) sets the broader goals and delivery gates. The
+[agent-first architecture](docs/agent-first-architecture.md) explains the tooling
+choices and evaluation approach. The reference games below exercise the engine;
+the full public-preview gates and broader agent-productivity evaluation remain open.
+
 ## Run the bundled Studio
 
 Install [Rust through rustup](https://rustup.rs/) and a native linker for your
-platform. The repository pins Rust in `rust-toolchain.toml`. Run these commands
-from the repository root in a Bash-compatible shell:
+platform. The repository pins Rust in `rust-toolchain.toml`. Clone the repository,
+then run the build in a Bash-compatible shell:
 
 ```sh
+git clone https://github.com/alexmeckes/game-engine.git
+cd game-engine
 cargo build -p engine_cli --locked
 ./scripts/build-web.sh
 target/debug/engine serve --project . --port 4180 --web web
@@ -146,6 +177,17 @@ shadows. See [implementation status](docs/implementation-status.md#current-bound
 for precise subsystem limits and [performance evidence](docs/performance.md) for
 measured workloads; desktop results do not establish mobile readiness.
 
+The latest additions also expose guarded authoring operations: prepare animated
+maps through [tile tools](docs/animated-tiles.md), inspect and prepare routes through
+[2D navigation tools](docs/navigation2d-authoring.md), and preview effects through
+[particle](docs/particles.md) and [trail tools](docs/trails-authoring.md).
+[Top-down motors](docs/top-down2d.md) resolve motion through swept-circle physics;
+navigation followers use completed movement receipts. Tile animation changes
+presentation without rewriting collision, and trail history is sampled at fixed
+ticks and retained in checkpoints. Trails also support typed behavior and
+[sequence controls](docs/sequences.md). See the [scripts guide](scripts/README.md)
+for their focused proofs.
+
 ## Play and debug the reference games
 
 Examples exercise reusable engine systems. Their gameplay policy stays in their
@@ -201,7 +243,7 @@ checks on both backends. Desktop changes require native execution on the affecte
 OS. Native unit tests and DOM mocks alone do not verify those device paths.
 
 [Acceptance records](docs/implementation-status.md) describe their recorded build
-and scope, not a guarantee for later source. The latest
+and scope, not a guarantee for later source. The recorded
 [behavior/UI/lighting record](docs/gameplay-ui-lighting-acceptance.json) includes
 passing focused, native/Wasm and browser checks, plus unresolved full native-suite
 and desktop acceptance due to worker deadline failures and process startup stalls.
