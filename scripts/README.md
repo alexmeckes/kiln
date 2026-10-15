@@ -423,6 +423,20 @@ directory. No new game or GPU claim. See [contract](../docs/physical-characters.
 
 ### Multiplayer proofs
 
+`node scripts/check-network-lifecycle.mjs test-results/NEW` builds one engine-only
+fixture in the SDK's existing native/release-Wasm caches, then drives it in real
+Playwright Chromium and WebKit. It requires the pinned wasm-bindgen tool, installed
+browser binaries, permission to bind loopback, a fresh output directory and at
+least 12 GiB free. It compares complete native/browser-Wasm lifecycle receipts and
+performs actual HTTP preloading between travel/save/return stages. It checks page
+admission, cancellation, reconnect barriers, stale frames/inputs, exact save
+continuation, terrain collider removal and a one-asset byte-cache budget. It does
+not claim rendering or multiplayer HTTP transport coverage. The small native
+fixture embeds both authority and peers, so its Wasm is a test harness, not a
+public private-view client bundle. Browser/server cleanup runs in `finally`;
+receipts and bindings stay in the output directory. There is no disposable game
+or copied Cargo target. See [the integration review](../docs/integration-review.md).
+
 `node scripts/check-network.mjs test-results/NEW` compares complete native/Wasm session and prediction results using SDK caches. `node scripts/prepare-network-browser.mjs test-results/NEW` prepares matching production Wasm bindings, a native loopback server and a two-client fault fixture; it does not start a process or establish browser acceptance. Run its printed command, open `/network.html`, press Run and preserve the actual report. Stop the task-owned server afterward. No disposable project target is created. See [multiplayer](../docs/multiplayer.md).
 
 ### Reverb acceptance

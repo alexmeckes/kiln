@@ -197,7 +197,9 @@ continues to step. `WorldSession::preload_plan()` and Wasm
   those destinations. This is graph-based prefetch, not distance prediction.
 - Deduplicated mesh, texture and material-program hashes resolved through the
   application's registered component asset declarations. Arbitrary strings and
-  game resource defaults are not interpreted as assets. Plans reject more than
+  game resource defaults are not interpreted as assets. Audio and terrain/tile
+  source pages are excluded; pages use the current guarded residency plan.
+  Plans reject more than
   4,096 references; discovery never constructs a candidate or runs startup.
 - Up to 64 distinct authored render-pipeline configurations, parsed in Rust.
   Startup-generated configurations still require final candidate admission.
@@ -285,7 +287,9 @@ Session saves use `engine-session-save` version 1. They retain the active
 checkpoint, world revision, active scene and deterministic session counters.
 Restoration validates every original checkpoint identity and checksum, and does
 not run startup again. All authored member scenes and the compiled application
-must still match. There is no save migration or archive of unloaded scene state.
+must still match. Exact session saves do not migrate across incompatible builds.
+Unloaded scene/layer state is retained only by the explicit archive policies
+described above and below; ordinary unloaded entities are otherwise recreated.
 Explicit persistent entities and progression in session resources survive a return visit. Saves are
 available only when no transition is pending; a failed load preserves the active
 session. Browser slots are scoped to the world as well as the player/project.

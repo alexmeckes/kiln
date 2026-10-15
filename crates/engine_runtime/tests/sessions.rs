@@ -666,6 +666,9 @@ fn preload_hints_use_registered_assets_without_startup_or_state_changes() {
     struct PreloadRefs {
         texture: String,
         arbitrary: String,
+        terrain_page: String,
+        tile_chunk: String,
+        audio: String,
     }
     let mut factory = builder();
     factory
@@ -674,10 +677,24 @@ fn preload_hints_use_registered_assets_without_startup_or_state_changes() {
     factory
         .register_component_asset_references(
             "test.preload@1",
-            vec![AssetReferenceDeclaration::new(
-                AssetKind::Texture,
-                [AssetPathSegment::field("texture")],
-            )],
+            vec![
+                AssetReferenceDeclaration::new(
+                    AssetKind::Texture,
+                    [AssetPathSegment::field("texture")],
+                ),
+                AssetReferenceDeclaration::new(
+                    AssetKind::TerrainPage,
+                    [AssetPathSegment::field("terrain_page")],
+                ),
+                AssetReferenceDeclaration::new(
+                    AssetKind::TileChunk,
+                    [AssetPathSegment::field("tile_chunk")],
+                ),
+                AssetReferenceDeclaration::new(
+                    AssetKind::Audio,
+                    [AssetPathSegment::field("audio")],
+                ),
+            ],
         )
         .unwrap();
     let mut source = bundle();
@@ -689,7 +706,7 @@ fn preload_hints_use_registered_assets_without_startup_or_state_changes() {
             components: BTreeMap::from([
                 (
                     "test.preload@1".into(),
-                    json!({"texture":"a".repeat(64), "arbitrary":"b".repeat(64)}),
+                    json!({"texture":"a".repeat(64), "arbitrary":"b".repeat(64), "terrain_page":"c".repeat(64), "tile_chunk":"d".repeat(64), "audio":"e".repeat(64)}),
                 ),
                 ("test.refuse@1".into(), json!({"enabled":true})),
                 ("engine.render_pipeline@1".into(), json!({"hdr":"off"})),

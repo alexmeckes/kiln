@@ -37,9 +37,10 @@ try {
   };
   const cache = make();
   const loading = cache.start(plan(0, 1, 2, 3, 4));
+  // Admission can immediately follow refresh, before a browser/microtask turn.
+  const foreground = cache.read(ids[0], `/assets/${ids[0]}`);
   await turn();
   assert.equal(cache.status().in_flight, 2);
-  const foreground = cache.read(ids[0], `/assets/${ids[0]}`);
   const cancellation = new AbortController();
   const cancelledRead = cache.read(ids[1], `/assets/${ids[1]}`, cancellation.signal);
   cancellation.abort();

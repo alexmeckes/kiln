@@ -74,9 +74,14 @@ impl WorldSession {
                         )
                     })?;
                 for reference in references {
-                    // Source pages are admitted from the current residency plan;
-                    // prefetching every manifest page would defeat source paging.
-                    if matches!(reference.kind, AssetKind::Audio | AssetKind::TileChunk) {
+                    // Only the browser render preloader's supported kinds belong
+                    // here. Source pages use guarded residency admission; sending
+                    // a terrain/tile manifest rejects the entire browser plan and
+                    // would defeat paging even if the host fetched every page.
+                    if !matches!(
+                        reference.kind,
+                        AssetKind::Mesh | AssetKind::Texture | AssetKind::MaterialProgram
+                    ) {
                         continue;
                     }
                     assets.insert(PreloadAsset {

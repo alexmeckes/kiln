@@ -298,13 +298,16 @@ export class WorldAssetPreloader {
         }
       }
     };
-    this.task = this.task
-      .catch(() => {})
-      .then(async () => {
-        if (!current()) return;
-        await Promise.all(Array.from({ length: this.concurrency }, worker));
-        if (current()) report.phase = report.deferred ? 'partial' : 'ready';
-      });
+    const previous = this.task;
+    this.task = (async () => {
+      // With no outstanding readers, publish requests synchronously so immediate
+      // foreground admission shares them. Only canceled readers holding actual
+      // reservations need a settlement barrier before a replacement can start.
+      if (this.pending.size) await previous.catch(() => {});
+      if (!current()) return;
+      await Promise.all(Array.from({ length: this.concurrency }, worker));
+      if (current()) report.phase = report.deferred ? 'partial' : 'ready';
+    })();
     return this.task;
   }
   async read(id, url, signal) {
