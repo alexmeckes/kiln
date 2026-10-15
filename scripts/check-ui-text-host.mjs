@@ -25,6 +25,9 @@ class Node {
   append(node) {
     this.children.push(node);
   }
+  setAttribute(name, value) {
+    this[name] = String(value);
+  }
   addEventListener() {}
   remove() {
     this.removed = true;
@@ -40,6 +43,7 @@ globalThis.document = {
       added.push(face);
     },
   },
+  createElementNS: (_namespace, tag) => new Node(tag.toUpperCase()),
   createElement: (tag) => new Node(tag.toUpperCase()),
 };
 globalThis.FontFace = class {
@@ -196,6 +200,30 @@ try {
     /Invalid font bytes/,
   );
   assert.throws(() => host.render(scene, simulation('constructor-error')), /Invalid font bytes/);
+  const shaped = {
+    ...text('outline'),
+    fragments: [],
+    shaped: {
+      paths: { 1: 'M0 0L5 0L5 5Z' },
+      glyphs: [{ glyph: 1, cluster: 0, position: [7, 19], scale: 0.02, color: [1, 0, 0, 1] }],
+      decorations: [],
+    },
+  };
+  const outlineNode = new Node();
+  const outlineSimulation = {
+    ui_layout: () => JSON.stringify({ elements: { label: { text: shaped } } }),
+    ui_font_data: () => {
+      throw new Error('Outline must not request browser font');
+    },
+  };
+  await prepareMeasuredUiFonts(outlineSimulation);
+  host.writeText(outlineNode, shaped, 'literal', outlineSimulation);
+  assert.equal(outlineNode.children[0].tagName, 'SVG');
+  assert.equal(outlineNode.children[0].children[0].d, shaped.shaped.paths[1]);
+  assert.equal(outlineNode.children[0].children[0].transform, 'translate(7 19) scale(0.02 -0.02)');
+  const firstSvg = outlineNode.children[0];
+  host.writeText(outlineNode, shaped, 'literal', outlineSimulation);
+  assert.equal(outlineNode.children[0], firstSvg, 'Unchanged outline report retains DOM');
   console.log(
     'Measured UI fonts: exact run painting, no fallback, awaited admission, failures and cancellation passed',
   );

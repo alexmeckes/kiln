@@ -126,6 +126,21 @@ assert.deepEqual(host.sample().keys, ['KeyE']);
 assert.deepEqual(host.sample().keys, ['KeyE'], 'Held keys remain active across ticks');
 window.emit('blur');
 assert.deepEqual(host.sample().keys, [], 'Focus loss clears held and pending keys');
+// Registered transport input remains available with gameplay input disabled.
+host.enabled = false;
+let controlSamples = 0;
+host.onControlSample = ({ keys }) => {
+  controlSamples++;
+  return keys.includes('KeyP');
+};
+window.emit('keydown', { code: 'KeyP', repeat: false });
+window.emit('keydown', { code: 'KeyW', repeat: false });
+assert.equal(controlSamples, 2);
+assert.deepEqual(host.sample().keys, []);
+window.emit('keydown', { code: 'KeyP', target: { tagName: 'INPUT' } });
+assert.equal(controlSamples, 2, 'Editing remains isolated from pause controls');
+delete host.onControlSample;
+host.enabled = true;
 const camera = cameraListener({ yaw: 0, pitch: Math.PI / 2, distance: 10, target: [2, 3, 4] });
 assert(Math.abs(camera.eye[0] - 2) < 1e-10);
 assert(Math.abs(camera.eye[1] - 13) < 1e-10);

@@ -452,9 +452,13 @@ pub(crate) struct PreparedModifiers {
     ik: Vec<(String, TwoBoneIkState)>,
     feet: Vec<(String, crate::FootPlantState)>,
     constraints: Vec<(String, crate::JointConstraintState)>,
+    body: Vec<(String, crate::FullBodyIkState)>,
 }
 impl PreparedModifiers {
     pub(crate) fn commit(self, world: &mut EngineWorld) -> Result<(), String> {
+        for (id, state) in self.body {
+            world.insert(&id, state)?;
+        }
         for (id, state) in self.ik {
             world.insert(&id, state)?;
         }
@@ -494,11 +498,13 @@ pub(crate) fn prepare_sample(
         .into_iter()
         .map(|(id, state)| Ok((id, solve(&nodes, poses, state)?)))
         .collect::<Result<Vec<_>, String>>()?;
+    let body = crate::full_body_ik::prepare(world, rig, poses)?;
     let constraints = crate::pose_constraints::prepare(world, rig, poses)?;
     Ok(PreparedModifiers {
         ik,
         feet,
         constraints,
+        body,
     })
 }
 /// Replay sampled inputs. Missing state denotes a late-added, not-yet-sampled
@@ -534,6 +540,7 @@ pub(crate) fn validate_sample(
             );
         }
     }
+    crate::full_body_ik::replay(world, rig, poses)?;
     crate::pose_constraints::replay(world, rig, poses)
 }
 /// Resample base animation and IK from current targets/weights without advancing time.
@@ -552,7 +559,8 @@ pub fn sample_pose_modifiers(world: &mut EngineWorld, rig: &str) -> Result<(), S
     }
 }
 pub(crate) fn owns_rig(world: &EngineWorld, rig: &str) -> bool {
-    crate::pose_constraints::owns(world, rig)
+    crate::full_body_ik::owns(world, rig)
+        || crate::pose_constraints::owns(world, rig)
         || world.query::<TwoBoneIk>().iter().any(|id| {
             world
                 .get::<TwoBoneIk>(id)
@@ -562,6 +570,7 @@ pub(crate) fn owns_rig(world: &EngineWorld, rig: &str) -> bool {
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     definitions(world)?;
     crate::foot_plant::validate_world(world)?;
+    crate::full_body_ik::validate_world(world)?;
     crate::pose_constraints::validate_world(world)?;
     for id in world.query::<TwoBoneIkState>() {
         let definition = world

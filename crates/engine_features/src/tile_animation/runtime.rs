@@ -48,6 +48,13 @@ fn sample(clip: &TileAnimationClip, ticks: u64) -> TileAnimationSample {
     }
 }
 
+pub(crate) fn sampled_frames(animations: &[TileFrameAnimation], ticks: u64) -> BTreeMap<u32, u32> {
+    animations
+        .iter()
+        .map(|a| (a.base_frame, sample(&a.clip, ticks).frame))
+        .collect()
+}
+
 fn samples(map: &LevelMap, ticks: u64) -> BTreeMap<u32, TileAnimationSample> {
     map.tileset
         .frame_animations

@@ -362,3 +362,5 @@ validation. The [terrain acceptance record](terrain-acceptance.json) retains
 guarded authoring, a completed native/Wasm courier replay, checkpoint continuations
 and a muted WebGPU browser check. The course proof requires a current compiled
 Engine Lab; it never publishes its detached cut preview.
+
+Larger sources can use [streamed chunk geometry](chunked-worlds.md), which keeps terrain neighbors in one semantic source while bounding render/collision residency.

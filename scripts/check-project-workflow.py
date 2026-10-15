@@ -5,6 +5,7 @@ Requires the pinned Rust/Wasm and wasm-bindgen toolchains. Runs trusted generate
 Rust code in a temporary project. --keep preserves that project for inspection.
 """
 import argparse
+from build_storage import finish_proof, require_build_space
 import importlib.util
 import json
 import os
@@ -77,6 +78,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--engine", type=Path, default=ROOT / "target/debug/engine")
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--keep-build-cache", action="store_true")
     parser.add_argument("--skip-watch", action="store_true")
     args = parser.parse_args()
     engine = args.engine.resolve()
@@ -84,6 +86,7 @@ def main():
     project = temporary / "game"
     checks = []
     started = time.monotonic()
+    require_build_space(temporary)
 
     def record(message):
         checks.append(message)
@@ -261,6 +264,7 @@ console.log(JSON.stringify({ok:true,state_hash:native.state_hash}));
         print(json.dumps({"ok": True, "checks": checks, "seconds": round(time.monotonic() - started, 2), "project": str(project) if args.keep else "temporary project removed"}, indent=2))
     finally:
         if args.keep:
+            print(json.dumps({'storage_cleanup': finish_proof(project, keep_cache=args.keep_build_cache)}))
             print(f"Retained project: {project}")
         else:
             shutil.rmtree(temporary)

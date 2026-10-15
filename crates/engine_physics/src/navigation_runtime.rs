@@ -72,8 +72,8 @@ fn mesh_bakes(world: &mut EngineWorld) -> Result<BTreeMap<String, NavigationBake
         return Err("At most 64 navigation agents are supported".into());
     }
     let mut meshes = BTreeMap::new();
-    for id in ids {
-        let mesh_id = &world.get::<NavigationAgent>(&id).unwrap().mesh;
+    for id in &ids {
+        let mesh_id = &world.get::<NavigationAgent>(id).unwrap().mesh;
         meshes
             .entry(mesh_id.clone())
             .or_insert_with(|| world.get::<NavigationMesh>(mesh_id).cloned());
@@ -82,6 +82,7 @@ fn mesh_bakes(world: &mut EngineWorld) -> Result<BTreeMap<String, NavigationBake
         .resource_mut::<NavigationCache>()
         .ok_or("Missing navigation cache")?;
     cache.meshes.retain(|id, _| meshes.contains_key(id));
+    cache.carved.retain(|id, _| ids.contains(id));
     if cache.routes.len() > MAX_NAVIGATION_AGENTS {
         cache.routes.clear();
     }
@@ -120,6 +121,9 @@ pub(super) fn reconcile_layers(
                 &id,
                 NavigationAgentState {
                     admitted_tick: context.tick,
+                    // The unsampled planning clock starts at admission too, so
+                    // both clocks rebase together when this scene is dormant.
+                    planned_tick: context.tick,
                     ..Default::default()
                 },
             )?;
@@ -185,10 +189,41 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         let agent = world.get::<NavigationAgent>(&id).unwrap().clone();
         let profile = profile(world, &id, &agent)?;
         let foot = navigation_agent_foot(world, &id)?;
-        let bake = &bakes[&agent.mesh];
+        let source = &bakes[&agent.mesh];
         let obstacle_samples = obstacles::sample(world, &agent.mesh)?;
-        let mut excluded = obstacles::closures(bake, profile, &obstacle_samples)?;
-        excluded.extend(agent.excluded_regions.iter().cloned());
+        let result = world
+            .resource::<NavigationCache>()
+            .and_then(|c| c.carved.get(&id))
+            .filter(|c| c.matches(source, profile, &obstacle_samples, &agent))
+            .map(|c| c.result.clone());
+        let (derived, excluded, excluded_links) = if let Some(result) = result {
+            result
+        } else {
+            let result = obstacles::effective(
+                source,
+                profile,
+                &obstacle_samples,
+                &agent.excluded_regions,
+                &agent.excluded_links,
+            )?;
+            world
+                .resource_mut::<NavigationCache>()
+                .unwrap()
+                .carved
+                .insert(
+                    id.clone(),
+                    NavigationCarveCache {
+                        source_hash: source.source_hash.clone(),
+                        profile,
+                        obstacles: obstacle_samples.clone(),
+                        excluded_regions: agent.excluded_regions.clone(),
+                        excluded_links: agent.excluded_links.clone(),
+                        result: result.clone(),
+                    },
+                );
+            result
+        };
+        let bake = &derived;
         let mut state = world
             .get::<NavigationAgentState>(&id)
             .cloned()
@@ -219,6 +254,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             return Err("Navigation intent cannot be sampled twice in a tick".into());
         }
         let mut target = None;
+        let mut carrier_sample = None;
         let mut jump = false;
         if !agent.enabled || agent.destination.is_none() {
             state = NavigationAgentState {
@@ -245,7 +281,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                         || r.request.profile != profile
                         || r.request.excluded_regions != excluded
                         || r.request.max_projection_distance != agent.projection_distance
-                        || r.request.excluded_links != agent.excluded_links
+                        || r.request.excluded_links != excluded_links
                         || r.request.traversal
                             != capabilities(&agent, world.get::<CharacterController>(&id).unwrap())
                 })
@@ -280,7 +316,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 context.tick.saturating_sub(state.planned_tick) >= u64::from(agent.replan_interval);
             let request = NavigationRouteRequest {
                 traversal: capabilities(&agent, world.get::<CharacterController>(&id).unwrap()),
-                excluded_links: agent.excluded_links.clone(),
+                excluded_links: excluded_links.clone(),
                 start: foot,
                 goal: agent
                     .destination
@@ -311,7 +347,9 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 let config = world.get::<CharacterController>(&id).unwrap();
                 let motor = world.get::<CharacterMotor>(&id).unwrap();
                 let vertical = vertical_tolerance(config);
-                if let Some(traversal) = &mut state.traversal {
+                if let Some(traversal) = &mut state.traversal
+                    && traversal.carrier_phase.is_none()
+                {
                     traversal.airborne |= !motor.grounded;
                     let exit = route.waypoints[state.waypoint];
                     if traversal.airborne
@@ -358,11 +396,47 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                                 timeout_ticks: ((flight * TICK_HZ as f32).ceil() as u32 + 120)
                                     .min(3600),
                                 airborne: false,
+                                carrier_phase: (link.kind
+                                    == engine_features::NavigationLinkKind::Ride)
+                                    .then_some(NavigationCarrierPhase::Waiting),
                             });
                             state.waypoint += 1;
                             break;
                         }
                         state.waypoint += 1;
+                    }
+                    let mut carrier_target = None;
+                    if let Some(traversal) = &mut state.traversal
+                        && let Some(phase) = traversal.carrier_phase
+                    {
+                        let sampled = carriers::sample(
+                            world,
+                            &id,
+                            &agent.mesh,
+                            &traversal.link,
+                            &bake.links[&traversal.link],
+                            phase,
+                        )?;
+                        if sampled.decision.blocked
+                            || context.tick.saturating_sub(traversal.started_tick)
+                                >= u64::from(traversal.timeout_ticks)
+                        {
+                            state.traversal = None;
+                            state.status = NavigationStatus::Blocked;
+                            state.reason =
+                                "Carrier traversal lost support, met an obstruction or timed out"
+                                    .into();
+                            state.replan_count = agent.max_replans;
+                            state.blocked_ticks = agent.blocked_ticks;
+                            carrier_target = Some(None);
+                        } else if sampled.decision.done {
+                            state.traversal = None;
+                            state.waypoint += 1;
+                        } else {
+                            traversal.carrier_phase = Some(sampled.decision.phase);
+                            carrier_target = Some(sampled.decision.target);
+                        }
+                        carrier_sample = Some(sampled);
                     }
                     let waypoint = route.waypoints[state.waypoint];
                     if state.traversal.is_none()
@@ -373,7 +447,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                         state.reason = "Arrived at the projected destination".into();
                         state.blocked_ticks = 0;
                     } else {
-                        target = Some(waypoint);
+                        target = carrier_target.unwrap_or(Some(waypoint));
                     }
                 }
             }
@@ -399,6 +473,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             None
         };
         let mut sample = NavigationSample {
+            carrier: carrier_sample,
             steering,
             jump,
             traversing: state.traversal.is_some(),
@@ -506,6 +581,21 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             .get::<NavigationAgentState>(&id)
             .ok_or("Navigation state missing on restore")?;
         validate_state(state)?;
+        let sampled_settings = state.settings.as_ref().unwrap_or(agent);
+        let (bake, expected_excluded, expected_links) = if let Some(cached) = cache
+            .and_then(|c| c.carved.get(&id))
+            .filter(|c| c.matches(&bake, current_profile, &state.obstacles, sampled_settings))
+        {
+            cached.result.clone()
+        } else {
+            obstacles::effective(
+                &bake,
+                current_profile,
+                &state.obstacles,
+                &sampled_settings.excluded_regions,
+                &sampled_settings.excluded_links,
+            )?
+        };
         if let Some(submitted) = state.request.submitted_tick
             && (submitted > world.tick()
                 || submitted < state.admitted_tick
@@ -529,6 +619,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                 || *state
                     != (NavigationAgentState {
                         admitted_tick: state.admitted_tick,
+                        planned_tick: state.admitted_tick,
                         request: state.request.clone(),
                         ..Default::default()
                     })
@@ -591,6 +682,27 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Navigation avoidance admission differs from sampled policy".into());
         }
+        if let Some(carrier) = &sample.carrier {
+            carriers::validate_sample(carrier, &bake, sample.start, current_profile.radius)?;
+            if let Some(traversal) = &state.traversal {
+                if traversal.link != carrier.link
+                    || traversal.carrier_phase != Some(carrier.decision.phase)
+                    || carrier.decision.done
+                    || carrier.decision.blocked
+                    || sample.target != carrier.decision.target
+                {
+                    return Err("Carrier phase/intent differs from sampled decision".into());
+                }
+            } else if !carrier.decision.done && state.status != NavigationStatus::Blocked {
+                return Err("Unfinished carrier traversal lost its phase".into());
+            }
+        } else if state
+            .traversal
+            .as_ref()
+            .is_some_and(|t| t.carrier_phase.is_some())
+        {
+            return Err("Carrier traversal is missing sampled evidence".into());
+        }
         if let Some(traversal) = &state.traversal {
             let route = state.route.as_ref().ok_or("Traversal without route")?;
             let link = bake
@@ -606,7 +718,9 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             )
             .ok_or("Traversal no longer feasible")?;
             let timeout = ((flight * TICK_HZ as f32).ceil() as u32 + 120).min(3600);
-            if traversal.timeout_ticks != timeout
+            if (link.kind == engine_features::NavigationLinkKind::Ride)
+                != traversal.carrier_phase.is_some()
+                || traversal.timeout_ticks != timeout
                 || sample.tick.saturating_sub(traversal.started_tick) >= u64::from(timeout)
                 || sample.jump
                     != (traversal.started_tick == sample.tick
@@ -636,14 +750,9 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                 if settings.mesh != agent.mesh
                     || route.request.profile != current_profile
                     || route.source_hash != bake.source_hash
-                    || route.request.excluded_regions != {
-                        let mut closed =
-                            obstacles::closures(&bake, current_profile, &state.obstacles)?;
-                        closed.extend(settings.excluded_regions.iter().cloned());
-                        closed
-                    }
+                    || route.request.excluded_regions != expected_excluded
                     || route.request.max_projection_distance != settings.projection_distance
-                    || route.request.excluded_links != settings.excluded_links
+                    || route.request.excluded_links != expected_links
                     || route.request.traversal
                         != capabilities(settings, world.get::<CharacterController>(&id).unwrap())
                     || (!(cached_bake.is_some()
@@ -658,7 +767,11 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                 match state.status {
                     NavigationStatus::Following => {
                         if route.status != NavigationRouteStatus::Found
-                            || sample.target != route.waypoints.get(state.waypoint).copied()
+                            || (state
+                                .traversal
+                                .as_ref()
+                                .is_none_or(|t| t.carrier_phase.is_none())
+                                && sample.target != route.waypoints.get(state.waypoint).copied())
                         {
                             return Err(
                                 "Navigation cursor or following intent is inconsistent".into()

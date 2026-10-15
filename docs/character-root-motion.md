@@ -91,7 +91,7 @@ motion and depenetration. The `blocked` flag means progress along the requested
 direction fell short by more than `1e-5` world metres. It is not a contact detector
 or proof of a particular obstruction; a signed residual can also be negative.
 
-`engine.character_root_motion_state@1` records the rig UUID and last animation
+`engine.character_root_motion_state@1` records the rig UUID, admission tick and last animation
 sample, including local delta and the historical pre-turn rig matrix. Restore
 validates the current binding/hierarchy, compares the source output and sample
 tick, recomputes the world request through that stored matrix, and compares it
@@ -129,3 +129,9 @@ root displacement, arbitrary-shape rotation sweep, automatic animation phase
 synchronization, motion warping, post-movement IK pass or foot planting. A gait can
 continue playing while a wall blocks travel; games can use the receipt to choose
 their next animation parameters. The procedural lab actor is diagnostic art.
+
+The admission tick distinguishes an unstepped bridge from missing history at a
+nonzero campaign clock. Dormant world restoration shifts it with the sample and
+physics receipt timestamps; it never manufactures a movement receipt.
+
+See [advanced animation](advanced-animation.md) for bounded motion warping, shared-body IK and explicit moving-surface foot anchors. Custom root-motion consumers use `resolved_root_motion_intent` after `features.motion_warp`; raw extraction remains in `RootMotionState`.

@@ -106,6 +106,7 @@ fn transport_discovery_and_preparation_are_equal_and_read_only() {
     for request in [
         json!({"action":"inspect","scene":SCENE,"entity_id":OWNER}),
         prepare(&observed),
+        json!({"action":"prepare_tree","scene":SCENE,"entity_id":OWNER,"document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"],"candidate":{"root":"wait","nodes":{"wait":{"kind":"wait","trigger":{"kind":"after","ticks":{"kind":"literal","value":{"type":"integer","value":2}}}}}}}),
     ] {
         let expected = behavior(&project, request.clone());
         assert_eq!(expected["read_only"], true);
@@ -441,4 +442,56 @@ fn interaction_preparation_preserves_entity_bindings_and_original_publication_gu
             .code,
         "behavior_conflict"
     );
+}
+#[test]
+fn hierarchy_and_tree_prepare_are_guarded_source_only_and_shared_across_transports() {
+    for kind in ["fsm", "memory", "reactive", "parallel"] {
+        let tree = kind != "fsm";
+        let (directory, project) = fixture();
+        let observed = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+        let candidate = if kind == "reactive" {
+            json!({"root":"wait","nodes":{"wait":{"kind":"reactive_selector","branches":[{"conditions":[],"child":"work"}]},"work":{"kind":"task","start":[{"capability":"signal.broadcast","arguments":{"name":{"kind":"literal","value":{"type":"text","value":"never_run_in_prepare"}}}}],"timeout_ticks":2}}})
+        } else if kind == "parallel" {
+            json!({"root":"wait","nodes":{"wait":{"kind":"parallel","children":["a","b"],"success":"any"},"a":{"kind":"task","timeout_ticks":2},"b":{"kind":"task","timeout_ticks":2}}})
+        } else if tree {
+            json!({"root":"wait","nodes":{"wait":{"kind":"wait","trigger":{"kind":"after","ticks":{"kind":"literal","value":{"type":"integer","value":2}}}}}})
+        } else {
+            json!({"initial":"alive","states":[{"name":"alive","initial":"idle"},{"name":"idle","parent":"alive"}]})
+        };
+        let request = json!({"action":if tree{"prepare_tree"}else{"prepare"},"scene":SCENE,"entity_id":OWNER,"candidate":candidate,"document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"]});
+        let before = fs::read(directory.path().join(SCENE)).unwrap();
+        let prepared = behavior(&project, request.clone());
+        assert_eq!(prepared["read_only"], true);
+        assert_eq!(http(directory.path(), &request)["result"], prepared);
+        assert_eq!(fs::read(directory.path().join(SCENE)).unwrap(), before);
+        let receipt = publish(
+            &project,
+            &prepared,
+            prepared["operations"].clone(),
+            "new-composition",
+        );
+        assert_eq!(
+            publish(
+                &project,
+                &prepared,
+                prepared["operations"].clone(),
+                "new-composition"
+            ),
+            receipt
+        );
+        assert_eq!(
+            project
+                .behavior(serde_json::from_value(request).unwrap())
+                .unwrap_err()
+                .code,
+            "behavior_conflict"
+        );
+        let inspected = behavior(&project, json!({"action":"inspect","scene":SCENE}));
+        assert_eq!(inspected["entities"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            inspected["entities"][0][if tree { "behavior_tree" } else { "behavior" }]
+                [if tree { "root" } else { "initial" }],
+            if tree { "wait" } else { "alive" }
+        );
+    }
 }

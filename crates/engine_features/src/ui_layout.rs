@@ -222,6 +222,7 @@ struct Node<'a> {
     children: Vec<String>,
     text: Option<Cow<'a, UiText>>,
     plain_text: String,
+    font: Option<(String, std::sync::Arc<Vec<u8>>)>,
     intrinsic: [f32; 2],
 }
 struct Tree<'a> {
@@ -231,6 +232,9 @@ struct Tree<'a> {
 impl<'a> Tree<'a> {
     fn read(source: UiSource<'a>) -> Result<Self, String> {
         let mut nodes = BTreeMap::new();
+        let mut fonts = BTreeMap::new();
+        let mut shaped_labels = 0;
+        let mut shaped_bytes = 0;
         for id in source.ids() {
             if !source.has_ui(&id) {
                 if source.has_layout_or_control(&id) {
@@ -272,6 +276,48 @@ impl<'a> Tree<'a> {
                 |report| report.text.clone(),
             );
             let text = source.component::<UiText>(&id, UI_TEXT)?;
+            let font = if let Some(options) = text.as_ref().and_then(|t| t.shaping.as_ref()) {
+                shaped_labels += 1;
+                shaped_bytes += if text.as_ref().unwrap().spans.is_empty() {
+                    plain_text.len()
+                } else {
+                    text.as_ref()
+                        .unwrap()
+                        .spans
+                        .iter()
+                        .map(|s| s.text.len())
+                        .sum()
+                };
+                if shaped_labels > 16 || shaped_bytes > 32768 {
+                    return Err("Shaped UI exceeds16 labels or32KiB combined logical text".into());
+                }
+
+                if !fonts.contains_key(&options.font) {
+                    let packet: crate::UiFont = match source {
+                        UiSource::Scene(scene) => serde_json::from_value(
+                            scene
+                                .entities
+                                .get(&options.font)
+                                .and_then(|e| e.components.get(crate::UI_FONT))
+                                .ok_or("Shaped font entity missing")?
+                                .clone(),
+                        )
+                        .map_err(|e| e.to_string())?,
+                        UiSource::World(world) => world
+                            .get::<crate::UiFont>(&options.font)
+                            .ok_or("Shaped font entity missing")?
+                            .clone(),
+                    };
+                    fonts.insert(
+                        options.font.clone(),
+                        (packet.sha256.clone(), crate::decode_font(&packet)?),
+                    );
+                }
+                Some(fonts[&options.font].clone())
+            } else {
+                None
+            };
+
             if text.as_ref().is_some_and(|text| !text.spans.is_empty()) && ui.binding.is_some() {
                 return Err(format!(
                     "UI text {id} cannot combine explicit spans and resource binding"
@@ -280,8 +326,15 @@ impl<'a> Tree<'a> {
             let intrinsic = text
                 .as_ref()
                 .map(|text| {
-                    measure_ui_text(text, &plain_text, ui.font_size, ui.color, MAX_SIZE)
-                        .map(|r| [r.unwrapped_width, r.size[1]])
+                    measure_text(
+                        text,
+                        &plain_text,
+                        ui.font_size,
+                        ui.color,
+                        MAX_SIZE,
+                        font.as_ref(),
+                    )
+                    .map(|r| [r.unwrapped_width, r.size[1]])
                 })
                 .transpose()?
                 .unwrap_or([ui.rect[2], ui.rect[3]]);
@@ -333,6 +386,7 @@ impl<'a> Tree<'a> {
                     children: Vec::new(),
                     text,
                     plain_text,
+                    font,
                     intrinsic,
                 },
             );
@@ -438,7 +492,7 @@ fn flow_sizes(
     cross_available: f32,
     stretch: bool,
     gap: f32,
-) -> Vec<f32> {
+) -> Result<Vec<f32>, String> {
     let mut sizes = vec![0.; children.len()];
     let mut free = Vec::new();
     let mut remaining = available - gap * children.len().saturating_sub(1) as f32;
@@ -457,7 +511,7 @@ fn flow_sizes(
                     available,
                     dimension(node, 0, cross_available, stretch),
                     false,
-                )
+                )?
             } else {
                 dimension(node, axis, available, false)
             };
@@ -497,10 +551,24 @@ fn flow_sizes(
         }
         free.retain(|(index, _)| !frozen.contains(index));
     }
-    sizes
+    Ok(sizes)
 }
 
-fn height_at_width(node: &Node, available: f32, width: f32, stretch: bool) -> f32 {
+fn measure_text(
+    text: &UiText,
+    plain: &str,
+    size: f32,
+    color: [f32; 4],
+    width: f32,
+    font: Option<&(String, std::sync::Arc<Vec<u8>>)>,
+) -> Result<crate::UiTextReport, String> {
+    if let Some((hash, bytes)) = font {
+        crate::measure_shaped_text(text, plain, size, color, width, bytes, hash)
+    } else {
+        measure_ui_text(text, plain, size, color, width)
+    }
+}
+fn height_at_width(node: &Node, available: f32, width: f32, stretch: bool) -> Result<f32, String> {
     if node
         .layout
         .height
@@ -509,22 +577,28 @@ fn height_at_width(node: &Node, available: f32, width: f32, stretch: bool) -> f3
         let inner_width =
             (width - node.layout.padding[1] - node.layout.padding[3]).clamp(0., MAX_SIZE);
         // Tree::read validates this immutable text and its measurement inputs.
-        let report = measure_ui_text(
+        let report = measure_text(
             node.text.as_ref().unwrap(),
             &node.plain_text,
             node.ui.font_size,
             node.ui.color,
             inner_width,
+            node.font.as_ref(),
+        )?;
+        Ok(
+            (report.size[1] + node.layout.padding[0] + node.layout.padding[2])
+                .clamp(node.layout.min_size[1], node.layout.max_size[1]),
         )
-        .expect("validated text metrics");
-        (report.size[1] + node.layout.padding[0] + node.layout.padding[2])
-            .clamp(node.layout.min_size[1], node.layout.max_size[1])
     } else {
-        dimension(node, 1, available, stretch)
+        Ok(dimension(node, 1, available, stretch))
     }
 }
 
-fn child_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4])> {
+fn child_rects(
+    tree: &Tree,
+    node: &Node,
+    inner: [f32; 4],
+) -> Result<Vec<(String, [f32; 4])>, String> {
     if node.layout.direction == UiDirection::Overlay {
         return node
             .children
@@ -532,11 +606,11 @@ fn child_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 
             .map(|id| {
                 let child = &tree.nodes[id];
                 let width = dimension(child, 0, inner[2], false);
-                let size = [width, height_at_width(child, inner[3], width, false)];
+                let size = [width, height_at_width(child, inner[3], width, false)?];
                 let mut rect = crate::ui::anchored_rect(&child.ui, [inner[2], inner[3]], size);
                 rect[0] += inner[0];
                 rect[1] += inner[1];
-                (id.clone(), rect)
+                Ok((id.clone(), rect))
             })
             .collect();
     }
@@ -546,7 +620,11 @@ fn child_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 
     flow_rects(tree, node, inner)
 }
 
-fn grid_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4])> {
+fn grid_rects(
+    tree: &Tree,
+    node: &Node,
+    inner: [f32; 4],
+) -> Result<Vec<(String, [f32; 4])>, String> {
     let columns = node.layout.columns.len();
     let available = (inner[2] - node.layout.gap * columns.saturating_sub(1) as f32).max(0.);
     let weight: f32 = node.layout.columns.iter().sum();
@@ -572,7 +650,7 @@ fn grid_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4
                 );
                 height_at_width(child, inner[3], width, false)
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
         let height = heights.iter().copied().fold(0., f32::max);
         let mut x = inner[0];
         for (column, id) in row.iter().enumerate() {
@@ -601,10 +679,14 @@ fn grid_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4
         }
         y += height + node.layout.gap;
     }
-    output
+    Ok(output)
 }
 
-fn flow_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4])> {
+fn flow_rects(
+    tree: &Tree,
+    node: &Node,
+    inner: [f32; 4],
+) -> Result<Vec<(String, [f32; 4])>, String> {
     let axis = usize::from(node.layout.direction == UiDirection::Column);
     let cross = 1 - axis;
     let stretch_cross = !node.layout.wrap && node.layout.align == UiAlign::Stretch;
@@ -618,7 +700,7 @@ fn flow_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4
             child.layout.min_size[axis]
         } else if axis == 1 {
             let width = dimension(child, 0, inner[2], stretch_cross);
-            height_at_width(child, inner[3], width, false)
+            height_at_width(child, inner[3], width, false)?
         } else {
             dimension(child, axis, inner[axis + 2], false)
         };
@@ -647,7 +729,7 @@ fn flow_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4
             inner[cross + 2],
             stretch_cross,
             node.layout.gap,
-        );
+        )?;
         if axis == 1 {
             for (index, id) in line.iter().enumerate() {
                 let child = &tree.nodes[id];
@@ -657,7 +739,7 @@ fn flow_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4
                     .is_some_and(|l| l.kind == UiLengthKind::Auto)
                 {
                     let width = dimension(child, 0, inner[2], stretch_cross);
-                    sizes[index] = height_at_width(child, inner[3], width, false);
+                    sizes[index] = height_at_width(child, inner[3], width, false)?;
                 }
             }
         }
@@ -669,10 +751,10 @@ fn flow_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4
                 if cross == 1 {
                     height_at_width(child, inner[3], sizes[index], stretch_cross)
                 } else {
-                    dimension(child, cross, inner[cross + 2], stretch_cross)
+                    Ok(dimension(child, cross, inner[cross + 2], stretch_cross))
                 }
             })
-            .collect();
+            .collect::<Result<_, String>>()?;
         let line_cross = if wrapped {
             cross_sizes.iter().copied().fold(0., f32::max)
         } else {
@@ -710,7 +792,7 @@ fn flow_rects(tree: &Tree, node: &Node, inner: [f32; 4]) -> Vec<(String, [f32; 4
         }
         line_offset += line_cross + node.layout.gap;
     }
-    output
+    Ok(output)
 }
 
 fn union(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -728,24 +810,28 @@ fn geometry(
     id: &str,
     rect: [f32; 4],
     output: &mut BTreeMap<String, Geometry>,
-) -> [f32; 4] {
+) -> Result<[f32; 4], String> {
     let node = &tree.nodes[id];
     let inner = inner_rect(rect, node.layout.padding);
-    let text = node.text.as_ref().map(|text| {
-        measure_ui_text(
-            text,
-            &node.plain_text,
-            node.ui.font_size,
-            node.ui.color,
-            inner[2].clamp(0., MAX_SIZE),
-        )
-        .expect("validated text metrics")
-    });
+    let text = node
+        .text
+        .as_ref()
+        .map(|text| {
+            measure_text(
+                text,
+                &node.plain_text,
+                node.ui.font_size,
+                node.ui.color,
+                inner[2].clamp(0., MAX_SIZE),
+                node.font.as_ref(),
+            )
+        })
+        .transpose()?;
     let mut extent = text.as_ref().map_or(inner, |text| {
         union(inner, [inner[0], inner[1], text.size[0], text.size[1]])
     });
-    for (child, rect) in child_rects(tree, node, inner) {
-        extent = union(extent, geometry(tree, &child, rect, output));
+    for (child, rect) in child_rects(tree, node, inner)? {
+        extent = union(extent, geometry(tree, &child, rect, output)?);
     }
     let content_size = [
         (extent[0] + extent[2] - inner[0]).max(inner[2]),
@@ -768,9 +854,9 @@ fn geometry(
         },
     );
     if node.layout.overflow == UiOverflow::Visible {
-        union(rect, extent)
+        Ok(union(rect, extent))
     } else {
-        rect
+        Ok(rect)
     }
 }
 fn intersection(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
@@ -874,6 +960,16 @@ impl Resolver<'_, '_> {
                 widget: node.widget_state.clone(),
                 localization: node.localization.clone(),
                 text: geometry.text.clone().map(|mut text| {
+                    if let Some(shaped) = &mut text.shaped {
+                        for glyph in &mut shaped.glyphs {
+                            glyph.position[0] += node.layout.padding[3] - scroll[0];
+                            glyph.position[1] += node.layout.padding[0] - scroll[1];
+                        }
+                        for decoration in &mut shaped.decorations {
+                            decoration.rect[0] += node.layout.padding[3] - scroll[0];
+                            decoration.rect[1] += node.layout.padding[0] - scroll[1];
+                        }
+                    }
                     for fragment in &mut text.fragments {
                         fragment.position[0] += node.layout.padding[3] - scroll[0];
                         fragment.position[1] += node.layout.padding[0] - scroll[1];
@@ -991,13 +1087,13 @@ fn resolve_from_source(
                         request.viewport[1],
                         dimension(node, 0, request.viewport[0], false),
                         false,
-                    ),
+                    )?,
                 ],
             )
         } else {
             layout_ui(&node.ui, request.viewport)?
         };
-        geometry(&tree, id, rect, &mut boxes);
+        geometry(&tree, id, rect, &mut boxes)?;
     }
     let mut resolver = Resolver {
         tree: &tree,

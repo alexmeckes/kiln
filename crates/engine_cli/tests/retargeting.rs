@@ -195,3 +195,155 @@ fn stale_application_is_refused_without_build_or_selection_side_effects() {
     assert!(!root.join(".engine/target").exists());
     assert!(!root.join(".engine/build-status-dev.json").exists());
 }
+
+#[test]
+fn automatic_map_is_reviewable_and_flows_through_explicit_retarget_and_guarded_apply() {
+    let (directory, project, mut request) = fixture();
+    project.create_scene("scene.json", "empty").unwrap();
+    let observed = project.inspect("scene.json").unwrap();
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    let proposal_request = json!({"operation":"map_rig","source_asset_id":request["source_asset_id"],"target_asset_id":request["target_asset_id"],"source_skin":0,"target_skin":0});
+    let proposed = project
+        .character(serde_json::from_value(proposal_request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(proposed["read_only"], true);
+    assert_eq!(proposed["proposal"]["review_required"], true);
+    assert_eq!(proposed["proposal"]["unresolved"], json!([]));
+    assert!(
+        !proposed["proposal"]["mapping"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        project
+            .character(serde_json::from_value(proposal_request.clone()).unwrap())
+            .unwrap(),
+        proposed
+    );
+    let mut mcp = engine_cli::mcp::McpAdapter::new(directory.path(), directory.path()).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let response=mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_character","arguments":{"request":proposal_request}}})).unwrap();
+    assert_eq!(response["result"]["structuredContent"]["result"], proposed);
+    request["mapping"] = proposed["proposal"]["mapping"].clone();
+    let fragment = project
+        .character(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+    let operations:Vec<_>=fragment["entities"].as_object().unwrap().iter().map(|(id,value)|json!({"op":"entity.create","document_id":observed["document_id"],"entity_id":id,"entity":value})).collect();
+    let publication = json!({"protocol_version":"1.0","request_id":"mapped-rig","method":"project.apply","params":{"documents":{observed["document_id"].as_str().unwrap():observed["document_revision"]},"validation_catalog":observed["validation_catalog"],"operations":operations}});
+    let receipt = project
+        .apply(
+            "scene.json",
+            serde_json::from_value(publication.clone()).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        project
+            .apply(
+                "scene.json",
+                serde_json::from_value(publication.clone()).unwrap()
+            )
+            .unwrap(),
+        receipt
+    );
+    let mut stale = publication;
+    stale["request_id"] = json!("stale-mapped-rig");
+    assert!(
+        project
+            .apply("scene.json", serde_json::from_value(stale).unwrap())
+            .is_err()
+    );
+    let scene = engine_runtime::parse_scene(
+        &fs::read_to_string(directory.path().join("scene.json")).unwrap(),
+    )
+    .unwrap();
+    let mut sim = engine_runtime::Simulation::new(scene, 7).unwrap();
+    for _ in 0..9 {
+        sim.step(Default::default()).unwrap();
+    }
+    let saved = sim.try_checkpoint().unwrap();
+    for _ in 0..17 {
+        sim.step(Default::default()).unwrap();
+    }
+    let expected = sim.try_checkpoint().unwrap();
+    sim.restore(saved).unwrap();
+    for _ in 0..17 {
+        sim.step(Default::default()).unwrap();
+    }
+    assert_eq!(sim.try_checkpoint().unwrap(), expected);
+    let mut bad = proposal_request;
+    bad["source_skin"] = json!(99);
+    assert_eq!(
+        project
+            .character(serde_json::from_value(bad).unwrap())
+            .unwrap_err()
+            .code,
+        "character_mapping_failed"
+    );
+}
+
+#[test]
+fn anatomical_calibration_is_explicit_hashed_and_preserves_guarded_publication() {
+    let (directory, project, mut request) = fixture();
+    let axis = json!({"mode":"explicit","axis":[0,1,0],"pole":[1,0,0],"length":1});
+    request["calibration"] =
+        json!([{"source_node":0,"source":axis,"target":axis,"scale_translation":true}]);
+    let result = project
+        .character(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(
+        result["provenance"]["algorithm"],
+        "engine.anatomical-frame-retarget@1"
+    );
+    assert_eq!(
+        result["retarget"]["calibration"][0]["translation_scale"],
+        1.
+    );
+    assert!(!directory.path().join("scene.json").exists());
+    request["calibration"][0]["target"]["length"] = json!(2);
+    let scaled = project
+        .character(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_ne!(
+        result["provenance"]["transfer_request_sha256"],
+        scaled["provenance"]["transfer_request_sha256"]
+    );
+    assert_eq!(
+        scaled["retarget"]["calibration"][0]["translation_scale"],
+        2.
+    );
+    request["calibration"][0]["target"]["pole"] = json!([0, 1, 0]);
+    assert!(
+        project
+            .character(serde_json::from_value(request).unwrap())
+            .is_err()
+    );
+    project.create_scene("scene.json", "empty").unwrap();
+    let observed = project.inspect("scene.json").unwrap();
+    let operations:Vec<_>=result["entities"].as_object().unwrap().iter().map(|(id,entity)|json!({"op":"entity.create","document_id":observed["document_id"],"entity_id":id,"entity":entity})).collect();
+    let publish = json!({"protocol_version":"1.0","request_id":"anatomical-publish","method":"project.apply","params":{"documents":{observed["document_id"].as_str().unwrap():observed["document_revision"]},"validation_catalog":observed["validation_catalog"],"operations":operations}});
+    project
+        .apply(
+            "scene.json",
+            serde_json::from_value(publish.clone()).unwrap(),
+        )
+        .unwrap();
+    project
+        .apply(
+            "scene.json",
+            serde_json::from_value(publish.clone()).unwrap(),
+        )
+        .unwrap();
+    let mut stale = publish;
+    stale["request_id"] = json!("different-publish");
+    assert!(
+        project
+            .apply("scene.json", serde_json::from_value(stale).unwrap())
+            .is_err()
+    );
+}

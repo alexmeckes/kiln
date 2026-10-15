@@ -149,7 +149,10 @@ pub fn run_conformance() -> Result<Value, String> {
             "one_way" => {
                 source.entities.get_mut(WALL).unwrap().components.insert(
                     CHARACTER_PLATFORM2D.into(),
-                    json!(CharacterPlatform2d { one_way: true }),
+                    json!(CharacterPlatform2d {
+                        one_way: true,
+                        ..Default::default()
+                    }),
                 );
             }
             "corner" => {

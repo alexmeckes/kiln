@@ -1,0 +1,89 @@
+{
+  "format": "engine-world",
+  "version": 1,
+  "root_scene": "ad000000-0000-4000-8000-000000000001",
+  "scenes": {
+    "ad000000-0000-4000-8000-000000000001": {
+      "schema_version": 1,
+      "id": "ad000000-0000-4000-8000-000000000001",
+      "label": "A",
+      "entities": {
+        "ad000000-0000-4000-8000-000000000003": {
+          "label": "World",
+          "parent": null,
+          "components": {
+            "engine.world@1": {
+              "entry_scene": "ad000000-0000-4000-8000-000000000001",
+              "scenes": {
+                "ad000000-0000-4000-8000-000000000001": {
+                  "path": "a.scene.json"
+                },
+                "ad000000-0000-4000-8000-000000000002": {
+                  "path": "b.scene.json"
+                }
+              },
+              "transitions": {
+                "ad000000-0000-4000-8000-000000000005": {
+                  "label": "B",
+                  "from": "ad000000-0000-4000-8000-000000000001",
+                  "to": "ad000000-0000-4000-8000-000000000002"
+                },
+                "ad000000-0000-4000-8000-000000000006": {
+                  "label": "A",
+                  "from": "ad000000-0000-4000-8000-000000000002",
+                  "to": "ad000000-0000-4000-8000-000000000001"
+                }
+              }
+            }
+          }
+        },
+        "ad000000-0000-4000-8000-000000000004": {
+          "label": "Persistent music",
+          "parent": null,
+          "components": {
+            "engine.persistent_entity@1": {},
+            "engine.audio_mixer@1": {
+              "buses": {
+                "master": {},
+                "music": {
+                  "parent": "master"
+                }
+              },
+              "cues": {
+                "bed": {
+                  "bus": "music",
+                  "looped": true,
+                  "variants": [
+                    {
+                      "asset": "d4c76af121765732a3bfabe2a385be64f5d3eef1c0b230c6e26c3465120443f9",
+                      "duration_ticks": 480
+                    }
+                  ]
+                }
+              },
+              "music": {
+                "layers": {
+                  "bed": {
+                    "cue": "bed"
+                  }
+                },
+                "states": {
+                  "play": {
+                    "bed": 1
+                  }
+                },
+                "initial_state": "play"
+              }
+            }
+          }
+        }
+      }
+    },
+    "ad000000-0000-4000-8000-000000000002": {
+      "schema_version": 1,
+      "id": "ad000000-0000-4000-8000-000000000002",
+      "label": "B",
+      "entities": {}
+    }
+  }
+}

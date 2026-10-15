@@ -60,6 +60,16 @@ individual crate artifacts within that phase.
 An unchanged repeat returns `build_reused: true` with three `reused` actions and
 zero compilation/staging timings. Cargo dependency metadata may still be read;
 zero compiler invocations does not mean zero subprocesses or zero elapsed time.
+Cargo capture summaries additionally count `fresh_artifacts` and
+`compiled_artifacts` from Cargo's compiler-artifact messages. These counts describe
+emitted target artifacts, not unique crates. Reused bundles report null Cargo
+captures for the current attempt, rather than retaining the original compile's
+counts. Phase progress streams to stderr and does not affect compatibility.
+
+One `build-status` request observes the source tree once and derives the selected,
+dev and release identities from that observation, with each profile's own compiler
+environment. This observation is never cached between requests. Later verification
+stages and publication continue to read and check their own current source bytes.
 
 For the ordinary engine dependency graph:
 
@@ -145,7 +155,10 @@ native/Wasm state, continues an original checkpoint through compatible builds,
 rejects stale authoring observations and incompatible saves, and exercises failed
 and concurrent publication. A separate optional `--cache-from` names a passed
 owned test fixture whose private Cargo target can be copied; selection/provenance
-are never copied. It does not mutate the active SDK and does not establish browser
+are never copied. That prior run must use `--keep-build-cache`; the default now
+cleans private Cargo caches on success and failure after children exit, retaining
+sources/reports and selected/recent publications. See [storage policy](build-storage.md).
+It does not mutate the active SDK and does not establish browser
 rendering, GPU performance or a general edit-to-play speedup.
 
 Measured results are recorded separately in [performance evidence](performance.md)

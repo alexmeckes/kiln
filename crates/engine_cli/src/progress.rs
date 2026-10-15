@@ -333,13 +333,17 @@ impl Project {
                 };
                 for index in 0..ticks {
                     let input = actions.get(index as usize).cloned().unwrap_or_default();
-                    candidate.step(input).map_err(|fault| {
-                        CliError::new(
-                            "progress_execution_failed",
-                            "Reconstructed candidate faulted before completion",
-                            json!({"input_index":index,"fault":fault}),
-                        )
-                    })?;
+                    candidate
+                        .admit_pages(self)
+                        .and_then(|()| candidate.step(input))
+                        .and_then(|()| candidate.admit_pages(self))
+                        .map_err(|fault| {
+                            CliError::new(
+                                "progress_execution_failed",
+                                "Reconstructed candidate faulted before completion",
+                                json!({"input_index":index,"fault":fault}),
+                            )
+                        })?;
                 }
                 observation.response["verification"] = capture_result(&candidate, &label, ticks)?;
                 observation.response["preparation_hash"] = json!(preparation_hash);
@@ -374,6 +378,7 @@ impl Project {
                     path: path.into(),
                     mode,
                     ticks: 0,
+                    checkpoint_at: None,
                     seed: 1,
                     actions: vec![],
                     assertions: vec![Assertion {

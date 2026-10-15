@@ -112,10 +112,12 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
         "tiles" => {
             "Inspect, prepare and preview semantic level maps, terrain rules and animated tiles."
         }
-        "sprites" => "Inspect and preview named sprite frames and animation clips.",
+        "sprites" => {
+            "Prepare static sprites, reviewed image-driven chain rigs/meshes, or inspect and preview named frames and animation clips."
+        }
         "audio" => "Inspect and preview sound cues, mixer buses and adaptive music.",
         "behavior" => {
-            "Inspect registered behavior commands/conditions or prepare a guarded authored state machine."
+            "Inspect typed behavior capabilities or prepare guarded hierarchical state machines and behavior trees."
         }
         "sequence" => {
             "Discover typed animation targets, prepare guarded sequences or isolated preview descriptors."

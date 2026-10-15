@@ -9,6 +9,8 @@ pub const MAX_NAVIGATION_LINKS: usize = 256;
 pub enum NavigationLinkKind {
     Jump,
     Drop,
+    /// Thirty-second bounded physical carrier traversal (includes boarding).
+    Ride,
 }
 
 /// A directed, author-certified entry/exit pair. Link geometry does not assert
@@ -63,6 +65,9 @@ pub fn navigation_link_flight(
     link: &NavigationLink,
     capabilities: &NavigationTraversalCapabilities,
 ) -> Option<f32> {
+    if link.kind == NavigationLinkKind::Ride {
+        return Some(28.);
+    }
     let delta = glam::Vec3::from_array(link.exit) - glam::Vec3::from_array(link.entry);
     if delta.y < -capabilities.max_drop {
         return None;

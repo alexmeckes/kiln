@@ -7,8 +7,11 @@ use engine_runtime::session::{
 use engine_runtime::{Checkpoint, InputFrame, Simulation};
 use wasm_bindgen::prelude::*;
 
+mod chunk_pages;
 mod game_host;
 mod navigation;
+mod network;
+mod network_view;
 mod particles;
 mod presentation;
 mod profile;
@@ -69,6 +72,9 @@ pub struct WasmSimulation {
     editor_mode: bool,
     presentation: presentation::PresentationHistory,
     profiler: profile::RuntimeProfiler,
+    page_owner: std::sync::Arc<()>,
+    page_guard: Option<String>,
+    network: Option<engine_runtime::network::PredictedClient>,
 }
 
 enum BrowserRuntime {
@@ -136,6 +142,9 @@ impl WasmSimulation {
             editor_mode: false,
             presentation: Default::default(),
             profiler: Default::default(),
+            page_owner: Default::default(),
+            page_guard: None,
+            network: None,
         })
     }
 
@@ -156,6 +165,9 @@ impl WasmSimulation {
             editor_mode: false,
             presentation: Default::default(),
             profiler: Default::default(),
+            page_owner: Default::default(),
+            page_guard: None,
+            network: None,
         })
     }
 
@@ -178,6 +190,9 @@ impl WasmSimulation {
             editor_mode: false,
             presentation: Default::default(),
             profiler: Default::default(),
+            page_owner: Default::default(),
+            page_guard: None,
+            network: None,
         })
     }
 
@@ -192,6 +207,9 @@ impl WasmSimulation {
             editor_mode: true,
             presentation: Default::default(),
             profiler: Default::default(),
+            page_owner: Default::default(),
+            page_guard: None,
+            network: None,
         })
     }
 
@@ -215,6 +233,9 @@ impl WasmSimulation {
             editor_mode: true,
             presentation: Default::default(),
             profiler: Default::default(),
+            page_owner: Default::default(),
+            page_guard: None,
+            network: None,
         })
     }
 
@@ -230,6 +251,9 @@ impl WasmSimulation {
             editor_mode: true,
             presentation: Default::default(),
             profiler: Default::default(),
+            page_owner: Default::default(),
+            page_guard: None,
+            network: None,
         })
     }
 
@@ -411,6 +435,46 @@ impl WasmSimulation {
         matches!(self.runtime, BrowserRuntime::World(_))
     }
 
+    /// Host-only asset hints. No destination construction or gameplay callbacks.
+    pub fn world_preload_plan_json(&self) -> Result<String, JsValue> {
+        match &self.runtime {
+            BrowserRuntime::World(session) => {
+                serde_json::to_string(&session.preload_plan().map_err(error)?).map_err(error)
+            }
+            _ => Ok("null".into()),
+        }
+    }
+
+    /// Shared bounded audio admission; stream metadata never implies decoding all chunks.
+    pub fn inspect_audio_asset(bytes: &[u8]) -> Result<String, JsValue> {
+        if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'{') {
+            let stream =
+                engine_assets::audio::AudioStream::parse(bytes).map_err(|e| error(e.message))?;
+            return serde_json::to_string(&stream).map_err(error);
+        }
+        let info = engine_assets::audio::inspect_audio(bytes).map_err(|e| error(e.message))?;
+        serde_json::to_string(&info).map_err(error)
+    }
+
+    pub fn decode_compressed_audio(bytes: &[u8]) -> Result<Vec<f32>, JsValue> {
+        engine_assets::audio::decode_compressed_audio(bytes)
+            .map(|(_, samples)| samples)
+            .map_err(|e| error(e.message))
+    }
+
+    pub fn decode_flac_audio(bytes: &[u8]) -> Result<Vec<f32>, JsValue> {
+        engine_assets::audio::decode_flac(bytes)
+            .map(|(_, samples)| samples)
+            .map_err(|e| error(e.message))
+    }
+
+    /// Inspect the shared validated program contract without GPU admission.
+    pub fn material_program_dependencies(bytes: &[u8]) -> Result<String, JsValue> {
+        let program = engine_assets::material_program::MaterialProgram::parse(bytes)
+            .map_err(|diagnostics| error(format!("{diagnostics:?}")))?;
+        serde_json::to_string(&program.texture_dependencies()).map_err(error)
+    }
+
     pub fn session_status_json(&self) -> Result<String, JsValue> {
         match &self.runtime {
             BrowserRuntime::World(session) => serde_json::to_string(&session.status()).map_err(error),
@@ -452,6 +516,9 @@ impl WasmSimulation {
             editor_mode: false,
             presentation: Default::default(),
             profiler: Default::default(),
+            page_owner: Default::default(),
+            page_guard: None,
+            network: None,
         })
     }
 
@@ -517,6 +584,9 @@ impl WasmSimulation {
             editor_mode: false,
             presentation: Default::default(),
             profiler: Default::default(),
+            page_owner: Default::default(),
+            page_guard: None,
+            network: None,
         };
         candidate.profiler.enabled = self.profiler.enabled;
         candidate.presentation.set_enabled(
@@ -527,6 +597,7 @@ impl WasmSimulation {
     }
 
     pub fn load_game(&mut self, json: &str) -> Result<(), JsValue> {
+        self.require_local_authority()?;
         if json.len() > 8 * 1024 * 1024 {
             return Err(error("Save import is limited to 8 MiB"));
         }
@@ -543,9 +614,29 @@ impl WasmSimulation {
         Ok(())
     }
 
+    /// Explicit registered pause authority; absent for legacy applications.
+    pub fn player_controls_json(&self) -> Result<String, JsValue> {
+        serde_json::to_string(&self.simulation().engine().player_controls()).map_err(error)
+    }
+
+    pub fn set_player_paused(&mut self, paused: bool) -> Result<(), JsValue> {
+        self.require_local_authority()?;
+        match &mut self.runtime {
+            BrowserRuntime::Scene(simulation) => simulation
+                .engine_mut()
+                .set_player_paused(paused)
+                .map_err(error)?,
+            BrowserRuntime::World(session) => session.set_player_paused(paused).map_err(error)?,
+            BrowserRuntime::Prepared(_) => return Err(error("A prepared scene is read-only")),
+        }
+        self.snap_presentation();
+        Ok(())
+    }
+
     /// Stop at a transition boundary; the browser must admit the candidate before
     /// consuming further ticks. Asset completion never runs simulation systems.
     pub fn action_step(&mut self, ticks: u32, input_json: &str) -> Result<(), JsValue> {
+        self.require_local_authority()?;
         if ticks > 3600 {
             return Err(error("A browser step is limited to 3,600 ticks."));
         }
@@ -628,6 +719,7 @@ impl WasmSimulation {
 
     /// Legacy compatibility input remains single-scene only; worlds use named actions.
     pub fn step(&mut self, ticks: u32, input_json: &str) -> Result<(), JsValue> {
+        self.require_local_authority()?;
         if ticks > 3600 {
             return Err(error("A browser step is limited to 3,600 ticks."));
         }
@@ -684,6 +776,7 @@ impl WasmSimulation {
     }
 
     pub fn restore_checkpoint(&mut self, json: &str) -> Result<(), JsValue> {
+        self.require_local_authority()?;
         if json.len() > 8 * 1024 * 1024 {
             return Err(error("Checkpoint import is limited to 8 MiB."));
         }
@@ -700,6 +793,7 @@ impl WasmSimulation {
     }
 
     pub fn load_scene(&mut self, json: &str) -> Result<(), JsValue> {
+        self.require_local_authority()?;
         if matches!(self.runtime, BrowserRuntime::Prepared(_)) {
             return Err(error("A prepared scene is read-only"));
         }
@@ -711,6 +805,7 @@ impl WasmSimulation {
     }
 
     pub fn reset(&mut self) -> Result<(), JsValue> {
+        self.require_local_authority()?;
         if matches!(self.runtime, BrowserRuntime::Prepared(_)) {
             return Err(error("A prepared scene is read-only"));
         }

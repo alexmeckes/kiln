@@ -10,11 +10,16 @@ pub struct NavigationObstacle {
     pub mesh: String,
     pub half_extents: [f32; 3],
     pub enabled: bool,
+    /// Opt-in bounded subtraction; false retains whole-region closure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carve: bool,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationObstacleSample {
     pub entity: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub carve: bool,
     pub min: [f32; 3],
     pub max: [f32; 3],
 }
@@ -39,7 +44,8 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "fields": {
                 "mesh": {"type": "entity_id", "requires": [NAVIGATION_MESH]},
                 "half_extents": "float3, 0.001..1000",
-                "enabled": "boolean"
+                "enabled": "boolean",
+                "carve": "boolean, default false; subtract radius-expanded world AABB, preserving surviving corridors"
             }
         }),
         validate,
@@ -76,6 +82,7 @@ pub(super) fn sample(
         }
         samples.push(NavigationObstacleSample {
             entity: id,
+            carve: obstacle.carve,
             min: min.to_array(),
             max: max.to_array(),
         });
@@ -118,7 +125,8 @@ pub(super) fn closures(
             .map(|v| Vec3::from_array(*v))
             .fold(Vec3::splat(f32::NEG_INFINITY), Vec3::max);
         if samples.iter().any(|s| {
-            min.x - profile.radius < s.max[0]
+            !s.carve
+                && min.x - profile.radius < s.max[0]
                 && max.x + profile.radius > s.min[0]
                 && min.z - profile.radius < s.max[2]
                 && max.z + profile.radius > s.min[2]
@@ -129,4 +137,60 @@ pub(super) fn closures(
         }
     }
     Ok(excluded)
+}
+
+/// Reconstruct derived geometry from producer-owned samples, never current live
+/// obstacle state during restore. Original region/link exclusions remain policy.
+pub(super) fn effective(
+    source: &NavigationBake,
+    profile: NavigationQueryProfile,
+    samples: &[NavigationObstacleSample],
+    excluded_regions: &BTreeSet<String>,
+    excluded_links: &BTreeSet<String>,
+) -> Result<(NavigationBake, BTreeSet<String>, BTreeSet<String>), String> {
+    let closed = closures(source, profile, samples)?;
+    if excluded_regions
+        .iter()
+        .any(|id| !source.regions.contains_key(id))
+        || excluded_links
+            .iter()
+            .any(|id| !source.links.contains_key(id))
+    {
+        return Err("Navigation exclusions must name original regions/links".into());
+    }
+    let boxes: Vec<_> = samples
+        .iter()
+        .filter(|s| s.carve)
+        .map(|s| engine_features::NavigationCarveBox {
+            min: s.min,
+            max: s.max,
+        })
+        .collect();
+    if boxes.is_empty() {
+        return Ok((
+            source.clone(),
+            closed.union(excluded_regions).cloned().collect(),
+            excluded_links.clone(),
+        ));
+    }
+    let result =
+        engine_features::carve_navigation(source, profile, &boxes).map_err(|e| e.to_string())?;
+    let Some(bake) = result.bake else {
+        // Fully carved worlds have no eligible floor. Keep a valid immutable
+        // source bake and close every region instead of inventing a dummy floor.
+        return Ok((
+            source.clone(),
+            source.regions.keys().cloned().collect(),
+            excluded_links.clone(),
+        ));
+    };
+    let excluded = closed
+        .union(excluded_regions)
+        .flat_map(|id| result.descendants[id].iter().cloned())
+        .collect();
+    let links = excluded_links
+        .intersection(&bake.links.keys().cloned().collect())
+        .cloned()
+        .collect();
+    Ok((bake, excluded, links))
 }

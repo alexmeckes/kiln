@@ -246,6 +246,15 @@ pub fn shape_cast(
     world: &EngineWorld,
     query: &ShapeCastQuery3d,
 ) -> Result<Option<ShapeHit3d>, String> {
+    shape_cast_geometry(world, query, None)
+}
+/// Internal adapters may supply validated backend convex geometry while sharing
+/// the public query's pose/filter bounds, witnesses and stable tie resolution.
+pub(crate) fn shape_cast_geometry(
+    world: &EngineWorld,
+    query: &ShapeCastQuery3d,
+    geometry: Option<SharedShape>,
+) -> Result<Option<ShapeHit3d>, String> {
     let direction = Vector::from_array(query.direction);
     if !direction.is_finite()
         || !direction.length_squared().is_finite()
@@ -258,6 +267,7 @@ pub fn shape_cast(
     }
     let direction = direction.normalize();
     let (shape, pose, groups) = prepare_shape_query(world, &query.query)?;
+    let shape = geometry.unwrap_or(shape);
     let state = world
         .resource::<PhysicsState>()
         .ok_or("Physics3dPlugin is not installed")?;

@@ -1,5 +1,5 @@
-//! Explicit local-rest animation transfer. This does not infer anatomy, align
-//! coordinate systems, alter skins, solve contacts or retarget world trajectories.
+//! Explicit local-rest transfer with optional reviewed anatomical frame calibration.
+//! Skins, contacts and world trajectories remain independent.
 use crate::{
     AnimationClip, AssetNode, CharacterAsset, Diagnostic, NodeTransform, TransformProperty,
     TransformTrack,
@@ -47,6 +47,8 @@ fn required_source<'de, D: serde::Deserializer<'de>>(
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetargetRequest {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calibration: Vec<crate::AnatomicalCalibration>,
     pub mapping: Vec<RetargetMapping>,
     pub translation: TranslationPolicy,
     pub clips: BTreeMap<String, RetargetClipSelection>,
@@ -77,6 +79,8 @@ pub struct RetargetedClip {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetargetResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub calibration: Vec<crate::ResolvedCalibration>,
     pub tick_hz: u32,
     /// Sorted by source index; every entry contains its resolved policy.
     pub mapping: Vec<RetargetMapping>,
@@ -125,7 +129,7 @@ fn transform_valid(value: &NodeTransform, path: &str) -> Result<()> {
     }
     Ok(())
 }
-fn nodes_valid(nodes: &[AssetNode], path: &str) -> Result<()> {
+pub(crate) fn nodes_valid(nodes: &[AssetNode], path: &str) -> Result<()> {
     if nodes.is_empty() || nodes.len() > MAX_RETARGET_NODES {
         return Err(error(
             "retarget_node_budget",
@@ -204,6 +208,7 @@ fn transfer(
     source: &NodeTransform,
     target: &NodeTransform,
     policy: &TranslationPolicy,
+    calibration: Option<&crate::ResolvedCalibration>,
 ) -> [f32; 4] {
     let xyz = Vec3::new(value[0], value[1], value[2]);
     match property {
@@ -213,8 +218,15 @@ fn transfer(
                 TranslationPolicy::ScaledDelta { scale }
                     if *scale != 0. && xyz.to_array() != source.translation =>
                 {
-                    Vec3::from_array(target.translation)
-                        + (xyz - Vec3::from_array(source.translation)) * *scale
+                    let delta = xyz - Vec3::from_array(source.translation);
+                    let delta = if let Some(frame) = calibration {
+                        Quat::from_array(frame.parent_rotation_map)
+                            * delta
+                            * frame.translation_scale
+                    } else {
+                        delta
+                    };
+                    Vec3::from_array(target.translation) + delta * *scale
                 }
                 _ => Vec3::from_array(target.translation),
             };
@@ -233,6 +245,15 @@ fn transfer(
             let sampled = canonical(Quat::from_array(value));
             if sampled == rest {
                 target.rotation
+            } else if let Some(frame) = calibration {
+                let basis = Quat::from_array(frame.local_rotation_map);
+                canonical(
+                    Quat::from_array(target.rotation).normalize()
+                        * basis
+                        * (rest.conjugate() * sampled)
+                        * basis.conjugate(),
+                )
+                .to_array()
             } else if source.rotation == target.rotation {
                 value
             } else {
@@ -323,6 +344,8 @@ fn retarget(
             ));
         }
     }
+    let calibration =
+        crate::retarget_anatomy::resolve(&source.nodes, target, &mapping, &request.calibration)?;
     let source_clips: BTreeMap<_, _> = source
         .clips
         .iter()
@@ -480,6 +503,7 @@ fn retarget(
                         &source.nodes[track.node].local,
                         &target[entry.target_node].local,
                         policy,
+                        calibration.get(&track.node),
                     );
                     sample_valid(
                         value,
@@ -521,6 +545,7 @@ fn retarget(
         });
     }
     Ok(RetargetResult {
+        calibration: calibration.into_values().collect(),
         tick_hz: crate::SAMPLE_RATE,
         mapping: mapping.into_values().collect(),
         clips,

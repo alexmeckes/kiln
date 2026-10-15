@@ -2,7 +2,7 @@
 //! admit candidates; these operations never execute commands or game startup.
 
 use crate::{CliError, authoring::component_change_operations, project::Project, wire_value};
-use engine_features::behavior::{BEHAVIOR, Behavior};
+use engine_features::behavior::{BEHAVIOR, BEHAVIOR_TREE, Behavior, BehaviorTree};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -28,6 +28,13 @@ pub enum BehaviorRequest {
         #[serde(default)]
         validation_catalog: Option<String>,
     },
+    PrepareTree {
+        scene: String,
+        entity_id: String,
+        document_revision: String,
+        validation_catalog: String,
+        candidate: Box<BehaviorTree>,
+    },
     Prepare {
         scene: String,
         entity_id: String,
@@ -40,7 +47,9 @@ pub enum BehaviorRequest {
 impl BehaviorRequest {
     fn scene(&self) -> &str {
         match self {
-            Self::Inspect { scene, .. } | Self::Prepare { scene, .. } => scene,
+            Self::Inspect { scene, .. }
+            | Self::Prepare { scene, .. }
+            | Self::PrepareTree { scene, .. } => scene,
         }
     }
 
@@ -51,7 +60,12 @@ impl BehaviorRequest {
                 validation_catalog,
                 ..
             } => (document_revision.as_deref(), validation_catalog.as_deref()),
-            Self::Prepare {
+            Self::PrepareTree {
+                document_revision,
+                validation_catalog,
+                ..
+            }
+            | Self::Prepare {
                 document_revision,
                 validation_catalog,
                 ..
@@ -114,7 +128,10 @@ impl Project {
                     .iter()
                     .filter(|(id, entity)| {
                         entity_id.as_ref().map_or_else(
-                            || entity.components.contains_key(BEHAVIOR),
+                            || {
+                                entity.components.contains_key(BEHAVIOR)
+                                    || entity.components.contains_key(BEHAVIOR_TREE)
+                            },
                             |selected| selected == *id,
                         ) && after_entity_id.as_ref().is_none_or(|after| *id > after)
                     })
@@ -126,6 +143,7 @@ impl Project {
                         json!({
                             "entity_id":id, "label":entity.label,
                             "behavior":entity.components.get(BEHAVIOR),
+                            "behavior_tree":entity.components.get(BEHAVIOR_TREE),
                         })
                     })
                     .collect::<Vec<_>>();
@@ -147,24 +165,32 @@ impl Project {
                     "executed":false,
                 });
             }
-            BehaviorRequest::Prepare {
-                entity_id,
-                candidate,
-                ..
-            } => {
+            request @ (BehaviorRequest::Prepare { .. } | BehaviorRequest::PrepareTree { .. }) => {
+                let (entity_id, key, component) = match request {
+                    BehaviorRequest::Prepare {
+                        entity_id,
+                        candidate,
+                        ..
+                    } => (entity_id, BEHAVIOR, wire_value(&candidate)?),
+                    BehaviorRequest::PrepareTree {
+                        entity_id,
+                        candidate,
+                        ..
+                    } => (entity_id, BEHAVIOR_TREE, wire_value(&candidate)?),
+                    _ => unreachable!(),
+                };
                 let original = observed
                     .model
                     .entities
                     .get(&entity_id)
                     .ok_or_else(|| invalid("Destination behavior entity does not exist"))?;
-                let component = wire_value(&candidate)?;
                 let mut candidate_scene = observed.model.clone();
                 candidate_scene
                     .entities
                     .get_mut(&entity_id)
                     .expect("Destination was checked above")
                     .components
-                    .insert(BEHAVIOR.into(), component.clone());
+                    .insert(key.into(), component.clone());
                 let registry =
                     engine_runtime::application_registry().map_err(crate::runtime_error)?;
                 let diagnostics = candidate_scene.validate_with_registry(&registry);
@@ -185,12 +211,12 @@ impl Project {
                     self.validate_assets(&candidate_scene)?;
                 }
                 result["entity_id"] = json!(entity_id);
-                result["candidate_component"] = json!({BEHAVIOR:component});
+                result["candidate_component"] = json!({key:component});
                 result["operations"] = json!(component_change_operations(
                     &observed.document_id,
                     &entity_id,
-                    BEHAVIOR,
-                    original.components.get(BEHAVIOR),
+                    key,
+                    original.components.get(key),
                     Some(&component),
                 )?);
             }
@@ -216,6 +242,10 @@ pub fn request_schema() -> Value {
             "action":{"const":"prepare"},"scene":scene,"entity_id":entity,
             "document_revision":guard,"validation_catalog":guard,
             "candidate":{"type":"object","description":"Complete engine.behavior@1 replacement. Discover its registered contract and inspect available command/condition descriptors."}
+        }},
+        {"type":"object","additionalProperties":false,"required":["action","scene","entity_id","document_revision","validation_catalog","candidate"],"properties":{
+            "action":{"const":"prepare_tree"},"scene":scene,"entity_id":entity,"document_revision":guard,"validation_catalog":guard,
+            "candidate":{"type":"object","description":"Complete engine.behavior_tree@1 replacement. Uses the same typed capability/binding registry; exclusive with FSM on this owner."}
         }}
     ]})
 }

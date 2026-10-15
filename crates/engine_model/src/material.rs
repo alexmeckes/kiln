@@ -17,6 +17,7 @@ pub enum LightKind {
     #[default]
     Point,
     Spot,
+    Rect,
 }
 
 /// Per-map UV transform, applied as offset + rotation * (UV * scale).
@@ -127,6 +128,12 @@ pub struct LightDefinition {
     pub enabled: bool,
     #[serde(default)]
     pub cast_shadows: bool,
+    /// Rectangle width/height in metres; scale does not resize the emitter.
+    #[serde(default = "default_area_size")]
+    pub area_size: [f32; 2],
+}
+pub fn default_area_size() -> [f32; 2] {
+    [1., 1.]
 }
 pub fn default_outer_cone() -> f32 {
     std::f32::consts::FRAC_PI_4
@@ -144,6 +151,9 @@ impl LightDefinition {
             || self.inner_cone > self.outer_cone
         {
             return Err("Light requires finite RGB[0,1], intensity[0,100000], range[0.01,10000] and 0 <= inner_cone <= outer_cone <= pi/2 radians".into());
+        }
+        if self.area_size.iter().any(|v| !bounded(*v, 0.01, 100.)) {
+            return Err("Area size requires finite width/height in [0.01,100] metres".into());
         }
         if self.cast_shadows
             && self.kind == LightKind::Spot
@@ -346,16 +356,17 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
     }), validate_material).expect("unique material registration");
     registry.register::<LightDefinition>("engine.light@1", json!({
         "requires":["engine.transform3d@1"],
-        "description":"Point/spot light with optional shadow maps. Position and -Z spot axis follow the world transform; scale does not change range. At most sixteen enabled, presented local lights per scene.",
+        "description":"Point/spot/rect light with optional shadow maps. Rectangles emit along -Z using four fixed quadrature samples. Position and -Z spot axis follow the world transform; scale does not change range. At most sixteen enabled, presented local lights per scene.",
         "fields":{
-            "kind":{"enum":["point","spot"]},
+            "kind":{"enum":["point","spot","rect"]},
             "color":{"type":"number_array","length":3,"minimum":0,"maximum":1},
             "intensity":{"type":"number","minimum":0,"maximum":100000},
             "range":{"type":"number","minimum":0.01,"maximum":10000},
             "inner_cone":{"type":"number","minimum":0,"maximum":std::f32::consts::FRAC_PI_2,"default":0},
             "outer_cone":{"type":"number","minimum":0,"maximum":std::f32::consts::FRAC_PI_2,"default":std::f32::consts::FRAC_PI_4},
+            "area_size":{"type":"number_array","length":2,"minimum":0.01,"maximum":100,"default":[1,1]},
             "enabled":{"type":"boolean","default":true},
-            "cast_shadows":{"type":"boolean","default":false,"description":"12 atlas faces per scene: point costs six, spot one. Shadowed spot outer_cone must be 0.01..1.55."}
+            "cast_shadows":{"type":"boolean","default":false,"description":"12 atlas faces per scene: point costs six, spot one, rect four. Shadowed spot outer_cone must be 0.01..1.55."}
         }
     }), LightDefinition::validate).expect("unique light registration");
     registry
@@ -390,10 +401,10 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                         && v.get("cast_shadows").and_then(|x| x.as_bool()) == Some(true)
                 })
                 .map(|v| {
-                    if v.get("kind").and_then(|x| x.as_str()) == Some("point") {
-                        6
-                    } else {
-                        1
+                    match v.get("kind").and_then(|x| x.as_str()) {
+                        Some("point") => 6,
+                        Some("rect") => 4,
+                        _ => 1,
                     }
                 })
                 .sum();
@@ -401,7 +412,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
                 vec![Diagnostic::new(
                     "shadow_capacity",
                     "/entities",
-                    "Local shadow atlas supports twelve faces: point lights use six and spots one",
+                    "Local shadow atlas supports twelve faces: point lights use six, spots one and rectangles four",
                 )]
             } else if active > 16 {
                 vec![Diagnostic::new(

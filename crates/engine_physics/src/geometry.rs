@@ -51,6 +51,7 @@ pub(super) fn validate_shape(
     mesh: Option<&TriMeshCollider>,
     convex: Option<&ConvexCollider>,
     compound: Option<&CompoundCollider>,
+    terrain: Option<&engine_model::TerrainDefinition>,
 ) -> Result<(), String> {
     if !transform
         .scale
@@ -88,6 +89,24 @@ pub(super) fn validate_shape(
         (_, None, None) => {}
         _ => return Err("Convex/compound geometry must match Collider.shape".into()),
     }
+    if collider.shape == "heightfield" {
+        let source = terrain.ok_or("Heightfield collider requires engine.terrain@1")?;
+        source.validate()?;
+        if body.kind != "fixed" || collider.sensor {
+            return Err("Heightfield collision requires a fixed nonsensor body".into());
+        }
+        if source.size[0] * transform.scale[0] > 100_000.
+            || source.size[1] * transform.scale[2] > 100_000.
+            || source
+                .heights
+                .iter()
+                .any(|h| (h * transform.scale[1]).abs() > 100_000.)
+        {
+            return Err("Scaled terrain exceeds physical coordinate bound 100000".into());
+        }
+    } else if terrain.is_some() {
+        return Err("Physical terrain requires Collider.shape=heightfield".into());
+    }
     match (collider.shape.as_str(), mesh) {
         ("trimesh", Some(mesh)) if body.kind == "fixed" => validate_mesh(mesh),
         ("trimesh", _) => Err("Triangle mesh colliders require a fixed rigid body and engine.trimesh_collider@1 geometry".into()),
@@ -102,9 +121,34 @@ pub(super) fn build_shape(
     mesh: Option<&TriMeshCollider>,
     convex: Option<&ConvexCollider>,
     compound: Option<&CompoundCollider>,
+    terrain: Option<&engine_model::TerrainDefinition>,
 ) -> Result<ColliderBuilder, String> {
     let [x, y, z] = transform.scale;
     match collider.shape.as_str() {
+        "heightfield" => {
+            let source = terrain.ok_or("Missing terrain source")?;
+            source.validate()?;
+            let [nx, nz] = source.samples.map(|n| n as usize);
+            let heights =
+                rapier3d::parry::utils::Array2::from_fn(nz, nx, |z, x| source.heights[z * nx + x]);
+            let mut field = rapier3d::parry::shape::HeightField::new(
+                heights,
+                Vector::new(source.size[0] * x, y, source.size[1] * z),
+            );
+            for (i, removed) in source.holes.iter().enumerate() {
+                if *removed {
+                    field.set_cell_status(
+                        i / (nx - 1),
+                        i % (nx - 1),
+                        rapier3d::parry::shape::HeightFieldCellStatus::LEFT_TRIANGLE_REMOVED
+                            | rapier3d::parry::shape::HeightFieldCellStatus::RIGHT_TRIANGLE_REMOVED,
+                    );
+                }
+            }
+            Ok(ColliderBuilder::new(
+                rapier3d::parry::shape::SharedShape::new(field),
+            ))
+        }
         "sphere" => Ok(ColliderBuilder::ball(x.max(y).max(z) * 0.5)),
         "capsule" => Ok(ColliderBuilder::capsule_y((y - x) * 0.5, x * 0.5)),
         "box" => Ok(ColliderBuilder::cuboid(x * 0.5, y * 0.5, z * 0.5)),
@@ -177,12 +221,13 @@ pub(super) fn shape_matches(link: &BodyLink, shape: &dyn Shape) -> bool {
             }
             _ => false,
         },
-        "convex_hull" | "compound" => build_shape(
+        "heightfield" | "convex_hull" | "compound" => build_shape(
             &link.collider_config,
             &link.last_transform,
             link.mesh_config.as_ref(),
             link.convex_config.as_ref(),
             link.compound_config.as_ref(),
+            link.terrain_config.as_ref(),
         )
         .is_ok_and(|expected| {
             // Shapes include derived hull topology/BVH data. Rebuilding and comparing
@@ -198,6 +243,16 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     if world.query::<RigidBody>().len() > MAX_BODIES {
         return Err(format!("At most {MAX_BODIES} rigid bodies are supported"));
     }
+    let terrains = world.query::<Terrain>();
+    if terrains.len() > engine_model::MAX_TERRAINS
+        || terrains
+            .iter()
+            .map(|id| world.get::<Terrain>(id).unwrap().0.heights.len())
+            .sum::<usize>()
+            > engine_model::MAX_TERRAIN_SAMPLES
+    {
+        return Err("Terrain capacity exceeded".into());
+    }
     let (mut vertices, mut triangles, mut points) = (0, 0, 0);
     for id in world.query::<RigidBody>() {
         let local = world
@@ -211,7 +266,15 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         let mesh = world.get::<TriMeshCollider>(&id);
         let convex = world.get::<ConvexCollider>(&id);
         let compound = world.get::<CompoundCollider>(&id);
-        validate_shape(body, collider, &transform, mesh, convex, compound)?;
+        validate_shape(
+            body,
+            collider,
+            &transform,
+            mesh,
+            convex,
+            compound,
+            world.get::<Terrain>(&id).map(|t| &t.0),
+        )?;
         points += convex::point_count(convex, compound);
         if let Some(mesh) = mesh {
             vertices += mesh.vertices.len();
@@ -342,6 +405,14 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                         mesh.as_ref(),
                         convex.as_ref(),
                         compound.as_ref(),
+                        entity
+                            .components
+                            .get(engine_model::TERRAIN)
+                            .and_then(|v| {
+                                serde_json::from_value::<engine_model::TerrainDefinition>(v.clone())
+                                    .ok()
+                            })
+                            .as_ref(),
                     )
                 {
                     errors.push(engine_model::Diagnostic::new(
@@ -382,7 +453,7 @@ mod tests {
             serde_json::from_value(source["engine.transform3d@1"].clone()).unwrap();
         let mesh: TriMeshCollider =
             serde_json::from_value(source[TRIMESH_COLLIDER].clone()).unwrap();
-        let shape = build_shape(&collider, &transform, Some(&mesh), None, None).unwrap();
+        let shape = build_shape(&collider, &transform, Some(&mesh), None, None, None).unwrap();
         let mesh = shape.shape.as_trimesh().unwrap();
         assert!(
             mesh.flags()
@@ -445,5 +516,63 @@ mod tests {
             }
         }
         assert!(contact_seen, "Fixture must exercise actual wedge contact");
+    }
+}
+
+#[cfg(test)]
+mod terrain_tests {
+    use super::*;
+    #[test]
+    fn heightfield_triangles_match_full_resolution_render_geometry() {
+        let source = engine_model::TerrainDefinition {
+            holes: vec![],
+            lod_transition: 0.,
+            samples: [5, 9],
+            size: [3., 7.],
+            heights: (0..45).map(|i| (i % 7) as f32 * 0.125).collect(),
+            layers: vec![engine_model::TerrainLayer {
+                texture: None,
+                color: [1.; 3],
+                roughness: 0.5,
+                metallic: 0.,
+            }],
+            weights: vec![],
+            lod_distances: vec![10., 20.],
+        };
+        let transform = Transform::default();
+        let shape = build_shape(
+            &Collider {
+                shape: "heightfield".into(),
+                sensor: false,
+            },
+            &transform,
+            None,
+            None,
+            None,
+            Some(&source),
+        )
+        .unwrap();
+        let heightfield = shape.shape.as_heightfield().unwrap();
+        let mesh = source.mesh(0).unwrap();
+        let mut index = 0;
+        for z in 0..8 {
+            for x in 0..4 {
+                let (a, b) = heightfield.triangles_at(z, x);
+                for triangle in [a.unwrap(), b.unwrap()] {
+                    let actual = [
+                        triangle.a.to_array(),
+                        triangle.b.to_array(),
+                        triangle.c.to_array(),
+                    ];
+                    let expected = [
+                        mesh.vertices[mesh.indices[index] as usize].position,
+                        mesh.vertices[mesh.indices[index + 1] as usize].position,
+                        mesh.vertices[mesh.indices[index + 2] as usize].position,
+                    ];
+                    assert_eq!(actual, expected);
+                    index += 3;
+                }
+            }
+        }
     }
 }

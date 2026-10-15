@@ -76,8 +76,9 @@ reconstructs the appropriate base animation before sampling; the existing
 
 This layer deliberately has no physics dependency. A physics integration supplies
 contact intent before animation; no render frame or asynchronous ray result can
-change simulation. Anchors are fixed in world space, not automatically attached
-to moving platforms. Contact normals and full-body balance are not solved here.
+change simulation. Anchors default to world space. Optional `FootPlantSurface` attaches the local
+anchor to an explicit moving surface; see [advanced animation](advanced-animation.md).
+Contact normals and physical balance are not solved here.
 
 ## Joint orientation constraints
 

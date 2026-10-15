@@ -173,7 +173,11 @@ fn same_terrain_group_at(map: &LevelMap, column: i32, row: i32, group: &str) -> 
         .is_some_and(|rule| rule.group == group)
 }
 
-fn terrain_mask_at(map: &LevelMap, cell: [u32; 2], rule: &TerrainRule) -> u8 {
+fn terrain_mask_at(
+    cell: [u32; 2],
+    rule: &TerrainRule,
+    same_group: &impl Fn(i32, i32, &str) -> bool,
+) -> u8 {
     let [column, row] = cell.map(|value| value as i32);
     // Map rows increase downward, so north is the previous row.
     let neighbors = [
@@ -193,7 +197,7 @@ fn terrain_mask_at(map: &LevelMap, cell: [u32; 2], rule: &TerrainRule) -> u8 {
     let mut mask = 0;
     for (column_offset, row_offset, bit) in neighbors {
         if allowed_bits & bit != 0
-            && same_terrain_group_at(map, column + column_offset, row + row_offset, &rule.group)
+            && same_group(column + column_offset, row + row_offset, &rule.group)
         {
             mask |= bit;
         }
@@ -209,7 +213,9 @@ struct ResolvedFrame {
 fn resolve_frame(map: &LevelMap, cell: [u32; 2], tile: &TileDefinition) -> ResolvedFrame {
     match &tile.terrain {
         Some(rule) => {
-            let mask = terrain_mask_at(map, cell, rule);
+            let mask = terrain_mask_at(cell, rule, &|x, y, group| {
+                same_terrain_group_at(map, x, y, group)
+            });
             ResolvedFrame {
                 frame: rule.frames[&mask],
                 terrain_mask: Some(mask),
@@ -225,6 +231,32 @@ fn resolve_frame(map: &LevelMap, cell: [u32; 2], tile: &TileDefinition) -> Resol
 /// Repeated scene validation needs only frame indices. Explanation strings are
 /// allocated exclusively by the public inspector, never the runtime projection.
 /// The caller must validate the complete map before these direct rule lookups.
+/// Shared semantic neighbor boundary. Chunk sources supply global neighbors while
+/// ordinary maps retain their empty-outside contract. Callers validate first.
+pub(crate) fn frames_with_neighbors_validated(
+    map: &LevelMap,
+    same_group: impl Fn(i32, i32, &str) -> bool,
+) -> Vec<Option<u32>> {
+    map.cells
+        .iter()
+        .enumerate()
+        .map(|(index, name)| {
+            name.as_ref().map(|name| {
+                let definition = &map.tileset.tiles[name];
+                match &definition.terrain {
+                    Some(rule) => {
+                        rule.frames[&terrain_mask_at(
+                            [index as u32 % map.size[0], index as u32 / map.size[0]],
+                            rule,
+                            &same_group,
+                        )]
+                    }
+                    None => definition.frame,
+                }
+            })
+        })
+        .collect()
+}
 pub(super) fn frames_validated(map: &LevelMap) -> Vec<Option<u32>> {
     map.cells
         .iter()

@@ -1,4 +1,8 @@
+mod audio_assets;
 mod entry;
+mod mesh_lod;
+mod terrain_assets;
+mod tile_assets;
 pub use entry::{main_entry, main_entry_with_application};
 pub mod asset_pipeline;
 mod asset_references;
@@ -7,6 +11,7 @@ mod authoring;
 pub mod behavior;
 pub mod changes;
 pub mod character;
+pub mod cloud_progress;
 pub mod collider;
 pub mod content;
 pub mod debug;
@@ -17,10 +22,13 @@ pub mod material;
 pub mod mcp;
 pub mod navigation;
 pub mod navigation2d;
+pub mod network;
+mod network_proxy;
 pub mod profile;
 pub mod progress;
 pub mod project;
 pub mod query;
+mod regression_suite;
 pub mod scenario;
 mod schema;
 pub mod sequence;
@@ -32,6 +40,7 @@ pub mod toolchain;
 pub mod trails;
 pub mod transaction;
 pub mod ui;
+pub mod verification;
 pub mod world;
 
 use clap::{Parser, Subcommand};
@@ -56,6 +65,25 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
+    /// Import a project-relative source into immutable storage; returns asset_id.
+    AssetImport {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        path: String,
+    },
+    /// List imported assets with their asset_id and content paths.
+    Assets {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
+    /// Verify development checks; full mode also exports and checks the browser.
+    Verify(verification::VerifyArgs),
+    /// Observe every declared regression scenario without building or running gameplay.
+    TestSuite {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+    },
     /// Prepare, evaluate and publish a guarded scene change against fixed scenarios.
     Change {
         #[arg(long, default_value = ".")]
@@ -119,7 +147,7 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
-    /// Inspect or preview deterministic sprite clips without running game startup.
+    /// Prepare sprites from pixels, inspect or preview clips without game startup.
     Sprites {
         #[arg(long, default_value = ".")]
         project: PathBuf,
@@ -233,6 +261,35 @@ pub enum Command {
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
+    /// Run an authoritative loopback multiplayer session with per-peer invitations.
+    NetworkServe {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[arg(long)]
+        scene: String,
+        #[arg(long, default_value_t = 4198)]
+        port: u16,
+        #[arg(long, default_value = "web")]
+        web: PathBuf,
+        #[arg(long)]
+        tickets: PathBuf,
+        #[arg(long)]
+        view: Option<PathBuf>,
+        /// Private HTTPS reverse-proxy configuration (origin and bridge token).
+        #[arg(long)]
+        proxy: Option<PathBuf>,
+    },
+    /// Serve authenticated durable progress slots (optional HTTPS proxy ingress).
+    CloudProgressServe {
+        #[arg(long)]
+        store: PathBuf,
+        #[arg(long)]
+        credentials: PathBuf,
+        #[arg(long, default_value_t = 4199)]
+        port: u16,
+        #[arg(long)]
+        proxy: Option<PathBuf>,
+    },
     /// Serve the project API and browser editor on loopback.
     Serve {
         #[arg(long, default_value = ".")]
@@ -304,7 +361,13 @@ pub enum Command {
     /// Validate a scene and return document and semantic revisions.
     Check { scene: PathBuf },
     /// Return validated scene content and the guards needed for an edit.
-    Inspect { scene: PathBuf },
+    Inspect {
+        scene: PathBuf,
+        #[arg(long)]
+        project: Option<PathBuf>,
+        #[arg(long)]
+        source_only: bool,
+    },
     /// Run fixed-tick native simulation. Inputs are a JSON array of frames.
     Simulate {
         scene: PathBuf,
@@ -393,6 +456,14 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         return result;
     }
     match cli.command {
+        Command::AssetImport { project, path } => {
+            project::Project::open(&project)?.import_asset_path(&path)
+        }
+        Command::Assets { project } => {
+            Ok(json!({"assets": project::Project::open(&project)?.assets()?}))
+        }
+        Command::Verify(args) => verification::run(args),
+        Command::TestSuite { project } => project::Project::open(&project)?.verification_suite(),
         Command::Change { project, request } => {
             project::Project::open(&project)?.change(changes::ChangeRequest::from_json(
                 &read_bounded(&request, changes::MAX_REQUEST_BYTES as u64)?,
@@ -442,6 +513,8 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Capabilities => {
             let mut value = json!({
             "protocol_version": "1.0",
+            "verification": {"command":"engine verify --project ROOT --output ROOT/.engine/evidence/NEW", "config":"verification.json", "default_mode":"full", "modes":{"iteration":"dev build, declared tests, authored UI, native/Wasm parity and saves, final freshness; skips export/browser", "full":"iteration checks plus release export and browser checks"}, "requires":["Python 3.9+", "Node 22+", "Rust/Wasm/bindgen"], "full_requires":["Playwright/Chromium"], "full_acceptance":"Requires mode full, backend both, and passed true", "scope":"build, declared tests, UI diagnostics, native/Wasm parity and saves, export, browser"},
+            "asset_import": {"command":"engine asset-import --project ROOT --path sources/asset.png", "receipt_reference":"result.asset_id", "list_command":"engine assets --project ROOT"},
             "scope": "local_project",
             "transaction_scope": "guarded_project_scene_groups; legacy_apply_is_single_scene",
             "document_revision": "sha256_of_exact_file_bytes",
@@ -521,6 +594,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "sequence.prepare",
                 "sequence.preview",
                 "sprites.inspect",
+                "sprites.pack",
                 "sprites.preview",
                 "effects.inspect",
                 "effects.preview",
@@ -543,6 +617,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "character.inspect",
                 "character.prepare",
                 "character.retarget",
+                "character.map_rig",
                 "world.inspect",
                 "world.bundle",
                 "scenario.session",
@@ -553,6 +628,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "build.status",
                 "dev",
                 "test",
+                "test.suite",
                 "prefab.list",
                 "prefab.inspect",
                 "prefab.prepare",
@@ -674,6 +750,29 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             mcp::run_stdio(&project, &web)?;
             Ok(Value::Null)
         }
+        Command::NetworkServe {
+            project,
+            scene,
+            port,
+            web,
+            tickets,
+            view,
+            proxy,
+        } => network::serve_project(
+            &project,
+            &scene,
+            &web,
+            port,
+            &tickets,
+            view.as_deref(),
+            proxy.as_deref(),
+        ),
+        Command::CloudProgressServe {
+            store,
+            credentials,
+            port,
+            proxy,
+        } => cloud_progress::serve(&store, &credentials, port, proxy.as_deref()),
         Command::Serve { project, port, web } => {
             if toolchain::has_manifest(&project) && !engine_runtime::has_application() {
                 return toolchain::serve_project(&project, port);
@@ -759,7 +858,26 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
                 "diagnostics": [],
             }))
         }
-        Command::Inspect { scene } => inspect_scene(&scene, true),
+        Command::Inspect {
+            scene,
+            project: Some(root),
+            source_only,
+        } => {
+            let project = project::Project::open(&root)?;
+            let path = scene.to_str().ok_or_else(|| {
+                CliError::new("invalid_path", "Scene path must be UTF-8", Value::Null)
+            })?;
+            if source_only {
+                project.inspect_source(path)
+            } else {
+                project.inspect(path)
+            }
+        }
+        Command::Inspect {
+            scene,
+            project: None,
+            source_only,
+        } => inspect_scene(&scene, !source_only),
         Command::Simulate {
             scene,
             ticks,
@@ -889,7 +1007,11 @@ fn relative_scene_text(scene: &Path) -> Result<&str, CliError> {
 
 /// Shared inspection envelope; discovery may omit expensive runtime composition.
 fn inspect_scene(scene: &Path, include_runtime: bool) -> Result<Value, CliError> {
-    let store = SceneStore::open(scene)?;
+    let store = if include_runtime {
+        SceneStore::open(scene)?
+    } else {
+        SceneStore::open_for_observation(scene)?
+    };
     let loaded = store.read_scene()?;
     let mut result = json!({
         "path": store.scene_path(),

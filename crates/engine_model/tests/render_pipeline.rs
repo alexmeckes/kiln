@@ -104,3 +104,18 @@ fn surface_parameters_are_typed_shape_bounded_and_program_is_immutable_identity(
         );
     }
 }
+
+#[test]
+fn weighted_transparency_is_explicit_and_survives_roundtrip() {
+    assert!(valid(&json!({"transparency":"weighted","hdr":"off"})));
+    assert!(!valid(&json!({"transparency":"magic"})));
+    let source = RenderPipeline::parse_value(json!({"transparency":"weighted"})).unwrap();
+    assert_eq!(
+        source.transparency,
+        engine_model::TransparencyMode::Weighted
+    );
+    assert_eq!(
+        RenderPipeline::parse_value(serde_json::to_value(&source).unwrap()).unwrap(),
+        source
+    );
+}

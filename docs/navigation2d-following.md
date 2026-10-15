@@ -131,4 +131,4 @@ node crates/engine_physics2d/examples/verify_physics2d.mjs
 The shared exact proof includes arrival, physical blockage, unreachable goals,
 pending cancellation and same-cell motion, with restored continuation and complete
 native/Wasm solver state comparisons. Moving-obstacle avoidance, dynamic map
-carving, platformer routing and cooperative crowd planning are outside this slice.
+carving and local crowd steering are explicit opt-in extensions in [navigation expansion](navigation-expansion.md). Cooperative global route planning remains unsupported. [Platformer routing](platformer-navigation2d.md) uses a separate explicit graph and capsule motor.

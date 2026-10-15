@@ -231,11 +231,14 @@ try {
       actual.every((channel, index) => Math.abs(channel - expected[index]) <= 3);
     const closeQuad = (actual, expected) =>
       actual.every((color, index) => closeColor(color, expected[index]));
+    // Atlas bytes are sRGB, then the shared ACES post pass maps linear scene
+    // color back to display sRGB. These are fixed expected output values at
+    // exposure 1, not raw atlas bytes (255 -> 232 and 128 -> 154).
     const firstColors = [
-      [255, 0, 0],
-      [0, 255, 0],
-      [0, 0, 255],
-      [255, 255, 255],
+      [232, 0, 0],
+      [0, 232, 0],
+      [0, 0, 232],
+      [232, 232, 232],
     ];
     try {
       await page.goto(`${server.url}/__sprites.html?backend=${backend}`, {
@@ -264,10 +267,10 @@ try {
         'integer clip boundary selects the next named frame',
         closeQuad(beforeBoundary.quadrants, firstColors) &&
           closeQuad(second.quadrants, [
-            [255, 0, 255],
-            [0, 255, 255],
-            [255, 255, 0],
-            [255, 128, 0],
+            [232, 0, 232],
+            [0, 232, 232],
+            [232, 232, 0],
+            [232, 154, 0],
           ]),
         { before: beforeBoundary.quadrants, after: second.quadrants },
       );

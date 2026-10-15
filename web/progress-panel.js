@@ -1,4 +1,5 @@
 import { ProgressSlots } from './progress-storage.js';
+import { ProgressCloudPanel } from './progress-cloud-panel.js';
 
 function describeError(error) {
   try {
@@ -32,7 +33,7 @@ export class ProgressPanel {
         <button type="button" data-progress="load" disabled>Load reviewed progress</button>
       </div>
       <p data-progress="status" role="status" aria-live="polite"></p>
-      <pre data-progress="preview" hidden></pre>`;
+      <pre data-progress="preview" hidden></pre><div data-progress="cloud"></div>`;
     this.control('slot').addEventListener('input', () => {
       this.inspection = null;
       this.control('preview').hidden = true;
@@ -41,6 +42,7 @@ export class ProgressPanel {
     for (const action of ['inspect', 'save', 'load']) {
       this.control(action).addEventListener('click', () => this.perform(action));
     }
+    this.cloud = new ProgressCloudPanel(this.control('cloud'), this);
     this.update();
   }
 
@@ -61,7 +63,7 @@ export class ProgressPanel {
   update() {
     const context = this.context();
     const available = Boolean(context);
-    const disabled = this.working || this.runtimeBusy();
+    const disabled = this.working || this.cloud?.working || this.runtimeBusy();
     const inspected =
       context &&
       this.inspection?.owner === context.owner &&
@@ -76,6 +78,7 @@ export class ProgressPanel {
     this.control('save').disabled = !inspected || disabled;
     this.control('load').disabled = !inspected || !this.inspection?.prepared || disabled;
     if (!inspected) this.control('preview').hidden = true;
+    this.cloud?.update();
   }
 
   status(message, error = false) {
@@ -101,7 +104,7 @@ export class ProgressPanel {
   }
 
   async perform(action) {
-    if (this.working || this.runtimeBusy()) return;
+    if (this.working || this.cloud?.working || this.runtimeBusy()) return;
     const context = this.context();
     if (!context) return;
     this.working = true;

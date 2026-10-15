@@ -1,0 +1,13 @@
+{
+  "format": "engine-material-program",
+  "version": 1,
+  "label": "Prefetch dependency",
+  "parameters": {},
+  "textures": {
+    "pattern": {
+      "asset": "3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134",
+      "role": "color"
+    }
+  },
+  "source": "fn material_effect(input: MaterialInput) -> MaterialOutput { return material_default(input); }"
+}

@@ -130,6 +130,17 @@ pub(super) fn state(value: &NavigationAgentState2d) -> Result<(), String> {
         agent(&sample.settings)?;
         crate::top_down::validate_controller(&sample.controller)?;
         engine_features::validate_navigation_profile2d(&sample.profile)?;
+        let desired = runtime::velocity(sample.start, sample.target, sample.settings.speed);
+        let expected = if let Some(c) = &sample.crowd {
+            crowd::resolve(
+                sample.start,
+                sample.profile.radius + sample.profile.skin_width,
+                desired,
+                c,
+            )?
+        } else {
+            desired
+        };
         if sample.tick >= engine_core::MAX_TICK
             || sample.request_revision != request.sampled_revision
             || !hash(&sample.source_hash)
@@ -138,8 +149,7 @@ pub(super) fn state(value: &NavigationAgentState2d) -> Result<(), String> {
             || sample.target.is_some_and(|p| !point(p))
             || sample.profile.skin_width != sample.controller.skin_width
             || sample.settings.speed > sample.controller.max_speed
-            || sample.velocity
-                != runtime::velocity(sample.start, sample.target, sample.settings.speed)
+            || sample.velocity != expected
             || sample.requested_translation
                 != crate::top_down::requested_translation(
                     &sample.controller,
@@ -247,7 +257,7 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             if route.source_hash != prepared.source_hash()
                 || route.preparation_hash != prepared.preparation_hash()
                 || route.query.profile != profile
-                || route.query.excluded_cells != agent.excluded_cells
+                || route.query.excluded_cells != dynamic::exclusions(world, agent)?
             {
                 return Err(
                     "Navigation2D route uses a stale source or physical clearance profile".into(),
@@ -277,7 +287,8 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
             .last_motion
             .as_ref()
             .ok_or("Navigation2D historical receipt missing")?;
-        if sample.tick >= world.tick()
+        if sample.crowd.as_ref().is_some_and(|s| s.owner != id)
+            || sample.tick >= world.tick()
             || sample.tick < current.admitted_tick
             || receipt.tick != sample.tick
             || receipt.intent_mode != TopDownIntentMode2d::Once

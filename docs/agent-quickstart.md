@@ -13,6 +13,26 @@ For engine source work, start with [AGENTS.md](../AGENTS.md) and the relevant
 [code-map row](code-map.md#where-to-make-a-change). The longer examples below are
 references; running every workflow is not a prerequisite to an ordinary edit.
 
+## Import, prepare, verify
+
+- `engine asset-import --project ROOT --path sources/atlas.png` uses the same
+  import as MCP. The source must be inside the project. Use **`result.asset_id`**
+  in components, not `id`; identical imports safely return the same receipt.
+  `engine assets --project ROOT` lists existing imports.
+- `engine sprites --project ROOT --request REQUEST.json` supports guarded
+  `action:"prepare"` with a pixel `[x,y,width,height]` rectangle and decoded image
+  bounds. See [sprite setup](sprites.md#set-up-a-sprite-from-image-pixels).
+- `engine ui-layout --project ROOT --request REQUEST.json` exposes Rust layout
+  diagnostics. See [UI](ui.md) for anchors, clipping and measured text.
+- After edits, **`engine verify --project ROOT --output ROOT/.engine/evidence/NEW`**
+  runs the complete workflow, including UI checks at three viewport sizes.
+  Add `--mode iteration` during development to run the dev build, tests, authored
+  UI and native/Wasm parity/save checks without release export or a browser.
+  Iteration success reports `full_acceptance:false`; full acceptance requires
+  the default full mode and both browser backends.
+  Configure a project browser hook and explicit UI allowances in `verification.json`;
+  see [verification](game-verification.md). Every invocation needs a fresh output.
+
 ## Find the right application
 
 These are exact CLI shapes; `schema` and `inspect` do **not** accept `--project`. Set `ENGINE` to the absolute executable path and `PROJECT` to the absolute game directory:
@@ -260,7 +280,16 @@ Use play/stop/pause, named `actionStep`, checkpoint/restore and `runScenario` fo
 
 Frame rate, browser visibility, and GPU rendering never advance simulation independently: the host explicitly admits fixed ticks. Read-only snapshot and render calls do not mutate gameplay state. Checkpoint compatibility requires the same initial scene revision and declared runtime catalog. Manifest-based builds bind the runtime catalog to `identities.simulation`, not the overall `source_hash` or publication `build_id`; compatible authoring/editor/renderer rebuilds can retain checkpoint compatibility. Legacy custom builders must set an application identity or version their declared IDs for behavior changes. No save migration is implicit. Registered resources and physics solver state are captured. Returned system errors quarantine the runtime until reset/restore; arbitrary callbacks are not rolled back transactionally.
 
+For proximity and hold-to-interact gameplay, start with the tested
+[interaction pattern](interaction-patterns.md): explicit interruption policies,
+once-only completion, HUD binding, reset and saved continuation.
+
 ## Independent projects and builds
+
+For a complete build → test → export → browser check, use the
+[game verification workflow](game-verification.md). It retains detailed evidence,
+fails on changed inputs, and leaves the development build selected. For restarting
+top-down actors, use the supported [physics reset recipe](top-down2d.md#restarting-or-respawning-an-actor).
 
 `engine new PATH --template game` creates `engine.toml`, a game crate and matching native/Wasm entrypoints. Build and export execute trusted local Cargo code.
 
@@ -270,6 +299,7 @@ Frame rate, browser visibility, and GPU rendering never advance simulation indep
 | `engine build --project ROOT --profile dev` | Build/select a coherent native/Wasm development application; reuse verified artifacts when possible |
 | `engine build --project ROOT --profile release` | Build/select a production application; `release` is the default profile |
 | `engine dev --project ROOT --port 4180` | Build/watch development code and serve it; retain the last successful service on compile failure |
+| `engine test-suite --project ROOT` | Observe all declared scenario paths and exact source guards without compiling; independent of change-plan limits |
 | `engine test --project ROOT` | Ensure a current application, run game crate tests and manifest scenarios; check `result.passed` |
 | `engine export --project ROOT --scene scenes/main.scene.json --output /absolute/game/exports/web-01` | Ensure a current release build and write a fresh player package; preserve the selected preview |
 
@@ -285,6 +315,8 @@ Start at the response's `error`. Build failures wrap the underlying error in `de
 
 | Error | Evidence to inspect |
 | --- | --- |
+| `manifest_input_missing` | `details.field` and `details.path` identify a declared input that must exist before compilation; create it or correct the manifest entry |
+| `build_inputs_changed` (possibly under `build_failed`) | Source changed during compilation/publication; finish edits, then rerun verification into a fresh evidence directory rather than accepting earlier test results |
 | `test_failed`, phase `rust_tests` | `details.stdout` includes retained assertion/test output; `details.diagnostics` contains compiler messages and source spans when available |
 | `build_failed`, phase `native_build` or `wasm_build` | The underlying error's `details.diagnostics`, `stdout`, `stderr` and `exit_code` identify which target failed |
 | `server_exit` or `dev_server_exit` | On Unix, `details.child_error` preserves the child's `code`, `message` and `details`; `child_protocol_error` explains why a complete child response was unavailable or invalid |
@@ -341,3 +373,12 @@ operations through the ordinary journal. Preview never rebuilds or runs game
 startup. See [the audio contract](audio.md) for exact request examples and limits.
 
 Materials reference PNG/JPEG asset IDs through `color_texture`; audio sources reference WAV IDs through `asset`. Content-addressed asset import, integrity checks, metadata and export support meshes, textures and audio. Engine saves contain complete checkpoints plus format/version/checksum. Browser `engineStudio.save(slot)`, `load(slot)`, `listSaves()`, `saveJson(label)` and `loadSaveJson(json)` expose the same validated save contract used by the UI. IndexedDB holds browser slots; native Rust applications can serialize `Simulation::save_game` and restore through `load_game`. Exact checkpoints require compatible simulation/catalog identity and the same initial scene; compatible renderer/editor changes need not invalidate them. Durable game data crosses supported updates through the separate, explicit [progress-save migration contract](progress-saves.md), not by migrating physics or session checkpoints.
+
+## Consistent player controls
+
+New projects enable [shared pause/resume controls](player-controls.md). Existing
+games should register their pause flag with `register_player_controls` and remove
+their old action toggle. One Resume or mapped key then resumes a loaded paused
+save. The [game verifier](game-verification.md) requires native/Wasm final-state
+parity and save continuation for every declared scenario. Use `checkpoint_at`
+(input-frame index) to choose a meaningful save boundary instead of the midpoint.

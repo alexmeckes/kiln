@@ -53,3 +53,9 @@ this engine rejects multibody joint membership on restore and creates only
 impulse joints. Spring constraints use coupled linear axes and no angles.
 The 2D conformance fixture includes all admitted joint kinds and compares entire
 solver checkpoints plus continuation; no quantization or excluded fields.
+
+## Peak joint load
+
+The shared [vendor guide](../README.md#joint-substep-load-observation-2d-and-3d)
+describes the additional diagnostic-only substep observation and serialized field.
+Reapply it alongside the angle patches when reproducing this package.

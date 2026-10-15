@@ -1,4 +1,4 @@
-//! Translation and optional yaw extraction from independently advancing graph leaves.
+//! Translation and optional yaw/full quaternion extraction from independently advancing graph leaves.
 //! The output is intent in rig-local units; this module never moves a body.
 use crate::{
     AnimationBlendGraph, AnimationBlendState, AnimationProperty, BlendClipState, Joint, Rig,
@@ -10,6 +10,16 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
+
+#[path = "root_motion_full.rs"]
+mod full;
+
+fn identity_rotation() -> [f32; 4] {
+    [0., 0., 0., 1.]
+}
+fn is_identity_rotation(q: &[f32; 4]) -> bool {
+    *q == identity_rotation()
+}
 
 pub const ROOT_MOTION: &str = "engine.root_motion@1";
 pub const ROOT_MOTION_STATE: &str = "engine.root_motion_state@1";
@@ -35,6 +45,9 @@ pub struct RootMotion {
     /// the translation-only contract and serialized representation.
     #[serde(default, skip_serializing_if = "is_false")]
     pub yaw: bool,
+    /// Full XYZ orientation intent; mutually exclusive with yaw.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rotation: bool,
 }
 
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,18 +64,24 @@ pub struct RootMotionState {
     pub axes: [bool; 3],
     #[serde(default, skip_serializing_if = "is_false")]
     pub yaw: bool,
+    /// Full XYZ orientation intent; mutually exclusive with yaw.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub rotation: bool,
     /// Signed local-Y turn in radians, applied after translation in the old frame.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub delta_yaw: f32,
+    #[serde(
+        default = "identity_rotation",
+        skip_serializing_if = "is_identity_rotation"
+    )]
+    pub delta_rotation: [f32; 4],
     pub previous_clips: BTreeMap<String, BlendClipState>,
 }
 
 fn convert_delta(world: &EngineWorld, id: &str, matrix: Mat4) -> Result<[f32; 3], String> {
-    let output = world
-        .get::<RootMotionState>(id)
-        .ok_or("Entity has no root-motion output")?;
+    let (local_delta, _) = resolved_root_motion_pose_intent(world, id)?;
     let delta = matrix
-        .transform_vector3(Vec3::from_array(output.delta))
+        .transform_vector3(Vec3::from_array(local_delta))
         .to_array();
     if delta.iter().any(|value| !value.is_finite()) {
         return Err("Root-motion coordinate conversion produced nonfinite displacement".into());
@@ -98,7 +117,7 @@ pub fn root_motion_world_delta(world: &EngineWorld, id: &str) -> Result<[f32; 3]
 
 /// Propose one nonphysical owner update, without writing or consuming anything.
 /// Call after graph sampling in the fixed-tick schedule and checkpoint the game's
-/// last-consumed tick. Translation uses the OLD owner frame; yaw follows it.
+/// last-consumed tick. Translation uses the OLD owner frame; rotation follows it.
 pub fn root_motion_parent_transform(
     world: &EngineWorld,
     id: &str,
@@ -122,13 +141,13 @@ pub fn root_motion_parent_transform(
         .clone();
     // A turning frame has a single scale. Legacy translation conversion helpers
     // retain their more general nonuniform/sheared-vector behavior.
-    if output.yaw {
+    if output.yaw || output.rotation {
         if result
             .scale
             .iter()
             .any(|value| !value.is_finite() || *value <= 0.)
         {
-            return Err("Yaw root-motion consumption requires positive owner scale".into());
+            return Err("Rotational root-motion consumption requires positive owner scale".into());
         }
         uniform_frame(world.world_matrix(id)?)?;
         uniform_frame(Mat4::from_scale_rotation_translation(
@@ -137,17 +156,17 @@ pub fn root_motion_parent_transform(
             Vec3::ZERO,
         ))?;
     }
-    if output.delta != [0.; 3] {
+    let (local_delta, delta_rotation) = resolved_root_motion_pose_intent(world, id)?;
+    if local_delta != [0.; 3] {
         let delta = root_motion_parent_delta(world, id)?;
         for (position, displacement) in result.translation.iter_mut().zip(delta) {
             *position += displacement;
         }
     }
-    if output.delta_yaw != 0. {
-        result.rotation = (Quat::from_array(result.rotation)
-            * Quat::from_rotation_y(output.delta_yaw))
-        .normalize()
-        .to_array();
+    if delta_rotation != identity_rotation() {
+        result.rotation = (Quat::from_array(result.rotation) * Quat::from_array(delta_rotation))
+            .normalize()
+            .to_array();
     }
     if result
         .translation
@@ -160,7 +179,7 @@ pub fn root_motion_parent_transform(
     Ok(result)
 }
 
-fn uniform_frame(matrix: Mat4) -> Result<(), String> {
+pub(crate) fn uniform_frame(matrix: Mat4) -> Result<(), String> {
     let axes = [
         matrix.x_axis.truncate(),
         matrix.y_axis.truncate(),
@@ -178,7 +197,7 @@ fn uniform_frame(matrix: Mat4) -> Result<(), String> {
         || axes[0].dot(axes[2]).abs() > maximum * 1.0e-5
         || axes[1].dot(axes[2]).abs() > maximum * 1.0e-5
     {
-        return Err("Yaw root-motion consumption requires positive uniform owner and composed scale without shear".into());
+        return Err("Rotational root-motion consumption requires positive uniform owner and composed scale without shear".into());
     }
     Ok(())
 }
@@ -186,10 +205,18 @@ fn uniform_frame(matrix: Mat4) -> Result<(), String> {
 fn validate_definition(definition: &RootMotion) -> Result<(), String> {
     if !uuid::Uuid::parse_str(&definition.source_joint)
         .is_ok_and(|id| id.hyphenated().to_string() == definition.source_joint)
-        || (!definition.axes.iter().any(|axis| *axis) && !definition.yaw)
+        || (!definition.axes.iter().any(|axis| *axis) && !definition.yaw && !definition.rotation)
     {
         return Err(
-            "Root motion requires a canonical source joint UUID and translation axes or yaw".into(),
+            "Root motion requires a canonical source joint UUID and translation axes, yaw or full rotation".into(),
+        );
+    }
+    if definition.rotation
+        && (definition.yaw || (definition.axes != [true; 3] && definition.axes != [false; 3]))
+    {
+        return Err(
+            "Full root rotation requires yaw disabled and all translation axes together or all off"
+                .into(),
         );
     }
     if definition.yaw && definition.axes[0] != definition.axes[2] {
@@ -200,12 +227,19 @@ fn validate_definition(definition: &RootMotion) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_state(state: &RootMotionState) -> Result<(), String> {
+pub(crate) fn validate_state(state: &RootMotionState) -> Result<(), String> {
     validate_definition(&RootMotion {
         source_joint: state.source_joint.clone(),
         axes: state.axes,
         yaw: state.yaw,
+        rotation: state.rotation,
     })?;
+    let q = normalized_rotation(state.delta_rotation)?;
+    if (!state.rotation && state.delta_rotation != identity_rotation())
+        || full::canonical(q).dot(q) < 0.
+    {
+        return Err("Root-motion rotation output must be canonical and enabled".into());
+    }
     if state.sampled_tick > MAX_TICK
         || state.delta.iter().any(|value| !value.is_finite())
         || !state.delta_yaw.is_finite()
@@ -276,7 +310,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "requires": [crate::RIG],
             "playback_authority": "AnimationBlendGraph or AnimationController",
             "entity_references": ["/source_joint"],
-            "description": "Graph translation and optional parent-Y yaw intent. Source selected axes and rest-relative yaw are stripped before IK. Per-leaf body-frame travel and shortest yaw increments use the pose graph coefficients. No automatic owner/body movement.",
+            "description": "Graph translation and optional parent-Y yaw or full XYZ quaternion intent. Selected source motion is stripped before IK; graph coefficients blend body-frame travel and shortest rotation increments. No automatic owner/body movement.",
             "fields": {
                 "source_joint": {
                     "type": "string",
@@ -286,8 +320,9 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 "axes": {
                     "type": "boolean_array",
                     "length": 3,
-                    "description": "Authored X/Y/Z axes. Yaw requires X/Z together or both off; at least one axis or yaw required."
+                    "description": "Authored X/Y/Z axes. Yaw requires X/Z together or both off; at least one axis, yaw or full rotation required."
                 },
+                "rotation": {"type":"boolean","default":false,"description":"Full XYZ quaternion intent, exclusive with yaw; centered rest pivot, translation axes all or none. Shortest rotation-vector graph blending; no winding. Physics and planar warp bridges reject this mode."},
                 "yaw": {
                     "type": "boolean",
                     "default": false,
@@ -308,6 +343,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 "delta": "Finite translation displacement [x,y,z], not velocity; with yaw, old-heading body frame",
                 "delta_yaw": "Signed local-Y radians, zero unless yaw is enabled; maximum absolute value tau",
                 "yaw": "Bound authored yaw flag",
+                "rotation": "Bound full rotation flag",
+                "delta_rotation": "Canonical unit quaternion; identity unless full rotation is enabled",
                 "sampled_tick": {"type": "integer", "maximum": MAX_TICK},
                 "advanced": "True only for one ordinary graph clock advance",
                 "source_joint": "Bound source UUID; must equal authored definition",
@@ -344,6 +381,9 @@ fn source<'a>(
 }
 
 fn validate_yaw_source(definition: &RootMotion, joint: &Joint) -> Result<(), String> {
+    if definition.rotation && joint.rest.translation != [0.; 3] {
+        return Err("Full root rotation requires source rest translation exactly zero".into());
+    }
     if definition.yaw && (joint.rest.translation[0] != 0. || joint.rest.translation[2] != 0.) {
         return Err("Yaw root motion requires source Joint.rest.translation X/Z exactly zero (centered locomotion pivot)".into());
     }
@@ -603,6 +643,51 @@ fn displacement(
     Ok((delta, yaw))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn pose_displacement(
+    world: &EngineWorld,
+    id: &str,
+    graph: &AnimationBlendGraph,
+    definition: &RootMotion,
+    state: &AnimationBlendState,
+    previous: &BTreeMap<String, BlendClipState>,
+    advanced: bool,
+) -> Result<([f32; 3], f32, [f32; 4]), String> {
+    if definition.rotation {
+        full::displacement(world, id, graph, definition, state, previous, advanced)
+    } else {
+        let (delta, yaw) = displacement(world, id, graph, definition, state, previous, advanced)?;
+        Ok((delta, yaw, identity_rotation()))
+    }
+}
+/// Quaternion-valued intent for consumers that explicitly support all three axes.
+/// Legacy planar warping remains available for yaw-mode rigs only.
+pub fn resolved_root_motion_pose_intent(
+    world: &EngineWorld,
+    id: &str,
+) -> Result<([f32; 3], [f32; 4]), String> {
+    let raw = world
+        .get::<RootMotionState>(id)
+        .ok_or("Missing root-motion output")?;
+    validate_state(raw)?;
+    if raw.rotation {
+        if world.get::<crate::MotionWarp>(id).is_some() {
+            return Err("Planar motion warp cannot consume full root rotation".into());
+        }
+        Ok((raw.delta, raw.delta_rotation))
+    } else {
+        let (delta, yaw) = crate::resolved_root_motion_intent(world, id)?;
+        Ok((
+            delta,
+            if yaw == 0. {
+                identity_rotation()
+            } else {
+                Quat::from_rotation_y(yaw).to_array()
+            },
+        ))
+    }
+}
+
 /// Keep the selected visual channels in place. Used by playback and restore
 /// validation so root-motion extraction never weakens exact joint-pose checks.
 pub(crate) fn strip_pose(
@@ -621,6 +706,9 @@ pub(crate) fn strip_pose(
         if definition.axes[axis] {
             pose.translation[axis] = joint.rest.translation[axis];
         }
+    }
+    if definition.rotation {
+        pose.rotation = joint.rest.rotation;
     }
     if definition.yaw {
         let (twist, yaw) = heading(pose.rotation, joint.rest.rotation)?;
@@ -684,7 +772,7 @@ fn make_output(
     previous: Option<&AnimationBlendState>,
 ) -> Result<RootMotionState, String> {
     let clocks = &previous.unwrap_or(state).clips;
-    let (delta, delta_yaw) = displacement(
+    let (delta, delta_yaw, delta_rotation) = pose_displacement(
         world,
         id,
         graph,
@@ -696,6 +784,8 @@ fn make_output(
     let output = RootMotionState {
         delta,
         delta_yaw,
+        delta_rotation,
+        rotation: definition.rotation,
         sampled_tick: world.tick(),
         advanced: previous.is_some(),
         source_joint: definition.source_joint.clone(),
@@ -747,6 +837,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         if output.source_joint != definition.source_joint
             || output.axes != definition.axes
             || output.yaw != definition.yaw
+            || output.rotation != definition.rotation
             || output.sampled_tick > world.tick()
             || output.sampled_tick < state.sampled_tick
             || (output.advanced && output.sampled_tick != state.sampled_tick)
@@ -761,7 +852,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Root-motion interval differs from controller clocks".into());
         }
-        let expected = displacement(
+        let expected = pose_displacement(
             world,
             &id,
             crate::active_animation_graph(world, &id)?,
@@ -770,7 +861,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             &output.previous_clips,
             output.advanced,
         )?;
-        if (output.delta, output.delta_yaw) != expected {
+        if (output.delta, output.delta_yaw, output.delta_rotation) != expected {
             return Err(
                 "Root-motion delta disagrees with checkpointed clocks and sampled parameters"
                     .into(),

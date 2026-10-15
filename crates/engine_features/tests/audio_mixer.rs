@@ -269,6 +269,9 @@ fn validation_rejects_bus_cycles_score_drift_capacity_and_bad_spatial_requests()
 #[test]
 fn spatial_attenuation_and_private_variation_are_bounded_reproducible() {
     let linear = AudioSpatial {
+        room_mask: 0,
+        occlusion_mask: 0,
+        physics: None,
         min_distance: 1.,
         max_distance: 9.,
         rolloff: AudioRolloff::Linear,

@@ -120,7 +120,7 @@ pub fn preview_audio_mixer(
                 .into(),
         );
     }
-    let scene = Scene {
+    let mut scene = Scene {
         schema_version: 1,
         id: "a0d10000-0000-4000-8000-000000000000".into(),
         label: "Isolated audio preview".into(),
@@ -136,8 +136,47 @@ pub fn preview_audio_mixer(
             },
         )]),
     };
+    if source.cues.values().any(|cue| {
+        cue.spatial
+            .as_ref()
+            .is_some_and(|s| s.occlusion_mask != 0 || s.room_mask != 0 || s.physics.is_some())
+    }) {
+        scene.entities.insert(
+            "a0d10000-0000-4000-8000-000000000002".into(),
+            EntityDef {
+                label: "Explicit isolated audition listener".into(),
+                parent: None,
+                components: BTreeMap::from([
+                    (AUDIO_LISTENER.into(), json!({})),
+                    (
+                        engine_model::TRANSFORM.into(),
+                        serde_json::to_value(engine_core::Transform::default())
+                            .map_err(|e| e.to_string())?,
+                    ),
+                ]),
+            },
+        );
+    }
     let mut builder = EngineBuilder::new();
     builder.add_plugin(crate::FeaturesPlugin)?;
+    // Auditions deliberately have no level geometry. Preserve the source while
+    // exposing this empty provider scope in each resolved physical voice.
+    builder.register_extension(
+        "audio.preview.physics2d@1",
+        json!({"version":1,"scope":"isolated_empty"}),
+        AudioPhysics2dQuery {
+            sample: |_, _| Ok(None),
+            scope: "isolated_empty",
+        },
+    )?;
+    builder.register_extension(
+        "audio.preview.physics3d@1",
+        json!({"version":1,"scope":"isolated_empty"}),
+        AudioPhysics3dQuery {
+            sample: |_, _| Ok(None),
+            scope: "isolated_empty",
+        },
+    )?;
     builder.register_resource(
         "audio.preview_commands@1",
         Commands {

@@ -16,6 +16,12 @@ mod obstacles;
 pub use obstacles::{
     MAX_NAVIGATION_OBSTACLES, NAVIGATION_OBSTACLE, NavigationObstacle, NavigationObstacleSample,
 };
+#[path = "navigation_carriers.rs"]
+mod carriers;
+pub use carriers::{
+    NAVIGATION_CARRIERS, NavigationCarrierBinding, NavigationCarrierDecision,
+    NavigationCarrierFrame, NavigationCarrierPhase, NavigationCarrierSample, NavigationCarriers,
+};
 #[path = "navigation_runtime.rs"]
 mod runtime;
 pub use avoidance::{NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample};
@@ -81,6 +87,8 @@ pub enum NavigationStatus {
 #[serde(deny_unknown_fields)]
 pub struct NavigationSample {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carrier: Option<NavigationCarrierSample>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steering: Option<NavigationSteeringSample>,
     #[serde(default)]
     pub jump: bool,
@@ -139,6 +147,8 @@ pub enum NavigationRequestKind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationTraversalState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carrier_phase: Option<NavigationCarrierPhase>,
     pub link: String,
     pub started_tick: u64,
     pub timeout_ticks: u32,
@@ -150,12 +160,39 @@ pub struct NavigationTraversalState {
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct NavigationCache {
     #[serde(skip)]
+    carved: BTreeMap<String, NavigationCarveCache>,
+    #[serde(skip)]
     meshes: BTreeMap<String, (NavigationMesh, NavigationBake)>,
     #[serde(skip)]
     routes: BTreeMap<String, NavigationRoute>,
 }
 
-fn canonical_id(id: &str) -> bool {
+#[derive(Clone)]
+struct NavigationCarveCache {
+    source_hash: String,
+    profile: NavigationQueryProfile,
+    obstacles: Vec<NavigationObstacleSample>,
+    excluded_regions: BTreeSet<String>,
+    excluded_links: BTreeSet<String>,
+    result: (NavigationBake, BTreeSet<String>, BTreeSet<String>),
+}
+impl NavigationCarveCache {
+    fn matches(
+        &self,
+        source: &NavigationBake,
+        profile: NavigationQueryProfile,
+        obstacles: &[NavigationObstacleSample],
+        settings: &NavigationAgent,
+    ) -> bool {
+        self.source_hash == source.source_hash
+            && self.profile == profile
+            && self.obstacles == obstacles
+            && self.excluded_regions == settings.excluded_regions
+            && self.excluded_links == settings.excluded_links
+    }
+}
+
+pub(crate) fn canonical_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {
             if [8, 13, 18, 23].contains(&i) {
@@ -306,6 +343,7 @@ fn validate_state(state: &NavigationAgentState) -> Result<(), String> {
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     obstacles::register(builder)?;
+    carriers::register(builder)?;
     builder.register_component::<NavigationAgent>(NAV_AGENT,json!({
         "requires":[crate::CHARACTER_CONTROLLER,crate::CHARACTER_MOTOR,crate::CHARACTER_MOTION],
         "entity_references":["/mesh"],
@@ -317,6 +355,17 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description":"Inspectable route, cursor, failure reason, sampled policy, blockage retries and exact physics receipt. Restore recomputes route and submitted displacement; it does not authenticate historical counters.",
         "fields":{"request":"{kind,revision,sampled_revision,submitted_tick}; explicit public controls increment revision and force one new plan, including same-goal retries","status":"idle | disabled | following | arrived | unreachable | blocked","route":"NavigationRoute or null","waypoint":"next waypoint index","planned_tick":"last planning tick","replan_count":"blockage retries only","blocked_ticks":"consecutive no-progress samples","last_motion":"physics CharacterMotionReceipt or null","sample":"pre-sweep intent or null","settings":"last sampled NavigationAgent or null","reason":"bounded diagnostic text"}
     }),validate_state)?;
+    builder.register_component_clock_fields::<NavigationAgentState>(
+        NAVIGATION_AGENT_STATE,
+        engine_core::ClockFields::new(&[
+            "/admitted_tick",
+            "/planned_tick",
+            "/request/submitted_tick",
+            "/traversal/started_tick",
+            "/last_motion/tick",
+            "/sample/tick",
+        ]),
+    )?;
     builder.model_registry_mut().register_scene_validator("engine.physics.navigation@1",|scene| {
         let mut diagnostics=Vec::new();
         let mut count=0;
@@ -428,6 +477,7 @@ fn profile(
     if world.get::<CharacterMotor>(id).is_none()
         || world.get::<CharacterMotion>(id).is_none()
         || world.get::<crate::CharacterRootMotion>(id).is_some()
+        || world.get::<crate::CharacterBalance>(id).is_some()
         || agent.speed > config.max_speed
     {
         return Err("Navigation requires exclusive displacement authority and speed <= controller max_speed".into());

@@ -12,6 +12,9 @@ pub const CHARACTER_PLATFORM2D: &str = "engine.character_platform2d@1";
 #[serde(default, deny_unknown_fields)]
 pub struct CharacterPlatform2d {
     pub one_way: bool,
+    /// Explicit opt-in for solid rotating supports. One-way tops remain upright.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub rotating: bool,
 }
 
 pub(crate) fn validate_geometry(
@@ -40,12 +43,41 @@ pub(crate) fn validate_geometry(
     Ok(())
 }
 
+pub(crate) fn validate_motion(
+    policy: &CharacterPlatform2d,
+    body: &RigidBody2d,
+    collider: &Collider2d,
+    transform: &Transform,
+) -> Result<(), String> {
+    if !policy.rotating {
+        return validate_geometry(body, collider, transform);
+    }
+    if policy.one_way
+        || !matches!(body.kind, BodyKind2d::Fixed | BodyKind2d::Kinematic)
+        || collider.shape != ColliderShape2d::Box
+        || collider.sensor
+        || !crate::types::bounded(body.angular_velocity, -6., 6.)
+        || !body
+            .velocity
+            .iter()
+            .all(|v| crate::types::bounded(*v, -100., 100.))
+        || glam::Vec2::from_array(body.velocity).length()
+            + body.angular_velocity.abs()
+                * glam::Vec2::new(transform.scale[0], transform.scale[1]).length()
+                * 0.5
+            > 100.
+    {
+        return Err("Rotating character platforms require solid fixed/kinematic boxes, no one-way policy, angular velocity within +/-6 rad/s and surface speed at most100 m/s".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<CharacterPlatform2d>(CHARACTER_PLATFORM2D, json!({
         "requires":[crate::RIGID_BODY2D, crate::COLLIDER2D, "engine.transform3d@1"],
         "description":"Opt-in translating support for character controllers. Requires a world-upright, rotation-locked fixed or velocity-kinematic nonsensor box with velocity within +/-100 m/s per axis; cannot share an entity with tiles or characters. One-way affects only character movement queries; ordinary dynamics and raycasts see a solid collider. Reconcile edits before physics2d.step.",
-        "fields":{"one_way":{"type":"boolean","default":false}}
-    }), |_| Ok(()))?;
+        "fields":{"one_way":{"type":"boolean","default":false},"rotating":{"type":"boolean","default":false,"description":"Opt into solid rotating support; no one-way mode. Max angular speed6rad/s and surface speed100m/s."}}
+    }), |p| if p.rotating && p.one_way { Err("Rotating supports cannot be one-way".into()) } else { Ok(()) })?;
     Ok(())
 }
 

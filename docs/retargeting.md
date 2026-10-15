@@ -4,13 +4,46 @@
 HTTP and MCP character operation. It transfers selected source animation channels
 onto an explicitly mapped target skeleton and returns a complete authored target
 fragment. It never edits a scene, changes a mesh, rewrites inverse bind matrices,
-or guesses joint correspondence from names.
+or guesses joint correspondence from names. The separate [automatic mapping proposal](rig-mapping.md) can suggest a reviewed list before this explicit transfer step.
 
-This is **local rest-relative transfer**. Mapping two node indices does not
+This is **local rest-relative transfer**, with optional reviewed anatomical axis and length calibration. Mapping two node indices does not
 establish anatomical correctness or compatible joint axes. It does not reproduce
 an equivalent world-space trajectory across arbitrary skeletons. Inspect the
 source and target node hierarchy, rest transforms and clip names first; choose the
 mapping and translation policy deliberately, then inspect playback.
+
+## Reviewed anatomical frames
+
+Optional `calibration` entries resolve different local bone axes and proportions.
+Each mapped `source_node` supplies a `source` and `target` frame:
+
+```json
+{"source_node":1,
+ "source":{"mode":"child","node":2,"pole":[1,0,0]},
+ "target":{"mode":"child","node":9,"pole":[0,0,1]},
+ "scale_translation":true}
+```
+
+A child must be a direct rest child of the mapped joint; its local offset gives
++Y and bone length. The projected pole gives +X and resolves roll. For terminal
+joints use `{"mode":"explicit","axis":[0,1,0],"pole":[1,0,0],"length":1}`.
+Parallel/zero poles, duplicate calibrations and conflicting mapped tips fail.
+There are at most 128 calibrations. Local lengths are 0.00001–100000 and the
+optional target/source translation ratio is 0.001–1000. These are local rest
+lengths, not world-space height estimates or joint-limit inference.
+
+With source/target bases S/T, `C=T*inverse(S)`. Rotation transfers as
+`target_rest*C*(inverse(source_rest)*sample)*inverse(C)`. Scaled translation
+uses `P=target_rest*C*inverse(source_rest)` to rotate the source offset, then
+multiplies by the explicit policy scale and optional local length ratio. `rest`
+holds translation regardless of calibration. Scale tracks retain their existing
+rest-relative ratio. Uncalibrated nodes retain legacy arithmetic.
+
+The result reports resolved bases, maps, lengths and ratios under
+`retarget.calibration`, with algorithm `engine.anatomical-frame-retarget@1`.
+Review these measurements and playback before publication. This aligns reviewed
+frames; it does not infer anatomy, contact constraints, gait or equivalent
+world trajectories.
 
 ## Read, prepare, persist
 
@@ -44,7 +77,7 @@ and root translation. To copy source translation offsets, explicitly choose
 `{"mode":"scaled_delta","scale":1.25}`. Scale is finite in `[0,1000]`; zero
 holds target rest exactly. A mapping entry may override `translation` for that
 node. An omitted or null override inherits the global policy. There is no
-height-based scale estimation or automatic parent-axis alignment.
+height-based scale estimation; optional reviewed calibration provides parent-axis alignment.
 
 Each clip alias requires a `source` field: an exact inspected clip name, or an
 explicit null to author a 60-tick target-rest clip. An omitted `source` is an
@@ -83,7 +116,7 @@ The result includes:
   diagnostics for omitted source channels or held source translations.
 - Exact source/target content IDs and `provenance.algorithm`.
   `provenance.transfer_request_sha256` hashes only the normalized internal
-  `{mapping,translation,clips}` transfer request. It is **not** a fragment hash;
+  `{mapping,translation,clips}` transfer request plus `calibration` when nonempty. It is **not** a fragment hash;
   it excludes asset IDs, root UUID, parent, root transform and autoplay. Preserve
   those explicit result fields and the request alongside it for reproducibility.
 - The selected `validation_catalog`. This is preparation evidence, not a
@@ -101,7 +134,7 @@ Carry required source-animation and target-model attribution in project credits.
 
 ## Transform math
 
-For one mapped source node, let `S` be its local rest transform, `A(t)` its baked
+For an uncalibrated mapped source node, let `S` be its local rest transform, `A(t)` its baked
 source transform at integer tick `t`, and `T` the target node's local rest.
 
 | Channel | Transferred target value |
@@ -111,9 +144,9 @@ source transform at integer tick `t`, and `T` the target node's local rest.
 | Translation, `scaled_delta(k)` | `T.translation + k * (A(t).translation - S.translation)`. |
 | Scale | Componentwise `T.scale * (A(t).scale / S.scale)`. |
 
-The rotation delta is **not** conjugated through a calibrated source/target bone
-basis. Translation deltas are expressed in source-parent axes; choosing a scale
-does not rotate them into different target-parent axes. Different rest
+Without calibration the rotation delta is not conjugated through a bone basis.
+Translation deltas remain in source-parent axes; policy scale alone does not
+align parent axes. The reviewed calibration above supplies that map. Different rest
 orientations, bone lengths and omitted intermediate nodes can therefore change
 world motion, contact and reach. Nearest mapped ancestors must correspond, but
 this structural check cannot infer anatomy or compensate for omitted animated
@@ -178,7 +211,8 @@ held, scaled and zero-override policies without dropped fields or rounding; its
 report is `target/retarget-conformance.json`. These checks establish the explicit
 math/operation contract, not motion quality across arbitrary skeletons.
 
-No automatic skeleton matching, calibrated bone-axis retargeting, anatomical
-constraints, contact preservation, root trajectory alignment, motion warping or
-morph retargeting is provided. IK is a separate explicit post-animation pose
+The separate mapping operation can propose correspondences, and reviewed
+calibration aligns bone axes. Neither supplies anatomical constraints, contact
+preservation, root trajectory alignment or morph retargeting. Planar runtime
+motion warping is a separate explicit system. IK is a separate explicit post-animation pose
 modifier; it does not make an unspecified skeleton mapping correct.

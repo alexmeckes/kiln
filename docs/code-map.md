@@ -50,6 +50,7 @@ and fresh output directories; a named scenario needs that project's current buil
 | Query authored entities or asset consumers | `crates/engine_cli/src/query/{mod,types,validation,projection,ownership,schema}.rs`, shared `crates/engine_cli/src/asset_pipeline/graph.rs`, query guards in `crates/engine_cli/src/transaction/journal.rs` | CLI `project_query`, `project_query_transports`, `query_publication` tests; `scripts/check-project-query.py --output NEW_DIRECTORY --export`; see [project queries](project-query.md) |
 | Change scene transactions | `crates/engine_cli/src/store.rs` | `crates/engine_cli/tests/workflows.rs`, editor recovery harness, real MCP workflow |
 | Change coordinated scene edits or project isolation | `crates/engine_cli/src/transaction/{mod,lock,validation,journal}.rs` | Transaction unit tests, `crates/engine_cli/tests/transaction_transports.rs`; see [project transactions](project-transactions.md) |
+| Improve import/sprite setup and complete acceptance | `crates/engine_cli/src/{project,sprites,verification,regression_suite}.rs`, `scripts/{verify-game.py,verify-simulation.mjs,verify-ui.mjs,ui-checks.mjs,verify-player.mjs}` | CLI `asset_import_cli`/`sprites` tests, workflow/UI/browser negative controls, and `engine verify` on an existing manifest fixture; see [verification](game-verification.md) |
 | Change HTTP/MCP/CLI surfaces | `crates/engine_cli/src/{service,mcp,lib,entry}.rs`; delegate behavior to `Project` | `crates/engine_cli/tests/project_service.rs` |
 | Share feature-authoring observations or component changes | `crates/engine_cli/src/authoring.rs`, called by `audio.rs`, `effects.rs`, `sprites.rs` and `tiles.rs` | CLI audio/effects/content2d tests; preserve each operation's guard policy and validation order |
 | Track asset sources or review reimport | `crates/engine_cli/src/asset_pipeline/{types,graph,prepare,merge,record}.rs`, mixed project transactions, `crates/engine_assets/src/texture_inspect.rs` | Asset pipeline/character/transaction tests, `scripts/check-asset-reimport.py`; see [asset pipeline](asset-pipeline.md) |
@@ -62,32 +63,46 @@ and fresh output directories; a named scenario needs that project's current buil
 
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
+| Bound compiler caches and completed proof history | `scripts/build_storage.py`, `scripts/clean-build-artifacts.py`, root Cargo dev profile | `python3 scripts/check-build-storage.py`, real offline dry-run/apply and a focused native build; see [storage policy](build-storage.md) |
+| Unify player pause and save continuation | `crates/engine_core/src/player_controls.rs`, runtime sessions, `web/player.js`, CLI `scenario.rs` | Core `player_controls`, runtime `sessions`, physics2d `top_down`, `scripts/check-player.mjs`, simulation verifier and a real browser save/resume hook; see [controls](player-controls.md) and [verification](game-verification.md) |
 | Add game rules | `examples/workshop-game/game/src/lib.rs`, or a scaffolded project's game crate | Game Rust tests, project scenarios, project native/Wasm comparison |
 | Change ECS registration, scheduling or checkpoints | `crates/engine_core/src/lib.rs` | `crates/engine_core/tests/plugins.rs`, `node crates/engine_core/examples/verify_motion.mjs` |
 | Change authored scene validation | `crates/engine_model/src/lib.rs`, relevant plugin descriptor/validator | Model/plugin boundary tests, native/Wasm scene parsing |
 | Reuse typed validation decoding | `crates/engine_model/src/validation.rs`, opt-in registry methods | `crates/engine_model/tests/validation_context.rs`, ordered diagnostics and later-tick mutation tests |
 | Sequence scene properties and synchronized effects | `crates/engine_features/src/sequence{,_runtime,_validation,_preview}.rs`, `sequence_targets/`, `crates/engine_cli/src/sequence.rs` | Features `sequence`/`sequence_targets`/`sequence_trails`, runtime `sequence_preview`/`sequence_trails_preview`/`scene_layers_sequence_trails`, CLI `sequence` tests; `node crates/engine_features/examples/verify_sequence.mjs`; real browser `scripts/fixtures/sequence-capabilities.html` and `scripts/check-trails-browser.mjs` (fresh trail verifier output) on both backends; see [scene sequences](sequences.md) |
 | Add a reusable game system | `crates/engine_features/src/{animation,audio,input,ui}.rs` | `crates/engine_features/tests/features.rs`, `crates/engine_features/examples/verify_features.mjs` |
-| Compose gameplay behaviors | `crates/engine_features/src/{behavior/,behavior_animation/}`, `crates/engine_physics/src/behavior_*.rs`, `crates/engine_physics2d/src/behavior_interaction.rs`, `crates/engine_cli/src/behavior.rs` | Feature/CLI `behavior` tests, feature `behavior_bindings`/`behavior_animation`, physics `behavior_navigation`/interaction tests; `node crates/engine_features/examples/verify_behavior.mjs` and `node crates/engine_runtime/examples/verify_behavior_integrations.mjs`; inspect exact transition decisions and saved continuation; see [behaviors](behaviors.md) |
+| Add proximity/hold interaction policy | `crates/engine_features/src/interaction.rs`, `crates/engine_features/examples/support/interaction.rs` | Features `interaction` tests, `node crates/engine_features/examples/verify_interaction_patterns.mjs`, and full project/browser proof `python3 scripts/check-interaction-project.py --output NEW_DIRECTORY`; see [interaction patterns](interaction-patterns.md). Game plugins own selection and rewards. |
+| Compose gameplay behaviors | `crates/engine_features/src/{behavior/,behavior_animation/}`, `crates/engine_physics/src/behavior_*.rs`, `crates/engine_physics2d/src/behavior_interaction.rs`, `crates/engine_cli/src/behavior.rs` | Feature/CLI `behavior` tests, feature `behavior_hierarchy`/`behavior_tree`/`behavior_bindings`/`behavior_animation`, physics `behavior_navigation`/interaction tests; `node crates/engine_features/examples/verify_behavior.mjs` and `node crates/engine_runtime/examples/verify_behavior_integrations.mjs`; `node scripts/check-behavior-composition.mjs` covers hierarchy/tree native/Wasm save continuation; `behavior_reactive` tests and `scripts/check-behavior-reactive.mjs` cover guarded preemption and parallel latches; inspect exact transition decisions and saved continuation; see [behaviors](behaviors.md) |
 | Change durable saves or migrations | `crates/engine_core/src/progress.rs`, `crates/engine_runtime/src/progress.rs`, `crates/engine_cli/src/progress.rs`, `web/progress-{storage,panel}.js` | Progress core/runtime/transport tests, `scripts/check-progress-storage.mjs`, `scripts/check-progress-upgrade.py` for both games; see [progress saves](progress-saves.md) |
+| Change background world asset loading | `crates/engine_runtime/src/session_preload.rs`, `crates/engine_web/src/{lib,renderer}.rs`, `crates/engine_render/src/renderer.rs`, `web/player-runtime.js`, `web/{app,player}.js` | Session/layer tests, `scripts/check-world-preload.mjs`, `scripts/check-render-staging.mjs`, the native `world_preload` example plus `scripts/check-world-preload-browser.mjs` (also `--stage`); see [preloading](worlds.md#background-render-asset-preloading) |
+| Retain unloaded base-scene state | `crates/engine_core/src/dormancy.rs`, `crates/engine_features/src/{dormancy,world_archive}.rs`, `crates/engine_runtime/src/session_archive.rs` | Core/features `dormancy`, runtime `world_archives`, physics root-motion/navigation tests, native `world_archives` example and `scripts/check-world-archives-browser.mjs`; see [archives](worlds.md#retain-unloaded-base-scenes) |
 | Change world lifecycle or progression transfer | `crates/engine_runtime/src/session.rs`, `crates/engine_runtime/src/session_layers.rs`, `crates/engine_features/src/world.rs`, `crates/engine_features/src/scene_layers.rs` | Runtime session/layer/persistent-animation tests, `node crates/engine_runtime/examples/verify_scene_layers.mjs`, core resource-scope and reconciliation tests, `scripts/check-world-bindings.mjs`, `node examples/action-game/tools/check_campaign_conformance.mjs` (current Signal Run build and fresh world export; see [worlds](worlds.md)) |
 | Change world graph discovery or packaging | `crates/engine_cli/src/{world,project,scenario}.rs` | `crates/engine_cli/tests/worlds.rs`, world export and browser transitions |
 | Change compilation, compatibility boundaries or code reload | `crates/engine_cli/src/toolchain.rs`, `crates/engine_cli/src/toolchain/{identity,publication}.rs`, `web/app.js` | Toolchain unit tests and `scripts/check-studio-progress.mjs`; then `scripts/check-build-domains.py` with a fresh private SDK/game and `scripts/check-project-workflow.py` for watch recovery. See [build identities](build-identities.md). |
 | Package or host desktop games | `crates/engine_cli/src/export.rs`, `crates/engine_cli/src/toolchain/desktop.rs`, `crates/engine_desktop/src`, `web/desktop-storage.js` | Desktop/CLI unit tests, host tests, `scripts/check-desktop-export.py` on each native OS |
+
+### Perception
+
+| Intent | Start here | Evidence to run |
+| --- | --- | --- |
+| Add sight/hearing or awareness conditions | `engine_features/src/perception/`, dimensional physics `perception.rs`, runtime factory composition | Feature `perception` tests, dimensional `perception3d`/`perception2d` examples, `scripts/check-perception.mjs`; see [perception](perception.md) |
 
 ### 2D content, effects and audio
 
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
 | Author tilesets and levels | `crates/engine_model/src/tile_collision.rs`, `crates/engine_features/src/tiles.rs`, `crates/engine_features/src/tiles/{prepare,terrain}.rs`, `crates/engine_cli/src/tiles.rs`, `crates/engine_cli/src/tiles/{changes,schema}.rs` | Pure tile/terrain tests, CLI transport/apply/undo tests, `scripts/check-terrain-course.mjs NEW_OUTPUT_DIRECTORY`, `scripts/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY` for collision overrides, `scripts/check-content2d-studio.mjs`; see [tilesets](tilesets.md) |
+| Animate weighted 2D meshes | `crates/engine_core/src/sprite_skin2d.rs`, existing rig animation, `crates/engine_cli/src/sprites.rs`, `engine_render/src/renderer_sprites*.rs`, `engine_web/src/presentation.rs` | `skeletal2d` feature tests, CLI `sprites`, renderer/Web tests, `scripts/check-skeletal2d.mjs` and `scripts/check-skeletal2d-browser.mjs`; see [skeletal2D](skeletal2d.md) |
 | Animate atlas sprites | `crates/engine_features/src/sprite_animation{,_runtime,_validation,_preview}.rs`, core presentation modifiers | Sprite tests, `crates/engine_features/examples/verify_sprite_animation.mjs`, `scripts/check-sprites-browser.mjs`; see [sprite contract](sprites.md) |
 | Animate terrain-resolved tile frames | `crates/engine_features/src/tile_animation/`, `crates/engine_features/src/behavior_animation/tiles.rs`, `crates/engine_cli/src/tiles/` | Features `tile_animation`, CLI `tiles`, runtime `scene_layers_effects`, exact `crates/engine_features/examples/verify_tile_animation.mjs`, and both GPU backends; see [animated tiles](animated-tiles.md) |
 | Verify 2D gameplay examples | `examples/engine-lab/game/src/sprite_course.rs`, `examples/tactics-game/game/src/unit_animation.rs`, `scripts/author-content2d.py` | Game Rust tests, `node scripts/check-content2d-games.mjs --game lab --output NEW_DIRECTORY` (or `--game tactics`) |
 | Change sprite/map Studio tools | `web/sprites-panel.js`, `web/tiles-panel.js`, `web/content2d-preview.js`, `crates/engine_cli/src/sprites.rs` | `scripts/check-content2d-panels.mjs`, real Studio checks on both backends |
+| Warp motion or solve shared-body/surface poses | `engine_features/src/{motion_warp,full_body_ik,foot_plant,ik,pose_constraints}.rs`, `engine_physics/src/root_motion.rs` | Features `advanced_animation`, physics `motion_warp`, `node scripts/check-advanced-animation.mjs NEW_OUTPUT`; see [advanced animation](advanced-animation.md) |
 | Change dedicated 2D physics | `crates/engine_physics2d/src/{types,character,character_motion,character_queries,platform,tiles,simulation,state,validation}.rs` | Crate tests, `crates/engine_physics2d/examples/verify_physics2d.mjs`, Engine Lab physics scenario; see [2D contracts](physics2d.md) |
-| Route and follow in world XY | `crates/engine_features/src/navigation2d/`, `crates/engine_physics2d/src/navigation2d*.rs`, `behavior_navigation2d.rs`, `crates/engine_cli/src/navigation2d.rs` | Features/physics2d/CLI `navigation2d` tests, runtime `scene_layers_navigation2d`, exact kernel and physics2d helpers; see [routing](navigation2d.md), [following](navigation2d-following.md) and [agent authoring](navigation2d-authoring.md) |
+| Route and follow in world XY | `crates/engine_features/src/navigation2d/`, `crates/engine_physics2d/src/navigation2d*.rs`, `behavior_navigation2d.rs`, `crates/engine_cli/src/navigation2d.rs` | Features/physics2d/CLI `navigation2d` tests, runtime `scene_layers_navigation2d`, exact kernel and physics2d helpers; `navigation_dynamic2d`/`navigation_crowd2d` tests and `scripts/check-navigation3.mjs`; see [expansion](navigation-expansion.md), [routing](navigation2d.md), [following](navigation2d-following.md) and [agent authoring](navigation2d-authoring.md) |
 | Change 2D polygon/compound geometry or collision queries | `crates/engine_model/src/convex2d.rs`, `crates/engine_physics2d/src/{types,geometry,queries}.rs` | `crates/engine_physics2d/tests/geometry_queries.rs`, exact native/Wasm physics proof; preserve authored convex vertices, world-space witnesses and explicit overlap bounds; see [2D contracts](physics2d.md) |
 | Add or control 2D jointed mechanisms | `crates/engine_physics2d/src/{joints,joints_backend}.rs` | `crates/engine_physics2d/tests/joints.rs`, exact native/Wasm physics proof and saved continuation; see [2D joints](joints2d.md) |
+| Add ropes, joint breakage or rotating/fast character carriers | `engine_physics{,2d}/src/joints{,_backend}.rs`, `engine_physics2d/src/{platform,character_motion,character_queries}.rs`; diagnostic peak observation in both Rapier vendor crates | Joint/carrier tests, `scripts/check-mechanism-expansion.mjs NEW_OUTPUT_DIRECTORY`, matched native/Wasm builds. See [joints](physics-joints.md), [2D joints](joints2d.md), [platforms](platforms2d.md) and [vendor observation](../crates/vendor/README.md#joint-substep-load-observation-2d-and-3d). |
 | Author/test one-way tile runs and moving platforms | `crates/engine_physics2d/src/{platform,tiles,character_motion,character_queries}.rs`, `examples/engine-lab/game/src/platform_course.rs` | Physics `platforms` and `tile_surfaces` tests, exact native/Wasm physics proof, `scripts/check-platform-course.mjs NEW_OUTPUT_DIRECTORY` and `scripts/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY`; see [platform contracts](platforms2d.md) |
 | Change the playable 2D mechanisms course | `examples/engine-lab/game/src/mechanics_course.rs`, `scripts/prepare-mechanics-course.py`, `scripts/mechanics_assets.py` | Game Rust tests, Lab mechanisms scenario, `scripts/check-mechanics-course.mjs NEW_OUTPUT_DIRECTORY` and real browser controls; see [mechanisms course](mechanics2d.md) |
 | Add particle effects or triggers | `crates/engine_features/src/particles{,_runtime,_validation,_presentation,_preview}.rs`, game-owned `effects.rs` | Particle tests, `crates/engine_features/examples/verify_particles.mjs`, `scripts/check-game-effects.mjs`; see [particles](particles.md) |
@@ -95,16 +110,18 @@ and fresh output directories; a named scenario needs that project's current buil
 | Preview or edit an effect | `crates/engine_cli/src/effects.rs`, `web/effects-panel.js` | CLI transport/stale-guard tests, `scripts/check-effects-panel.mjs`, real Studio check |
 | Author or simulate trails/ribbons | `crates/engine_features/src/trails*.rs`, `crates/engine_cli/src/trails.rs`, behavior builtin controls | Trail runtime/preview tests, CLI `trails`, runtime `trails_schedule` and `scene_layers_trails`, exact trail verifier; see [trails](trails.md) and [guarded authoring](trails-authoring.md) |
 | Render joined trail geometry | `crates/engine_render/src/renderer_trails*.rs`, `trails.wgsl`, `crates/engine_web/src/renderer.rs` | Geometry/shader tests, native/Wasm Clippy, `scripts/check-trails-browser.mjs` on both backends |
+| Expand particle interactions or decals | `engine_features/src/particles_dynamics.rs`, physics `particles.rs` adapters, `engine_model/src/decals.rs`, render `renderer_{particles,decals,soft_particles}.rs` | [Expanded effects](effects-expansion.md): native/Wasm collision fixtures, renderer shader checks and actual browser counterfactuals |
 | Render particle quads | `crates/engine_render/src/renderer_particles.rs`, sprite pipeline and shared transparent ordering | Shader/geometry tests, Wasm Clippy, `scripts/check-particles-browser.mjs` on both backends |
-| Add sound cues, mixing or adaptive music | `crates/engine_features/src/audio_mixer{,_runtime,_presentation,_validation,_preview}.rs` | Audio mixer Rust tests, `crates/engine_features/examples/verify_audio_mixer.mjs`, `scripts/check-audio-games.mjs`; see [audio](audio.md) |
+| Add sound cues, mixing or adaptive music | `crates/engine_features/src/audio_mixer{,_runtime,_presentation,_validation,_preview}.rs`, `audio_environment.rs`, `audio_rooms.rs`, `audio_physics.rs`, dimensional physics `audio.rs` | Audio mixer Rust tests, `scripts/check-audio-expansion.mjs`, `crates/engine_features/examples/verify_audio_mixer.mjs`, `scripts/check-audio-games.mjs`; see [audio](audio.md) |
 | Author or audition a mixer | `crates/engine_cli/src/audio.rs`, `web/audio-panel.js` | CLI audio tests, `scripts/check-audio-panel.mjs`, real Studio workflow |
-| Change browser audio devices | `web/game-host-audio.js`, `crates/engine_web/src/game_host.rs` | `scripts/check-audio-host.mjs`, `scripts/check-audio-browser.mjs`, typed device projection and standalone save/lifecycle checks |
+| Change browser audio devices | `web/game-host-audio.js`, `crates/engine_web/src/game_host.rs` | `scripts/check-audio-host.mjs`, `scripts/check-audio-effects-host.mjs`, `scripts/check-audio-expansion-browser.mjs`, typed device projection and standalone save/lifecycle checks |
 
 ### 3D movement, characters and animation
 
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
 | Change physics | `crates/engine_physics/src/lib.rs` | Physics tests, `scripts/check-physics-conformance.mjs`, workshop playthrough |
+| Add ragdolls or suspension vehicles | `engine_physics/src/{ragdoll*,character_frame,character_push,vehicle,vehicle_drive}.rs`, `engine_cli/src/character_ragdoll.rs`, runtime factory composition | Physical-character/joint tests, guarded project-service test, `scripts/check-physical-characters.mjs`, `scripts/check-vehicle-expansion.mjs`, `scripts/check-character-expansion.mjs`, public ragdoll fitting tests; see [physical characters](physical-characters.md) |
 | Add or control jointed mechanisms | `crates/engine_physics/src/{joints,joints_backend}.rs` | `crates/engine_physics/tests/joints.rs`, `examples/physics-joints.scenario.json`, full native/Wasm physics conformance; see [joint contracts](physics-joints.md) |
 | Change 3D hulls, compounds, filtered queries or collider cooking | `crates/engine_physics/src/{convex,queries,collision_prepare}.rs`, `crates/engine_cli/src/collider.rs` | `engine_physics` geometry/query tests, CLI collider tests, `node crates/engine_physics/examples/verify_geometry_queries.mjs`; see [3D geometry](physics3d-geometry.md) |
 | Change capsule locomotion or static mesh collision | `crates/engine_physics/src/{character,geometry}.rs` | `crates/engine_physics/tests/character.rs`, Signal Run traversal/checkpoint comparison |
@@ -119,7 +136,8 @@ and fresh output directories; a named scenario needs that project's current buil
 | Change joint rigs or follow cameras | `crates/engine_features/src/{rig,camera}.rs` | `crates/engine_features/tests/rig_camera.rs`, `crates/engine_features/examples/verify_rig_camera.mjs`, Signal Run browser play |
 | Import or author weighted characters | `crates/engine_assets/src`, `crates/engine_cli/src/character.rs`, `crates/engine_core/src/skin.rs` | `crates/engine_assets/tests`, `crates/engine_cli/tests/characters.rs`, `crates/engine_assets/examples/verify_characters.mjs` and both GPU backends; see [characters](characters.md) |
 | Change animation decisions or camera obstruction | `crates/engine_features/src/animation_machine.rs`, `crates/engine_physics/src/{camera,queries}.rs` | `crates/engine_features/tests/animation_machine.rs`, `crates/engine_physics/tests/camera.rs`, Signal Run exact replay |
-| Change 3D navigation/traversal/crowds | `crates/engine_features/src/{navigation,navigation_links,navigation_mesh_prepare}.rs`; `crates/engine_physics/src/{navigation,navigation_runtime,navigation_obstacles,navigation_avoidance}.rs`; `crates/engine_cli/src/navigation.rs` | Advanced mesh/physics/CLI navigation tests, `crates/engine_physics/examples/verify_navigation_advanced.mjs`, `crates/engine_features/examples/verify_navigation.mjs`, `crates/engine_physics/examples/verify_navigation_character.mjs`, `scripts/check-signal-navigation.mjs`, `scripts/check-navigation-browser.mjs` |
+| Change 3D navigation/traversal/crowds | `crates/engine_features/src/{navigation,navigation_links,navigation_mesh_prepare}.rs`; `crates/engine_physics/src/{navigation,navigation_runtime,navigation_obstacles,navigation_avoidance}.rs`; `crates/engine_cli/src/navigation.rs` | Advanced mesh/physics/CLI navigation tests, `crates/engine_physics/examples/verify_navigation_advanced.mjs`, `crates/engine_features/examples/verify_navigation.mjs`, `crates/engine_physics/examples/verify_navigation_character.mjs`, `scripts/check-signal-navigation.mjs`, `scripts/check-navigation-browser.mjs`; carving/carrier expansion: features `navigation_carve`, physics `navigation_advanced`, `platform.rs` and `navigation_carriers.rs`, `scripts/check-navigation-expansion.mjs` |
+| Route platformer jumps/drops/carriers | `crates/engine_physics2d/src/platformer_navigation/`, `simulation.rs`, `crates/engine_cli/src/navigation2d.rs` | Physics2d `platformer_navigation`/`platforms`, CLI `navigation2d`, `scripts/check-platformer-navigation.mjs`, physics2d `platformer_prepare` and CLI guarded preparation; `scripts/check-navigation-expansion.mjs`, `navigation3` tests and `scripts/check-navigation3.mjs`; `engine_physics` `platform_rotation` and `scripts/check-rotating-carrier.mjs` cover3D yaw; see [navigation expansion](navigation-expansion.md) and [platformer routes](platformer-navigation2d.md) |
 | Change grid navigation or sight | `crates/engine_features/src/grid.rs` | `crates/engine_features/tests/grid.rs`, tactics movement/combat and full campaign |
 | Change prefab expansion/rebase | `crates/engine_features/src/prefab.rs` | `crates/engine_features/tests/prefabs.rs`; persistence tests if source writes change |
 | Resolve nested prefabs, variants and parameters | `crates/engine_features/src/prefab/composition/` | Features `prefab_composition` tests and `node crates/engine_features/examples/verify_prefab_composition.mjs`; real browser `scripts/fixtures/prefab-capabilities.html` on both backends |
@@ -132,8 +150,8 @@ and fresh output directories; a named scenario needs that project's current buil
 | Change intrinsic sizing, grid/wrapping layout or rich text | `crates/engine_features/src/{ui_text,ui_layout}.rs`, `crates/engine_features/assets/fonts`, `web/game-host-ui.js`, `web/player-runtime.js` | `ui_text` and legacy `ui_layout` tests, `crates/engine_features/examples/verify_ui_text.mjs`, `scripts/check-ui-text-host.mjs`, isolated `/ui-text-capabilities.html` font painting check; see [UI contracts](ui.md) |
 | Inspect UI through agent tools | `crates/engine_cli/src/ui.rs`, `WasmSimulation::ui_layout` | Project/CLI/HTTP/MCP parity test in `project_service.rs`; native/Wasm UI conformance |
 | Author widgets and locale dictionaries | `crates/engine_features/src/{ui_widgets,ui_locale}.rs`, `web/game-host-widgets.js`, core `InputState` | Feature `ui_widgets` and CLI `ui_widgets` tests; `node crates/engine_features/examples/verify_ui_widgets.mjs`, host checks and real browser controls; see [controls/localization](ui-controls.md) |
-| Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_render/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends |
-| Light 2D sprites and tilemaps | `crates/engine_model/src/lighting2d.rs`, `crates/engine_core/src/lighting2d.rs`, `crates/engine_render/src/renderer_lighting2d.rs` | Model/renderer lighting tests, `node crates/engine_core/examples/verify_lighting2d.mjs`, Wasm Clippy and real `/lighting2d-capabilities.html` on both backends; see [2D lighting](lighting2d.md) |
+| Change 2D rendering/cameras | `crates/engine_model/src/presentation2d.rs`, `crates/engine_core/src/presentation2d.rs`, `crates/engine_render/src/renderer_sprites*.rs` | Presentation/shader tests, tactics native/Wasm comparison and both GPU backends; `scripts/check-sprite-culling-browser.mjs` checks camera work counters, immutable state and optional exact baseline pixels |
+| Light 2D sprites and tilemaps | `crates/engine_model/src/lighting2d.rs`, `crates/engine_core/src/lighting2d.rs`, `crates/engine_render/src/renderer_lighting2d.rs` | Model/renderer lighting tests, `node scripts/check-lighting-expansion.mjs test-results/NEW-PROOF`, `node scripts/check-lighting-expansion-browser.mjs --output test-results/NEW-BROWSER-PROOF`, Wasm Clippy and real `/lighting2d-capabilities.html` on both backends; see [2D lighting](lighting2d.md) |
 | Change PBR maps, alpha or local lights | `crates/engine_model/src/material.rs`, `crates/engine_assets/src/geometry.rs`, `crates/engine_render/src/renderer_{material,material_gpu,lighting}.rs` | Material/asset tests, shader tests, Wasm Clippy, both GPU backends; see [material contracts](materials-lighting.md) |
 | Change local shadows, material UV/AO, distance LOD or morph rendering | `crates/engine_model/src/{material,render_detail}.rs`, `crates/engine_render/src/renderer_{local_shadows,material,morph}.rs` | Model/renderer tests, shader translation, Wasm Clippy, isolated `serve-render-capabilities.py` fixture on both backends; see [contracts](render-capabilities.md) |
 | Change authored surface programs, HDR or secondary views | `crates/engine_model/src/render_pipeline.rs`, `crates/engine_assets/src/material_program/`, `crates/engine_cli/src/material.rs`, `crates/engine_render/src/renderer_{program_shader,program_gpu,post}.rs`, `crates/engine_web/src/renderer.rs` | Shared compiler/model/core/CLI tests, renderer WGSL/GLSL tests, Wasm Clippy, host admission and both GPU backends; see [renderer extensibility](renderer-extensibility.md) |
@@ -177,6 +195,7 @@ Toolchain responsibilities:
 - [toolchain/identity.rs](../crates/engine_cli/src/toolchain/identity.rs): versioned input inventory, dependency boundaries, compatibility identities and structured invalidation plans.
 - [toolchain/publication.rs](../crates/engine_cli/src/toolchain/publication.rs): complete browser-package integrity, verified bindgen reuse and the executing Studio script's publication stamp.
 - [toolchain/cargo.rs](../crates/engine_cli/src/toolchain/cargo.rs): Cargo invocation, compiler diagnostics and actual emitted artifact paths.
+- [toolchain/progress.rs](../crates/engine_cli/src/toolchain/progress.rs): stderr phase heartbeats, elapsed time and build decisions; observations never participate in identities.
 - [toolchain/output.rs](../crates/engine_cli/src/toolchain/output.rs): bounded output tails, truncation/UTF-8 accounting and read-error evidence.
 - [toolchain/service_process.rs](../crates/engine_cli/src/toolchain/service_process.rs): owned service child lifecycle, live stderr and bounded protocol/error capture.
 
@@ -263,3 +282,106 @@ not the current state of every supported platform. See the
 [scripts guide](../scripts/README.md#keep-evidence-and-authoring-separate).
 
 Do not edit `web/pkg`, `target`, `.engine/builds`, or exported copies to fix source behavior. The build regenerates them. After changes to runtime contracts, rebuild native and Wasm together. A browser screenshot establishes rendering, not simulation parity; a native unit test establishes neither GPU behavior nor IndexedDB persistence.
+
+## Subsystem reference
+
+### Audio codecs and streams
+
+Audio codecs and stream manifests live in `engine_assets::audio`; CLI dependency admission is in `audio_assets.rs`, browser scheduling in `game-host-audio.js`. Use the `audio` asset tests, CLI `audio_assets` tests, `check-audio-stream.mjs` and `check-audio-stream-browser.mjs` for stream changes.
+
+### Chunked maps
+
+For chunk residency and terrain seams, start at `engine_features/src/chunked_tiles/`, shared `tiles/terrain.rs`, `engine_cli/src/tiles/chunks.rs` and physics initialization ordering. See [chunked worlds](chunked-worlds.md); run feature/physics `chunked_tiles`, runtime `scene_layers_chunks`, CLI `tiles` and `scripts/check-chunked-tiles.mjs`.
+
+### Text and localization
+
+Authored fonts/shaping and cardinal plurals live in `engine_features/src/ui_shaping/`, `ui_locale.rs`, shared `ui_layout.rs` and `web/game-host-ui.js`. See [text shaping](text-shaping.md), `ui_shaping`/UI tests and `scripts/check-ui-shaping{,-browser}.mjs`.
+
+### World retention and paging
+
+For ordinary unloaded-layer retention, start at `engine_features/src/world_layer_archive.rs`
+and `engine_runtime/src/session_layer_archive.rs`; run runtime `layer_archives`,
+`scene_layers`, `world_archives` and `scripts/check-layer-archives.mjs`. See [worlds](worlds.md).
+For immutable source paging, start at `engine_features/src/chunked_tiles/pages.rs`,
+`engine_cli/src/tile_assets.rs` and `engine_web/src/chunk_pages.rs`; the shared host
+admission lives in `web/player-runtime.js`. Run feature `paged_tiles`, CLI `tiles`,
+host checks and both native/Wasm/browser page helpers described in [chunks](chunked-worlds.md).
+
+For automatic foot contacts, normal alignment or capsule balance, start with
+`engine_physics/src/grounding.rs`, `balance.rs`, and
+`engine_features/src/pose_constraints.rs`. [Character environment interaction](character-environment.md)
+defines producer ordering, single displacement authority and exact save replay.
+Run `character_environment`, existing IK/root-motion tests and
+`scripts/check-character-environment.mjs`.
+
+### Heightfield terrain
+
+`engine_model/src/terrain.rs` and `terrain/expansion.rs` own source validation, atomic brushes and transition meshes; `engine_features/src/terrain/` owns deformation and immutable page residency; `engine_cli/src/terrain_assets.rs` validates dormant pages; core binds `Terrain` and presentation. `engine_physics/src/geometry.rs` owns fixed heightfield admission/backend equality, and `engine_render/src/renderer_terrain.rs` plus renderer/shader own read-only GPU admission and tier selection. Contract: [terrain3d.md](terrain3d.md). Checks: model/physics/CLI `--test terrain`, physics `--lib terrain_tests`, renderer tests and Wasm Clippy, `scripts/check-terrain.mjs` and its `--stream` mode, physics `--test terrain_stream`, then both terrain and terrain-expansion browser backends.
+
+### Environment lighting
+
+`engine_model/src/environment.rs` owns image/probe/lightmap contracts and typed dependencies; core binds their presentation components. `engine_render/src/renderer_environment.rs` owns bounded image integration and deterministic probe selection; material bindings/shader own irradiance and reflection sampling. See [environment-lighting.md](environment-lighting.md). Checks: model/CLI environment tests, renderer tests and Wasm Clippy, `check-environment.mjs`, both real browser backends with environment-capabilities.
+
+### Multiplayer
+
+See [multiplayer](multiplayer.md). `engine_runtime/src/network` owns protocol, ownership and reconciliation; `engine_cli/src/network.rs` owns loopback transport; `engine_web/src/network.rs`, `network_view.rs` and `web/network-host.js` own browser adaptation. Private view fields/interest live in runtime `network/view.rs`; `view_client.rs` never restores server authority. World authority and readiness live in `network/world.rs` over guarded WorldSession composition. Checks: runtime `network`/`network_view`/`network_world`, CLI `network_transport`, `check-network.mjs` (also `--view`, `--lag`, `--world`) and real two-client browser fixtures.
+
+### Audio device effects
+
+Audio reverb shares `audio_environment.rs` source validation, `audio_mixer_validation.rs` capacity and `web/game-host-audio.js` device ownership, `web/audio-reverb.js` finite kernels and `web/audio-stretch.js` bounded WSOLA. Check `audio_reverb` tests, `check-audio-reverb.mjs`, `check-audio-complete.mjs`, host suite and actual reverb/expanded-audio browser fixtures; see [audio contract](audio.md#finite-cue-reverb).
+
+### Atlas packing
+
+Automatic atlas packing: `engine_assets/src/atlas.rs` owns bounded deterministic pixels/packing; `engine_cli/src/sprite_atlas.rs` owns original-guard preparation and typed candidate validation. See [atlas packing](atlas-packing.md); check asset atlas tests, CLI sprites tests and `check-atlas-packing.mjs`.
+
+### Rig mapping
+
+Automatic rig mapping: `engine_assets/src/rig_mapping.rs` owns conservative name/topology proposals; `engine_cli/src/character.rs` exposes `map_rig` before explicit retarget. See [rig mapping](rig-mapping.md); check assets unit tests, CLI retargeting workflow and `check-rig-mapping.mjs`.
+
+### Static mesh detail
+
+`engine_assets/src/simplify.rs` owns bounded static reduction and compact GLB
+preparation; `engine_cli/src/character.rs` exposes `simplify_mesh`, and
+`mesh_lod.rs` validates every dormant representation. `engine_model/src/render_detail.rs`
+owns the source contract. `engine_render/src/renderer_mesh_lod.rs` selects resident
+geometry; `web/player-runtime.js` owns optional background loading. See
+[mesh detail](mesh-lod.md). Checks: assets `simplify`, model/CLI `mesh_lod`,
+renderer tests/Wasm Clippy, `check-mesh-lod.mjs`, host suite and both GPU backends.
+
+### Offscreen region simulation
+
+For reduced offscreen region simulation, use `engine_features/src/background.rs` and
+`background/registry.rs`; `engine_runtime/src/session_background.rs` pins the world
+policy. Run runtime `background_regions`, `sessions`, `world_archives` and
+`scripts/check-background-regions.mjs`. See [offscreen models](background-regions.md).
+
+### Area lighting and transparency
+
+Area lighting and weighted transparency: `engine_model/src/{material,render_pipeline}.rs`, `engine_render/src/{renderer_lighting,renderer_local_shadows,renderer_oit,renderer_post}.rs` and shared fragment shaders. Checks: model contracts, renderer shader tests, Wasm Clippy and both real backend fixtures in [area/transparency](area-transparency.md).
+
+### Animation preparation and root motion
+
+Animation expansion ownership: `engine_assets/src/{retarget_anatomy,sprite_rig}.rs`,
+`engine_cli/src/{character_retarget,sprite_rig}.rs`, and
+`engine_features/src/root_motion{,_full}.rs`. Run the respective asset tests,
+CLI `sprites`/`retargeting` tests and feature `root_motion_full` tests, then
+`scripts/check-animation-expansion.mjs` with a fresh evidence directory.
+See [retargeting](retargeting.md), [skeletal2d](skeletal2d.md) and
+[root motion](root-motion.md) for limits and original publication guards.
+
+### Polygon platformer routes
+
+Polygon-tile platformer routing: `engine_physics2d/src/platformer_navigation/{surfaces,prepare,runtime}` owns face identity, capsule clearance and replay. Use `polygon_routes`/`platformer_prepare` tests, CLI `navigation2d` guarded preparation and `scripts/check-polygon-routes.mjs`; contract: [navigation expansion](navigation-expansion.md).
+
+### Cloud progress
+
+Cloud progress: `engine_cli/src/cloud_progress` owns scoped authentication, durable CAS storage and HTTP; `web/progress-cloud*.js` owns explicit reviewed transfer. Contract: [cloud progress](cloud-progress.md). Checks: CLI `cloud_progress`, `check-progress-cloud.mjs`, real `check-progress-cloud-browser.mjs`.
+
+### Network pages and renderer assets
+
+Network page/asset integration: `engine_runtime/src/network/pages.rs` owns guarded
+active/prepared page admission; `engine_cli/src/network.rs` supplies private page bytes;
+`web/network-view-runtime.js` shares authenticated renderer residency. Contract:
+[multiplayer](multiplayer.md). Checks: runtime `network_pages`, `check-network.mjs
+--pages`, host suite and `prepare-network-assets-browser.mjs` followed by actual
+WebGPU/WebGL execution. Export includes both optional network modules together.

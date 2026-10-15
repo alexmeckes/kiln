@@ -16,7 +16,7 @@ request.json`; HTTP uses `POST /api/character`. All three delegate to `Project`.
 Inspect the imported content ID:
 
 ```json
-{"operation":"inspect","asset_id":"SHA256_FROM_IMPORT"}
+{ "operation": "inspect", "asset_id": "SHA256_FROM_IMPORT" }
 ```
 
 The result includes source nodes, ordered joint palettes and inverse bind
@@ -28,14 +28,14 @@ Prepare an authored fragment using an observed clip name:
 
 ```json
 {
-  "operation":"prepare",
-  "asset_id":"SHA256_FROM_IMPORT",
-  "root_id":"50000000-0000-4000-8000-000000000001",
-  "clips":{
-    "idle":{"source":null,"looped":true},
-    "run":{"source":"SOURCE_CLIP_NAME","looped":true}
+  "operation": "prepare",
+  "asset_id": "SHA256_FROM_IMPORT",
+  "root_id": "50000000-0000-4000-8000-000000000001",
+  "clips": {
+    "idle": { "source": null, "looped": true },
+    "run": { "source": "SOURCE_CLIP_NAME", "looped": true }
   },
-  "autoplay":"idle"
+  "autoplay": "idle"
 }
 ```
 
@@ -129,3 +129,14 @@ character capsule. Test both GPU backends and exact
 native/Wasm saves when changing these contracts. See
 [the character evaluation protocol](character-agent-evaluation.md) for the prespecified integration/repair tasks;
 a parser test or coordinator demonstration is not an agent completion-rate claim.
+
+[Automatic rig mapping](rig-mapping.md) proposes selected-skin correspondences from names and conservative topology, reports ambiguities and leaves retarget policy/publication explicit.
+
+## Ragdoll collider preparation
+
+`engine character` also exposes `fit_ragdoll` for an existing standalone rig.
+It proposes deterministic independent bodies and spherical constraints from rest
+bone segments, with explicit radius/mass/tail options. Preparation is read-only;
+publish the complete returned operations with the original scene/catalog guards.
+See [physical characters](physical-characters.md) for the request and supported
+bounds. This does not infer anatomical limits or fit weighted skin surfaces.

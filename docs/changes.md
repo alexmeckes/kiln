@@ -314,6 +314,11 @@ evaluation may take the sum of its requested case budgets on both sides. Scenari
 each retain the existing 128-assertion limit. Consult `change_limits` for the
 current complete contract before constructing large requests.
 
+These are change-evaluation budgets. Complete-game verification discovers its
+suite with `engine test-suite` and uses the ordinary manifest/scenario limits;
+it does not inherit the eight-case or aggregate change tick limits. See
+[game verification](game-verification.md#complete-declared-suite).
+
 The complete suite source/identity payload is additionally bounded to 8 MiB.
 Oversized suite diagnostics retain the error code, a bounded message/path preview,
 and the omitted original diagnostic's byte count and SHA-256. Truncation is

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Private replication acceptance</title>
+  <style>
+    body {
+      font: 16px system-ui;
+      background: #152032;
+      color: #f4f6fa;
+      margin: 24px;
+    }
+    canvas {
+      width: 600px;
+      height: 300px;
+      max-width: 100%;
+      background: #22314a;
+    }
+    pre {
+      white-space: pre-wrap;
+    }
+    button {
+      padding: 12px;
+    }
+  </style>
+  <h1>Private replication fixture</h1>
+  <p>
+    Alice receives one public probe. Bob receives two. Server secrets and other players’ inventories
+    never enter either client.
+  </p>
+  <button id="run">Run private replication checks</button>
+  <h2>Alice</h2>
+  <canvas id="view0" width="600" height="300"></canvas>
+  <h2>Bob</h2>
+  <canvas id="view1" width="600" height="300"></canvas>
+  <pre id="report">Ready</pre>
+  <script type="module" src="./network-view.mjs"></script>
+</html>

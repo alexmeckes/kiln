@@ -1,0 +1,246 @@
+//! Pure bounded image integration and static probe selection, shared by both backends.
+use super::texture::Image;
+use engine_core::RenderEntity;
+use glam::Vec3;
+#[derive(Clone, Debug)]
+pub(super) struct ImageLighting {
+    pub coefficients: [[f32; 4]; 9],
+    pub max_mip: f32,
+    pub equirectangular: bool,
+}
+pub(super) fn basis(n: Vec3) -> [f32; 9] {
+    [
+        0.282095,
+        0.488603 * n.y,
+        0.488603 * n.z,
+        0.488603 * n.x,
+        1.092548 * n.x * n.y,
+        1.092548 * n.y * n.z,
+        0.315392 * (3. * n.z * n.z - 1.),
+        1.092548 * n.x * n.z,
+        0.546274 * (n.x * n.x - n.y * n.y),
+    ]
+}
+/// Integrate at most64x32 equal-longitude cells. Weight their exact solid angle;
+/// linearize sRGB BEFORE integration. The coefficients include Lambert /pi.
+pub(super) fn analyze(image: &Image) -> ImageLighting {
+    let first = &image.levels[0];
+    let equirectangular = first.width == first.height * 2 && first.height >= 2;
+    if !equirectangular {
+        return ImageLighting {
+            coefficients: [[0.; 4]; 9],
+            max_mip: (image.levels.len() - 1) as f32,
+            equirectangular,
+        };
+    }
+    let mip = image
+        .levels
+        .iter()
+        .find(|m| m.width <= 64 && m.height <= 32)
+        .unwrap_or(image.levels.last().unwrap());
+    let mut coefficients = [[0.; 4]; 9];
+    for y in 0..32 {
+        let t0 = y as f32 / 32. * std::f32::consts::PI;
+        let t1 = (y + 1) as f32 / 32. * std::f32::consts::PI;
+        let theta = (t0 + t1) * 0.5;
+        let omega = (t0.cos() - t1.cos()) * std::f32::consts::TAU / 64.;
+        for x in 0..64 {
+            let phi = ((x as f32 + 0.5) / 64. - 0.5) * std::f32::consts::TAU;
+            let n = Vec3::new(
+                theta.sin() * phi.cos(),
+                theta.cos(),
+                theta.sin() * phi.sin(),
+            );
+            let pixel = (((y * mip.height / 32) * mip.width + x * mip.width / 64) * 4) as usize;
+            let color = Vec3::from_array(std::array::from_fn(|c| {
+                let v = mip.rgba[pixel + c] as f32 / 255.;
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            }));
+            for (i, weight) in basis(n).into_iter().enumerate() {
+                let convolution = if i == 0 {
+                    1.
+                } else if i < 4 {
+                    2. / 3.
+                } else {
+                    0.25
+                };
+                for c in 0..3 {
+                    coefficients[i][c] += color[c] * weight * omega * convolution;
+                }
+            }
+        }
+    }
+    ImageLighting {
+        coefficients,
+        max_mip: (image.levels.len() - 1) as f32,
+        equirectangular,
+    }
+}
+#[derive(Clone, Copy)]
+pub(super) struct Selection<'a> {
+    pub entity: &'a str,
+    pub texture: &'a str,
+    pub intensity: f32,
+    pub rotation: f32,
+}
+struct Probe<'a> {
+    source: Selection<'a>,
+    center: Vec3,
+    radius: f32,
+    priority: i16,
+}
+pub(super) struct Frame<'a> {
+    global: Option<Selection<'a>>,
+    probes: Vec<Probe<'a>>,
+}
+pub(super) fn frame(entities: &[RenderEntity]) -> Result<Frame<'_>, String> {
+    let mut global = None;
+    let mut probes = Vec::new();
+    for e in entities {
+        if let Some(v) = &e.environment_lighting {
+            v.validate()?;
+            if e.active && v.enabled {
+                if global.is_some() {
+                    return Err("At most one active environment is supported".into());
+                }
+                global = Some(Selection {
+                    entity: &e.id,
+                    texture: &v.texture,
+                    intensity: v.intensity,
+                    rotation: v.rotation,
+                });
+            }
+        }
+        if let Some(v) = &e.reflection_probe {
+            v.validate()?;
+            let center = super::transform::entity_matrix(e).transform_point3(Vec3::ZERO);
+            if !center.is_finite() {
+                return Err("Probe center must be finite".into());
+            }
+            if e.active && v.enabled {
+                probes.push(Probe {
+                    source: Selection {
+                        entity: &e.id,
+                        texture: &v.texture,
+                        intensity: v.intensity,
+                        rotation: v.rotation,
+                    },
+                    center,
+                    radius: v.radius,
+                    priority: v.priority,
+                });
+            }
+        }
+        if let Some(v) = &e.lightmap {
+            v.validate()?;
+            if e.mesh_id.is_none()
+                && e.terrain.is_none()
+                && !["box", "sphere"].contains(&e.kind.as_str())
+            {
+                return Err("Lightmap requires3D geometry".into());
+            }
+            if v.transform.tex_coord == 1 && e.mesh_id.is_none() {
+                return Err("Generated lightmap geometry only has UV0".into());
+            }
+        }
+    }
+    if probes.len() > engine_model::MAX_REFLECTION_PROBES {
+        return Err("At most eight active reflection probes are supported".into());
+    }
+    Ok(Frame { global, probes })
+}
+impl<'a> Frame<'a> {
+    pub fn select(&self, position: Vec3) -> Option<Selection<'a>> {
+        self.probes
+            .iter()
+            .filter(|p| p.center.distance_squared(position) <= p.radius * p.radius)
+            .min_by(|a, b| {
+                b.priority
+                    .cmp(&a.priority)
+                    .then_with(|| {
+                        a.center
+                            .distance_squared(position)
+                            .total_cmp(&b.center.distance_squared(position))
+                    })
+                    .then_with(|| a.source.entity.cmp(b.source.entity))
+            })
+            .map(|p| p.source)
+            .or(self.global)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn irradiance(image: &ImageLighting, n: Vec3) -> Vec3 {
+        basis(n)
+            .into_iter()
+            .enumerate()
+            .fold(Vec3::ZERO, |sum, (i, w)| {
+                sum + Vec3::from_array(image.coefficients[i][..3].try_into().unwrap()) * w
+            })
+    }
+    #[test]
+    fn constant_images_integrate_in_linear_light_at_small_and_large_sizes() {
+        for (w, h) in [(4, 2), (64, 32)] {
+            let image = super::super::texture::from_rgba(
+                w,
+                h,
+                [128, 128, 128, 255].repeat((w * h) as usize),
+            );
+            let analyzed = analyze(&image);
+            assert!(analyzed.equirectangular);
+            for direction in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::NEG_Y] {
+                let color = irradiance(&analyzed, direction);
+                assert!((color.x - 0.21586).abs() < 0.001, "{w}x{h} {color:?}");
+            }
+        }
+    }
+    fn entity(id: &str, components: serde_json::Value) -> RenderEntity {
+        serde_json::from_value(json!({"id":id,"label":"probe","kind":"none","translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1],"color":[1,1,1],"role":"object","active":true,"reflection_probe":components})).unwrap()
+    }
+    #[test]
+    fn probe_priority_distance_uuid_and_capacity_are_explicit() {
+        let source = json!({"texture":"a".repeat(64),"radius":5});
+        let mut a = entity("a", source.clone());
+        let b = entity("b", source);
+        assert_eq!(
+            frame(&[b.clone(), a.clone()])
+                .unwrap()
+                .select(Vec3::ZERO)
+                .unwrap()
+                .entity,
+            "a"
+        );
+        a.translation = [1., 0., 0.];
+        assert_eq!(
+            frame(&[a.clone(), b.clone()])
+                .unwrap()
+                .select(Vec3::ZERO)
+                .unwrap()
+                .entity,
+            "b"
+        );
+        a.reflection_probe.as_mut().unwrap().priority = 1;
+        assert_eq!(
+            frame(&[a, b.clone()])
+                .unwrap()
+                .select(Vec3::ZERO)
+                .unwrap()
+                .entity,
+            "a"
+        );
+        assert!(
+            frame(std::slice::from_ref(&b))
+                .unwrap()
+                .select(Vec3::splat(20.))
+                .is_none()
+        );
+        assert!(frame(&vec![b; 9]).is_err());
+    }
+}

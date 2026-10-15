@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""Deletion safety, retention and disposable-proof lifecycle checks; no compilation."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import shutil
+import importlib.util
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import build_storage as storage
+
+
+class StorageTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.project = Path(self.temp.name).resolve() / 'project'
+        self.project.mkdir()
+        (self.project / 'engine.toml').write_text('name = "fixture"\n')
+        self.engine = self.project / '.engine'
+        (self.engine / 'target/debug').mkdir(parents=True)
+        (self.engine / 'target/debug/cached').write_bytes(b'cache')
+        self.builds = self.engine / 'builds'
+        self.builds.mkdir()
+        for n in range(1, 7):
+            path = self.builds / self.id(n)
+            path.mkdir()
+            (path / 'provenance.json').write_text(json.dumps({
+                'build_id': self.id(n), 'profile': 'dev' if n < 4 else 'release'}))
+            (path / 'engine_project').write_bytes(b'compiled')
+            os.utime(path, (n, n))
+        (self.engine / 'build-status.json').write_text(json.dumps({'build_id': self.id(1)}))
+        (self.engine / 'build-status-release.json').write_text(json.dumps({'build_id': self.id(4)}))
+        self.canaries = []
+        for relative in ('scenes/main.json', '.engine/evidence/report.json',
+                         '.engine/scratch/notes.txt', 'exports/player/index.html',
+                         '.engine/saves/slot.json'):
+            p = self.project / relative
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text('preserve exactly')
+            self.canaries.append(p)
+
+    @staticmethod
+    def id(n):
+        return f'{n:064x}'
+
+    def test_dry_run_preserves_all_and_apply_keeps_selections_and_recent_profiles(self):
+        plan = storage.cleanup_project(self.project, keep_builds=1)
+        self.assertEqual(len(plan['remove']), 3)
+        self.assertTrue((self.engine / 'target').exists())
+        with patch.object(storage, 'require_idle'):
+            result = storage.cleanup_project(self.project, keep_builds=1, apply=True)
+        self.assertTrue(result['apply'])
+        self.assertFalse((self.engine / 'target').exists())
+        self.assertEqual({p.name for p in self.builds.iterdir()}, {self.id(n) for n in (1, 3, 4, 6)})
+        for path in self.canaries:
+            self.assertEqual(path.read_text(), 'preserve exactly')
+        self.assertEqual(storage.cleanup_project(self.project, keep_builds=1)['remove'], [])
+
+    def test_historical_pins_preserve_all_publications(self):
+        for pin in ('debug', 'changes'):
+            with self.subTest(pin=pin):
+                (self.engine / pin).mkdir()
+                plan = storage.plan_cleanup(self.project)
+                self.assertEqual([p['path'] for p in plan['remove']], ['.engine/target'])
+                (self.engine / pin).rmdir()
+
+    def test_corrupt_metadata_or_symlink_refuses_before_any_deletion(self):
+        status = self.engine / 'build-status.json'
+        status.write_text('{broken')
+        with self.assertRaises(ValueError):
+            storage.cleanup_project(self.project, apply=True)
+        self.assertTrue((self.engine / 'target').exists())
+        status.unlink()
+        outside = self.project.parent / 'outside'
+        outside.mkdir()
+        status.symlink_to(outside / 'status')
+        with self.assertRaises(ValueError):
+            storage.plan_cleanup(self.project)
+
+    def test_symlinked_cache_cannot_delete_external_files(self):
+        import shutil
+        shutil.rmtree(self.engine / 'target')
+        outside = self.project.parent / 'outside'
+        outside.mkdir()
+        canary = outside / 'precious'
+        canary.write_text('keep')
+        (self.engine / 'target').symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            storage.cleanup_project(self.project, apply=True)
+        self.assertEqual(canary.read_text(), 'keep')
+
+    def test_nested_symlink_is_unlinked_without_following_it(self):
+        canary = self.project.parent / 'precious'
+        canary.write_text('keep')
+        (self.engine / 'target/link').symlink_to(canary)
+        with patch.object(storage, 'require_idle'):
+            storage.cleanup_project(self.project, apply=True)
+        self.assertEqual(canary.read_text(), 'keep')
+
+    def test_locked_project_or_live_artifact_refuses_deletion(self):
+        with storage.project_locks(self.project):
+            with self.assertRaises(RuntimeError):
+                storage.cleanup_project(self.project, apply=True)
+        with patch.object(storage, 'require_idle', side_effect=RuntimeError('busy')):
+            with self.assertRaises(RuntimeError):
+                storage.cleanup_project(self.project, apply=True)
+        self.assertTrue((self.engine / 'target').exists())
+
+    def test_open_file_inventory_detects_renamed_worker_and_fails_closed(self):
+        output = f'p987654\nn{self.builds / self.id(1) / "engine_project"}\n'
+        with patch.object(storage.shutil, 'which', return_value='/usr/sbin/lsof'):
+            with patch.object(storage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, output, '')):
+                with self.assertRaises(RuntimeError):
+                    storage.require_idle(self.project)
+            with patch.object(storage.subprocess, 'run', return_value=subprocess.CompletedProcess([], 2, '', 'failed')):
+                with self.assertRaises(RuntimeError):
+                    storage.require_idle(self.project)
+
+    def test_proof_cleanup_retains_evidence_on_success_or_failure_and_supports_opt_out(self):
+        retained = storage.finish_proof(self.project, keep_cache=True)
+        self.assertIn('skipped', retained)
+        self.assertTrue((self.engine / 'target').exists())
+        with patch.object(storage, 'require_idle'):
+            storage.finish_proof(self.project)
+        self.assertFalse((self.engine / 'target').exists())
+        for path in self.canaries:
+            self.assertTrue(path.exists())
+
+    def test_explicit_manifestless_desktop_fixture_cleans_only_shell_cache(self):
+        legacy = self.project.parent / 'legacy'
+        (legacy / 'scenes').mkdir(parents=True)
+        (legacy / 'scenes/main.scene.json').write_text('{}')
+        cache = legacy / '.engine/desktop-target'
+        cache.mkdir(parents=True)
+        (cache / 'compiled').write_bytes(b'cache')
+        with self.assertRaises(ValueError):
+            storage.plan_cleanup(legacy)
+        plan = storage.plan_cleanup(legacy, legacy_desktop_fixture=True)
+        self.assertEqual([r['path'] for r in plan['remove']], ['.engine/desktop-target'])
+        (legacy / '.engine/target').mkdir()
+        with self.assertRaises(ValueError):
+            storage.plan_cleanup(legacy, legacy_desktop_fixture=True)
+        (legacy / '.engine/target').rmdir()
+        with patch.object(storage, 'require_idle'):
+            result = storage.finish_proof(legacy, legacy_desktop_fixture=True)
+        self.assertEqual(result['removed'], ['.engine/desktop-target'])
+        self.assertEqual((legacy / 'scenes/main.scene.json').read_text(), '{}')
+
+    def test_cleanup_failure_remains_visible(self):
+        with patch.object(storage, 'require_idle', side_effect=RuntimeError('busy')):
+            result = storage.finish_proof(self.project)
+        self.assertEqual(result['cleanup_failed'], 'busy')
+        self.assertTrue((self.engine / 'target').exists())
+
+    def test_selected_failed_status_artifact_path_is_pinned(self):
+        (self.engine / 'build-status.json').write_text(json.dumps({
+            'status': 'failed', 'native': str(self.builds / self.id(2) / 'engine_project')}))
+        result = storage.plan_cleanup(self.project, keep_builds=1)
+        self.assertIn(self.id(2), result['retained_builds'])
+
+    def test_low_disk_blocks_proof_before_compilation(self):
+        from types import SimpleNamespace
+        with patch.object(storage.shutil, 'disk_usage', return_value=SimpleNamespace(free=6 * 1024 ** 3)):
+            with self.assertRaisesRegex(RuntimeError, 'requires 12 GiB'):
+                storage.require_build_space(self.project)
+        with patch.object(storage.shutil, 'disk_usage', return_value=SimpleNamespace(free=20 * 1024 ** 3)):
+            storage.require_build_space(self.project)
+
+    @unittest.skipUnless(shutil.which('lsof') and os.name == 'posix', 'Live lsof check requires POSIX/lsof')
+    def test_real_open_artifact_blocks_then_allows_cleanup(self):
+        path = self.engine / 'target/debug/cached'
+        child = subprocess.Popen([sys.executable, '-u', '-c',
+                                  'import sys; f=open(sys.argv[1]); print("ready"); sys.stdin.read()',
+                                  str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), 'ready')
+            with self.assertRaises(RuntimeError):
+                storage.cleanup_project(self.project, apply=True)
+            self.assertTrue(path.exists())
+        finally:
+            child.communicate('', timeout=5)
+        self.assertTrue(storage.cleanup_project(self.project, apply=True)['apply'])
+
+    def test_failed_interaction_entrypoint_cleans_and_records_original_failure(self):
+        from types import SimpleNamespace
+        script = Path(__file__).with_name('check-interaction-project.py')
+        spec = importlib.util.spec_from_file_location('interaction_storage_test', script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        output = self.project.parent / 'evidence'
+        output.mkdir()
+        proof = SimpleNamespace(project=self.project, output=output, report={'passed': False},
+                                started=module.time.monotonic(), run=lambda: (_ for _ in ()).throw(RuntimeError('scenario failed')))
+        with patch.object(module, 'Proof', return_value=proof), patch.object(sys, 'argv', ['proof']), \
+                patch.object(storage, 'require_idle'), patch('builtins.print'):
+            with self.assertRaisesRegex(RuntimeError, 'scenario failed'):
+                module.main()
+        result = json.loads((output / 'report.json').read_text())
+        self.assertFalse(result['passed'])
+        self.assertIn('scenario failed', result['error'])
+        self.assertFalse(result['build_cache_retained'])
+        self.assertTrue(result['storage_cleanup']['apply'])
+
+    def test_build_domain_entrypoint_stops_children_before_cleanup(self):
+        from types import SimpleNamespace
+        script = Path(__file__).with_name('check-build-domains.py')
+        spec = importlib.util.spec_from_file_location('domain_storage_test', script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        calls = []
+        harness = SimpleNamespace(project=self.project, output=self.project.parent,
+                                  report={'passed': True}, clone=lambda: None, run=lambda: None,
+                                  close=lambda: calls.append('closed'), write_report=lambda: None)
+        def idle(_):
+            self.assertEqual(calls, ['closed'])
+        with patch.object(module, 'Harness', return_value=harness), \
+                patch.object(sys, 'argv', ['proof', '--output', str(self.project.parent)]), \
+                patch.object(storage, 'require_idle', side_effect=idle), patch('builtins.print'):
+            module.main()
+        self.assertFalse((self.engine / 'target').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

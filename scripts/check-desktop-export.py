@@ -7,6 +7,7 @@ WebView smoke launches require an interactive desktop; --verify-only explicitly
 limits evidence to packaging/integrity, never claims rendering or saved play.
 """
 import argparse
+from build_storage import finish_proof, require_build_space
 import hashlib
 import json
 import os
@@ -157,6 +158,7 @@ def main():
     parser.add_argument("--project", type=Path)
     parser.add_argument("--scene", default="scenes/main.scene.json")
     parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("--keep-build-cache", action="store_true")
     args = parser.parse_args()
     target = {"Darwin": "macos", "Windows": "windows"}.get(platform.system())
     assert target, "Native desktop acceptance requires macOS or Windows"
@@ -174,6 +176,7 @@ def main():
         ],
     }
     try:
+        require_build_space(output)
         project = args.project.resolve() if args.project else output / "project"
         if args.project:
             scene = args.scene
@@ -259,6 +262,9 @@ def main():
         report["error"] = str(error)
         raise
     finally:
+        if not args.project:
+            report['storage_cleanup'] = finish_proof(output / 'project', keep_cache=args.keep_build_cache,
+                                                      legacy_desktop_fixture=True)
         report["finished_at"] = time.time()
         (output / "report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({"passed": report["passed"], "report": str(output / "report.json")}))

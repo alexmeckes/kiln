@@ -76,6 +76,9 @@ pub struct CharacterMotor2d {
     pub ignored_platform: Option<String>,
     /// An obstructed upward carrier passes through this rider until they separate.
     pub blocked_platform: Option<String>,
+    /// Earliest swept moving-platform contact supplying this tick's push.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pushed_by: Option<String>,
     /// This tick's platform intent and swept result, in world meters.
     pub requested_carry: [f32; 2],
     pub applied_carry: [f32; 2],
@@ -122,6 +125,7 @@ pub(crate) fn validate_motor(m: &CharacterMotor2d) -> Result<(), String> {
         .iter()
         .chain(m.ignored_platform.iter())
         .chain(m.blocked_platform.iter())
+        .chain(m.pushed_by.iter())
         .all(valid_id)
         || !m
             .requested_carry
@@ -210,7 +214,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }), validate_config)?;
     builder.register_component::<CharacterMotor2d>(CHARACTER_MOTOR2D, json!({
         "requires":[CHARACTER_CONTROLLER2D],
-        "entity_references":["/support","/ignored_platform","/blocked_platform","/ignored_tile/entity"],
+        "entity_references":["/support","/ignored_platform","/blocked_platform","/pushed_by","/ignored_tile/entity"],
         "description":"Write desired_velocity world-X, jump and drop_through before physics2d.step. Requests consumed once; drop from a one-way support wins over jump. Game owns input edges. Other fields are checkpointed outputs: support UUID, ignored one-way platform or contiguous tile run, support_tile first-cell identity, obstructed upward carrier, requested/applied carry in world meters and carry_blocked. Applied velocity includes carry. Jump detaches without inherited platform velocity.",
         "fields":{
             "desired_velocity":{"type":"number","minimum":-1000,"maximum":1000,"default":0},
@@ -221,6 +225,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "ignored_tile":{"type":["object","null"],"fields":{"entity":{"type":"string"},"cell":{"type":"integer_array","length":2,"minimum":0,"maximum":127}},"default":null},
             "ignored_platform":{"type":["string","null"],"default":null},
             "blocked_platform":{"type":["string","null"],"default":null},
+            "pushed_by":{"type":["string","null"],"default":null},
             "requested_carry":{"type":"number_array","length":2,"minimum":-100,"maximum":100,"default":[0,0]},
             "applied_carry":{"type":"number_array","length":2,"minimum":-100,"maximum":100,"default":[0,0]},
             "carry_blocked":{"type":"boolean","default":false},

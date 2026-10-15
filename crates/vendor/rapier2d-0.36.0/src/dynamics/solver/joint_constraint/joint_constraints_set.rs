@@ -147,3 +147,49 @@ impl JointConstraintsSet {
         }
     }
 }
+
+impl JointConstraintsSet {
+    /// Observation only. Called at a worker barrier after biased solving, before
+    /// a later substep can reset the row impulse. Filter by the current group's
+    /// solver bodies, so storage belonging to another group is never sampled.
+    pub(crate) fn record_peak_impulses(
+        &self,
+        joints: &mut [JointGraphEdge],
+        bodies: core::ops::Range<usize>,
+    ) {
+        use super::joint_velocity_constraint::WritebackId;
+        let mut record = |id: usize, axis: WritebackId, impulse: Real| {
+            let Some(edge) = joints.get_mut(id) else {
+                return;
+            };
+            let joint = &mut edge.weight;
+            if !joint
+                .solver_body_ids
+                .iter()
+                .any(|id| bodies.contains(&(*id as usize)))
+            {
+                return;
+            }
+            let axis = match axis {
+                WritebackId::Dof(i) | WritebackId::Limit(i) | WritebackId::Motor(i) => i,
+                WritebackId::Friction(_) => return,
+            };
+            let value = impulse.abs();
+            if value > joint.peak_impulses[axis] || !value.is_finite() {
+                joint.peak_impulses[axis] = value;
+            }
+        };
+        for row in &self.velocity_constraints {
+            record(row.joint_id[0], row.writeback_id, row.impulse);
+        }
+        for row in &self.generic_velocity_constraints {
+            record(row.joint_id, row.writeback_id, row.impulse);
+        }
+        for row in &self.simd_velocity_constraints {
+            let impulses: [_; SIMD_WIDTH] = row.impulse.into();
+            for (lane, impulse) in impulses.into_iter().enumerate() {
+                record(row.joint_id[lane], row.writeback_id, impulse);
+            }
+        }
+    }
+}

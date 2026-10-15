@@ -98,13 +98,13 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         if let Some(control) = &character {
             crate::character::validate_geometry(control, &config, &collider, &transform)?;
         }
-        if platform.is_some() {
+        if let Some(policy) = &platform {
             if tiles.is_some() || character.is_some() || motor.is_some() {
                 return Err(
                     "2D character platforms cannot share an entity with tiles or characters".into(),
                 );
             }
-            crate::platform::validate_geometry(&config, &collider, &transform)?;
+            crate::platform::validate_motion(policy, &config, &collider, &transform)?;
         }
         desired.push((
             id,
@@ -323,6 +323,7 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     // Trusted systems may use resource_mut/get_mut. Revalidate inputs before any
     // solver mutation, not only during the completed-world consistency check.
+    crate::platformer_navigation::validate_submission(world, context.tick)?;
     let gravity = validated_gravity(world)?;
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
@@ -333,6 +334,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         let state = world.resource_mut::<PhysicsState>().unwrap();
         state.world.gravity = Vector::from_array(gravity);
         state.world.integration_parameters.dt = context.dt;
+        crate::joints_backend::begin_step(state);
         state.world.step();
         let (contacts, sensors) = state::pairs(state);
         for pair in contacts.difference(&state.contacts) {
@@ -350,6 +352,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         state.contacts = contacts;
         state.sensors = sensors;
     }
+    crate::joints_backend::complete(world)?;
     crate::top_down::complete(world)?;
     publish(world)?;
     crate::joints_backend::publish_status(world)?;

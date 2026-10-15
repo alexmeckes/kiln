@@ -8,8 +8,8 @@ Install `PhysicsTypesPlugin` when only authoring validation is needed.
 ## Author a connection
 
 Add `engine.physics_joint@1` to a separate entity with a stable UUID. `body_a` and
-`body_b` name two distinct entities with `engine.rigid_body@1`; at least one must
-be dynamic. Character controllers cannot be endpoints. The joint entity needs no
+`body_b` name two distinct entities with `engine.rigid_body@1`; an enabled joint requires at least one dynamic endpoint. Disabled joints may
+connect kinematic endpoints for explicit animation/physics handoffs. Character controllers cannot be endpoints. The joint entity needs no
 transform or render shape. Its hierarchy does not determine the connection.
 
 ```json
@@ -142,5 +142,40 @@ rendering remains a separate check: `node scripts/check-physics-joints-browser.m
 --output NEW_DIRECTORY` exercises both backends. The [acceptance record](physics-joints-acceptance.json)
 retains test scope, exact replay, the numerical negative control and reviewed browser
 captures. This is impulse-joint support; multibody
-articulations, automatic breakage, ropes, suspension and vehicle controllers remain
+articulations, suspension and vehicle controllers remain
 outside this contract.
+
+## Ropes and breakable constraints
+
+`kind:"rope"` requires `rope:{"max_length":2}` and rejects ordinary limits,
+motors and spring settings. It is a hard maximum anchor distance in metres
+(0.001–1,000): slack does not push the bodies apart. Rope observations report
+anchor distance, radial speed and excess length. This is a physical tether;
+it does not generate a rendered rope, wrapping or a deformable rope mesh.
+
+Any admitted joint accepts optional
+`break_threshold:{"linear_impulse":5,"angular_impulse":2}`. Thresholds are
+positive, bounded to 0.000001–1,000,000, in N·s and N·m·s. The completed state
+reports `linear_impulse`, `angular_impulse` and `broken`. Load is the norm of
+per-axis peak absolute solver-row impulses across the tick's biased substeps,
+including limit and motor rows. These peaks need not be simultaneous; this is
+a conservative solver-load measure, not a net body force or positional-error
+heuristic. Impacts early in a tick remain visible even when its last substep
+has zero impulse. The observation does not feed back into Rapier's solver.
+
+Reaching either threshold latches a break after that solver tick completes.
+The joint becomes disabled, endpoint contacts are permitted on the next solve,
+and one `physics.joint.broken` event (`physics2d.joint.broken` in 2D) identifies
+the joint and body B. Later ticks keep the latch and its triggering load; toggling
+`enabled`, editing settings or rebuilding an endpoint does not silently repair it.
+Call the physics crate's `repair_joint(world,id)` before its physics step to
+explicitly rearm and clear incompatible warm starts. Settings must already match
+the reconciled joint. Repair never moves bodies or guarantees the joint won't
+break again under renewed load. Remove/recreate the joint to make a new connection.
+
+Complete solver checkpoints retain peak observations, the latch and published
+state. The backend identity rejects older formats. The small shared fixtures in
+`examples/support/rope_break.rs` cover slack, tension, impacts, repair and exact
+continuation. `node scripts/check-mechanism-expansion.mjs NEW_OUTPUT_DIRECTORY`
+compares full native/Wasm checkpoints in both dimensions and exercises existing
+2D mechanisms alongside the new carriers.

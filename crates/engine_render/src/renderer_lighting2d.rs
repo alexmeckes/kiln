@@ -10,6 +10,7 @@ pub(super) struct LightUniform {
     pub position_radius: [f32; 4],
     pub color_intensity: [f32; 4],
     pub masks_layers: [f32; 4],
+    pub shape: [f32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -58,6 +59,9 @@ pub(super) fn extract(entities: &[RenderEntity]) -> Result<Uniforms, String> {
         }
         let matrix = super::transform::entity_matrix(entity);
         engine_model::validate_lighting2d_matrix(matrix.to_cols_array_2d())?;
+        if let Some(receiver) = &entity.light2d_receiver {
+            receiver.validate()?;
+        }
         if entity.light2d_receiver.is_some() && entity.sprite.is_none() && entity.tilemap.is_none()
         {
             return Err(format!(
@@ -74,6 +78,7 @@ pub(super) fn extract(entities: &[RenderEntity]) -> Result<Uniforms, String> {
                 let p = matrix.transform_point3(Vec3::ZERO);
                 result.lights[lights] = LightUniform {
                     position_radius: [p.x, p.y, light.radius, 0.],
+                    shape: [light.height, light.soft_radius, 0., 0.],
                     color_intensity: [
                         light.color[0],
                         light.color[1],

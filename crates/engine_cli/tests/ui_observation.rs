@@ -105,6 +105,10 @@ fn pending_single_scene_is_not_recovered_by_ui_observation() {
         project.ui_layout(query()).unwrap_err().code,
         "pending_recovery"
     );
+    assert_eq!(
+        project.inspect_source(SCENE).unwrap_err().code,
+        "pending_recovery"
+    );
     assert_eq!(files(project.root()), protected);
     // The refusal was not just rejection of malformed fixture bytes.
     drop(SceneStore::open(&path).unwrap());
@@ -227,5 +231,30 @@ fn public_prefab_capture_instantiate_and_rebase_remap_ui_parent_and_preserve_nul
     assert_eq!(
         rebased["entities"][root_id]["components"][UI_LAYOUT]["gap"],
         12
+    );
+}
+
+#[test]
+fn source_observation_never_runs_selected_application_startup() {
+    fn application() -> Result<engine_core::EngineBuilder, String> {
+        let mut b = engine_core::EngineBuilder::new();
+        b.add_plugin(engine_features::FeaturesPlugin)?;
+        b.add_startup_system(
+            engine_core::SystemDescriptor::new("fixture.forbidden_startup"),
+            |_, _| Err("Forbidden authoring startup".into()),
+        )?;
+        Ok(b)
+    }
+    engine_runtime::install_application(application).unwrap();
+    let (_dir, project) = fixture();
+    let result = project.inspect_source(SCENE).unwrap();
+    assert_eq!(result["scope"], "authored_source_without_startup");
+    assert!(result.get("runtime_catalog").is_none());
+    assert!(result.get("runtime_diagnostic").is_none());
+    assert!(
+        project.inspect(SCENE).unwrap()["runtime_diagnostic"]
+            .as_str()
+            .unwrap()
+            .contains("Forbidden authoring startup")
     );
 }

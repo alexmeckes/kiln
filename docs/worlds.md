@@ -134,6 +134,143 @@ legacy replacement-only scene's local tick resets on entry; composed worlds
 keep the same simulation and session tick across travel. `session_tick` counts
 completed ticks across transitions. Asset loading never silently advances simulation.
 
+## Retain unloaded base scenes
+
+Add `engine.world_archive@1` beside the root's `engine.world@1` to opt specific
+playable scenes into retention:
+
+```json
+{"scenes":["70000000-0000-4000-8000-000000000001"],"max_bytes":4194304}
+```
+
+The policy accepts 1–64 declared base-scene UUIDs and a total serialized archive
+budget of 1–4,194,304 bytes. Scenes outside this set keep fresh-entry behavior.
+A successful departure retains the complete checkpoint: runtime spawns, deletions,
+ordinary entity components, scene-local resources, RNG, solver state and currently
+loaded additive layers. Reentry restores it without gameplay startup. Self-travel
+retains the current live scene. The current persistent groups and session-scoped
+resources replace their old archived copies; ordinary UUID collisions fail admission.
+Entry context updates to the new edge, but a startup-only teleport does not run on
+reentry. Put repeated entry policy in an ordinary system observing the context.
+
+Inactive scenes freeze. Absolute producer timestamps and delivery deadlines shift
+by the elapsed campaign ticks; local behavior/animation/audio timers and effect
+ages do not advance. Plugin authors must register absolute serialized tick fields
+with `EngineBuilder::register_component_clock_fields::<T>` or
+`register_resource_clock_fields::<T>` after registering the matching type. Use
+`ClockFields::new(&["/last_tick", "/pending/*/delivery_tick"])`; `*` traverses an
+array or object. Optional missing/null values stay absent. Paths must be nonempty,
+nonoverlapping and bounded; fields must be integer ticks. Local elapsed counters
+must not be declared. These declarations participate in catalog identity. The
+engine never guesses clock fields from names, and normal restore validators still
+run after rebasing. Custom callbacks and diagnostics containing opaque absolute
+clock data remain the plugin author's responsibility.
+
+Archives are source-bound exact checkpoints, not durable progress migrations.
+Campaign saves and complete session snapshots include the `archives` map, omitted
+when empty. Load validates every archive's source, catalog, seed, context, clock,
+layer membership and control requests. Preparing a transition does not publish or
+evict an archive. Cancellation, stale activation and failed admission leave source
+state unchanged. A budget overflow returns `archive_size`; no silent eviction.
+Travel with an archive policy also preflights the complete 8 MiB save envelope.
+Later gameplay growth can still exceed the ordinary save bound.
+
+This policy retains a whole base scene and its loaded layers. Independently
+unloading/reloading a layer still recreates its ordinary entities; layer UUIDs
+are rejected in the archive policy. Archives do not run background ECS/physics or merge independent solver checkpoints.
+[Reduced offscreen models](background-regions.md) use separate session state. Use persistent groups for selected entities
+that must survive an individual layer unload.
+
+Run the focused `world_archives` runtime and `dormancy` core/features tests. The
+`world_archives` native example plus `scripts/check-world-archives-browser.mjs`
+compare complete native/Wasm snapshots, physics history, frozen timers and saved
+continuation through the public browser bindings.
+
+## Background render-asset preloading
+
+Studio and the standalone player automatically prefetch while the current world
+continues to step. `WorldSession::preload_plan()` and Wasm
+`world_preload_plan_json()` return a read-only, world-revision-bound hint:
+
+- Every outgoing edge's destination from the active base scene.
+- Unloaded additive layers eligible in that base, plus initially loaded layers of
+  those destinations. This is graph-based prefetch, not distance prediction.
+- Deduplicated mesh, texture and material-program hashes resolved through the
+  application's registered component asset declarations. Arbitrary strings and
+  game resource defaults are not interpreted as assets. Plans reject more than
+  4,096 references; discovery never constructs a candidate or runs startup.
+- Up to 64 distinct authored render-pipeline configurations, parsed in Rust.
+  Startup-generated configurations still require final candidate admission.
+
+The shared `WorldAssetPreloader` in `web/player-runtime.js` fetches **encoded
+bytes**, checks the ordinary SHA256 identity and preserves the 32 MiB per-asset
+limit. Material-program texture dependencies use the shared Rust parser through
+`WasmSimulation.material_program_dependencies(bytes)` and join the same queue.
+The queue permits two speculative downloads and 4,096 distinct kind/hash entries;
+the retained cache also caps entries at 4,096.
+Its default 64 MiB budget includes retained bytes and conservative 32 MiB
+reservations for live readers. Unpinned cached bytes can be evicted for a new plan;
+shared dependencies stay pinned. Tight budgets can leave the plan partially ready
+rather than evicting its own needed bytes or repeatedly downloading them. Reader
+chunks/concatenation, hashing, Wasm copies and GPU/decoded allocations are separate
+transient costs; the cache budget is not a process-RSS limit.
+
+The encoded-byte cache never imports GPU resources, changes simulation clocks,
+updates save state, or decides when travel occurs. Studio and the player also
+connect a separate `WorldRenderStager` to warm device resources after byte loading.
+A foreground transition shares ready device resources, verified bytes or an
+in-flight request, then follows ordinary complete candidate admission.
+Missing hints and failed speculative requests fall back to normal verified
+loading. Startup-generated references are still discovered during admission.
+Active and candidate GPU dependencies retain their existing union and limits;
+camera culling does not change asset ownership. GPU admission failure still
+cancels the ticket and preserves the active world.
+
+Hosts refresh hints after activation and invalidate prefetch on runtime
+replacement. Aborted readers keep their reservations until settled, and their
+late completions cannot populate the replacement cache. Cancelling foreground
+admission does not cancel a shared speculative fetch. A browser save/load owner
+and its async generation remain independent of saved transition history.
+
+`enginePlayer.progress().preloading` and `engineStudio.progress().preloading`
+report phase (`idle`, `loading`, `ready`, `partial`, `cancelled`, or `failed`),
+ready/total/deferred counts, bounded errors, cache hits, resident and reserved
+bytes, and in-flight count. `ready` means the hint's verified bytes are available;
+it does **not** mean a destination has passed GPU admission. Custom hosts can use
+`refresh(simulation)`, `status()`, `cancel({clear:true})` and pass the preloader to
+`admitPreparedScene`. Await its `task` before tearing down a proof. Hint failure is
+nonfatal to the active game.
+
+The `render_staging` observation reports `waiting`, `preparing`, `ready`, `partial`,
+`cancelled`, or `unavailable`, plus ready/deferred counts, source bytes, bounded
+errors, operation time and the longest operation. `device_ready` additionally
+checks current asset and target residency at the current viewport; discarded
+targets invalidate it, while a successful resize can rebuild them. Neither status authorizes a transition. A hint cannot account for entities,
+assets or configuration introduced by destination startup.
+
+Staging accepts at most 16 assets totaling 16 MiB of encoded source bytes and
+one authored target configuration. The renderer's existing decoded geometry,
+texture, shader and target limits include active and speculative resources.
+Budget or device failures defer work to actual admission without evicting the
+active world. `retainRenderAssets` preserves active plus warm references, and
+`cancel({clear:true})` drops warm ownership and revokes pending device candidates.
+Foreground admission suspends future warm work and waits only for its current
+device operation, not all outstanding speculative network requests.
+
+Each decode/upload/compile runs after a yielded browser turn. This spreads work
+across frames but does not make an individual decoder or upload preemptible and
+does not use a Worker. Inspect the measured longest operation for large assets.
+The target hint prepares resources without changing active/manual configuration,
+projection, camera or simulation. Custom hosts opt in with the preloader's
+`renderContext: owner => ({renderer, retained: []})` option; otherwise it remains
+an encoded-byte-only cache. Await both `task` and `stager.task` when disposing a
+proof after cancellation.
+
+Destination construction and final guarded admission still freeze stepping.
+Prepared assets remove repeat decoding/uploads from that phase when resident;
+this is not a universal hitch-free guarantee. Staging never simulates an inactive
+scene or adds remote content to the pinned bundle.
+
 ## Scenarios, saves and export
 
 Add `"mode":"session"` to an ordinary scenario request and point `path` to the
@@ -159,11 +296,12 @@ union of their referenced assets, and an explicit source revision/hash manifest.
 It boots through `entry_kind:"world"` and `entry_world:"world.json"`. The root's
 ordinary `scene.json` remains available for single-scene tooling. A package needs
 no authoring service. Required simulation sources are pinned together before the
-first scene starts; visual assets load when a destination is prepared.
+first scene starts; render asset bytes may prefetch ahead of travel, with device
+admission when a destination is prepared.
 
 Current bounds: 64 scenes, 256 edges, 8 MiB per scene, 64 MiB combined world
 bundle, 8 MiB session save, and the existing 256 MiB export cap. Peak candidate
-admission includes both worlds and both asset sets. There is no unbounded asset cache or background simulation of unloaded scenes.
+admission includes both worlds and both asset sets. There is no unbounded asset cache. [Explicit offscreen models](background-regions.md) can advance reduced typed state for unloaded regions; archived ECS and physics remain frozen.
 Entity transfer requires explicit persistent roots. The [isolated debugger](debugger.md) accepts `mode:"session"`
 to pin this complete bundle, step across transitions, retain campaign checkpoints
 and compare replay. Browser captures restore the full session without startup.
@@ -252,6 +390,8 @@ state. Save restore validates them against the pinned bundle.
 - `cargo test -p engine_cli --test worlds --locked`
 - `npm run test:host` and `node scripts/check-player.mjs`
 - `node scripts/check-world-bindings.mjs` after rebuilding `web/pkg`
+- `node scripts/check-world-preload.mjs` for cache budgets, failures and cancellation
+- `cargo run -p engine_runtime --example world_preload --locked > test-results/world-preload-native.json`, then `node scripts/check-world-preload-browser.mjs --native test-results/world-preload-native.json --output test-results/world-preload-run` with matching native/Wasm builds. This small source fixture reuses SDK artifacts and creates no game project or compiler cache. It checks exact native/Wasm state and save continuation, slow/failed fetches, repeated GPU admission on both backends, and the shipped player frame loop.
 - `node examples/action-game/tools/check_campaign_conformance.mjs` after building Signal Run
 - `node scripts/check-world-browser.mjs --project examples/action-game --export /absolute/world-export --output /absolute/fresh-evidence` after a current dev build and world export
 
@@ -269,3 +409,44 @@ raw request, CDP and actual-reader evidence. Earlier failed runs remain unchange
 Native tests establish state and failure semantics. Verify actual transitions,
 save/load, input ownership and repeated travel in both browser backends after
 rebuilding the matching native/Wasm application.
+
+## Ordinary unloaded layer retention
+
+Opt in with `engine.world_layer_archive@1` on the same world metadata entity as
+`engine.scene_layers@1`: `{"layers":["LAYER_UUID"],"max_bytes":4194304}`.
+Retention is scoped by **base scene and layer source**. Unloading records the
+ordinary layer entities, their deletions, runtime-spawned descendants and typed
+component state. Reload shifts registered absolute clocks by the dormant interval
+and reconciles entities at zero delta. Persistent groups keep their current live
+values. Root spawns without a layer ancestor are not implicitly assigned ownership.
+
+Preparation retains validated complete checkpoint witnesses, bounded by the
+aggregate policy budget (at most 4 MiB). The runtime validates and rebases each
+witness before extracting its ordinary layer entities. It never imports witness
+resources, RNG, global signal queues or solver bytes into the live world. Shared
+resources continue while the layer is absent; games needing durable per-layer
+progress should put it in typed components. Newly reinserted bodies reconcile into
+the current solver. Full inactive base-world retention remains a separate policy.
+
+Travel retains eligible loaded layers, and initially-loaded destination layers
+resume their retained state. Complete base archives remain authoritative for their
+already-loaded layers. Campaign saves and hashes include all dormant records.
+Exceeding either the layer budget or campaign save limit rejects preparation;
+there is no eviction. Cancellation, stale tickets and failed device admission
+publish no retention changes.
+
+`cargo test -p engine_runtime --test layer_archives --locked` covers deletions,
+spawns, frozen timers, per-base identity, initial loading, budgets, cancellation,
+forged records and coexistence with complete base archives. The engine-only
+`scripts/check-layer-archives.mjs NEW_DIRECTORY` compares complete native/Wasm
+snapshots and saves; it reuses SDK caches and makes no GPU claim.
+
+## Network authority
+
+Private-view multiplayer can own a composed continuous-clock WorldSession. Travel
+prepares the ordinary guarded candidate, publishes only each peer's reviewed
+projection, then waits for all connected peers to admit that epoch. It preserves
+persistent groups and the simulation clock; connection leases continue while
+simulation is frozen. See [multiplayer world travel](multiplayer.md#authoritative-world-travel)
+for the client admission flow, failed-candidate cancellation and campaign restore.
+Full-checkpoint predictive clients remain single-scene.

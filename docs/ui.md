@@ -102,8 +102,7 @@ Alignment is `start`, `center` or `end`; line height is 1–4 times font size, a
 least the font's natural line height; letter spacing is 0–64 pixels; max lines is
 1–256. CRLF/CR normalize to LF and tabs to four spaces. Unsupported characters
 paint a replacement glyph and increment `missing_glyphs`; other control characters
-are rejected. This is scalar-glyph layout, without complex-script shaping, bidi,
-grapheme segmentation, kerning or ligatures.
+are rejected. This legacy mode uses scalar-glyph layout. [Authored font shaping](text-shaping.md) opts into Rust-owned script shaping, bidi, ligatures and cluster-safe wrapping with explicit font packets and browser glyph outlines.
 
 The bundled Roboto regular/italic variable fonts supply native measurement and
 browser painting. Their bytes and SIL Open Font License are in
@@ -170,6 +169,16 @@ Diagnostics include overflow, clipping, interactive overlap and hit targets belo
 44 × 32 CSS pixels. They are observations, not automatic repairs or a complete
 accessibility certification. A partially clipped control may be visible yet too
 small to use; inspect its `clip`, not only its full rectangle.
+
+## Automatic acceptance checks
+
+`engine verify --project ROOT --output ROOT/.engine/evidence/NEW` checks every
+authored scene and the initial live player at desktop, portrait and short landscape
+sizes. It fails on unexpected Rust layout diagnostics and measured-text truncation
+or missing glyphs. Configure viewports and narrowly explained entity/code
+allowances in `verification.json`; see [verification](game-verification.md#project-configuration-and-ui-checks).
+The existing `ui-layout` observation remains read-only and returns diagnostics
+without treating ordinary layout findings as transport errors.
 
 ## Touch, keyboard and gamepad
 

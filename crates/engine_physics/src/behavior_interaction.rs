@@ -24,6 +24,10 @@ impl Plugin for PhysicsBehaviorTypesPlugin {
             PhysicsInteractionFrame::default(),
             |value| value.frame.validate(),
         )?;
+        builder.register_resource_clock_fields::<PhysicsInteractionFrame>(
+            PHYSICS_INTERACTION_FRAME,
+            engine_core::ClockFields::new(&["/frame/initialized_tick", "/frame/tick"]),
+        )?;
         builder.model_registry_mut().register_scene_validator(
             "engine.physics.behavior_interactions@1",
             |scene| match scene_interaction_pairs(scene, "physics") {

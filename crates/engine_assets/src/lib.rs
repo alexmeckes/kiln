@@ -5,6 +5,7 @@
 //! Skinning uses `inverse(mesh_world) * joint_world * inverse_bind` in that order.
 //! No root normalization or coordinate-system conversion is performed.
 mod animation;
+pub mod audio;
 pub mod material_program;
 pub use material_program::*;
 mod morph;
@@ -13,11 +14,16 @@ mod geometry;
 mod morph_animation;
 mod parse;
 pub mod retarget;
+pub mod rig_mapping;
 pub use retarget::*;
+mod retarget_anatomy;
+pub use retarget_anatomy::{AnatomicalAxis, AnatomicalCalibration, ResolvedCalibration};
+pub mod atlas;
 mod texture_inspect;
 pub use texture_inspect::{TextureInspection, inspect_texture};
 mod textures;
 
+pub mod simplify;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -356,3 +362,8 @@ impl CharacterAsset {
         }
     }
 }
+
+mod sprite_rig;
+pub use sprite_rig::{
+    RiggedSpriteVertex, SpriteRigFrame, SpriteRigOptions, SpriteRigPreparation, prepare_sprite_rig,
+};

@@ -1,5 +1,6 @@
 import {
   sessionStatus,
+  updateMeshStreaming,
   PresentationClock,
   BrowserProfiler,
   FixedStepAccounting,
@@ -58,14 +59,23 @@ function fixture() {
     },
   };
   const context = vm.createContext({
+    worldPreloader: { refresh() {}, cancel() {}, status: () => ({ phase: 'idle' }) },
     sessionStatus,
+    updateMeshStreaming,
+    runtimeAssetUrl: (id) => id,
     droppedSeconds: 0,
     clockAccounting: new FixedStepAccounting(),
     observeFixedTick,
     presentationClock: new PresentationClock(),
     profiler: new BrowserProfiler(),
     document: { hidden: false },
-    gameHost: { deviceState: () => ({}), reset() {}, configure() {}, update() {} },
+    gameHost: {
+      deviceState: () => ({}),
+      sampleGamepads: () => [],
+      reset() {},
+      configure() {},
+      update() {},
+    },
     navigationOverlay: { update() {}, clear() {} },
     runtimeGeneration: { generation: 0 },
     state,
@@ -89,6 +99,13 @@ function fixture() {
     lastTime: 0,
     accumulator: 0,
   });
+  vm.runInContext(
+    source.slice(
+      source.indexOf('function studioControls()'),
+      source.indexOf('function actionFrame()'),
+    ),
+    context,
+  );
   vm.runInContext(functions, context);
   const installStart = source.indexOf('function installGame(');
   const installEnd = source.indexOf('async function startGame(', installStart);
@@ -321,3 +338,19 @@ console.log(
     2,
   ),
 );
+
+{
+  const f = fixture();
+  f.state.playing = true;
+  f.state.running = true;
+  f.state.game = {
+    player_controls_json: () => JSON.stringify({ paused: true, pause_action: 'pause' }),
+    map_input: () => JSON.stringify({ actions: {} }),
+    action_step: () => {
+      throw new Error('Paused Studio must not step');
+    },
+  };
+  f.call('animate(100)');
+  assert.equal(f.draws(), 1, 'Game pause still draws while freezing fixed ticks');
+  assert.equal(f.call('studioProgress().running'), false);
+}

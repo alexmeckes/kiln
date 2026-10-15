@@ -360,6 +360,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         },
         "lifecycle": "Use submit_character_motion before physics.step. Requests are current-tick only and consumed once. Saved pending current-tick requests resume once; stale/future/duplicate requests fail. Empty late-added mode initializes next tick. Output edits or removal after physics.step fail exact restore validation."
     }), validate_component)?;
+    builder.register_component_clock_fields::<CharacterMotion>(
+        CHARACTER_MOTION,
+        engine_core::ClockFields::new(&["/request/tick", "/receipt/tick"]),
+    )?;
     builder.model_registry_mut().register_scene_validator(
         "engine.physics.character_motion@1",
         |scene| {

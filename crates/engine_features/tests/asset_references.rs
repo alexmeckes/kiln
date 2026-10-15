@@ -18,24 +18,34 @@ fn feature_declarations_resolve_authored_audio_tiles_and_optional_particle_textu
     let builder = builder();
     let registry = builder.model_registry();
     let asset = "a".repeat(64);
-    for (component, value, field, kind) in [
+    for (component, value, field, kind, declarations) in [
         (
             AUDIO_SOURCE,
             json!({"asset":asset,"autoplay":false}),
             "/asset",
             AssetKind::Audio,
+            1,
         ),
         (
             LEVEL_MAP,
             json!({"tileset":{"texture":asset}}),
             "/tileset/texture",
             AssetKind::Texture,
+            1,
         ),
         (
             PARTICLE_EMITTER,
             json!({"texture":{"asset":asset},"autoplay":false}),
             "/texture/asset",
             AssetKind::Texture,
+            2,
+        ),
+        (
+            PARTICLE_EMITTER,
+            json!({"mesh":asset,"autoplay":false}),
+            "/mesh",
+            AssetKind::Mesh,
+            2,
         ),
     ] {
         let references = registry
@@ -51,7 +61,7 @@ fn feature_declarations_resolve_authored_audio_tiles_and_optional_particle_textu
                 .as_array()
                 .unwrap()
                 .len(),
-            1
+            declarations
         );
     }
     for value in [json!({}), json!({"texture":null})] {

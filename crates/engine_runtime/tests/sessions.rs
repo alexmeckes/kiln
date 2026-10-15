@@ -625,3 +625,103 @@ fn traced_steps_and_startup_free_rehydration_preserve_complete_session_history()
     assert!(WorldSession::from_builder_save(bundle(), bad, composition).is_err());
     assert_eq!(observed.snapshot().unwrap(), expected);
 }
+
+#[test]
+fn registered_pause_freezes_session_travel_and_survives_save() {
+    let mut factory = builder();
+    factory.enable_player_controls("pause").unwrap();
+    let mut game = WorldSession::from_builder(bundle(), 17, factory.clone()).unwrap();
+    let pause = InputState {
+        actions: BTreeMap::from([("pause".into(), 1.)]),
+        ..Default::default()
+    };
+    game.step(pause.clone()).unwrap();
+    for _ in 0..5 {
+        game.step(InputState {
+            actions: BTreeMap::from([("travel".into(), 1.)]),
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    assert_eq!(game.session_tick(), 0);
+    assert_eq!(game.active().engine().tick(), 0);
+    assert_eq!(game.status().phase, SessionPhase::Active);
+    let save = game.save_game("Paused").unwrap();
+    let mut restored = WorldSession::from_builder_save(bundle(), save, factory).unwrap();
+    restored.set_player_paused(false).unwrap();
+    game.set_player_paused(false).unwrap();
+    travel(&mut game);
+    travel(&mut restored);
+    assert_eq!(game.session_tick(), 1);
+    assert_eq!(
+        game.snapshot().unwrap().active.state_hash,
+        restored.snapshot().unwrap().active.state_hash
+    );
+}
+
+#[test]
+fn preload_hints_use_registered_assets_without_startup_or_state_changes() {
+    use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
+    #[derive(Component, Clone, Serialize, Deserialize)]
+    struct PreloadRefs {
+        texture: String,
+        arbitrary: String,
+    }
+    let mut factory = builder();
+    factory
+        .register_component::<PreloadRefs>("test.preload@1", json!({}), |_| Ok(()))
+        .unwrap();
+    factory
+        .register_component_asset_references(
+            "test.preload@1",
+            vec![AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                [AssetPathSegment::field("texture")],
+            )],
+        )
+        .unwrap();
+    let mut source = bundle();
+    source.scenes.get_mut(LEVEL).unwrap().entities.insert(
+        ALTERNATE.into(),
+        EntityDef {
+            label: "Preload only".into(),
+            parent: None,
+            components: BTreeMap::from([
+                (
+                    "test.preload@1".into(),
+                    json!({"texture":"a".repeat(64), "arbitrary":"b".repeat(64)}),
+                ),
+                ("test.refuse@1".into(), json!({"enabled":true})),
+                ("engine.render_pipeline@1".into(), json!({"hdr":"off"})),
+            ]),
+        },
+    );
+    let mut session = WorldSession::from_builder(source.clone(), 17, factory.clone()).unwrap();
+    let before = session.snapshot().unwrap();
+    let save = session.save_game("preload").unwrap();
+    let epoch = session.status().epoch;
+    let plan = session.preload_plan().unwrap();
+    assert_eq!(plan.scenes, [LEVEL.to_string()].into());
+    assert_eq!(plan.assets.len(), 1);
+    assert_eq!(plan.render_pipelines.len(), 1);
+    assert_eq!(plan.render_pipelines[0].hdr, engine_model::HdrMode::Off);
+    assert_eq!(plan.assets.iter().next().unwrap().id, "a".repeat(64));
+    assert_eq!(plan.assets.iter().next().unwrap().kind, AssetKind::Texture);
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert_eq!(session.status().epoch, epoch);
+    assert_eq!(
+        session.save_game("preload").unwrap().checksum,
+        save.checksum
+    );
+    session.step(InputState::default()).unwrap();
+    let mut restored = WorldSession::from_builder_save(source, save, factory).unwrap();
+    restored.preload_plan().unwrap();
+    restored.step(InputState::default()).unwrap();
+    assert_eq!(session.snapshot().unwrap(), restored.snapshot().unwrap());
+    assert!(
+        session
+            .prepare_transition(OUT, session.status().epoch)
+            .is_err(),
+        "Actual travel still executes the refusing destination startup"
+    );
+}

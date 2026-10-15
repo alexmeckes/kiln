@@ -12,6 +12,8 @@ pub(super) struct Target {
     pub size: [u32; 2],
     pub scene: wgpu::TextureView,
     pub depth: wgpu::TextureView,
+    pub soft_depth: wgpu::TextureView,
+    pub oit: Option<super::oit::Targets>,
     pub tone: wgpu::TextureView,
     pub antialiased: wgpu::TextureView,
     bloom_a: wgpu::TextureView,
@@ -56,6 +58,9 @@ pub(super) fn key(config: &RenderPipeline, size: [u32; 2]) -> String {
     serde_json::to_string(&(config, size)).expect("validated render configuration serializes")
 }
 pub(super) fn hdr_enabled(config: &RenderPipeline, supported: bool) -> Result<bool, String> {
+    if config.transparency == engine_model::TransparencyMode::Weighted && !supported {
+        return Err("Weighted transparency requires RGBA16Float rendering/blending; no silent sorting fallback".into());
+    }
     match config.hdr {
         HdrMode::Required if !supported => Err(
             "This adapter cannot blend/render RGBA16Float; required HDR was not admitted".into(),
@@ -67,7 +72,7 @@ pub(super) fn hdr_enabled(config: &RenderPipeline, supported: bool) -> Result<bo
 fn target_bytes([width, height]: [u32; 2], hdr: bool) -> u64 {
     let pixels = u64::from(width) * u64::from(height);
     let bloom_pixels = u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2));
-    pixels * (if hdr { 8 } else { 4 } + 4 + 4 + 4) + bloom_pixels * if hdr { 16 } else { 8 }
+    pixels * (if hdr { 8 } else { 4 } + 4 + 4 + 4 + 4) + bloom_pixels * if hdr { 16 } else { 8 }
 }
 pub(super) fn validate_allocation(
     config: &RenderPipeline,
@@ -84,6 +89,9 @@ pub(super) fn validate_allocation(
             return Err("Render target exceeds the adapter's dimension limit".into());
         }
         bytes += target_bytes(dimensions, hdr);
+        if config.transparency == engine_model::TransparencyMode::Weighted {
+            bytes += u64::from(dimensions[0]) * u64::from(dimensions[1]) * 12;
+        }
     }
     if bytes > MAX_TARGET_BYTES {
         return Err(format!(
@@ -92,7 +100,7 @@ pub(super) fn validate_allocation(
     }
     Ok(bytes)
 }
-fn texture(
+pub(super) fn texture(
     device: &wgpu::Device,
     size: [u32; 2],
     format: wgpu::TextureFormat,
@@ -115,7 +123,7 @@ fn texture(
         })
         .create_view(&Default::default())
 }
-fn target(device: &wgpu::Device, size: [u32; 2], hdr: bool) -> Target {
+fn target(device: &wgpu::Device, size: [u32; 2], hdr: bool, weighted: bool) -> Target {
     let format = if hdr {
         wgpu::TextureFormat::Rgba16Float
     } else {
@@ -124,8 +132,15 @@ fn target(device: &wgpu::Device, size: [u32; 2], hdr: bool) -> Target {
     let half = size.map(|v| v.div_ceil(2));
     Target {
         size,
+        oit: weighted.then(|| super::oit::Targets::new(device, size)),
         scene: texture(device, size, format, "Linear scene accumulation"),
         depth: texture(device, size, wgpu::TextureFormat::Depth24Plus, "View depth"),
+        soft_depth: texture(
+            device,
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            "Packed opaque soft particle depth",
+        ),
         tone: texture(device, size, DISPLAY_FORMAT, "Tone mapped view"),
         antialiased: texture(device, size, DISPLAY_FORMAT, "Antialiased view"),
         bloom_a: texture(device, half, format, "Bloom extraction/vertical blur"),
@@ -140,14 +155,15 @@ pub(super) fn prepare(
     max_dimension: u32,
 ) -> Result<Prepared, String> {
     let bytes = validate_allocation(&config, size, hdr, max_dimension)?;
+    let weighted = config.transparency == engine_model::TransparencyMode::Weighted;
     let views = config
         .views
         .iter()
-        .map(|view| target(device, view.size, hdr))
+        .map(|view| target(device, view.size, hdr, weighted))
         .collect();
     Ok(Prepared {
         key: key(&config, size),
-        primary: target(device, size, hdr),
+        primary: target(device, size, hdr, weighted),
         composition: texture(device, size, DISPLAY_FORMAT, "Linear-light composed views"),
         config,
         hdr,

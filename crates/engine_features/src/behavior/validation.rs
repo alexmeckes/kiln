@@ -8,7 +8,7 @@ pub(super) fn name(value: &str) -> bool {
 pub fn behavior_source_hash(source: &Behavior) -> Result<String, String> {
     engine_core::canonical_hash(&serde_json::to_value(source).map_err(|error| error.to_string())?)
 }
-fn parameters(values: &BTreeMap<String, BehaviorValue>) -> Result<(), String> {
+pub(super) fn parameters(values: &BTreeMap<String, BehaviorValue>) -> Result<(), String> {
     if values.len() > MAX_BEHAVIOR_PARAMETERS || values.keys().any(|key| !name(key)) {
         return Err("Behavior parameters require at most 32 bounded names".into());
     }
@@ -32,6 +32,7 @@ pub fn validate_behavior(source: &Behavior) -> Result<(), String> {
     {
         return Err("Behavior requires 1..32 unique states and an existing initial state".into());
     }
+    hierarchy::validate(source)?;
     let bindings: BTreeSet<_> = source
         .bindings
         .iter()
@@ -68,7 +69,7 @@ pub fn validate_behavior(source: &Behavior) -> Result<(), String> {
     }
     Ok(())
 }
-fn validate_calls(source: &Behavior, calls: &[BehaviorCall]) -> Result<(), String> {
+pub(super) fn validate_calls(source: &Behavior, calls: &[BehaviorCall]) -> Result<(), String> {
     if calls.len() > MAX_BEHAVIOR_CALLS {
         return Err("Behavior action/condition lists permit at most 16 calls".into());
     }
@@ -145,6 +146,15 @@ pub fn validate_behavior_state(state: &BehaviorState) -> Result<(), String> {
             .previous
             .as_ref()
             .is_some_and(|previous| !name(previous))
+        || state.hierarchy.len() > 8
+        || state
+            .hierarchy
+            .iter()
+            .any(|f| !name(&f.state) || f.entered_tick > MAX_TICK || f.elapsed_ticks > MAX_TICK)
+        || state
+            .last_transition_owner
+            .as_ref()
+            .is_some_and(|n| !name(n))
         || state.entered_tick > MAX_TICK
         || state.elapsed_ticks > MAX_TICK
         || state.transitions > MAX_TICK
@@ -157,7 +167,9 @@ pub fn validate_behavior_state(state: &BehaviorState) -> Result<(), String> {
             .values()
             .any(|value| !value.is_finite() || value.abs() > 1.)
         || state.decisions.iter().any(|decision| {
-            decision.transition >= MAX_BEHAVIOR_TRANSITIONS as u32 || decision.reason.len() > 512
+            decision.transition >= MAX_BEHAVIOR_TRANSITIONS as u32
+                || decision.reason.len() > 512
+                || decision.state.as_ref().is_some_and(|n| !name(n))
         })
         || state
             .last_transition
@@ -169,6 +181,7 @@ pub fn validate_behavior_state(state: &BehaviorState) -> Result<(), String> {
 }
 pub(super) fn validate_pair(source: &Behavior, state: &BehaviorState) -> Result<(), String> {
     validate_behavior_state(state)?;
+    hierarchy::validate_pair(source, state)?;
     if state.source_hash != behavior_source_hash(source)?
         || !source.states.iter().any(|node| node.name == state.state)
         || state

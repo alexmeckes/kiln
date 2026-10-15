@@ -5,7 +5,7 @@ use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-top-down-once-v6";
+pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-breakable-rope-v7";
 type Pair = (String, String);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -172,19 +172,20 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             )?;
             crate::top_down::validate_motor(link.top_down_motor.as_ref().unwrap())?;
         }
-        if link.platform.is_some() {
+        if let Some(policy) = &link.platform {
             if link.tiles.is_some() || link.character.is_some() || link.motor.is_some() {
                 return Err(
                     "2D character platform state cannot contain tiles or characters".into(),
                 );
             }
-            crate::platform::validate_geometry(
+            crate::platform::validate_motion(
+                policy,
                 &link.config,
                 &link.collider_config,
                 &link.world_template,
             )?;
             let up = *body.rotation() * Vector::Y;
-            if (up - Vector::Y).length_squared() > 1e-8 {
+            if !policy.rotating && (up - Vector::Y).length_squared() > 1e-8 {
                 return Err(
                     "2D platform checkpoint backend rotation must remain world-upright".into(),
                 );
@@ -199,6 +200,15 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             )?;
             crate::character::validate_motor(link.motor.as_ref().unwrap())?;
             let motor = link.motor.as_ref().unwrap();
+            if let Some(pusher) = &motor.pushed_by
+                && (pusher == id
+                    || state
+                        .links
+                        .get(pusher)
+                        .is_none_or(|link| link.platform.is_none()))
+            {
+                return Err("Character push receipt requires a distinct live platform".into());
+            }
             if let Some(support) = &motor.support
                 && (support == id
                     || !state.links.contains_key(support)

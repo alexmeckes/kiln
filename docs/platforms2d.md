@@ -27,7 +27,7 @@ selection and swept motion; game code owns lift paths, input edges and goals.
 The marker requires a fixed or velocity-driven kinematic body, locked rotation,
 zero angular velocity and a nonsensor box. The composed world frame must stay
 upright. This marker rejects tile compounds, character colliders, dynamic bodies
-and rotating platforms. Tile maps use their separate per-cell collision contract
+unless explicit rotating support is enabled below. Tile maps use their separate per-cell collision contract
 below. Nonphysical parents follow the existing planar hierarchy
 rules. Marked platform velocity is bounded to ±100 m/s on each axis; ordinary
 bodies retain their separate ±1,000 m/s bound. `one_way` defaults to `false`.
@@ -82,12 +82,11 @@ events retain their geometric overlap contract, so a
 `physics2d.collision.started` event can occur while a capsule passes through a
 one-way platform. Use the motor's grounded/support evidence and character events
 for landing policy. This milestone does not add global one-way rigid-body
-collision, rotating carriers, conveyors, rigid-body riders or crush/damage rules.
+collision, conveyors, rigid-body riders or crush/damage rules.
 
-Carry sweeps protect an existing rider against walls and ceilings. Independently
-moving platforms are sampled at their end-of-tick poses for non-riders; this is
-not relative-motion CCD or push behavior for a fast platform crossing an airborne
-character. A prescribed kinematic path continues even when its rider is
+Carry sweeps protect an existing rider against walls and ceilings. Moving platforms now use relative continuous casts against character motion,
+including angular motion, so an airborne character can receive a swept push even
+when the platform crosses it completely between tick boundaries. A prescribed kinematic path continues even when its rider is
 obstructed. After blocked upward carry, the carrier is temporarily excluded from
 that character's queries so the moving solid box cannot depenetrate the rider
 through the ceiling. `blocked_platform` checkpoints this condition separately
@@ -160,3 +159,40 @@ play evidence is recorded separately.
 The [acceptance record](platforms2d-acceptance.json) distinguishes the shared Rust
 physics proof, final compiled course replay and real browser observation. It records
 review fixes and retained failures for sparse handles and obstructed carriers.
+
+[Platformer navigation](platformer-navigation2d.md) can plan explicit jump/drop and ferry/elevator routes through these motors and supports. Carrier paths remain game-owned.
+
+## Rotating supports and fast crossings
+
+Set `character_platform2d.rotating:true` to opt a solid fixed/kinematic box into
+rotation. Omit one-way mode and allow rotation on the body; game policy sets its
+angular velocity before physics. Angular speed is bounded to ±6 rad/s and the
+sum of centre speed plus angular speed times box circumradius to 100 m/s.
+Legacy markers retain their upright translating contract. One-way tops and
+existing authored platformer ride links still require upright translation.
+
+An upright capsule follows its support point's predicted rigid motion. Carry
+sweeps subdivide the arc into at most 32 segments, bounding chord deviation by a
+quarter of the character skin; an excessive step interval rejects rather than
+silently skipping collision work. The capsule itself does not rotate. Support
+is reconsidered geometrically at the resulting pose and can be lost when the
+surface becomes too steep. Pre-step transform edits remain teleports.
+
+Relative continuous casts catch a marked platform crossing the capsule's intended
+trajectory. The earliest eligible contact (stable UUID ties) supplies a swept
+normal push in addition to any existing support carry. `pushed_by` records its
+UUID; `requested_carry`/`applied_carry` include that displacement. Masks,
+one-way exclusions and jump/drop policies remain active. Nearby candidates use
+a conservative swept-circumcircle broad phase, including rotational arcs.
+
+A wall or ceiling limits that motion. A blocked push or rotating carry records
+`blocked_platform`, excluding that prescribed platform until separation so that
+end-pose depenetration cannot force the capsule through the obstacle. Platforms
+continue their prescribed path; use receipts for game-owned crush/damage policy.
+This resolves one earliest additional platform contact per character/tick,
+not a coupled rigid-body crushing simulation or arbitrary simultaneous carrier
+wedges. Unmarked kinematic bodies retain ordinary obstacle semantics.
+
+`examples/support/carrier_motion.rs` tests rotation, horizontal/vertical 100 m/s
+crossings, blocked upward pushes and full checkpoint continuation. Run the
+`node scripts/check-mechanism-expansion.mjs NEW_OUTPUT_DIRECTORY` for exact native/Wasm evidence.

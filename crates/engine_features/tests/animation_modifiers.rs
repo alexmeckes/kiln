@@ -18,6 +18,7 @@ fn scene(graph: bool) -> engine_model::Scene {
         .insert(
             FOOT_PLANT.into(),
             json!(FootPlant {
+                tracking: false,
                 contact: Some([3., 2., 0.]),
                 generation: 0,
                 blend_ticks: 0

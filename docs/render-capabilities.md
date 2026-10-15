@@ -29,8 +29,8 @@ surfaces receive shadows but do not cast. Skinning and morph sampling are shared
 between color and shadow draws. Global environment `shadows: false` disables both
 directional and local shadows.
 
-This is fixed-resolution PCF with slope-dependent depth bias. It does not provide
-contact shadows, soft area lights, cascaded local shadows, automatic resolution
+This is fixed-resolution PCF with slope-dependent depth bias. [Rectangular emitters](area-transparency.md) average four sample views for approximate soft shadows. It does not provide
+contact shadows, cascaded local shadows, automatic resolution
 allocation or temporal filtering. Cube-face edges can show seams. The cap bounds
 shadow passes, not a guarantee that twelve heavily populated faces meet a target
 frame time.
@@ -68,7 +68,7 @@ linear data. Shadow alpha and geometric picking keep the [material contract](mat
 Attach `engine.lod@1` to a mesh or primitive entity:
 
 ```json
-{"min_distance": 10, "max_distance": 50}
+{ "min_distance": 10, "max_distance": 50 }
 ```
 
 The lower threshold is inclusive and the upper is exclusive. Omitted/null
@@ -101,7 +101,7 @@ equal distances. Distance LOD filters entities before grouping.
 
 `mesh_batches` reports `instances`, `draw_batches`, and `lod_culled_entities` for
 the last frame. Fifty thousand expanded primitive instances are admitted at most.
-Blended primitives remain separate, stably sorted draws to preserve transparency.
+Blended primitives remain separate draws, composed by stable sorting or opt-in [weighted transparency](area-transparency.md).
 Different skin palettes and nonzero actor morph samples require distinct vertex
 or palette bindings and therefore do not share those draws. These counters are
 observations, not claims about performance on a particular GPU.
@@ -155,3 +155,11 @@ feature counters and exact unchanged complete simulation state. It creates only
 isolated editor-mode scenes through public Wasm APIs; it does not run gameplay,
 edit a project, play audio or start a browser automatically. Retain screenshots
 and observed readouts as evidence for the recorded build.
+
+## Streamed static detail
+
+[Mesh detail](mesh-lod.md) adds guarded source simplification and
+`engine.mesh_lod@1`: two to four immutable static representations, background
+loading with a retained base, complementary distance dithering and geometric
+picking of the dominant resident level. This is separate from the original
+`engine.lod@1` visibility windows. Physics never follows camera detail.

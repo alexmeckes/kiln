@@ -12,6 +12,7 @@ webgpu = ["engine_render/webgpu"]
 webgl = ["engine_render/webgl"]
 
 [dependencies]
+engine_assets.workspace = true
 engine_model = { path = "../engine_model" }
 engine_core.workspace = true
 engine_features.workspace = true

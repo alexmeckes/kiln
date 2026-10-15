@@ -43,6 +43,9 @@ pub fn preview_particles(
     )
     .map_err(|e| e.to_string())?;
     validate_particle_emitter(&source)?;
+    if source.collision.is_some() || !source.sub_emitters.is_empty() {
+        return Err("Detached single-emitter preview cannot execute collision or linked sub-emitters; use a complete scene runtime fixture".into());
+    }
     if let Some(seed) = seed {
         source.seed = seed;
     }

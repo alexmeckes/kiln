@@ -241,7 +241,7 @@ impl BehaviorRegistry {
         }
         Ok(())
     }
-    fn validate_call(
+    pub(super) fn validate_call(
         &self,
         scene: &Scene,
         owner: &str,

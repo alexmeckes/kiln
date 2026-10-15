@@ -13,9 +13,12 @@ export class GameHost extends AudioDevice {
       onAudioError = () => {},
       assetUrl = (id) => `./assets/${id}`,
       pointerWorld = () => null,
+      inspectAudio = null,
+      decodeFlac = null,
+      decodeCompressed = null,
     } = {},
   ) {
-    super({ onError: onAudioError, assetUrl });
+    super({ onError: onAudioError, assetUrl, inspectAudio, decodeFlac, decodeCompressed });
     const audioError = (error) =>
       this.reportAudio('context_failed', error?.message || String(error));
     this.canvas = canvas;
@@ -45,7 +48,16 @@ export class GameHost extends AudioDevice {
       ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) ||
       event.target?.isContentEditable;
     window.addEventListener('keydown', (event) => {
-      if (!this.enabled || editing(event)) return;
+      if (editing(event)) return;
+      // The player may route a registered pause command while gameplay input is
+      // disabled. Rust still maps the physical sample to its logical action.
+      if (this.onControlSample?.({ keys: [event.code] }, event.repeat)) {
+        this.keys.delete(event.code);
+        this.keysPressed.delete(event.code);
+        event.preventDefault();
+        return;
+      }
+      if (!this.enabled) return;
       if (this.ui.keyDown(event)) {
         this.keys.delete(event.code);
         this.keysPressed.delete(event.code);
@@ -134,8 +146,9 @@ export class GameHost extends AudioDevice {
       this.onError(error);
     }
   }
-  configure(scene) {
-    this.configureAudio(scene);
+  configure(scene, transition = null) {
+    if (transition) this.transitionAudio(transition);
+    else this.configureAudio(scene);
     this.ui.reset();
     this.clearInput();
     this.keyboardCodes.clear();
@@ -179,10 +192,11 @@ export class GameHost extends AudioDevice {
     this.pulses = {};
   }
   pulse(action, value = 1) {
+    if (this.onControlAction?.(action, value)) return;
     this.pulses[action] = value;
   }
-  sample() {
-    const pads = Array.from(navigator.getGamepads?.() || [])
+  sampleGamepads() {
+    return Array.from(navigator.getGamepads?.() || [])
       .slice(0, 8)
       .map((pad) =>
         pad
@@ -196,6 +210,9 @@ export class GameHost extends AudioDevice {
             }
           : { buttons: [], axes: [] },
       );
+  }
+  sample() {
+    const pads = this.sampleGamepads();
     this.ui.gamepads(
       pads,
       performance.now(),
@@ -244,7 +261,10 @@ export class GameHost extends AudioDevice {
     this.clearInput();
     this.ui.reset();
   }
-  update(snapshot, { simulation, running = false, playing = false, camera = null } = {}) {
+  update(
+    snapshot,
+    { simulation, running = false, audioRunning = running, playing = false, camera = null } = {},
+  ) {
     this.enabled = playing && running;
     if (!playing) {
       this.layer.hidden = true;
@@ -254,7 +274,7 @@ export class GameHost extends AudioDevice {
     this.layer.hidden = false;
     this.syncInputMaps(snapshot.scene);
     this.renderUi(snapshot.scene, simulation);
-    this.updateAudio(snapshot, { running, playing, camera });
+    this.updateAudio(snapshot, { running: audioRunning, playing, camera });
   }
   renderUi(scene, simulation) {
     this.ui.render(scene, simulation);

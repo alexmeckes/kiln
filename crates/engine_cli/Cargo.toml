@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 engine_assets.workspace = true
 engine_physics.workspace = true
+engine_physics2d.workspace = true
 glam.workspace = true
 engine_desktop = { workspace = true, default-features = false }
 engine_core = { path = "../engine_core" }

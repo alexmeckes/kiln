@@ -36,8 +36,51 @@ intent to zero/held before publishing its cache, even when collision blocks all
 movement. A queued once command survives save/restore and zero-time reconciliation;
 it is consumed by the next physical tick. Replacing it with held zero cancels it.
 
-Only `physics2d.step` moves their bodies. Post-step control edits fail completed
+For ordinary motor movement, only `physics2d.step` moves their bodies. Post-step control edits fail completed
 world consistency validation.
+
+## Restarting or respawning an actor
+
+An explicit authored pose edit before `physics2d.step` teleports an actor. Stop
+the motor's held intent in that same system; do not zero `RigidBody2d.velocity`
+or `angular_velocity`. For motor-owned bodies those fields are solver outputs,
+even though ordinary dynamic bodies accept velocity controls. Do not replace the
+rigid body, alter cached physics resources, or forge a movement receipt to reset it.
+
+For an unparented actor, reset its XY position while preserving presentation Z:
+
+```rust,ignore
+use engine_core::{EngineWorld, Transform};
+use engine_physics2d::set_top_down_velocity;
+
+fn respawn(world: &mut EngineWorld, id: &str, spawn: [f32; 2]) -> Result<(), String> {
+    let pose = world.get_mut::<Transform>(id).ok_or("Missing actor transform")?;
+    pose.translation[0] = spawn[0];
+    pose.translation[1] = spawn[1];
+    set_top_down_velocity(world, id, [0.0, 0.0])
+}
+```
+
+Register the calling system with `.before("physics2d.step")`. If another game
+system writes movement intent, explicitly order reset after it or skip normal
+movement input on the reset tick; otherwise that system may replace the stop
+intent. Edge-detect the restart action in game state. Reset health, objectives and
+other game-owned state separately. A parented actor's `Transform.translation` is
+local to its parent, so supply a local spawn pose rather than a world coordinate.
+
+Choose a non-overlapping spawn position. The next physics step reconciles the
+teleport, consumes zero intent and publishes the new measured velocity/receipt.
+`set_top_down_velocity` also cancels a queued one-shot command; it retains the
+previous receipt as historical evidence until the next motor step. If a navigation
+follower owns the actor's intent, release that ownership through its supported
+contract before taking manual control (see [following](navigation2d-following.md)).
+
+For a complete new runtime, the host's restart/recreation of the initial scene
+also resets solver state. A checkpoint restore instead resumes the saved run;
+it is not a fresh-game reset. The regression
+`restart_teleports_and_stops_a_moving_motor_without_writing_solver_velocity` in
+`crates/engine_physics2d/tests/top_down.rs` exercises a moving actor, reset, and
+uninterrupted versus restored continuation.
 
 ## Collision and observations
 

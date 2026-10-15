@@ -18,6 +18,8 @@ pub fn request_schema() -> Value {
         "description": "Read-only named tile preparation and isolated animation sampling. Terrain resolution selects base frames before fixed-tick animation. Persist complete returned source/projection operations with the original guards; sampled preview frames are presentation only.",
         "x-response": response_schema(),
         "oneOf": [
+            {"type":"object","additionalProperties":false,"required":["action","scene","map"],"properties":{"action":{"const":"chunk_inspect"},"scene":scene,"map":map,"center":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"integer","minimum":-32768,"maximum":32767}}}},
+            {"type":"object","additionalProperties":false,"required":["action","scene","map","document_revision","validation_catalog","candidate"],"properties":{"action":{"const":"chunk_prepare"},"scene":scene,"map":map,"document_revision":{"type":"string"},"validation_catalog":{"type":"string"},"candidate":{"type":"object","description":"Complete engine.chunked_level_map@1 source; discover its registered contract. Shared Tileset and at most128 canonical column,row keys; no generated runtime components."}}},
             {
                 "type": "object",
                 "additionalProperties": false,

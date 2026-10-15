@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod prepare;
 mod terrain;
 pub use prepare::{TileEdit, prepare_level_map};
+pub(crate) use terrain::frames_with_neighbors_validated;
 pub use terrain::{
     ResolvedTerrainCell, ResolvedTileCell, TerrainMode, TerrainRule, TerrainSummary,
     legal_terrain_masks, level_map_terrain_summary, resolve_level_map,

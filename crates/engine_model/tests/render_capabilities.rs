@@ -57,3 +57,22 @@ fn local_shadow_spot_projection_rejects_degenerate_cones() {
             .is_empty()
     );
 }
+
+#[test]
+fn area_emitters_have_explicit_shape_and_shadow_cost() {
+    let registry = builtin_registry();
+    let mut light = json!({"kind":"rect","color":[1,1,1],"intensity":4,"range":20,"area_size":[4,2],"cast_shadows":true});
+    assert!(
+        registry
+            .validate_component("engine.light@1", &light)
+            .is_empty()
+    );
+    for size in [json!([0, 1]), json!([101, 1]), json!([1]), json!([1, 2, 3])] {
+        light["area_size"] = size;
+        assert!(
+            !registry
+                .validate_component("engine.light@1", &light)
+                .is_empty()
+        );
+    }
+}

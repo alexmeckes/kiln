@@ -1,11 +1,12 @@
 //! Transient browser presentation. Interpolate local TRS, then compose the full
 //! hierarchy; decomposing a world matrix would destroy inherited shear. These
 //! samples never enter an Engine snapshot, checkpoint, resource or system.
-use engine_core::{Engine, RenderEntity, Skin, Transform};
+use engine_core::{Engine, RenderEntity, Skin, SpriteSkin2d, Transform};
 use engine_features::{FollowCamera, FollowCameraView, follow_camera_view};
+use engine_runtime::network::NetworkOwner;
 use glam::{Mat4, Quat, Vec3};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone)]
 struct LocalPose {
@@ -19,6 +20,8 @@ struct PoseFrame {
     epoch: u64,
     poses: BTreeMap<String, LocalPose>,
     joints: BTreeMap<String, Vec<String>>,
+    sprite_skins: BTreeMap<String, SpriteSkin2d>,
+    owners: BTreeMap<String, String>,
     camera_id: Option<String>,
     camera: Option<FollowCameraView>,
 }
@@ -55,6 +58,22 @@ impl PoseFrame {
             epoch: world.presentation_epoch(),
             poses,
             joints,
+            sprite_skins: world
+                .query::<SpriteSkin2d>()
+                .into_iter()
+                .map(|id| {
+                    let skin = world.get::<SpriteSkin2d>(&id).unwrap().clone();
+                    (id, skin)
+                })
+                .collect(),
+            owners: world
+                .query::<NetworkOwner>()
+                .into_iter()
+                .map(|id| {
+                    let peer = world.get::<NetworkOwner>(&id).unwrap().peer.clone();
+                    (id, peer)
+                })
+                .collect(),
             camera_id,
             camera: follow_camera_view(world).ok().flatten(),
         }
@@ -63,7 +82,10 @@ impl PoseFrame {
     fn compatible(&self, other: &Self) -> bool {
         self.epoch == other.epoch
             && self.tick.checked_add(1) == Some(other.tick)
-            && self.poses.len() == other.poses.len()
+            && self.same_structure(other)
+    }
+    fn same_structure(&self, other: &Self) -> bool {
+        self.poses.len() == other.poses.len()
             && self.poses.iter().all(|(id, pose)| {
                 other
                     .poses
@@ -71,7 +93,22 @@ impl PoseFrame {
                     .is_some_and(|next| next.parent == pose.parent)
             })
             && self.joints == other.joints
+            && self.sprite_skins == other.sprite_skins
+            && self.owners == other.owners
             && self.camera_id == other.camera_id
+    }
+    fn remote_owned(&self, id: &str, local_peer: &str) -> bool {
+        let mut cursor = Some(id);
+        for _ in 0..=self.poses.len() {
+            let Some(id) = cursor else {
+                return false;
+            };
+            if let Some(peer) = self.owners.get(id) {
+                return peer != local_peer;
+            }
+            cursor = self.poses.get(id).and_then(|pose| pose.parent.as_deref());
+        }
+        false
     }
 }
 
@@ -82,6 +119,7 @@ pub(crate) struct PresentationHistory {
     current: Option<PoseFrame>,
     captures: u64,
     snaps: u64,
+    network: Option<NetworkPresentation>,
 }
 
 #[derive(Serialize)]
@@ -92,6 +130,8 @@ pub(crate) struct InterpolationStatus {
     pub buffered_entities: usize,
     pub captures: u64,
     pub snaps: u64,
+    pub network_buffered_frames: usize,
+    pub network_cursor: Option<f64>,
 }
 
 impl PresentationHistory {
@@ -140,6 +180,8 @@ impl PresentationHistory {
             buffered_entities: self.current.as_ref().map_or(0, |frame| frame.poses.len()),
             captures: self.captures,
             snaps: self.snaps,
+            network_buffered_frames: self.network.as_ref().map_or(0, |n| n.frames.len()),
+            network_cursor: self.network.as_ref().map(|n| n.cursor),
         }
     }
 
@@ -153,12 +195,57 @@ impl PresentationHistory {
         .then_some((previous, current))
     }
 
+    pub fn network_connect(&mut self, engine: &Engine, peer: String, epoch: u64) {
+        let frame = PoseFrame::capture(engine);
+        self.network = Some(NetworkPresentation {
+            cursor: frame.tick as f64,
+            frames: VecDeque::from([frame]),
+            peer,
+            epoch,
+        });
+    }
+    pub fn network_observe(&mut self, engine: &Engine, epoch: u64) {
+        if let Some(network) = &mut self.network {
+            network.push(PoseFrame::capture(engine), epoch);
+        }
+    }
+    pub fn network_disconnect(&mut self) {
+        self.network = None;
+    }
+    pub fn network_elapsed(&mut self, elapsed_seconds: f32) -> Result<(), String> {
+        if !elapsed_seconds.is_finite() || !(0. ..=0.25).contains(&elapsed_seconds) {
+            return Err("Network render elapsed time requires finite 0..0.25 seconds".into());
+        }
+        if let Some(network) = &mut self.network {
+            let latest = network.frames.back().unwrap().tick as f64;
+            let target = latest - 3. + elapsed_seconds as f64 * 60.;
+            network.cursor = network.cursor.max(target).min(latest);
+        }
+        Ok(())
+    }
     pub fn entities(&self, engine: &Engine, alpha: f32) -> Result<Vec<RenderEntity>, String> {
         let mut entities = engine.presentation_ref().to_vec();
-        let Some((previous, current)) = self.pair(engine, alpha) else {
+        if self.pair(engine, alpha).is_none() && self.network.is_none() {
             return Ok(entities);
-        };
-        let matrices = interpolate_matrices(previous, current, alpha)?;
+        }
+        let mut sampled = PoseFrame::capture(engine);
+        if let Some((previous, current)) = self.pair(engine, alpha) {
+            for (id, pose) in &mut sampled.poses {
+                pose.transform = local_transform(
+                    &previous.poses[id].transform,
+                    &current.poses[id].transform,
+                    alpha,
+                );
+            }
+        }
+        if let Some(network) = &self.network {
+            network.sample(&mut sampled);
+        }
+        if self.pair(engine, alpha).is_none() && self.network.is_none() {
+            return Ok(entities);
+        }
+        let matrices = interpolate_matrices(&sampled, &sampled, 0.)?;
+        let current = &sampled;
         for entity in &mut entities {
             if let Some(matrix) = matrices.get(&entity.id) {
                 entity.world_matrix = Some(matrix.to_cols_array_2d());
@@ -168,6 +255,24 @@ impl PresentationHistory {
                 entity.translation = translation.to_array();
                 entity.rotation = rotation.to_array();
                 entity.scale = scale.to_array();
+            }
+            if let Some(skin) = &mut entity.sprite_skin {
+                let source = current
+                    .sprite_skins
+                    .get(&entity.id)
+                    .ok_or("Missing interpolated sprite skin")?;
+                skin.bone_world = source
+                    .bones
+                    .iter()
+                    .map(|bone| {
+                        Ok(engine_core::sprite_planar_matrix(
+                            *matrices
+                                .get(&bone.entity)
+                                .ok_or("Missing interpolated sprite bone")?,
+                        )?
+                        .to_cols_array_2d())
+                    })
+                    .collect::<Result<_, String>>()?;
             }
             if let Some(skin) = &mut entity.skin {
                 let joints = current
@@ -224,25 +329,97 @@ fn lerp(a: f32, b: f32, alpha: f32) -> f32 {
 fn shortest_angle(angle: f32) -> f32 {
     (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
 }
-fn local_matrix(a: &Transform, b: &Transform, alpha: f32) -> Mat4 {
+fn local_transform(a: &Transform, b: &Transform, alpha: f32) -> Transform {
     if alpha == 0. {
-        return Mat4::from_scale_rotation_translation(
-            a.scale.into(),
-            Quat::from_array(a.rotation),
-            a.translation.into(),
-        );
+        return a.clone();
     }
     let from = Quat::from_array(a.rotation);
     let mut to = Quat::from_array(b.rotation);
     if from.dot(to) < 0. {
         to = -to;
     }
-    let rotation = (from * (1. - alpha) + to * alpha).normalize();
+    Transform {
+        translation: Vec3::from_array(a.translation)
+            .lerp(b.translation.into(), alpha)
+            .to_array(),
+        rotation: (from * (1. - alpha) + to * alpha).normalize().to_array(),
+        scale: Vec3::from_array(a.scale)
+            .lerp(b.scale.into(), alpha)
+            .to_array(),
+    }
+}
+fn local_matrix(a: &Transform, b: &Transform, alpha: f32) -> Mat4 {
+    let t = local_transform(a, b, alpha);
     Mat4::from_scale_rotation_translation(
-        Vec3::from_array(a.scale).lerp(b.scale.into(), alpha),
-        rotation,
-        Vec3::from_array(a.translation).lerp(b.translation.into(), alpha),
+        t.scale.into(),
+        Quat::from_array(t.rotation),
+        t.translation.into(),
     )
+}
+
+/// Transient authoritative pose history, never a simulation resource or save.
+/// Hold at the latest known sample on underrun; never extrapolate remote motion.
+struct NetworkPresentation {
+    frames: VecDeque<PoseFrame>,
+    peer: String,
+    epoch: u64,
+    cursor: f64,
+}
+impl NetworkPresentation {
+    fn push(&mut self, frame: PoseFrame, epoch: u64) {
+        if let Some(last) = self.frames.back() {
+            if epoch == self.epoch && frame.tick <= last.tick {
+                return;
+            }
+            if epoch != self.epoch
+                || !last.same_structure(&frame)
+                || frame.tick.saturating_sub(last.tick) > 15
+            {
+                self.frames.clear();
+                self.cursor = frame.tick as f64;
+            }
+        }
+        self.epoch = epoch;
+        self.frames.push_back(frame);
+        while self.frames.len() > 16 {
+            self.frames.pop_front();
+        }
+        self.cursor = self.cursor.max(self.frames.front().unwrap().tick as f64);
+    }
+    fn sample(&self, live: &mut PoseFrame) {
+        let Some(current) = self.frames.back() else {
+            return;
+        };
+        if !current.same_structure(live) {
+            return;
+        }
+        let a = self
+            .frames
+            .iter()
+            .rev()
+            .find(|f| f.tick as f64 <= self.cursor)
+            .unwrap_or(&self.frames[0]);
+        let b = self
+            .frames
+            .iter()
+            .find(|f| f.tick as f64 >= self.cursor)
+            .unwrap_or(current);
+        let alpha = if a.tick == b.tick {
+            0.
+        } else {
+            ((self.cursor - a.tick as f64) / (b.tick - a.tick) as f64).clamp(0., 1.) as f32
+        };
+        let selected: Vec<_> = live
+            .poses
+            .keys()
+            .filter(|id| live.remote_owned(id, &self.peer))
+            .cloned()
+            .collect();
+        for id in selected {
+            live.poses.get_mut(&id).unwrap().transform =
+                local_transform(&a.poses[&id].transform, &b.poses[&id].transform, alpha);
+        }
+    }
 }
 
 fn interpolate_matrices(
@@ -309,9 +486,113 @@ mod tests {
                 })
                 .collect(),
             joints: BTreeMap::new(),
+            sprite_skins: BTreeMap::new(),
+            owners: BTreeMap::new(),
             camera_id: None,
             camera: None,
         }
+    }
+    #[test]
+    fn remote_buffer_brackets_gaps_preserves_local_prediction_and_composes_children() {
+        let make = |tick: u64, x: f32| {
+            let mut f = frame(
+                tick,
+                &[
+                    (
+                        "local",
+                        None,
+                        Transform {
+                            translation: [100., 0., 0.],
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "remote",
+                        None,
+                        Transform {
+                            translation: [x, 0., 0.],
+                            scale: [2., 1., 1.],
+                            ..Default::default()
+                        },
+                    ),
+                    (
+                        "joint",
+                        Some("remote"),
+                        Transform {
+                            translation: [1., 0., 0.],
+                            ..Default::default()
+                        },
+                    ),
+                ],
+            );
+            f.owners = BTreeMap::from([
+                ("local".into(), "alice".into()),
+                ("remote".into(), "bob".into()),
+            ]);
+            f
+        };
+        let mut n = NetworkPresentation {
+            frames: VecDeque::from([make(0, 0.)]),
+            cursor: 0.,
+            epoch: 0,
+            peer: "alice".into(),
+        };
+        n.push(make(6, 6.), 0);
+        n.cursor = 3.;
+        let mut live = make(8, 99.);
+        n.sample(&mut live);
+        assert_eq!(live.poses["remote"].transform.translation[0], 3.);
+        assert_eq!(live.poses["local"].transform.translation[0], 100.);
+        assert_eq!(
+            interpolate_matrices(&live, &live, 0.).unwrap()["joint"]
+                .w_axis
+                .x,
+            5.
+        );
+        n.cursor = 20.;
+        n.sample(&mut live);
+        assert_eq!(live.poses["remote"].transform.translation[0], 6.);
+        n.push(make(7, 100.), 1); // Explicit authority presentation discontinuity.
+        assert_eq!(n.frames.len(), 1);
+        n.sample(&mut live);
+        assert_eq!(live.poses["remote"].transform.translation[0], 100.);
+        for tick in 8..40 {
+            n.push(make(tick, tick as f32), 1);
+        }
+        assert_eq!(n.frames.len(), 16);
+        let count = n.frames.len();
+        n.push(make(30, 30.), 1);
+        assert_eq!(n.frames.len(), count);
+        let mut transferred = make(40, 40.);
+        transferred.owners.insert("remote".into(), "alice".into());
+        n.push(transferred, 1);
+        assert_eq!(n.frames.len(), 1);
+    }
+    #[test]
+    fn network_render_clock_never_rewinds_or_changes_simulation() {
+        let make = |tick| frame(tick, &[("r", None, Transform::default())]);
+        let mut h = PresentationHistory {
+            network: Some(NetworkPresentation {
+                frames: VecDeque::from([make(1), make(7)]),
+                peer: "alice".into(),
+                epoch: 0,
+                cursor: 1.,
+            }),
+            ..Default::default()
+        };
+        h.network_elapsed(0.).unwrap();
+        assert_eq!(h.network.as_ref().unwrap().cursor, 4.);
+        h.network_elapsed(0.025).unwrap();
+        let advanced = h.network.as_ref().unwrap().cursor;
+        assert!(advanced > 5.4 && advanced < 5.6);
+        h.network_elapsed(0.).unwrap();
+        assert_eq!(h.network.as_ref().unwrap().cursor, advanced);
+        h.network_elapsed(0.25).unwrap();
+        assert_eq!(h.network.as_ref().unwrap().cursor, 7.);
+        assert!(h.network_elapsed(f32::NAN).is_err());
+        assert!(h.network_elapsed(-0.1).is_err());
+        h.network_disconnect();
+        assert!(h.network.is_none());
     }
     #[test]
     fn midpoint_recomposes_sheared_hierarchy_and_shortest_rotation() {
@@ -541,5 +822,91 @@ mod tests {
             before,
             serde_json::to_value(engine.snapshot().unwrap()).unwrap()
         );
+    }
+
+    #[test]
+    fn weighted_sprite_palette_uses_interpolated_bones_and_snaps_rebinding() {
+        use engine_core::{
+            EngineBuilder, InputState, SPRITE_SKIN2D, Sprite, SpriteVertex2d, SystemDescriptor,
+            prepare_sprite_skin2d,
+        };
+        use engine_model::{EntityDef, Scene};
+        let owner = "77000000-0000-4000-8000-000000000001";
+        let bone = "77000000-0000-4000-8000-000000000002";
+        let entity = || EntityDef {
+            label: "Planar interpolation".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                "engine.transform3d@1".into(),
+                serde_json::json!(Transform::default()),
+            )]),
+        };
+        let mut s = Scene {
+            schema_version: 1,
+            id: "77000000-0000-4000-8000-000000000000".into(),
+            label: "Planar".into(),
+            entities: BTreeMap::from([(owner.into(), entity()), (bone.into(), entity())]),
+        };
+        s.entities.get_mut(owner).unwrap().components.insert(
+            "engine.sprite@1".into(),
+            serde_json::json!(Sprite {
+                texture: "a".repeat(64),
+                ..Default::default()
+            }),
+        );
+        let v = |p| SpriteVertex2d {
+            position: p,
+            uv: [0.5; 2],
+            joints: [0; 4],
+            weights: [1., 0., 0., 0.],
+        };
+        let skin = prepare_sprite_skin2d(
+            &s,
+            owner,
+            vec![bone.into()],
+            vec![v([0., 0.]), v([1., 0.]), v([0., 1.])],
+            vec![[0, 1, 2]],
+        )
+        .unwrap();
+        s.entities
+            .get_mut(owner)
+            .unwrap()
+            .components
+            .insert(SPRITE_SKIN2D.into(), serde_json::json!(skin));
+        let mut b = EngineBuilder::new();
+        b.add_system(SystemDescriptor::new("rotate"), move |w, _| {
+            w.get_mut::<Transform>("77000000-0000-4000-8000-000000000002")
+                .unwrap()
+                .rotation = Quat::from_rotation_z(1.).to_array();
+            Ok(())
+        })
+        .unwrap();
+        let mut e = b.build(s, 1).unwrap();
+        let mut h = PresentationHistory::default();
+        h.set_enabled(true, &e);
+        e.step(InputState::default()).unwrap();
+        h.observe(&e);
+        let before = e.checkpoint().unwrap();
+        let p = h.entities(&e, 0.5).unwrap();
+        let sprite = p.iter().find(|p| p.id == owner).unwrap();
+        let bone = p.iter().find(|p| p.id == bone).unwrap();
+        assert_eq!(
+            sprite.sprite_skin.as_ref().unwrap().bone_world[0],
+            engine_core::sprite_planar_matrix(Mat4::from_cols_array_2d(
+                &bone.world_matrix.unwrap()
+            ))
+            .unwrap()
+            .to_cols_array_2d()
+        );
+        let vertices =
+            engine_core::deform_sprite_skin(sprite.sprite_skin.as_ref().unwrap(), Mat4::IDENTITY)
+                .unwrap();
+        let expected = (Quat::from_rotation_z(0.5) * Vec3::X).truncate();
+        assert!((glam::Vec2::from_array(vertices[1]) - expected).length() < 1e-6);
+        assert_eq!(e.checkpoint().unwrap(), before);
+        let mut changed = h.current.as_ref().unwrap().clone();
+        changed.tick += 1;
+        changed.sprite_skins.get_mut(owner).unwrap().vertices[0].uv = [0.; 2];
+        assert!(!h.current.as_ref().unwrap().compatible(&changed));
     }
 }

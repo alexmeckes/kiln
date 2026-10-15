@@ -164,6 +164,7 @@ pub(super) fn registry() -> BehaviorRegistry {
     register_sequence_conditions(&mut registry);
     register_ui_capabilities(&mut registry);
     register_parameter_commands(&mut registry);
+    crate::perception::register_behaviors(&mut registry).expect("builtin perception contracts");
     registry
 }
 

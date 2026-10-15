@@ -1,6 +1,6 @@
-# Translation and yaw root motion
+# Translation, yaw and full rotation root motion
 
-`engine.root_motion@1` extracts translation and optional yaw from a blend graph and exposes it as
+`engine.root_motion@1` extracts translation and optional yaw or full XYZ rotation from a blend graph and exposes it as
 checkpointed intent. The animation system keeps the selected visual root axes at
 their rest values. A game system decides whether to apply the displacement to an
 ordinary transform, a character controller, or a physical body.
@@ -33,7 +33,7 @@ The source is an entity UUID, not a joint name or palette index. It must have
 `engine.joint@1`, reference the same rig, and be a **direct child** of the owner.
 That restriction makes the source translation unambiguously rig-local. A nested
 hip beneath an armature node is not automatically converted into this space.
-At least one translation axis or yaw must be selected. With yaw enabled, X/Z
+At least one translation axis, yaw or full rotation must be selected. With yaw enabled, X/Z
 must both be selected or both disabled (yaw-only); Y remains independent. The
 source joint's rest X/Z translation must be **exactly zero**, while rest Y is
 unrestricted. This defines a centered locomotion pivot: an offset root would
@@ -118,6 +118,39 @@ authored rest quaternion bits; general residual swing is normalized. No pitch
 or roll is transferred to the owner. Root motion runs before IK, so an IK pose
 modifier neither changes nor re-extracts the emitted motion.
 
+## Full XYZ rotation
+
+Set `rotation:true` with `yaw:false` (or omitted). Translation `axes` must be
+all true or all false, and the source rest translation must be exactly zero on
+all axes. This centered pivot prevents unrepresented orbit offsets. The direct
+child/graph ownership restrictions still apply.
+
+For normalized `D=Q*inverse(rest)`, each tick extracts
+`inverse(previous_D)*new_D`. Loop seams compose previous-to-end and start-to-new;
+the wrap itself is not reversed motion. Translation is unrotated by previous_D
+before consumption. Synchronized controller intervals compose each crossed
+translation and quaternion in their starting frame, including noncommuting
+pitch/roll/yaw. The initial clip orientation is stripped, not applied to the
+owner. Source visual rotation becomes its exact authored rest quaternion.
+
+Leaf orientation increments become shortest rotation vectors, which use the
+same graph weights and joint masks as displacement. The resulting vector is
+bounded to `2*pi` before conversion to a canonical quaternion. This is an
+explicit log-space blend, not Euler interpolation, physical angular velocity or
+winding preservation. Author sub-180-degree steps; a multi-step interval records
+its net orientation, not the number of revolutions. The exact half-turn sign tie
+uses the first nonzero X/Y/Z component positive.
+
+`delta_rotation` is a canonical unit `[x,y,z,w]` quaternion; identity is omitted
+on the wire. `rotation` records the authored flag. Both default to the legacy
+representation when disabled. `resolved_root_motion_pose_intent` returns
+translation and quaternion for full-capability consumers; it also converts
+legacy resolved yaw intent. `root_motion_parent_transform` applies translation
+in the old frame, then this local turn. It retains duplicate-tick and positive
+uniform-frame checks. The yaw-only `resolved_root_motion_intent`, planar motion
+warping and upright capsule bridge reject full rotation explicitly. Full
+rotation extraction never silently rotates a physics body.
+
 ## Output and consumption
 
 `engine.root_motion_state@1` records:
@@ -128,7 +161,7 @@ modifier neither changes nor re-extracts the emitted motion.
 | `delta_yaw`                   | Signed local-Y turn in radians, bounded to ±`2*pi`; zero/default omitted on the wire                   |
 | `sampled_tick`                | Engine tick when the output was produced, before that tick completes                                   |
 | `advanced`                    | Whether this sample integrated one ordinary graph advance                                              |
-| `source_joint`, `axes`, `yaw` | Exact authored binding; false/default yaw omitted on the wire                                          |
+| `source_joint`, `axes`, `yaw`, `rotation` | Exact authored binding; false/default yaw omitted on the wire                                          |
 | `previous_clips`              | Bounded previous leaf clocks used for independent validation                                           |
 
 The component is read-only intent for consumers. Reading it does **not** consume
@@ -154,7 +187,7 @@ consumer, `root_motion_parent_transform(world, rig_id, last_consumed_tick)`
 returns a complete candidate instead: it requires `sampled_tick == world.tick()`
 and rejects a duplicate or future last-consumed tick. It first adds displacement
 through the old local rotation/scale, then postmultiplies the local rotation by
-`yaw(delta_yaw)`. With yaw enabled, local and composed frames must have positive
+the extracted yaw/full quaternion. With either rotation mode enabled, local and composed frames must have positive
 uniform scale without shear (relative matrix tolerance `1e-5`). Zero translation
 and zero yaw preserve the corresponding transform bits exactly. The helper does
 not write the transform or update accounting; the caller commits the candidate
@@ -180,7 +213,7 @@ For a physics consumer, also order that game system before `physics.step`.
 ## Controls, pauses, and restores
 
 Startup, reset, seek, explicit sample, and clip restart are discontinuities and
-emit zero translation and yaw. Pausing clears the previous output, and every paused engine tick
+emit zero translation/yaw and identity full rotation. Pausing clears the previous output, and every paused engine tick
 publishes a fresh zero output while keeping the visual pose and sampled blend
 parameters frozen. Explicit sampling while paused can change that pose and its
 weights without moving the owner. Resuming integrates the next ordinary tick.
@@ -194,7 +227,7 @@ after the final scheduled blend sample, not interleave with control calls.
 All output and clock fields participate in snapshots, checkpoints, and saves.
 Restore validation recomputes the expected per-leaf advance, graph displacement,
 binding, and stripped visual pose. Missing initialized output, altered displacement/yaw,
-wrong source/axes/yaw, inconsistent previous clocks, future sample ticks, and late
+wrong source/axes/yaw/rotation, inconsistent previous clocks, future sample ticks, and late
 joint-pose edits are rejected. This establishes internal consistency; it does not
 prove that a trusted game plugin applied the desired displacement or respected
 collision policy. The game-owned consumer's state must be checkpointed too.
@@ -216,3 +249,10 @@ initial headings, scaled/rotated owners, residual swing, antipodal signs, the
 The conformance example compares complete native and Wasm
 results, including extracted output, consumed movement, and exact save
 continuation, with no removed fields or floating-point tolerance.
+
+See [advanced animation](advanced-animation.md) for bounded motion warping, shared-body IK and explicit moving-surface foot anchors. Custom root-motion consumers use `resolved_root_motion_intent` after `features.motion_warp`; raw extraction remains in `RootMotionState`.
+
+Full rotation verification: `cargo test -p engine_features --test root_motion_full
+--test root_motion_yaw --test root_motion --test animation_controller --locked`
+and `node scripts/check-animation-expansion.mjs test-results/NEW-ANIMATION-PROOF`.
+The latter reuses SDK native/release-Wasm caches and compares entire results.

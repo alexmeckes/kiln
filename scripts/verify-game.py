@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""Sequential build/test/export/browser acceptance for a trusted manifest project.
+
+Requires Python 3.9+, the engine CLI and Node; full mode also needs Playwright/Chromium. Never repairs
+source or retries a changed input. Each invocation requires a new evidence directory.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parent.parent
+EXCLUDED = {"target", "node_modules", "exports", "dist", "pkg", "__pycache__"}
+HEARTBEAT_SECONDS = 15
+
+
+def progress(**event):
+    """Keep stdout reserved for the command envelope."""
+    print(json.dumps(event), file=sys.stderr, flush=True)
+
+
+class ChildProgress:
+    """Forward only bounded engine phase records; retain all raw stderr on disk."""
+    def __init__(self, path, stage):
+        self.path, self.stage, self.offset = path, stage, 0
+        self.pending = b""
+
+    def poll(self):
+        with self.path.open("rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            # A verbose compiler must not flood the coordinator or its memory.
+            if size - self.offset > 64 * 1024:
+                self.offset = size - 64 * 1024
+                self.pending = b""
+                stream.seek(self.offset)
+                stream.readline()  # The first record may be partial.
+            else:
+                stream.seek(self.offset)
+            data = self.pending + stream.read(64 * 1024)
+            self.offset = stream.tell()
+        lines = data.split(b"\n")
+        self.pending = lines.pop()[-8192:]
+        for line in lines:
+            if len(line) > 8192:
+                continue
+            try:
+                event = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(event, dict) and event.get("engine_progress") is True:
+                progress(stage=self.stage, child=event)
+
+
+class Failure(Exception):
+    def __init__(self, code, message, **details):
+        super().__init__(message)
+        self.evidence = {"code": code, "message": message, **details}
+
+
+def inventory(root, *, package=False):
+    """Conservative authored-content guard, in addition to SDK build freshness."""
+    files = {}
+    for folder, dirs, names in os.walk(root, followlinks=False):
+        dirs[:] = sorted(n for n in dirs if package or (not n.startswith(".") and n not in EXCLUDED))
+        for name in [*dirs, *sorted(n for n in names if package or not n.startswith("."))]:
+            path = Path(folder) / name
+            if path.is_symlink():
+                raise Failure("source_symlink", "Source guards require ordinary files", path=str(path))
+            if path.is_file():
+                if path.stat().st_size > 64 * 1024 * 1024 or len(files) >= 10000:
+                    raise Failure("source_limit", "Source inventory exceeds 64 MiB/file or 10,000 files", path=str(path))
+                files[str(path.relative_to(root))] = hashlib.sha256(path.read_bytes()).hexdigest()
+    return files
+
+
+def require_same(before, after):
+    changed = sorted(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+    if changed:
+        raise Failure("inputs_changed", "Inputs changed during verification; finish edits and rerun into a new output directory",
+                      changed_paths=changed[:32], changed_count=len(changed))
+
+
+def error_summary(error):
+    chain = []
+    while isinstance(error, dict):
+        details = error.get("details") or {}
+        if not isinstance(details, dict):
+            details = {}
+        chain.append({"code": error.get("code"), "message": str(error.get("message", ""))[:2000],
+                      **{k: str(details[k])[:1000] for k in ("field", "path", "phase") if k in details}})
+        error = details.get("cause")
+    return chain
+
+
+class Runner:
+    def __init__(self, args):
+        self.args = args
+        self.stage = "preflight"
+        coverage = {name: "not_completed" for name in (
+            "development_build", "declared_tests", "authored_ui", "simulation_parity_and_saves",
+            "release_export", "browser", "final_freshness")}
+        if args.mode == "iteration":
+            coverage.update(release_export="skipped", browser="skipped")
+        self.report = {"passed": False, "mode": args.mode, "full_acceptance": False,
+                       "project": str(args.project), "stages": [], "coverage": coverage,
+                       "browser_backend": args.backend if args.mode == "full" else None,
+                       "scope": "Declared Rust/scenario tests, authored UI diagnostics across configured viewports, exact declared-scenario native/Wasm final-state parity and native/Wasm JSON save continuation. " + (
+                           "Iteration mode skips release export, live UI and browser checks; it does not establish full acceptance."
+                           if args.mode == "iteration" else
+                           "Release export, live UI and exported-player browser smoke on the requested backend(s); gameplay browser coverage requires a project hook. No physical audio claim.")}
+
+    def summary(self):
+        return {key: self.report[key] for key in (
+            "passed", "mode", "full_acceptance", "coverage", "browser_backend")} | {
+                "report": str(self.args.output / "report.json"),
+                "export": self.report.get("export"), "error": self.report.get("error")}
+
+    def command(self, name, command, *, envelope=True):
+        self.stage = name
+        stdout = self.args.output / (name + ".json")
+        stderr = self.args.output / (name + ".stderr.log")
+        row = {"stage": name, "command": list(map(str, command)), "stdout": str(stdout), "stderr": str(stderr)}
+        self.report["stages"].append(row)
+        progress(stage=name, status="running", seconds=0, stderr=str(stderr))
+        start = time.monotonic()
+        with stdout.open("wb") as out, stderr.open("wb") as err:
+            process = subprocess.Popen(row["command"], cwd=self.args.project, stdout=out, stderr=err,
+                                       start_new_session=os.name == "posix")
+            child_progress = ChildProgress(stderr, name)
+            next_heartbeat = start + HEARTBEAT_SECONDS
+            try:
+                while True:
+                    remaining = self.args.timeout - (time.monotonic() - start)
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(row["command"], self.args.timeout)
+                    try:
+                        row["exit_code"] = process.wait(timeout=min(1, remaining))
+                        break
+                    except subprocess.TimeoutExpired:
+                        child_progress.poll()
+                        now = time.monotonic()
+                        if now >= next_heartbeat:
+                            progress(stage=name, status="running", seconds=round(now - start, 1),
+                                     stderr=str(stderr))
+                            next_heartbeat = now + HEARTBEAT_SECONDS
+            except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                # Only our own process group: do not leave Cargo/browser children running.
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGTERM)
+                else:
+                    process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill() if os.name != "posix" else os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+                raise Failure("command_interrupted", "Command exceeded its deadline or was interrupted", stage=name)
+            finally:
+                row["seconds"] = round(time.monotonic() - start, 3)
+                child_progress.poll()
+                progress(stage=name, status="finished" if "exit_code" in row else "interrupted",
+                         seconds=row["seconds"], exit_code=row.get("exit_code"))
+        if not envelope:
+            if row["exit_code"]:
+                raise Failure(name + "_check_failed", f"{name.capitalize()} verification failed; inspect the retained stage logs",
+                              stdout=str(stdout), stderr=str(stderr),
+                              report=str(self.args.output / name / "report.json") if (self.args.output / name / "report.json").exists() else None)
+            return None
+        try:
+            value = json.loads(stdout.read_text())
+        except (ValueError, UnicodeError) as error:
+            raise Failure("invalid_response", "Command did not return a JSON envelope", stage=name) from error
+        if not isinstance(value, dict):
+            raise Failure("invalid_response", "Command JSON is not an envelope", stage=name)
+        if row["exit_code"] or value.get("ok") is not True:
+            raise Failure("command_failed", "Engine command failed", causes=error_summary(value.get("error", {})))
+        row["transport_ok"] = True
+        return value["result"]
+
+    def engine(self, stage, *command):
+        return self.command(stage, [self.args.engine, *command, "--project", self.args.project])
+
+    def stable(self, stage, build, sources):
+        self.stage = stage
+        require_same(sources, inventory(self.args.project))
+        status = self.engine(stage, "build-status")
+        if status.get("stale") is not False or status.get("status") != "ready" or status.get("build_id") != build["build_id"]:
+            raise Failure("build_changed", "Selected build or SDK inputs changed; rerun after edits finish",
+                          invalidation=status.get("invalidation"), stale_domains=status.get("stale_domains"))
+        release_id = self.report.get("release_build_id")
+        if release_id:
+            release = status.get("retained_profiles", {}).get("release", {})
+            if release.get("build_id") != release_id or release.get("stale") is not False:
+                raise Failure("release_changed", "Exported release is no longer the current retained release")
+
+    def run(self):
+        args = self.args
+        status = self.engine("preflight", "build-status")  # Source-only, no compilation.
+        development = status.get("retained_profiles", {}).get("dev", status)
+        self.report["development_plan"] = development.get("rebuild_plan")
+        progress(stage="build", status="planned", profile="dev",
+                 plan=development.get("rebuild_plan"), invalidation=development.get("invalidation"))
+        policy_path = args.output / "ui-policy.json"
+        policy_input = args.output / "ui-policy-input.json"
+        policy_input.write_text(json.dumps(args.ui_policy) + "\n")
+        self.command("ui-policy", [args.node, ROOT / "scripts/ui-checks.mjs", policy_input], envelope=False)
+        suite = self.engine("suite", "test-suite")
+        if not suite.get("case_count"):
+            raise Failure("empty_suite", "Declare at least one meaningful scenario in engine.toml tests")
+        self.report["suite_id"] = suite["suite_id"]
+        self.report["scenario_count"] = suite["case_count"]
+        build = self.engine("build", "build", "--profile", "dev")
+        self.report["coverage"]["development_build"] = "passed"
+        self.report["build_work"] = {key: build.get(key) for key in (
+            "build_reused", "artifact_actions", "successful_build_timings_ms", "cargo_output")}
+        progress(stage="build", status="verified", **self.report["build_work"])
+        sources = inventory(args.project)
+        if args.config_guard:
+            config_path, expected_config = args.config_guard
+            current_config = hashlib.sha256(config_path.read_bytes()).hexdigest() if config_path.exists() else None
+            if current_config != expected_config:
+                raise Failure("config_changed", "Verification config changed during build; reconsider policy and rerun")
+        discovery = self.engine("discovery", "project")
+        manifest = discovery["manifest"]
+        if self.engine("suite-after-build", "test-suite")["suite_id"] != suite["suite_id"]:
+            raise Failure("suite_changed", "Declared tests changed while building; rerun after edits finish")
+        self.report["development_build_id"] = build["build_id"]
+        (args.output / "source-guard.json").write_text(json.dumps(sources, indent=2) + "\n")
+        tests = self.engine("test", "test")
+        self.report["tests"] = {"rust_tests": tests.get("rust_tests"),
+                                "cargo": tests.get("rust_test_output"),
+                                "timings_seconds": tests.get("test_timings_seconds"),
+                                "scenarios": [{"path": t["path"], "passed": t["result"].get("passed"), "seconds": t.get("seconds")} for t in tests.get("tests", [])]}
+        if tests.get("passed") is not True:
+            raise Failure("tests_failed", "Declared test suite failed; export was not attempted")
+        if tests.get("build_id") != build["build_id"]:
+            raise Failure("build_changed", "Tests ran a different build; export was not attempted")
+        if ([case.get("path") for case in tests.get("tests", [])] != manifest["tests"]
+                or not all(case.get("result", {}).get("passed") is True for case in tests.get("tests", []))):
+            raise Failure("test_evidence_invalid", "Native test results must pass for every declared scenario in order")
+        self.report["coverage"]["declared_tests"] = "passed"
+        self.stable("before-ui", build, sources)
+        ui_output = args.output / "ui"
+        self.command("ui", [args.node, ROOT / "scripts/verify-ui.mjs", "--project", args.project,
+                     "--engine", args.engine, "--discovery", args.output / "discovery.json",
+                     "--output", ui_output, "--policy", policy_path,
+                     "--timeout-ms", str(min(args.timeout, 3600) * 1000)], envelope=False)
+        self.stage = "verify-ui-evidence"
+        ui = json.loads((ui_output / "report.json").read_text())
+        viewports = ui.get("policy", {}).get("viewports", [])
+        expected = [(scene["path"], viewport) for scene in discovery["scenes"] for viewport in viewports]
+        if (ui.get("passed") is not True or not viewports or not expected
+                or [(case.get("scene"), case.get("viewport")) for case in ui.get("cases", [])] != expected
+                or not all(case.get("passed") is True for case in ui["cases"])):
+            raise Failure("ui_evidence_invalid", "Authored UI checks did not pass for every scene and configured viewport")
+        self.report["ui_report"] = str(ui_output / "report.json")
+        self.report["coverage"]["authored_ui"] = "passed"
+        self.stable("before-simulation", build, sources)
+        simulation_output = args.output / "simulation"
+        self.command("simulation", [args.node, ROOT / "scripts/verify-simulation.mjs",
+                     "--project", args.project, "--build", args.output / "build.json",
+                     "--suite", args.output / "suite-after-build.json", "--output", simulation_output,
+                     "--timeout-ms", str(min(args.timeout, 3600) * 1000)], envelope=False)
+        self.stage = "verify-simulation-evidence"
+        simulation = json.loads((simulation_output / "report.json").read_text())
+        if (simulation.get("passed") is not True or simulation.get("build_id") != build["build_id"]
+                or simulation.get("suite_id") != suite["suite_id"]
+                or [case.get("path") for case in simulation.get("cases", [])] != manifest["tests"]
+                or not all(case.get("passed") is True for case in simulation.get("cases", []))):
+            raise Failure("simulation_evidence_invalid", "Simulation verification did not pass for the complete declared suite and build")
+        self.report["simulation_report"] = str(simulation_output / "report.json")
+        self.report["coverage"]["simulation_parity_and_saves"] = "passed"
+        if args.mode == "iteration":
+            # Iteration still rejects edits made during the last check. It never
+            # consults an old release or promotes dev evidence to browser evidence.
+            self.stable("final-status", build, sources)
+            self.report["coverage"]["final_freshness"] = "passed"
+            self.report["passed"] = True
+            return
+        self.stable("before-export", build, sources)
+        package = args.output / "player"
+        self.engine("export", "export", "--scene", manifest["entry_scene"], "--output", package)
+        self.stable("after-export", build, sources)
+        exported = json.loads((package / "export-manifest.json").read_text())
+        self.report["release_build_id"] = exported["application_build"]["build_id"]
+        package_guard = inventory(package, package=True)
+        self.report["coverage"]["release_export"] = "passed"
+        browser_output = args.output / "browser"
+        command = [args.node, ROOT / "scripts/verify-player.mjs", "--export", package,
+                   "--output", browser_output, "--backend", args.backend, "--timeout-ms", str(args.browser_timeout * 1000),
+                   "--ui-policy", policy_path]
+        if args.browser_check:
+            command.extend(["--check", args.browser_check])
+        self.command("browser", command, envelope=False)
+        self.stage = "verify-evidence"
+        browser = json.loads((browser_output / "report.json").read_text())
+        if browser.get("passed") is not True or browser.get("build_id") != self.report["release_build_id"]:
+            raise Failure("browser_evidence_invalid", "Browser report did not pass for this exported build")
+        require_same(package_guard, inventory(package, package=True))
+        self.report["coverage"]["browser"] = "passed"
+        self.stable("final-status", build, sources)
+        self.report["coverage"]["final_freshness"] = "passed"
+        self.report.update(passed=True, full_acceptance=args.backend == "both",
+                           export=str(package), browser_report=str(browser_output / "report.json"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project", required=True, type=Path)
+    parser.add_argument("--output", required=True, type=Path, help="New directory outside project or under PROJECT/.engine/evidence")
+    parser.add_argument("--mode", choices=["full", "iteration"], default="full",
+                        help="Iteration checks dev build/tests/UI/parity/saves; full also exports and checks browsers")
+    parser.add_argument("--engine", type=Path, default=ROOT / "target/debug/engine")
+    parser.add_argument("--node", default="node")
+    parser.add_argument("--backend", choices=["both", "webgl", "webgl2", "webgpu", "auto"], default="both")
+    parser.add_argument("--browser-check", type=Path, help="Trusted ESM file exporting async check({page, backend, output})")
+    parser.add_argument("--config", type=Path, help="Authored project config; defaults to PROJECT/verification.json if present")
+    parser.add_argument("--timeout", type=int, default=1800, help="Seconds per child command")
+    parser.add_argument("--browser-timeout", type=int, default=120, help="Seconds for each browser readiness/check phase")
+    args = parser.parse_args()
+    args.project, args.output, args.engine = args.project.resolve(), args.output.resolve(), args.engine.resolve()
+    config_path = args.config.resolve() if args.config else (args.project / "verification.json").resolve()
+    config = {}
+    args.config_guard = (config_path, None)
+    if args.config or config_path.exists():
+        if not config_path.is_file() or not config_path.is_relative_to(args.project) or any(
+                part.startswith(".") or part in EXCLUDED for part in config_path.relative_to(args.project).parts):
+            parser.error("config must be an authored file inside the project")
+        try:
+            if config_path.stat().st_size > 128 * 1024:
+                raise ValueError("config exceeds 128 KiB")
+            config_bytes = config_path.read_bytes()
+            config = json.loads(config_bytes)
+            args.config_guard = (config_path, hashlib.sha256(config_bytes).hexdigest())
+            if not isinstance(config, dict) or set(config) - {"browser_check", "ui"}:
+                raise ValueError("config supports only browser_check and ui")
+            if "browser_check" in config and not isinstance(config["browser_check"], str):
+                raise ValueError("browser_check must be a project-relative .mjs path")
+        except (ValueError, OSError) as error:
+            parser.error(str(error))
+    args.ui_policy = config.get("ui", {})
+    if not args.browser_check and config.get("browser_check"):
+        args.browser_check = args.project / config["browser_check"]
+    if args.timeout < 1 or not 1 <= args.browser_timeout <= 3600:
+        parser.error("timeout must be positive; browser-timeout must be 1..3600 seconds")
+    if args.output.is_relative_to(args.project) and not args.output.is_relative_to(args.project / ".engine/evidence"):
+        parser.error("output must be outside the project or under .engine/evidence to avoid staling builds")
+    if args.browser_check:
+        args.browser_check = args.browser_check.resolve()
+        if not args.browser_check.is_file() or not args.browser_check.is_relative_to(args.project) or args.browser_check.suffix != ".mjs":
+            parser.error("browser-check must be a project .mjs source file so it participates in source identity")
+        if any(p.startswith(".") or p in EXCLUDED for p in args.browser_check.relative_to(args.project).parts):
+            parser.error("browser-check must be in authored source, e.g. tools/check-player.mjs")
+    try:
+        args.output.mkdir(parents=True, exist_ok=False)
+    except OSError as error:
+        parser.error(f"Cannot create fresh output directory: {error}")
+    runner = Runner(args)
+    try:
+        runner.run()
+    except Failure as error:
+        runner.report["error"] = {"stage": runner.stage, **error.evidence}
+    except (OSError, ValueError, KeyError) as error:
+        runner.report["error"] = {"stage": runner.stage, "code": "workflow_error", "message": str(error)[:2000]}
+    (args.output / "report.json").write_text(json.dumps(runner.report, indent=2) + "\n")
+    print(json.dumps(runner.summary()))
+    return 0 if runner.report["passed"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

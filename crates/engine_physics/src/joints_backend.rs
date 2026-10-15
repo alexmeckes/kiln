@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct JointLink {
     handle: ImpulseJointHandle,
     config: PhysicsJoint,
+    broken: bool,
+    solver_impulse: [f32; 2],
 }
 
 fn local_pose(frame: &JointFrame) -> Pose {
@@ -29,9 +31,13 @@ fn joint_data(config: &PhysicsJoint) -> GenericJoint {
         JointKind::Fixed => JointAxesMask::LOCKED_FIXED_AXES,
         JointKind::Revolute => JointAxesMask::LOCKED_REVOLUTE_AXES,
         JointKind::Prismatic => JointAxesMask::LOCKED_PRISMATIC_AXES,
+        JointKind::Rope => JointAxesMask::empty(),
         JointKind::Spherical => JointAxesMask::LOCKED_SPHERICAL_AXES,
     };
     let mut data = GenericJointBuilder::new(axes).build();
+    if let Some(rope) = &config.rope {
+        data = RopeJoint::new(rope.max_length).into();
+    }
     data.set_local_frame1(local_pose(&config.local_frame_a));
     data.set_local_frame2(local_pose(&config.local_frame_b));
     data.set_enabled(config.enabled);
@@ -117,10 +123,25 @@ pub(crate) fn validate_backend(physics: &PhysicsState) -> Result<(), String> {
                 "Physics joint {id} backend endpoints disagree with its stable references"
             ));
         }
-        if !joint.impulses.iter().all(|v| v.is_finite()) {
+        if !joint.impulses.iter().all(|v| v.is_finite())
+            || !joint
+                .peak_impulses
+                .iter()
+                .all(|v| v.is_finite() && *v >= 0.)
+        {
             return Err("Physics checkpoint has a nonfinite joint impulse".into());
         }
-        validate_data(&joint.data, &joint_data(&link.config))?;
+        if link
+            .solver_impulse
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.)
+        {
+            return Err("Nonfinite or negative joint impulse observation".into());
+        }
+        let mut expected = joint_data(&link.config);
+        expected.set_enabled(link.config.enabled && !link.broken);
+        expected.set_contacts_enabled(link.config.contacts_enabled || link.broken);
+        validate_data(&joint.data, &expected)?;
     }
     Ok(())
 }
@@ -175,6 +196,8 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             }
             let joint = physics.world.impulse_joints.get_mut(handle, true).unwrap();
             let mut replacement = joint_data(&config);
+            replacement.set_enabled(config.enabled && !physics.joints[&id].broken);
+            replacement.set_contacts_enabled(config.contacts_enabled || physics.joints[&id].broken);
             let same_frame = previous.kind == config.kind
                 && previous.local_frame_a == config.local_frame_a
                 && previous.local_frame_b == config.local_frame_b;
@@ -195,14 +218,27 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             joint.data = replacement;
             physics.joints.get_mut(&id).unwrap().config = config;
         } else {
+            let retained = physics
+                .joints
+                .get(&id)
+                .map(|link| (link.broken, link.solver_impulse))
+                .unwrap_or((false, [0.; 2]));
             if let Some(previous) = physics.joints.remove(&id) {
                 physics.world.impulse_joints.remove(previous.handle, true);
             }
-            let handle = physics
-                .world
-                .impulse_joints
-                .insert(a, b, joint_data(&config), true);
-            physics.joints.insert(id, JointLink { handle, config });
+            let mut data = joint_data(&config);
+            data.set_enabled(config.enabled && !retained.0);
+            data.set_contacts_enabled(config.contacts_enabled || retained.0);
+            let handle = physics.world.impulse_joints.insert(a, b, data, true);
+            physics.joints.insert(
+                id,
+                JointLink {
+                    handle,
+                    config,
+                    broken: retained.0,
+                    solver_impulse: retained.1,
+                },
+            );
         }
     }
     Ok(())
@@ -255,6 +291,31 @@ fn status(physics: &PhysicsState, link: &JointLink) -> Result<JointState, String
                 delta.length(),
             )
         }
+        JointKind::Rope => {
+            let distance = delta.length();
+            let velocity = Vector::from_array(
+                (b.velocity_at_point(frame_b.translation)
+                    - a.velocity_at_point(frame_a.translation))
+                .to_array(),
+            );
+            let radial = if distance > 0. {
+                velocity.dot(Vector::from_array(delta.to_array()) / distance)
+            } else {
+                0.
+            };
+            (
+                Some(distance),
+                Some(radial),
+                (distance
+                    - link
+                        .config
+                        .rope
+                        .as_ref()
+                        .ok_or("Missing rope settings")?
+                        .max_length)
+                    .max(0.),
+            )
+        }
         JointKind::Prismatic => {
             let position = delta.dot(axis);
             let anchor_velocity = Vec3::from_array(
@@ -277,9 +338,101 @@ fn status(physics: &PhysicsState, link: &JointLink) -> Result<JointState, String
         velocity,
         anchor_error: error,
         enabled: joint.data.is_enabled(),
+        broken: link.broken,
+        linear_impulse: link.solver_impulse[0],
+        angular_impulse: link.solver_impulse[1],
     };
     joints::validate_status(&state)?;
     Ok(state)
+}
+
+// Rapier's final substep may have zero load after an earlier impact. The
+// vendor observation retains peak absolute row impulses without solver feedback.
+fn solver_impulse(joint: &ImpulseJoint) -> [f32; 2] {
+    let mut sums = [0.; 2];
+    for i in 0..6 {
+        let impulse = joint.peak_impulses[i];
+        sums[usize::from(i >= 3)] += impulse * impulse;
+    }
+    [sums[0].sqrt(), sums[1].sqrt()]
+}
+
+pub(crate) fn begin_step(physics: &mut PhysicsState) {
+    for (_, joint) in physics.world.impulse_joints.iter_mut() {
+        joint.peak_impulses = Default::default();
+    }
+}
+
+/// Called only after a real solver tick; zero-delta reconciliation never breaks.
+pub(crate) fn complete(world: &mut EngineWorld) -> Result<(), String> {
+    let mut broken = Vec::new();
+    let physics = world
+        .resource_mut::<PhysicsState>()
+        .ok_or("Missing physics state")?;
+    for (id, link) in &mut physics.joints {
+        if link.broken {
+            continue;
+        }
+        let joint = physics
+            .world
+            .impulse_joints
+            .get_mut(link.handle, false)
+            .ok_or("Missing joint backend")?;
+        link.solver_impulse = if joint.data.is_enabled() {
+            solver_impulse(joint)
+        } else {
+            [0.; 2]
+        };
+        if link.solver_impulse.iter().any(|v| !v.is_finite()) {
+            return Err("Nonfinite joint solver load".into());
+        }
+        if let Some(limit) = &link.config.break_threshold
+            && (link.solver_impulse[0] >= limit.linear_impulse
+                || link.solver_impulse[1] >= limit.angular_impulse)
+        {
+            link.broken = true;
+            joint.data.set_enabled(false);
+            joint.data.set_contacts_enabled(true);
+            broken.push((id.clone(), link.config.body_b.clone()));
+        }
+    }
+    for (id, body) in broken {
+        world.emit(
+            "physics.joint.broken",
+            &id,
+            Some(&body),
+            "Joint exceeded solver impulse threshold",
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn repair(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    let config = world
+        .get::<PhysicsJoint>(id)
+        .ok_or("Repair requires a joint")?
+        .clone();
+    let physics = world
+        .resource_mut::<PhysicsState>()
+        .ok_or("Missing physics state")?;
+    let link = physics
+        .joints
+        .get_mut(id)
+        .ok_or("Joint has not been admitted")?;
+    if link.config != config {
+        return Err("Repair requires reconciled authored settings".into());
+    }
+    let joint = physics
+        .world
+        .impulse_joints
+        .get_mut(link.handle, true)
+        .ok_or("Missing joint backend")?;
+    joint.data = joint_data(&config);
+    joint.impulses = Default::default();
+    joint.peak_impulses = Default::default();
+    link.broken = false;
+    link.solver_impulse = [0.; 2];
+    publish_status(world)
 }
 
 pub(crate) fn publish_status(world: &mut EngineWorld) -> Result<(), String> {
@@ -436,7 +589,16 @@ mod tests {
 
     #[test]
     fn resigned_backend_joint_mutations_are_rejected_without_replacing_live_state() {
-        let mutations: [fn(&mut PhysicsState); 10] = [
+        let mutations: [fn(&mut PhysicsState); 11] = [
+            |state| {
+                let handle = state.joints[JOINT].handle;
+                state
+                    .world
+                    .impulse_joints
+                    .get_mut(handle, true)
+                    .unwrap()
+                    .peak_impulses[0] = f32::NAN;
+            },
             |state| {
                 state.joints.get_mut(JOINT).unwrap().handle = ImpulseJointHandle::invalid();
             },

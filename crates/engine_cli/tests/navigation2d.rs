@@ -350,3 +350,112 @@ fn preparation_admits_the_selected_app_complete_scene_without_startup() {
             .any(|diagnostic| diagnostic["code"] == "game.grid_policy")
     );
 }
+
+#[test]
+fn platformer_graph_routes_share_public_guards_and_transport_results() {
+    let (directory, project) = fixture();
+    let observed = project.inspect("scene.json").unwrap();
+    let support = "e4000000-0000-4000-8000-000000000002";
+    let start = "e4000000-0000-4000-8000-000000000006";
+    let goal = "e4000000-0000-4000-8000-000000000007";
+    let link = "e4000000-0000-4000-8000-000000000008";
+    apply(
+        &project,
+        &observed,
+        json!([
+            {"op":"entity.create","document_id":observed["document_id"],"entity_id":support,"entity":{"label":"Fixed platformer station","parent":null,"components":{
+                "engine.transform3d@1":{"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[8,0.4,1]},
+                "engine.rigid_body2d@1":{"kind":"fixed","lock_rotation":true},"engine.collider2d@1":{"shape":"box"},"engine.character_platform2d@1":{}
+            }}},
+            {"op":"component.add","document_id":observed["document_id"],"entity_id":GRID,"component":"engine.platformer_graph2d@1","value":{
+                "supports":[support],"nodes":{start:{"support":0,"x":-0.25},goal:{"support":0,"x":0.25}},
+                "links":{link:{"from":start,"to":goal,"kind":"walk","carrier":null,"enabled":true,"cost":1,"timeout_ticks":900,"radius":0.5,"height":2}}
+            }}
+        ]),
+        "platformer-graph",
+    );
+    let request = json!({"action":"platformer_inspect","scene":"scene.json","graph":GRID});
+    let inspected = execute(&project, &request).unwrap();
+    assert_transports(directory.path(), &request, &inspected);
+    let request = json!({"action":"platformer_route","scene":"scene.json","graph":GRID,"document_revision":inspected["document_revision"],"validation_catalog":inspected["validation_catalog"],"start":start,"goal":goal,"radius":0.42,"height":1.84});
+    let routed = execute(&project, &request).unwrap();
+    assert_eq!(routed["route"]["links"], json!([link]));
+    assert_transports(directory.path(), &request, &routed);
+    let mut stale = request;
+    stale["document_revision"] = json!("stale");
+    assert_eq!(
+        execute(&project, &stale).unwrap_err().code,
+        "navigation2d_conflict"
+    );
+}
+
+#[test]
+fn platformer_preparation_preserves_original_guards_and_never_writes_source() {
+    for mode in 0..3 {
+        let tiles = mode > 0;
+        let (directory, project) = fixture();
+        let observed = project.inspect("scene.json").unwrap();
+        let support = "e4000000-0000-4000-8000-000000000002";
+        let actor = "e4000000-0000-4000-8000-000000000001";
+        let mut support_components = if tiles {
+            json!({
+                "engine.transform3d@1":{"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]},
+                "engine.rigid_body2d@1":{"kind":"fixed","lock_rotation":true},"engine.collider2d@1":{"shape":"box"},
+                "engine.tile_collider2d@1":{"size":[8,1],"cell_size":[1,1],"cells":[true,true,true,true,true,true,true,true]}
+            })
+        } else {
+            json!({"engine.transform3d@1":{"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[8,0.4,1]},"engine.rigid_body2d@1":{"kind":"fixed","lock_rotation":true},"engine.collider2d@1":{"shape":"box"},"engine.character_platform2d@1":{}})
+        };
+        if mode == 2 {
+            support_components["engine.tile_collider2d@1"] = json!({"size":[1,1],"cell_size":[8,2],"cells":[true],"shapes":[{"kind":"polygon","vertices":[[0,-1],[1,-1],[1,0]]}]});
+        }
+        apply(
+            &project,
+            &observed,
+            json!([
+                {"op":"entity.create","document_id":observed["document_id"],"entity_id":support,"entity":{"label":"Support","parent":null,"components":support_components}},
+                {"op":"entity.create","document_id":observed["document_id"],"entity_id":actor,"entity":{"label":"Actor","parent":null,"components":{
+                    "engine.transform3d@1":{"translation":[0,1.2,0],"rotation":[0,0,0,1],"scale":[0.8,1.8,1]},"engine.rigid_body2d@1":{"kind":"kinematic","lock_rotation":true},"engine.collider2d@1":{"shape":"capsule"},"engine.character_controller2d@1":{},"engine.character_motor2d@1":{}}}}
+            ]),
+            "prepare-platformer-sources",
+        );
+        let observed = project.inspect("scene.json").unwrap();
+        let before = fs::read(directory.path().join("scene.json")).unwrap();
+        let request = json!({"action":"platformer_prepare","scene":"scene.json","graph":GRID,"document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"],"recipe":{"actor":actor,"speed":4,"max_flight_ticks":180}});
+        let prepared = execute(&project, &request).unwrap();
+        assert_transports(directory.path(), &request, &prepared);
+        if tiles {
+            assert!(
+                prepared["preparation"]["graph"]["nodes"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .all(|n| n["tile_cell"] == json!([0, 0]))
+            );
+        }
+        assert_eq!(
+            prepared["preparation"]["graph"]["nodes"]
+                .as_object()
+                .unwrap()
+                .len(),
+            3
+        );
+        assert_eq!(prepared["document_revision"], observed["document_revision"]);
+        assert_eq!(
+            fs::read(directory.path().join("scene.json")).unwrap(),
+            before
+        );
+        // Apply the returned exact operations, then prove the original observation
+        // cannot be silently refreshed and reused for a different preparation.
+        apply(
+            &project,
+            &prepared,
+            prepared["operations"].clone(),
+            "publish-prepared-platformer",
+        );
+        assert_eq!(
+            execute(&project, &request).unwrap_err().code,
+            "navigation2d_conflict"
+        );
+    }
+}

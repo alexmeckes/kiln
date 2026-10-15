@@ -247,6 +247,12 @@ pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
         copy::<crate::UiWidget>(world, &id, crate::UI_WIDGET, &mut components)?;
         copy::<crate::UiWidgetState>(world, &id, crate::UI_WIDGET_STATE, &mut components)?;
         copy::<crate::UiLocalized>(world, &id, crate::UI_LOCALIZED, &mut components)?;
+        if let Some(shaping) = world
+            .get::<crate::UiText>(&id)
+            .and_then(|t| t.shaping.as_ref())
+        {
+            catalogs.insert(shaping.font.clone());
+        }
         if let Some(localized) = world.get::<crate::UiLocalized>(&id) {
             catalogs.insert(localized.catalog.clone());
         }
@@ -267,6 +273,7 @@ pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
             parent: None,
             components: BTreeMap::new(),
         });
+        copy::<crate::UiFont>(world, &id, crate::UI_FONT, &mut entity.components)?;
         copy::<crate::UiLocale>(world, &id, crate::UI_LOCALE, &mut entity.components)?;
         copy::<crate::UiLocaleState>(world, &id, crate::UI_LOCALE_STATE, &mut entity.components)?;
     }

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" /><title>Expanded audio acceptance</title
+  ><link rel="icon" href="data:," /><style>
+    body {
+      background: #111820;
+      color: #e8edf4;
+      font: 16px system-ui;
+      margin: 32px;
+    }
+    button {
+      padding: 12px;
+    }
+    pre {
+      white-space: pre-wrap;
+    }
+  </style>
+  <h1>Expanded audio device proof</h1>
+  <p>
+    Production AudioDevice renders authored Rust cue intent through a real OfflineAudioContext. No
+    speakers required.
+  </p>
+  <button id="run">Run audio checks</button>
+  <pre id="report">Ready</pre>
+  <script type="module" src="./audio-complete.mjs"></script>
+</html>

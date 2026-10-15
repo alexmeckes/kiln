@@ -129,3 +129,5 @@ including pauses, target changes, fades, and singular fallback. It writes raw
 outputs to `target/ik-conformance/` and a summary to
 `target/ik-conformance.json`. These checks establish simulation behavior, not
 browser rendering or artistic animation quality.
+
+See [advanced animation](advanced-animation.md) for bounded motion warping, shared-body IK and explicit moving-surface foot anchors. Custom root-motion consumers use `resolved_root_motion_intent` after `features.motion_warp`; raw extraction remains in `RootMotionState`.

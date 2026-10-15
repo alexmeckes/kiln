@@ -63,7 +63,9 @@ export async function prepareMeasuredUiFonts(simulation, { signal } = {}) {
     simulation.ui_layout(JSON.stringify({ viewport: [1024, 768], scroll: {} })),
   );
   const families = new Set(
-    Object.values(report.elements).flatMap((element) => (element.text ? [element.text.font] : [])),
+    Object.values(report.elements).flatMap((element) =>
+      element.text && !element.text.shaped ? [element.text.font] : [],
+    ),
   );
   const ready = Promise.all(
     [...families].map((family) => measuredFont(family, simulation).promise),
@@ -277,6 +279,7 @@ export class GameHostUi {
     if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
   }
   ensureMeasuredFont(report, simulation) {
+    if (report.shaped) return true;
     const font = measuredFont(report.font, simulation);
     if (font.error) throw new Error(`Measured UI font could not load: ${font.error.message}`);
     return font.ready;
@@ -302,6 +305,11 @@ export class GameHostUi {
     // wrapping, DOM measurement or JavaScript simulation is involved.
     node.textContent = '';
     delete values.property.textContent;
+    if (report.shaped) {
+      this.writeShapedText(node, report);
+      values.textReport = signature;
+      return;
+    }
     for (const fragment of report.fragments) {
       const span = document.createElement('span');
       span.textContent = fragment.text;
@@ -334,6 +342,41 @@ export class GameHostUi {
       node.append(span);
     }
     values.textReport = signature;
+  }
+  writeShapedText(node, report) {
+    // Paths and positions come from the same Rust font/shape report used by
+    // native tools. No browser font lookup, text shaping or markup insertion.
+    const namespace = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(namespace, 'svg');
+    svg.setAttribute('aria-hidden', 'true');
+    Object.assign(svg.style, {
+      position: 'absolute',
+      left: '0',
+      top: '0',
+      width: '100%',
+      height: '100%',
+      overflow: 'visible',
+      pointerEvents: 'none',
+    });
+    for (const glyph of report.shaped.glyphs) {
+      const path = document.createElementNS(namespace, 'path');
+      path.setAttribute('d', report.shaped.paths[glyph.glyph]);
+      path.setAttribute(
+        'transform',
+        `translate(${glyph.position[0]} ${glyph.position[1]}) scale(${glyph.scale} ${-glyph.scale})`,
+      );
+      path.setAttribute('fill', rgba(glyph.color));
+      svg.append(path);
+    }
+    for (const decoration of report.shaped.decorations) {
+      const rect = document.createElementNS(namespace, 'rect');
+      ['x', 'y', 'width', 'height'].forEach((name, index) =>
+        rect.setAttribute(name, decoration.rect[index]),
+      );
+      rect.setAttribute('fill', rgba(decoration.color));
+      svg.append(rect);
+    }
+    node.append(svg);
   }
   values(node) {
     let values = this.nodeValues.get(node);

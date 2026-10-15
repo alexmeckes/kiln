@@ -19,6 +19,7 @@ import subprocess
 import time
 import uuid
 import zlib
+from build_storage import finish_proof, require_build_space
 
 ROOT = Path(__file__).resolve().parent.parent
 IGNORED = {".engine", ".git", "target", "exports", "test-results", "node_modules", ".DS_Store"}
@@ -528,7 +529,10 @@ def main():
                         help="Resume only an owned untouched clone whose initial build failed; archive its report and append raw logs")
     parser.add_argument("--export", action="store_true", help="Additionally build/package a fresh release; no player launch")
     parser.add_argument("--timeout", type=int, default=1800, help="Maximum seconds for each build/scenario subprocess")
+    parser.add_argument("--keep-build-cache", action="store_true")
     harness = Harness(parser.parse_args())
+    require_build_space(harness.output)
+    # Complete ownership/continuation checks before enabling destructive teardown.
     harness.clone()
     try:
         harness.run()
@@ -536,6 +540,7 @@ def main():
         harness.report["error"] = f"{type(error).__name__}: {str(error)[:6000]}"
         raise
     finally:
+        harness.report['storage_cleanup'] = finish_proof(harness.project, keep_cache=harness.args.keep_build_cache)
         harness.write_report()
     print(json.dumps({"passed": harness.report["passed"], "game": harness.args.game,
                       "report": str(harness.output / "report.json"),

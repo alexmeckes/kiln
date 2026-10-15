@@ -5,10 +5,12 @@ pub(super) struct Layouts<'a> {
     pub camera: &'a wgpu::BindGroupLayout,
     pub texture: &'a wgpu::BindGroupLayout,
     pub material: &'a wgpu::BindGroupLayout,
+    pub soft: &'a wgpu::BindGroupLayout,
 }
 pub(super) struct Configuration<'a> {
     pub depth_test: bool,
     pub additive: bool,
+    pub oit: Option<super::oit::Phase>,
     pub format: wgpu::TextureFormat,
     pub program: &'a str,
 }
@@ -20,6 +22,7 @@ pub(super) fn pipeline(
     let Configuration {
         depth_test,
         additive,
+        oit,
         format,
         program,
     } = configuration;
@@ -33,10 +36,34 @@ pub(super) fn pipeline(
             Some(layouts.camera),
             Some(layouts.texture),
             Some(layouts.material),
+            Some(layouts.soft),
         ],
         immediate_size: 0,
     });
     let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x4];
+    let regular_targets = [Some(wgpu::ColorTargetState {
+        format,
+        blend: Some(if additive {
+            // Straight-alpha source energy adds to the destination. Preserve
+            // destination alpha so an additive effect cannot punch a hole.
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            }
+        } else {
+            wgpu::BlendState::ALPHA_BLENDING
+        }),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    let oit_targets = oit.map(super::oit::color_targets);
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("Ordered ribbon triangles"),
         layout: Some(&layout),
@@ -52,30 +79,13 @@ pub(super) fn pipeline(
         },
         fragment: Some(wgpu::FragmentState {
             module: &shader,
-            entry_point: Some("_engine_sprite_fragment"),
+            entry_point: Some(match oit {
+                Some(super::oit::Phase::Accumulation) => "_engine_sprite_oit",
+                Some(super::oit::Phase::Revealage) => "_engine_sprite_reveal",
+                None => "_engine_sprite_fragment",
+            }),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(if additive {
-                    // Straight-alpha source energy adds to the destination. Preserve
-                    // destination alpha so an additive effect cannot punch a hole.
-                    wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::SrcAlpha,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::Zero,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                    }
-                } else {
-                    wgpu::BlendState::ALPHA_BLENDING
-                }),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: oit_targets.as_ref().unwrap_or(&regular_targets),
         }),
         primitive: wgpu::PrimitiveState {
             cull_mode: None,

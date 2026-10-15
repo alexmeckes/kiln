@@ -1,0 +1,476 @@
+//! Bounded read-only acoustics and portable device effects. No device feedback,
+//! collision inference or mutable DSP memory participates in gameplay.
+use super::{AUDIO_MIXER, AudioMixFrame, AudioMixer};
+use engine_core::{Component, EngineBuilder, EngineWorld, Transform};
+use engine_model::{Diagnostic, Scene};
+use glam::{Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use std::collections::BTreeSet;
+pub const AUDIO_LISTENER: &str = "engine.audio_listener@1";
+pub const AUDIO_OCCLUDER: &str = "engine.audio_occluder@1";
+#[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AudioListener {}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct AudioListenerFrame {
+    pub eye: [f32; 3],
+    pub forward: [f32; 3],
+    pub up: [f32; 3],
+}
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioOccluder {
+    pub size: [f32; 3],
+    pub mask: u16,
+    pub gain: f32,
+    pub low_pass_hz: f32,
+    pub enabled: bool,
+}
+impl Default for AudioOccluder {
+    fn default() -> Self {
+        Self {
+            size: [1.; 3],
+            mask: 1,
+            gain: 0.4,
+            low_pass_hz: 1200.,
+            enabled: true,
+        }
+    }
+}
+impl AudioOccluder {
+    fn validate(&self) -> Result<(), String> {
+        if !self
+            .size
+            .iter()
+            .all(|v| v.is_finite() && (0.001..=10000.).contains(v))
+            || !self.gain.is_finite()
+            || !(0. ..=1.).contains(&self.gain)
+            || !frequency(self.low_pass_hz)
+        {
+            return Err("Audio box needs size0.001..10000, gain0..1 and cutoff20..20000Hz".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioCompressor {
+    pub threshold_db: f32,
+    pub knee_db: f32,
+    pub ratio: f32,
+    pub attack: f32,
+    pub release: f32,
+}
+impl Default for AudioCompressor {
+    fn default() -> Self {
+        Self {
+            threshold_db: -24.,
+            knee_db: 30.,
+            ratio: 12.,
+            attack: 0.003,
+            release: 0.25,
+        }
+    }
+}
+/// Finite generated stereo impulse. DSP history is device state, never gameplay.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioReverb {
+    /// Immutable short audio asset; None uses the generated impulse.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impulse: Option<String>,
+    pub wet: f32,
+    pub decay_seconds: f32,
+    pub pre_delay_seconds: f32,
+    pub damping: f32,
+    pub seed: u32,
+}
+impl Default for AudioReverb {
+    fn default() -> Self {
+        Self {
+            impulse: None,
+            wet: 0.25,
+            decay_seconds: 0.8,
+            pre_delay_seconds: 0.02,
+            damping: 0.5,
+            seed: 0,
+        }
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct AudioDsp {
+    pub low_pass_hz: Option<f32>,
+    pub high_pass_hz: Option<f32>,
+    pub compressor: Option<AudioCompressor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reverb: Option<AudioReverb>,
+}
+fn frequency(v: f32) -> bool {
+    v.is_finite() && (20. ..=20000.).contains(&v)
+}
+impl AudioDsp {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.low_pass_hz.is_some_and(|v| !frequency(v))
+            || self.high_pass_hz.is_some_and(|v| !frequency(v))
+            || self
+                .low_pass_hz
+                .zip(self.high_pass_hz)
+                .is_some_and(|(low, high)| high >= low)
+        {
+            return Err("DSP frequencies need20..20000Hz and high-pass below low-pass".into());
+        }
+        if let Some(r) = &self.reverb {
+            if let Some(id) = &r.impulse {
+                if id.len() != 64
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err("Reverb impulse requires an immutable SHA256 audio asset".into());
+                }
+                if r.decay_seconds != 0.8 || r.damping != 0.5 || r.seed != 0 {
+                    return Err("Imported impulses require default generated decay/damping/seed; only wet and predelay apply".into());
+                }
+            }
+
+            for (value, min, max) in [
+                (r.wet, 0., 1.),
+                (r.decay_seconds, 0.05, 2.),
+                (r.pre_delay_seconds, 0., 0.1),
+                (r.damping, 0., 1.),
+            ] {
+                if !value.is_finite() || !(min..=max).contains(&value) {
+                    return Err(
+                        "Reverb requires wet/damping0..1, decay0.05..2s and predelay0..0.1s".into(),
+                    );
+                }
+            }
+        }
+        if let Some(c) = &self.compressor {
+            for (value, min, max) in [
+                (c.threshold_db, -100., 0.),
+                (c.knee_db, 0., 40.),
+                (c.ratio, 1., 20.),
+                (c.attack, 0., 1.),
+                (c.release, 0., 1.),
+            ] {
+                if !value.is_finite() || !(min..=max).contains(&value) {
+                    return Err("DSP compressor parameters exceed portable WebAudio bounds".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+fn validate_matrix(matrix: Mat4) -> Result<(), String> {
+    if !matrix.is_finite()
+        || matrix.to_cols_array().iter().any(|v| v.abs() > 1e6)
+        || matrix.determinant().abs() < 1e-8
+        || !matrix.inverse().is_finite()
+    {
+        return Err("Audio spatial frame must be finite, nonsingular and within +/-1000000".into());
+    }
+    Ok(())
+}
+fn listener_frame(matrix: Mat4) -> Result<AudioListenerFrame, String> {
+    validate_matrix(matrix)?;
+    let eye = matrix.transform_point3(Vec3::ZERO);
+    let forward = matrix.transform_vector3(Vec3::NEG_Z).normalize();
+    let right = forward.cross(matrix.transform_vector3(Vec3::Y)).normalize();
+    let up = right.cross(forward).normalize();
+    if !forward.is_finite() || !up.is_finite() {
+        return Err("Audio listener axes collapse after composition".into());
+    }
+    Ok(AudioListenerFrame {
+        eye: eye.to_array(),
+        forward: forward.to_array(),
+        up: up.to_array(),
+    })
+}
+fn validate_box(source: &AudioOccluder, matrix: Mat4) -> Result<(), String> {
+    source.validate()?;
+    validate_matrix(matrix)?;
+    for x in [-0.5, 0.5] {
+        for y in [-0.5, 0.5] {
+            for z in [-0.5, 0.5] {
+                let point =
+                    matrix.transform_point3(Vec3::new(x, y, z) * Vec3::from_array(source.size));
+                if !point.is_finite() || point.abs().max_element() > 1e6 {
+                    return Err("Composed audio box exceeds +/-1000000".into());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) fn source_matrix(scene: &Scene, id: &str) -> Result<Mat4, String> {
+    let mut chain = vec![];
+    let mut seen = BTreeSet::new();
+    let mut current = Some(id);
+    while let Some(id) = current {
+        if !seen.insert(id) || seen.len() > 256 {
+            return Err("Audio hierarchy cyclic or too deep".into());
+        }
+        let entity = scene.entities.get(id).ok_or("Missing audio ancestor")?;
+        let transform: Transform = entity
+            .components
+            .get(engine_model::TRANSFORM)
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .unwrap_or_default();
+        chain.push(transform);
+        current = entity.parent.as_deref();
+    }
+    let mut result = Mat4::IDENTITY;
+    for t in chain.into_iter().rev() {
+        result *= Mat4::from_scale_rotation_translation(
+            t.scale.into(),
+            Quat::from_array(t.rotation),
+            t.translation.into(),
+        );
+    }
+    validate_matrix(result)?;
+    Ok(result)
+}
+fn needs_listener(source: &AudioMixer) -> bool {
+    source.cues.values().any(|c| {
+        c.spatial
+            .as_ref()
+            .is_some_and(|s| s.occlusion_mask != 0 || s.room_mask != 0 || s.physics.is_some())
+    })
+}
+fn scene_check(scene: &Scene) -> Result<(), String> {
+    let listeners = scene
+        .entities
+        .values()
+        .filter(|e| e.components.contains_key(AUDIO_LISTENER))
+        .count();
+    let occluders = scene
+        .entities
+        .values()
+        .filter(|e| e.components.contains_key(AUDIO_OCCLUDER))
+        .count();
+    if listeners > 1 || occluders > 64 {
+        return Err("Audio supports one explicit listener and64 authored occlusion boxes".into());
+    }
+    for (id, e) in &scene.entities {
+        if e.components.contains_key(AUDIO_LISTENER) {
+            listener_frame(source_matrix(scene, id)?)?;
+        }
+        if let Some(source) = e.components.get(AUDIO_OCCLUDER) {
+            let source: AudioOccluder =
+                serde_json::from_value(source.clone()).map_err(|e| e.to_string())?;
+            validate_box(&source, source_matrix(scene, id)?)?;
+        }
+        if let Some(m) = e
+            .components
+            .get(AUDIO_MIXER)
+            .and_then(|v| serde_json::from_value::<AudioMixer>(v.clone()).ok())
+            && needs_listener(&m)
+            && listeners != 1
+        {
+            return Err("Occlusion-enabled cues require one explicit audio listener".into());
+        }
+    }
+    Ok(())
+}
+pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    super::rooms::validate_world(world)?;
+    let listeners = world.query::<AudioListener>();
+    let occluders = world.query::<AudioOccluder>();
+    if listeners.len() > 1 || occluders.len() > 64 {
+        return Err("Audio listener/occluder capacity exceeded".into());
+    }
+    for id in &listeners {
+        listener_frame(world.world_matrix(id)?)?;
+    }
+    for id in &occluders {
+        validate_box(
+            world.get::<AudioOccluder>(id).unwrap(),
+            world.world_matrix(id)?,
+        )?;
+    }
+    if listeners.len() != 1
+        && world
+            .query::<AudioMixer>()
+            .iter()
+            .any(|id| needs_listener(world.get::<AudioMixer>(id).unwrap()))
+    {
+        return Err("Occlusion requires one explicit listener".into());
+    }
+    for id in world.query::<AudioMixer>() {
+        for config in world
+            .get::<AudioMixer>(&id)
+            .unwrap()
+            .cues
+            .values()
+            .filter_map(|c| c.spatial.as_ref()?.physics.as_ref())
+        {
+            let available = match config.dimension {
+                super::AudioPhysicsDimension::Xy => {
+                    world.extension::<super::AudioPhysics2dQuery>().is_some()
+                }
+                super::AudioPhysicsDimension::Xyz => {
+                    world.extension::<super::AudioPhysics3dQuery>().is_some()
+                }
+            };
+            if !available {
+                return Err(
+                    "Physics audio occlusion requires the matching dimensional physics plugin"
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+/// Positive-volume intersection of the open source-listener segment with an
+/// affine box. Tangencies and coincident source/listener positions do not absorb.
+fn intersects(inverse: Mat4, size: Vec3, a: Vec3, b: Vec3) -> bool {
+    if a.distance_squared(b) < 1e-12 {
+        return false;
+    }
+    let start = inverse.transform_point3(a);
+    let delta = inverse.transform_point3(b) - start;
+    let half = size * 0.5;
+    let mut near = 0.000001f32;
+    let mut far = 0.999999f32;
+    for axis in 0..3 {
+        if delta[axis].abs() < 1e-12 {
+            if start[axis].abs() >= half[axis] {
+                return false;
+            }
+        } else {
+            let t0 = (-half[axis] - start[axis]) / delta[axis];
+            let t1 = (half[axis] - start[axis]) / delta[axis];
+            near = near.max(t0.min(t1));
+            far = far.min(t0.max(t1));
+        }
+    }
+    far > near
+}
+pub(super) fn project(world: &EngineWorld, frame: &mut AudioMixFrame) -> Result<(), String> {
+    let listeners = world.query::<AudioListener>();
+    let Some(listener) = listeners.first() else {
+        return Ok(());
+    };
+    let listener_id = listener.clone();
+    let listener = listener_frame(world.world_matrix(listener)?)?;
+    let eye = Vec3::from_array(listener.eye);
+    frame.listener = Some(listener);
+    let mut boxes = vec![];
+    for id in world.query::<AudioOccluder>() {
+        let source = world.get::<AudioOccluder>(&id).unwrap();
+        if source.enabled {
+            boxes.push((id.clone(), source, world.world_matrix(&id)?.inverse()));
+        }
+    }
+    for voice in &mut frame.voices {
+        let Some(spatial) = &voice.spatial else {
+            continue;
+        };
+        if spatial.occlusion_mask == 0 && spatial.physics.is_none() {
+            continue;
+        }
+        // A bypass cutoff keeps the device graph stable while geometry enters/leaves.
+        let mut cutoff = voice.dsp.low_pass_hz.unwrap_or(20000.);
+        let point = Vec3::from_array(
+            voice
+                .position
+                .ok_or("Spatial voice has no birth position")?,
+        );
+        for (id, source, inverse) in &boxes {
+            if source.mask & spatial.occlusion_mask != 0
+                && intersects(*inverse, source.size.into(), eye, point)
+            {
+                voice.occlusion_gain *= source.gain;
+                cutoff = cutoff.min(source.low_pass_hz);
+                voice.occluders.push(id.clone());
+            }
+        }
+        if let Some(config) = &spatial.physics {
+            let (hit, scope) = super::physics::query(
+                world,
+                &listener_id,
+                eye.to_array(),
+                point.to_array(),
+                config,
+            )?;
+            if hit.is_some() {
+                voice.occlusion_gain *= config.gain;
+                cutoff = cutoff.min(config.low_pass_hz);
+            }
+            voice.physics_hit = hit;
+            voice.physics_scope = Some(scope);
+        }
+        voice.gain *= voice.occlusion_gain;
+        voice.dsp.low_pass_hz = Some(cutoff);
+    }
+    Ok(())
+}
+pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<AudioListener>(AUDIO_LISTENER,json!({"requires":[engine_model::TRANSFORM],"description":"One explicit listener; composed -Z forward/+Y up. Overrides camera listener. Required for occlusion-enabled cues.","fields":{}}),|_|Ok(()))?;
+    builder.register_component::<AudioOccluder>(AUDIO_OCCLUDER,json!({"requires":[engine_model::TRANSFORM],"description":"Explicit acoustic affine box, not inferred from physics or meshes. Up to64 boxes; open segment intersection multiplies loss gain and takes minimum cutoff. Read-only projection.","fields":{"size":"three full lengths0.001..10000 default[1,1,1]","mask":"u16 default1","gain":"0..1 default0.4","low_pass_hz":"20..20000 default1200","enabled":"bool defaulttrue"}}),AudioOccluder::validate)?;
+    builder.model_registry_mut().register_scene_validator(
+        "engine.audio_environment@1",
+        |scene| match scene_check(scene) {
+            Ok(()) => vec![],
+            Err(e) => vec![Diagnostic::new("audio_environment", "/entities", e)],
+        },
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn affine_boxes_preserve_segment_geometry_and_exclude_tangency() {
+        let m = Mat4::from_scale_rotation_translation(
+            Vec3::new(2., 3., 1.),
+            Quat::from_rotation_z(0.7),
+            Vec3::new(4., 5., 0.),
+        );
+        let p = |v| m.transform_point3(v);
+        assert!(intersects(
+            m.inverse(),
+            Vec3::ONE,
+            p(Vec3::new(-2., 0., 0.)),
+            p(Vec3::new(2., 0., 0.))
+        ));
+        assert!(!intersects(
+            Mat4::IDENTITY,
+            Vec3::ONE,
+            Vec3::new(-2., 0.5, 0.),
+            Vec3::new(2., 0.5, 0.)
+        ));
+        assert!(!intersects(
+            m.inverse(),
+            Vec3::ONE,
+            p(Vec3::new(-2., 2., 0.)),
+            p(Vec3::new(2., 2., 0.))
+        ));
+        assert!(!intersects(
+            m.inverse(),
+            Vec3::ONE,
+            p(Vec3::ZERO),
+            p(Vec3::ZERO)
+        ));
+        assert!(intersects(
+            m.inverse(),
+            Vec3::ONE,
+            p(Vec3::ZERO),
+            p(Vec3::new(2., 0., 0.))
+        ));
+        assert!(
+            validate_box(
+                &AudioOccluder::default(),
+                Mat4::from_translation(Vec3::new(1e6, 0., 0.))
+            )
+            .is_err()
+        );
+    }
+}

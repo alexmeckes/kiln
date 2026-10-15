@@ -154,6 +154,7 @@ fn real_asset_identity_mapping_preserves_all_source_ticks() {
         let target = asset.nodes.clone();
         let source = RetargetSource::from(asset);
         let request = RetargetRequest {
+            calibration: Vec::new(),
             mapping: source
                 .nodes
                 .iter()
@@ -220,4 +221,131 @@ fn clip_selection_requires_explicit_source_or_null() {
         serde_json::from_value::<RetargetClipSelection>(serde_json::json!({"source":false}))
             .is_err()
     );
+}
+
+#[test]
+fn calibrated_anatomical_frames_rotate_bending_axes_and_scale_parent_travel() {
+    let (mut source, mut target, mut request) = demo::fixture();
+    target[2].local.translation = [4., 0., 0.];
+    source.clips[0].tracks.push(TransformTrack {
+        node: 1,
+        property: TransformProperty::Translation,
+        samples: (0..=4).map(|t| [t as f32, 1., 0., 0.]).collect(),
+    });
+    request.translation = TranslationPolicy::ScaledDelta { scale: 1. };
+    request.calibration = vec![AnatomicalCalibration {
+        source_node: 1,
+        source: AnatomicalAxis::Child {
+            node: 2,
+            pole: [1., 0., 0.],
+        },
+        target: AnatomicalAxis::Child {
+            node: 2,
+            pole: [0., 1., 0.],
+        },
+        scale_translation: true,
+    }];
+    let result = source.retarget(&target, &request).unwrap();
+    let frame = &result.calibration[0];
+    assert_eq!(
+        (
+            frame.source_length,
+            frame.target_length,
+            frame.translation_scale
+        ),
+        (2., 4., 2.)
+    );
+    let rotation = &result.clips[0]
+        .clip
+        .tracks
+        .iter()
+        .find(|t| t.node == 1 && t.property == TransformProperty::Rotation)
+        .unwrap()
+        .samples;
+    let expected = Quat::from_array(target[1].local.rotation) * Quat::from_rotation_y(1.);
+    assert!((Quat::from_array(rotation[4]) * Vec3::Z - expected * Vec3::Z).length() < 1e-6);
+    assert_eq!(rotation[0], target[1].local.rotation);
+    let translation = &result.clips[0]
+        .clip
+        .tracks
+        .iter()
+        .find(|t| t.node == 1 && t.property == TransformProperty::Translation)
+        .unwrap()
+        .samples;
+    let basis = Quat::from_axis_angle(Vec3::new(1., 1., 0.).normalize(), std::f32::consts::PI);
+    let expected = Vec3::from_array(target[1].local.translation)
+        + Quat::from_array(target[1].local.rotation)
+            * basis
+            * Quat::from_array(source.nodes[1].local.rotation).conjugate()
+            * Vec3::X
+            * 8.;
+    assert!((Vec3::from_slice(&translation[4]) - expected).length() < 0.00001);
+    assert_eq!(
+        source
+            .retarget(
+                &target,
+                &serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap()
+            )
+            .unwrap(),
+        result
+    );
+    request.calibration[0].source = AnatomicalAxis::Explicit {
+        axis: [0., 1., 0.],
+        pole: [1., 0., 0.],
+        length: 2.,
+    };
+    assert_eq!(source.retarget(&target, &request).unwrap(), result);
+}
+
+#[test]
+fn calibrated_retarget_rejects_ambiguous_roll_conflicting_tips_and_extreme_scale() {
+    let (source, target, mut request) = demo::fixture();
+    let valid = AnatomicalCalibration {
+        source_node: 1,
+        source: AnatomicalAxis::Child {
+            node: 2,
+            pole: [1., 0., 0.],
+        },
+        target: AnatomicalAxis::Child {
+            node: 2,
+            pole: [1., 0., 0.],
+        },
+        scale_translation: true,
+    };
+    request.calibration = vec![valid.clone(), valid.clone()];
+    assert!(source.retarget(&target, &request).is_err());
+    for invalid in [
+        AnatomicalCalibration {
+            source_node: 99,
+            ..valid.clone()
+        },
+        AnatomicalCalibration {
+            source: AnatomicalAxis::Child {
+                node: 2,
+                pole: [0., 1., 0.],
+            },
+            ..valid.clone()
+        },
+        AnatomicalCalibration {
+            source: AnatomicalAxis::Child {
+                node: 0,
+                pole: [1., 0., 0.],
+            },
+            ..valid.clone()
+        },
+        AnatomicalCalibration {
+            target: AnatomicalAxis::Explicit {
+                axis: [0., 1., 0.],
+                pole: [1., 0., 0.],
+                length: 100000.,
+            },
+            ..valid.clone()
+        },
+    ] {
+        request.calibration = vec![invalid];
+        assert_eq!(
+            source.retarget(&target, &request).unwrap_err()[0].code,
+            "retarget_calibration"
+        );
+    }
 }

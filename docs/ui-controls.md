@@ -159,12 +159,7 @@ updates intrinsic widths, wrapping and browser text immediately. Ordinary guarde
 scene operations author controls and dictionaries; their original document and
 catalog guards remain required.
 
-Current limits are explicit: no plural/gender rule language, date/number locale
-formatting, automatic key extraction, localized option labels, virtualized lists,
-password/secure-entry contract or rich text editing. Localization does not add
-complex-script shaping or bidi to the existing scalar-glyph measured text system.
-Native editable inputs use browser text rendering and IME while editing; this
-may differ from measured static label glyph layout.
+[Cardinal plural messages](text-shaping.md#cardinal-plural-messages) extend literal templates with a named integer count and explicit category forms. Reports retain the chosen category, form and rule locale. Opt-in authored-font shaping provides bidi and complex-script glyph placement. Gender expressions and date/number formatting remain unsupported.
 
 ## Verification
 

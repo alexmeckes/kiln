@@ -92,7 +92,7 @@ pub(super) fn observe(
     manifest: &Manifest,
     profile: BuildProfile,
 ) -> Result<BuildInputs, CliError> {
-    observe_with_environment(root, manifest, profile, environment(profile))
+    Ok(observe_sources(root, manifest)?.for_profile(profile))
 }
 
 fn environment(profile: BuildProfile) -> BTreeMap<String, Option<String>> {
@@ -120,12 +120,28 @@ fn environment(profile: BuildProfile) -> BTreeMap<String, Option<String>> {
     values
 }
 
+#[cfg(test)]
 fn observe_with_environment(
     root: &Path,
     manifest: &Manifest,
     profile: BuildProfile,
     environment: BTreeMap<String, Option<String>>,
 ) -> Result<BuildInputs, CliError> {
+    Ok(observe_sources(root, manifest)?.with_environment(profile, environment))
+}
+
+/// One source observation can derive every profile's identity. It is local to a
+/// single operation, never a persistent cache: the next request reads bytes again.
+pub(super) struct SourceObservation {
+    files: BTreeMap<String, String>,
+    domains: BTreeMap<String, Domain>,
+    boundary: BoundaryEvidence,
+}
+
+pub(super) fn observe_sources(
+    root: &Path,
+    manifest: &Manifest,
+) -> Result<SourceObservation, CliError> {
     let root = fs::canonicalize(root).map_err(|e| CliError::io(root, e))?;
     let sdk = fs::canonicalize(&manifest.engine_path)
         .map_err(|e| CliError::io(&manifest.engine_path, e))?;
@@ -176,35 +192,58 @@ fn observe_with_environment(
             .values_mut()
             .for_each(|value| *value = Domain::Simulation);
     }
-    let context = json!({"format_version":FORMAT_VERSION,"toolchain":"1.98.1","bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
-    let subset = |selected| {
-        files
-            .iter()
-            .filter(|(key, _)| domains[*key] == selected)
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect::<BTreeMap<_, _>>()
-    };
-    let simulation = hash(json!({"context":context,"files":subset(Domain::Simulation)}));
-    let authoring = hash(json!({"simulation":simulation,"files":subset(Domain::Authoring)}));
-    let native = hash(json!({"simulation":simulation,"authoring":authoring}));
-    let wasm = hash(json!({"simulation":simulation,"files":subset(Domain::Renderer)}));
-    let presentation = hash(json!({"wasm":wasm,"files":subset(Domain::Presentation)}));
-    let editor = hash(json!({"format_version":FORMAT_VERSION,"files":subset(Domain::Editor)}));
-    let source_hash = hash(json!({"context":context,"files":files,"boundary":boundary}));
-    Ok(BuildInputs {
-        format_version: FORMAT_VERSION,
-        source_hash,
-        identities: Identities {
-            simulation,
-            authoring,
-            presentation,
-            editor,
-            native,
-            wasm,
-        },
+    Ok(SourceObservation {
         files,
+        domains,
         boundary,
     })
+}
+
+impl SourceObservation {
+    pub(super) fn for_profile(&self, profile: BuildProfile) -> BuildInputs {
+        self.with_environment(profile, environment(profile))
+    }
+
+    fn with_environment(
+        &self,
+        profile: BuildProfile,
+        environment: BTreeMap<String, Option<String>>,
+    ) -> BuildInputs {
+        let Self {
+            files,
+            domains,
+            boundary,
+        } = self;
+        let context = json!({"format_version":FORMAT_VERSION,"toolchain":"1.98.1","bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
+        let subset = |selected| {
+            files
+                .iter()
+                .filter(|(key, _)| domains[*key] == selected)
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<BTreeMap<_, _>>()
+        };
+        let simulation = hash(json!({"context":context,"files":subset(Domain::Simulation)}));
+        let authoring = hash(json!({"simulation":simulation,"files":subset(Domain::Authoring)}));
+        let native = hash(json!({"simulation":simulation,"authoring":authoring}));
+        let wasm = hash(json!({"simulation":simulation,"files":subset(Domain::Renderer)}));
+        let presentation = hash(json!({"wasm":wasm,"files":subset(Domain::Presentation)}));
+        let editor = hash(json!({"format_version":FORMAT_VERSION,"files":subset(Domain::Editor)}));
+        let source_hash = hash(json!({"context":context,"files":files,"boundary":boundary}));
+        BuildInputs {
+            format_version: FORMAT_VERSION,
+            source_hash,
+            identities: Identities {
+                simulation,
+                authoring,
+                presentation,
+                editor,
+                native,
+                wasm,
+            },
+            files: files.clone(),
+            boundary: boundary.clone(),
+        }
+    }
 }
 
 fn hash(value: Value) -> String {

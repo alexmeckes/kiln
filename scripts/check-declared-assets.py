@@ -5,6 +5,7 @@ The output must be fresh. A cache copy is optional and never shares a mutable
 Cargo target. Native/Wasm equality is exact; browser rendering is a separate check.
 """
 import argparse
+from build_storage import finish_proof, require_build_space
 import hashlib
 import importlib.util
 import json
@@ -164,11 +165,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cache-from", type=Path, help="Optional exclusive APFS clone of an existing Cargo target")
+    parser.add_argument("--keep-build-cache", action="store_true")
     proof = Proof(parser.parse_args())
     try:
+        require_build_space(proof.output)
         proof.run()
     except BaseException as error:
         proof.report["error"] = str(error)[:6000]
         raise
     finally:
+        proof.report['storage_cleanup'] = finish_proof(proof.project, keep_cache=proof.args.keep_build_cache)
         save(proof.output / "report.json", proof.report)

@@ -33,8 +33,12 @@ pub(super) struct Navigation2dCache {
     #[serde(skip)]
     pub routes: BTreeMap<String, NavigationRouteResult2d>,
 }
-fn key(agent: &NavigationAgent2d, profile: &NavigationProfile2d) -> Result<String, String> {
-    engine_core::canonical_hash(&(&agent.grid, profile, &agent.excluded_cells))
+fn key(
+    agent: &NavigationAgent2d,
+    profile: &NavigationProfile2d,
+    exclusions: &BTreeSet<engine_features::GridCell>,
+) -> Result<String, String> {
+    engine_core::canonical_hash(&(&agent.grid, profile, exclusions))
 }
 fn source<'a>(
     world: &'a EngineWorld,
@@ -57,12 +61,13 @@ pub(super) fn observed_preparation(
     profile: NavigationProfile2d,
 ) -> Result<Arc<PreparedNavigation2d>, String> {
     let (map, frame) = source(world, agent)?;
+    let exclusions = super::dynamic::exclusions(world, agent)?;
     let cached = world.resource::<Navigation2dCache>();
     if let Some(cache) = cached
         && let Some(observed) = cache.sources.get(&agent.grid)
         && observed.map == *map
         && observed.frame == *frame
-        && let Some(prepared) = cache.prepared.get(&key(agent, &profile)?)
+        && let Some(prepared) = cache.prepared.get(&key(agent, &profile, &exclusions)?)
         && prepared.source_hash == observed.hash
     {
         return Ok(Arc::clone(&prepared.value));
@@ -71,7 +76,7 @@ pub(super) fn observed_preparation(
         map,
         frame,
         &profile,
-        &agent.excluded_cells,
+        &exclusions,
     )?))
 }
 /// Refresh each distinct grid once, then prune to the currently admitted followers.
@@ -85,8 +90,9 @@ pub(super) fn refresh(world: &mut EngineWorld) -> Result<(), String> {
         let agent = world.get::<NavigationAgent2d>(id).unwrap().clone();
         let (_, profile, _) = super::runtime::geometry(world, id, &agent)?;
         grids.insert(agent.grid.clone());
-        keys.insert(key(&agent, &profile)?);
-        agents.push((agent, profile));
+        let exclusions = super::dynamic::exclusions(world, &agent)?;
+        keys.insert(key(&agent, &profile, &exclusions)?);
+        agents.push((agent, profile, exclusions));
     }
     if grids.len() > engine_features::MAX_NAVIGATION_GRIDS2D
         || ids.len() > super::MAX_NAVIGATION_AGENTS2D
@@ -133,16 +139,12 @@ pub(super) fn refresh(world: &mut EngineWorld) -> Result<(), String> {
         cache.prepared.retain(|_, entry| entry.grid != grid);
         cache.sources.insert(grid, source);
     }
-    for (agent, profile) in agents {
-        let key = key(&agent, &profile)?;
+    for (agent, profile, exclusions) in agents {
+        let key = key(&agent, &profile, &exclusions)?;
         if !cache.prepared.contains_key(&key) {
             let source = &cache.sources[&agent.grid];
-            let prepared = prepare_navigation_grid2d(
-                &source.map,
-                &source.frame,
-                &profile,
-                &agent.excluded_cells,
-            )?;
+            let prepared =
+                prepare_navigation_grid2d(&source.map, &source.frame, &profile, &exclusions)?;
             cache.prepared.insert(
                 key,
                 Prepared {

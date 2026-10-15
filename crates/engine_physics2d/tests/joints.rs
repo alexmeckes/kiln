@@ -25,6 +25,7 @@ fn joint_types_constrain_motion_and_restore_exact_solver_continuation() {
         run.advance(240, InputState::default()).unwrap();
         let status = run.world().get::<JointState2d>(JOINT).unwrap();
         match kind {
+            JointKind2d::Rope => assert!(status.position.unwrap() <= 1.52),
             JointKind2d::Fixed => {
                 assert_eq!(status.position, None);
                 assert_eq!(status.velocity, None);

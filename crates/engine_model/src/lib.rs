@@ -26,20 +26,33 @@ pub use lighting2d::{
     LIGHT2D, LIGHT2D_ENVIRONMENT, LIGHT2D_OCCLUDER, LIGHT2D_RECEIVER, Light2dDefinition,
     Light2dEnvironment, Light2dOccluder, Light2dReceiver, MAX_LIGHTS2D, MAX_OCCLUDER_EDGES2D,
     MAX_OCCLUDERS2D, lighting2d_occluder_vertices, validate_lighting2d_matrix,
+    validate_lighting2d_scene,
 };
 mod presentation2d;
 pub use material::{
     AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialTextureTransforms,
     TextureTransform,
 };
+mod decals;
+mod environment;
+pub use decals::{DECAL, DecalDefinition, MAX_DECALS};
+pub use environment::{
+    ENVIRONMENT_LIGHTING, EnvironmentLighting, LIGHTMAP, Lightmap, MAX_REFLECTION_PROBES,
+    REFLECTION_PROBE, ReflectionProbe,
+};
+mod terrain;
+pub use terrain::{
+    MAX_TERRAIN_SAMPLES, MAX_TERRAINS, TERRAIN, TerrainBrush, TerrainDefinition, TerrainLayer,
+    TerrainMesh, TerrainProjection, TerrainTexture, TerrainVertex,
+};
 mod render_detail;
 mod render_extension_validation;
-pub use render_detail::LodDefinition;
+pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
 mod render_pipeline;
 pub use render_pipeline::{
     BloomSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS, MAX_SURFACE_PARAMETERS,
     PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera, SurfaceDefinition,
-    ViewProjection,
+    TransparencyMode, ViewProjection,
 };
 mod validation;
 pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap};
@@ -937,6 +950,10 @@ pub fn builtin_registry() -> ComponentRegistry {
         .unwrap();
     material::register(&mut registry);
     render_detail::register(&mut registry);
+    render_detail::register_mesh_lod(&mut registry);
+    terrain::register(&mut registry);
+    environment::register(&mut registry);
+    decals::register(&mut registry);
     render_pipeline::register(&mut registry);
     render_extension_validation::register(&mut registry);
     presentation2d::register(&mut registry);
@@ -957,6 +974,15 @@ pub fn builtin_registry() -> ComponentRegistry {
             )
             .expect("builtin asset declaration");
     }
+    registry
+        .register_component_asset_references(
+            "engine.light2d_receiver@1",
+            vec![AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                [AssetPathSegment::optional_field("normal_texture")],
+            )],
+        )
+        .expect("builtin2D normal asset");
     registry
         .register_component_asset_references(
             "engine.material@1",

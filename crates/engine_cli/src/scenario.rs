@@ -17,6 +17,9 @@ pub struct ScenarioRequest {
     #[serde(default)]
     pub actions: Vec<InputState>,
     pub assertions: Vec<Assertion>,
+    /// Input-frame boundary for an exact JSON save/restore continuation proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint_at: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -62,6 +65,7 @@ pub enum Operator {
 /// Pin authored inputs once so repeated measurements cannot silently observe a
 /// different document or world between runs. Runtime construction remains fresh.
 pub(crate) struct PreparedScenario {
+    project: Project,
     pub request: ScenarioRequest,
     source: ScenarioSource,
     metadata: Value,
@@ -80,6 +84,7 @@ pub(crate) enum ScenarioRuntime {
 /// One execution is shared by ordinary assertions and opt-in profiling. Timing
 /// consumers may observe the runtime, but completion/fault semantics live here.
 pub(crate) struct ScenarioRun {
+    project: Project,
     pub runtime: ScenarioRuntime,
     metadata: Value,
     pub fault: Option<Value>,
@@ -90,6 +95,13 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
         return Err(CliError::new(
             "tick_limit",
             "Scenarios permit at most 100000 ticks and no extra input frames",
+            json!({}),
+        ));
+    }
+    if request.checkpoint_at.is_some_and(|at| at > request.ticks) {
+        return Err(CliError::new(
+            "checkpoint_boundary",
+            "checkpoint_at must be within the scenario input frames",
             json!({}),
         ));
     }
@@ -165,6 +177,7 @@ impl PreparedScenario {
             }
         };
         Ok(Self {
+            project: project.clone(),
             request,
             source,
             metadata,
@@ -181,31 +194,148 @@ impl PreparedScenario {
                     .map_err(|error| CliError::new(&error.code, error.message, error.details))?,
             )),
         };
-        Ok(ScenarioRun {
+        let mut run = ScenarioRun {
+            project: self.project.clone(),
             runtime,
             metadata: self.metadata.clone(),
             fault: None,
-        })
+        };
+        run.admit_pages().map_err(|fault| {
+            CliError::new("chunk_pages", "Initial source page admission failed", fault)
+        })?;
+        Ok(run)
     }
 
     pub fn execute(&self) -> Result<Value, CliError> {
         let mut run = self.start()?;
-        for tick in 0..self.request.ticks {
+        let mut continuation = None;
+        let mut save = Value::Null;
+        for boundary in 0..=self.request.ticks {
+            if self.request.checkpoint_at == Some(boundary) {
+                let (saved, runtime) = run.runtime.saved_continuation()?;
+                save = saved;
+                continuation = Some(ScenarioRun {
+                    project: self.project.clone(),
+                    runtime,
+                    metadata: self.metadata.clone(),
+                    fault: None,
+                });
+            }
+            if boundary == self.request.ticks {
+                break;
+            }
             let input = self
                 .request
                 .actions
-                .get(tick as usize)
+                .get(boundary as usize)
                 .cloned()
                 .unwrap_or_default();
-            if !run.step(input) {
+            if !run.step(input.clone()) {
+                break;
+            }
+            if let Some(restored) = &mut continuation
+                && !restored.step(input)
+            {
                 break;
             }
         }
-        run.finish(&self.request)
+        let mut result = run.finish(&self.request)?;
+        if let Some(restored) = continuation {
+            let restored = restored.finish(&self.request)?;
+            let passed = restored["passed"] == true
+                && semantic_equal(&result["snapshot"], &restored["snapshot"]);
+            result["continuation"] = json!({
+                "passed":passed, "checkpoint_at":self.request.checkpoint_at,
+                "continued_input_frames":self.request.ticks - self.request.checkpoint_at.unwrap(),
+                "save":save, "restored_snapshot":restored["snapshot"], "fault":restored["fault"]
+            });
+            result["passed"] = json!(result["passed"] == true && passed);
+        }
+        Ok(result)
     }
 }
 
 impl ScenarioRuntime {
+    fn saved_continuation(&self) -> Result<(Value, Self), CliError> {
+        // Exercise the serialized public save envelope, not an in-memory clone.
+        match self {
+            Self::Scene(simulation) => {
+                let save = simulation
+                    .save_game("Scenario continuation")
+                    .map_err(|error| crate::runtime_error(error.to_string()))?;
+                let json = serde_json::to_string(&save)
+                    .map_err(|error| crate::runtime_error(error.to_string()))?;
+                let restored = simulation
+                    .saved_candidate(
+                        serde_json::from_str(&json)
+                            .map_err(|error| crate::runtime_error(error.to_string()))?,
+                    )
+                    .map_err(|error| crate::runtime_error(error.to_string()))?;
+                Ok((
+                    serde_json::from_str(&json)
+                        .map_err(|error| crate::runtime_error(error.to_string()))?,
+                    Self::Scene(Box::new(restored)),
+                ))
+            }
+            Self::Session(session) => {
+                let save = session
+                    .save_game("Scenario continuation")
+                    .map_err(|error| crate::runtime_error(error.to_string()))?;
+                let json = serde_json::to_string(&save)
+                    .map_err(|error| crate::runtime_error(error.to_string()))?;
+                let restored = session
+                    .saved_candidate(
+                        serde_json::from_str(&json)
+                            .map_err(|error| crate::runtime_error(error.to_string()))?,
+                    )
+                    .map_err(|error| crate::runtime_error(error.to_string()))?;
+                Ok((
+                    serde_json::from_str(&json)
+                        .map_err(|error| crate::runtime_error(error.to_string()))?,
+                    Self::Session(Box::new(restored)),
+                ))
+            }
+        }
+    }
+    pub(crate) fn admit_pages(&mut self, project: &Project) -> Result<(), Value> {
+        let engine = match &*self {
+            Self::Scene(s) => s.engine(),
+            Self::Session(s) => s.active().engine(),
+        };
+        if !engine_features::needs_chunk_pages(engine.world()).map_err(Value::String)? {
+            return Ok(());
+        }
+        let plan = engine_features::chunk_page_plan(engine).map_err(Value::String)?;
+        let assets: std::collections::BTreeSet<_> = plan
+            .owners
+            .iter()
+            .flat_map(|p| p.assets.iter())
+            .chain(plan.terrain.iter().flat_map(|p| p.assets.iter()))
+            .collect();
+        let pages = assets
+            .into_iter()
+            .map(|id| {
+                let bytes = project
+                    .asset_bytes(id)
+                    .map_err(|e| json!({"code":e.code,"message":e.message,"details":e.details}))?;
+                let text = String::from_utf8(bytes).map_err(|e| Value::String(e.to_string()))?;
+                Ok((id.clone(), text))
+            })
+            .collect::<Result<_, Value>>()?;
+        match self {
+            Self::Scene(s) => {
+                **s = s
+                    .chunk_page_candidate(&plan, &pages)
+                    .map_err(Value::String)?
+            }
+            Self::Session(s) => {
+                **s = s
+                    .chunk_page_candidate(&plan, &pages)
+                    .map_err(session_fault)?
+            }
+        }
+        Ok(())
+    }
     /// Native scenarios and progress verification share transition admission.
     pub(crate) fn step(&mut self, input: InputState) -> Result<(), Value> {
         match self {
@@ -221,8 +351,14 @@ impl ScenarioRuntime {
 }
 
 impl ScenarioRun {
+    pub(crate) fn admit_pages(&mut self) -> Result<(), Value> {
+        self.runtime.admit_pages(&self.project)
+    }
     pub fn step(&mut self, input: InputState) -> bool {
-        let result = self.runtime.step(input);
+        let result = self
+            .admit_pages()
+            .and_then(|()| self.runtime.step(input))
+            .and_then(|()| self.admit_pages());
         self.accept_step(result)
     }
 
@@ -408,6 +544,7 @@ pub fn request_schema() -> Value {
             "assertions"
         ],
         "properties": {
+            "checkpoint_at": {"type":"integer","minimum":0,"maximum":100000,"description":"Optional input-frame boundary (0..ticks) for serialized native save/restore and exact continuation. Result includes continuation.save and restored_snapshot. Paused input frames need not advance the simulation clock."},
             "mode": {
                 "enum": ["scene", "session"],
                 "default": "scene",

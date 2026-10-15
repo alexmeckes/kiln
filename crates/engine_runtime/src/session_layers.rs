@@ -163,7 +163,7 @@ fn remapped_layer(
         .collect()
 }
 
-fn persistent_ids(scene: &Scene) -> Result<BTreeSet<String>, String> {
+pub(super) fn persistent_ids(scene: &Scene) -> Result<BTreeSet<String>, String> {
     let mut keep: BTreeSet<_> = scene
         .entities
         .iter()
@@ -206,7 +206,11 @@ pub(super) fn persistent_entities(
     ids.into_iter()
         .map(|id| {
             let mut entity = scene.entities[&id].clone();
-            if entity.components.contains_key(WORLD) || entity.components.contains_key(SCENE_LAYERS)
+            if entity.components.contains_key(WORLD)
+                || entity.components.contains_key(SCENE_LAYERS)
+                || entity
+                    .components
+                    .contains_key(engine_features::background::WORLD_BACKGROUND)
             {
                 return Err("World definitions cannot be persistent entities".into());
             }
@@ -224,7 +228,7 @@ pub(super) fn persistent_entities(
 
 /// Keep retained group membership authoritative on a reload, including children
 /// deliberately despawned while the layer was absent.
-fn exclude_retained_groups(
+pub(super) fn exclude_retained_groups(
     entities: &mut BTreeMap<String, EntityDef>,
     retained: &BTreeSet<String>,
 ) {
@@ -306,6 +310,12 @@ pub(super) fn uses_shared_clock(bundle: &WorldBundle) -> bool {
     bundle.scenes.values().any(|scene| {
         scene.entities.values().any(|entity| {
             entity.components.contains_key(SCENE_LAYERS)
+                || entity
+                    .components
+                    .contains_key(engine_features::background::WORLD_BACKGROUND)
+                || entity
+                    .components
+                    .contains_key(engine_features::WORLD_ARCHIVE)
                 || entity.components.contains_key(PERSISTENT_ENTITY)
         })
     })
@@ -449,13 +459,21 @@ impl WorldSession {
             .map_err(|e| SessionError::new("layer_budget", e, json!({})))?;
             let previous = self.loaded_layers();
             let unloading: BTreeSet<_> = previous.difference(&loaded).cloned().collect();
+            let mut layer_archives = self.layer_archives.clone();
             let mut additions = BTreeMap::new();
             for id in loaded.difference(&previous) {
-                additions.extend(
-                    remapped_layer(&self.bundle, id, self.builder.model_registry())
+                let fragment = self
+                    .take_layer_entities(&mut layer_archives, &self.active_scene, id)
+                    .map_err(|e| {
+                        SessionError::new("layer_archive_admission", e, json!({"layer":id}))
+                    })?;
+                additions.extend(match fragment {
+                    Some(fragment) => fragment,
+                    None => remapped_layer(&self.bundle, id, self.builder.model_registry())
                         .map_err(|e| SessionError::new("layer_source", e, json!({"layer":id})))?,
-                );
+                });
             }
+            self.capture_layers(&mut layer_archives, &unloading)?;
             let engine = self
                 .active
                 .engine()
@@ -511,6 +529,13 @@ impl WorldSession {
                 self.transition_sequence,
                 self.active_entry.as_deref(),
             )?;
+            self.check_archived_save_admission(
+                &engine,
+                &self.active_scene,
+                self.transition_sequence,
+                &self.archives,
+                &layer_archives,
+            )?;
             let ticket = TransitionTicket {
                 kind: SessionOperation::Layers,
                 epoch: next_epoch,
@@ -530,6 +555,8 @@ impl WorldSession {
                 simulation: Simulation { engine },
                 ticket,
                 owner: self.owner.clone(),
+                archives: None,
+                layer_archives,
             })
         })();
         self.epoch = next_epoch;

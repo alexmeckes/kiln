@@ -19,10 +19,13 @@ pub fn behavior_input_actions(source: &Behavior) -> BTreeSet<String> {
         })
         .collect()
 }
-fn initial(source: &Behavior, tick: u64) -> Result<BehaviorState, String> {
+pub(super) fn initial(source: &Behavior, tick: u64) -> Result<BehaviorState, String> {
+    let leaf = hierarchy::leaf(source, &source.initial)?.name.clone();
     Ok(BehaviorState {
+        hierarchy: hierarchy::frames(source, &leaf, tick)?,
+        last_transition_owner: None,
         source_hash: behavior_source_hash(source)?,
-        state: source.initial.clone(),
+        state: leaf.clone(),
         previous: None,
         entered_tick: tick,
         elapsed_ticks: 0,
@@ -35,12 +38,13 @@ fn initial(source: &Behavior, tick: u64) -> Result<BehaviorState, String> {
             .map(|action| (action, 0.))
             .collect(),
         decisions: Vec::new(),
-        evaluated_state: source.initial.clone(),
+        evaluated_state: leaf,
         last_transition: None,
         reason: "initial entry pending".into(),
     })
 }
 pub(super) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    tree::initialize(world)?;
     let ids = world.query::<Behavior>();
     if ids.is_empty() {
         return Ok(());
@@ -76,7 +80,9 @@ pub fn emit_behavior_signal(
 ) -> Result<u64, String> {
     if !validation::name(name)
         || !world.ids().iter().any(|id| id == source)
-        || target.is_some_and(|id| world.get::<Behavior>(id).is_none())
+        || target.is_some_and(|id| {
+            world.get::<Behavior>(id).is_none() && world.get::<BehaviorTree>(id).is_none()
+        })
     {
         return Err(
             "Behavior signal requires a bounded name, live source and optional behavior target"
@@ -159,7 +165,7 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         .retain(|signal| signal.delivery_tick > context.tick);
     let ids = world.query::<Behavior>();
     if ids.is_empty() {
-        return Ok(());
+        return tree::update(world, context, &delivered);
     }
     let registry = registry(world)?;
     for id in ids {
@@ -181,28 +187,34 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             .find(|node| node.name == state.state)
             .ok_or("Behavior state missing")?;
         if state.entry_pending {
-            execute_calls(
-                world,
-                &registry,
-                &id,
-                &source,
-                &mut state,
-                &node.enter,
-                context,
-            )?;
+            for entry in hierarchy::path(&source, &node.name)? {
+                execute_calls(
+                    world,
+                    &registry,
+                    &id,
+                    &source,
+                    &mut state,
+                    &entry.enter,
+                    context,
+                )?;
+            }
             state.entry_pending = false;
             state.reason = "initial entry".into();
         }
-        let order = ordered_transitions(node);
+        let order = hierarchy::candidates(&source, &node.name)?;
         state.decisions.clear();
         state.evaluated_state = node.name.clone();
         let mut selected = None;
-        for (index, transition) in order {
+        for (owner, index, transition) in order {
+            let mut observed = state.clone();
+            if let Some(frame) = state.hierarchy.iter().find(|f| f.state == owner.name) {
+                observed.elapsed_ticks = frame.elapsed_ticks;
+            }
             let (mut eligible, mut reason) = trigger(
                 world,
                 &id,
                 &source,
-                &state,
+                &observed,
                 &previous_input,
                 &transition.trigger,
                 &delivered,
@@ -221,24 +233,52 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 }
             }
             state.decisions.push(BehaviorDecision {
+                state: hierarchy::enabled(&source).then(|| owner.name.clone()),
                 transition: index as u32,
                 eligible,
                 reason,
             });
             if eligible {
-                selected = Some((index, transition));
+                selected = Some((owner, index, transition));
                 break;
             }
         }
-        if let Some((index, transition)) = selected {
-            execute_calls(
-                world, &registry, &id, &source, &mut state, &node.exit, context,
-            )?;
+        if let Some((owner, index, transition)) = selected {
+            let old_path = hierarchy::path(&source, &state.state)?;
+            let destination = hierarchy::leaf(&source, &transition.to)?;
+            let new_path = hierarchy::path(&source, &destination.name)?;
+            let common = old_path
+                .iter()
+                .zip(&new_path)
+                .take_while(|(a, b)| a.name == b.name)
+                .count();
+            let source_depth = old_path
+                .iter()
+                .position(|n| n.name == owner.name)
+                .ok_or("Transition owner not active")?;
+            let retained = common.min(source_depth);
+            for exit in old_path[retained..].iter().rev() {
+                execute_calls(
+                    world, &registry, &id, &source, &mut state, &exit.exit, context,
+                )?;
+            }
             let old = state.state.clone();
-            state.state = transition.to.clone();
+            state.state = destination.name.clone();
             state.previous = Some(old.clone());
             state.entered_tick = context.tick;
             state.elapsed_ticks = 0;
+            state.last_transition_owner = hierarchy::enabled(&source).then(|| owner.name.clone());
+            if hierarchy::enabled(&source) {
+                state.hierarchy.truncate(retained);
+                hierarchy::increment(&mut state.hierarchy)?;
+                state
+                    .hierarchy
+                    .extend(new_path[retained..].iter().map(|n| BehaviorFrame {
+                        state: n.name.clone(),
+                        entered_tick: context.tick,
+                        elapsed_ticks: 0,
+                    }));
+            }
             state.transitions = state
                 .transitions
                 .checked_add(1)
@@ -250,22 +290,20 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 state.state,
                 state.decisions.last().unwrap().reason
             );
-            let destination = source
-                .states
-                .iter()
-                .find(|node| node.name == state.state)
-                .ok_or("Behavior destination missing")?;
-            execute_calls(
-                world,
-                &registry,
-                &id,
-                &source,
-                &mut state,
-                &destination.enter,
-                context,
-            )?;
+            for entry in &new_path[retained..] {
+                execute_calls(
+                    world,
+                    &registry,
+                    &id,
+                    &source,
+                    &mut state,
+                    &entry.enter,
+                    context,
+                )?;
+            }
             world.emit("behavior.transition", &id, None, &state.reason);
         } else {
+            hierarchy::increment(&mut state.hierarchy)?;
             state.elapsed_ticks = state
                 .elapsed_ticks
                 .checked_add(1)
@@ -274,7 +312,7 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         }
         world.insert(&id, state)?;
     }
-    Ok(())
+    tree::update(world, context, &delivered)
 }
 #[allow(clippy::too_many_arguments)]
 fn execute_calls(
@@ -305,7 +343,7 @@ fn execute_calls(
     Ok(())
 }
 #[allow(clippy::too_many_arguments)]
-fn trigger(
+pub(super) fn trigger(
     world: &EngineWorld,
     owner: &str,
     source: &Behavior,
@@ -392,6 +430,7 @@ fn trigger(
     ))
 }
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    tree::validate_world(world)?;
     let registry = registry(world)?;
     let scene = world.scene()?;
     let ids = world.query::<Behavior>();
@@ -422,7 +461,7 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         if state.entry_pending
             && (state.transitions != 0
                 || state.elapsed_ticks != 0
-                || state.state != source.initial
+                || state.state != hierarchy::leaf(source, &source.initial)?.name
                 || state.previous.is_some())
         {
             return Err("Pending initial behavior entry has advanced state".into());
@@ -430,7 +469,7 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         if (state.transitions == 0
             && (state.previous.is_some()
                 || state.last_transition.is_some()
-                || state.state != source.initial))
+                || state.state != hierarchy::leaf(source, &source.initial)?.name))
             || (state.transitions > 0
                 && (state.previous.is_none()
                     || state.last_transition.is_none()
@@ -438,11 +477,19 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Behavior transition history is inconsistent".into());
         }
-        let decision_node = if state.last_transition.is_some() {
-            state.previous.as_deref().unwrap_or(&state.state)
-        } else {
-            &state.state
-        };
+        if state.hierarchy.iter().any(|f| {
+            f.entered_tick > world.tick()
+                || f.elapsed_ticks > world.tick().saturating_sub(f.entered_tick)
+        }) {
+            return Err("Behavior parent clock exceeds world clock".into());
+        }
+        let decision_node = state.last_transition_owner.as_deref().unwrap_or_else(|| {
+            if state.last_transition.is_some() {
+                state.previous.as_deref().unwrap_or(&state.state)
+            } else {
+                &state.state
+            }
+        });
         let previous = source
             .states
             .iter()
@@ -453,11 +500,15 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             .iter()
             .find(|node| node.name == state.evaluated_state)
             .ok_or("Behavior evaluated state is unknown")?;
-        let expected_order = ordered_transitions(evaluated);
+        let expected_order = hierarchy::candidates(source, &evaluated.name)?;
         for (position, decision) in state.decisions.iter().enumerate() {
             if expected_order
                 .get(position)
-                .is_none_or(|(index, _)| *index != decision.transition as usize)
+                .is_none_or(|(owner, index, _)| {
+                    *index != decision.transition as usize
+                        || (hierarchy::enabled(source)
+                            && decision.state.as_deref() != Some(owner.name.as_str()))
+                })
                 || (decision.eligible && position + 1 != state.decisions.len())
             {
                 return Err("Behavior decisions do not follow source priority/order".into());
@@ -470,7 +521,11 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             return Err("Behavior last transition is outside source".into());
         }
         if let Some(index) = state.last_transition
-            && previous.transitions[index as usize].to != state.state
+            && (hierarchy::leaf(source, &previous.transitions[index as usize].to)?.name
+                != state.state
+                || !hierarchy::path(source, state.previous.as_deref().unwrap_or(&state.state))?
+                    .iter()
+                    .any(|n| n.name == previous.name))
         {
             return Err("Behavior last transition destination differs from active state".into());
         }
@@ -491,12 +546,4 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         return Err("Behavior signal delivery is outside the next-tick window".into());
     }
     Ok(())
-}
-
-/// Stepping and restore validation share one priority order. Authored indices
-/// break ties and remain the stable indices recorded in transition decisions.
-fn ordered_transitions(node: &BehaviorNode) -> Vec<(usize, &BehaviorTransition)> {
-    let mut transitions: Vec<_> = node.transitions.iter().enumerate().collect();
-    transitions.sort_by_key(|(index, transition)| (std::cmp::Reverse(transition.priority), *index));
-    transitions
 }

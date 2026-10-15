@@ -3,6 +3,8 @@ struct _engine_LocalLight {
     color_intensity: vec4<f32>,
     direction_outer: vec4<f32>,
     inner_kind: vec4<f32>,
+    area_x: vec4<f32>,
+    area_y: vec4<f32>,
 };
 struct _engine_Camera {
     view_projection: mat4x4<f32>,
@@ -39,6 +41,65 @@ struct _engine_MaterialParameters {
     transforms: array<_engine_UvTransform, 5>,
 };
 @group(2) @binding(10) var<uniform> _engine_surface: _engine_MaterialParameters;
+struct _engine_ImageLighting {
+    sh: array<vec4<f32>, 9>,
+    settings: vec4<f32>, // intensity, cos(yaw), sin(yaw), maximum image mip
+    lightmap: vec4<f32>, // present, intensity, reserved, reserved
+    uv: _engine_UvTransform,
+};
+@group(2) @binding(20) var _engine_environment_texture: texture_2d<f32>;
+@group(2) @binding(21) var _engine_environment_sampler: sampler;
+@group(2) @binding(22) var _engine_lightmap_texture: texture_2d<f32>;
+@group(2) @binding(23) var _engine_lightmap_sampler: sampler;
+@group(2) @binding(24) var<uniform> _engine_image_lighting: _engine_ImageLighting;
+fn _engine_environment_direction(n: vec3<f32>) -> vec3<f32> {
+    let c = _engine_image_lighting.settings.y;
+    let s = _engine_image_lighting.settings.z;
+    return vec3<f32>(c*n.x-s*n.z,n.y,s*n.x+c*n.z);
+}
+fn _engine_environment_diffuse(n: vec3<f32>) -> vec3<f32> {
+    let d = _engine_environment_direction(n);
+    let sh = _engine_image_lighting.sh;
+    return max(vec3<f32>(0.),sh[0].rgb*0.282095 + sh[1].rgb*(0.488603*d.y)
+        + sh[2].rgb*(0.488603*d.z) + sh[3].rgb*(0.488603*d.x)
+        + sh[4].rgb*(1.092548*d.x*d.y) + sh[5].rgb*(1.092548*d.y*d.z)
+        + sh[6].rgb*(0.315392*(3.*d.z*d.z-1.)) + sh[7].rgb*(1.092548*d.x*d.z)
+        + sh[8].rgb*(0.546274*(d.x*d.x-d.y*d.y))) * _engine_image_lighting.settings.x;
+}
+fn _engine_environment_uv(direction: vec3<f32>) -> vec2<f32> {
+    return vec2<f32>(atan2(direction.z,direction.x)/6.28318530718+0.5,acos(clamp(direction.y,-1.,1.))/3.14159265359);
+}
+fn _engine_environment_specular(reflection: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let r = _engine_environment_direction(reflection);
+    let up = select(vec3<f32>(0.,1.,0.),vec3<f32>(1.,0.,0.),abs(r.y)>0.99);
+    let tangent = normalize(cross(up,r));
+    let bitangent = cross(r,tangent);
+    let a2 = roughness*roughness*roughness*roughness;
+    var color = vec3<f32>(0.);
+    var total = 0.;
+    // Fixed16-point low-discrepancy GGX half-vector samples. This bounded
+    // presentation approximation has no random state or temporal accumulation.
+    for(var i=0u;i<16u;i+=1u) {
+        let bits = ((i & 1u)<<3u)|((i & 2u)<<1u)|((i & 4u)>>1u)|((i & 8u)>>3u);
+        let u = (f32(i)+0.5)/16.;
+        let v = (f32(bits)+0.5)/16.;
+        let phi = 6.28318530718*u;
+        let cosine = sqrt((1.-v)/(1.+(a2-1.)*v));
+        let sine = sqrt(max(0.,1.-cosine*cosine));
+        let half_direction = tangent*(cos(phi)*sine)+bitangent*(sin(phi)*sine)+r*cosine;
+        let direction = normalize(2.*dot(r,half_direction)*half_direction-r);
+        let weight = max(dot(r,direction),0.);
+        // Mips bound aliasing; they are not a precomputed GGX cubemap.
+        color += textureSampleLevel(_engine_environment_texture,_engine_environment_sampler,_engine_environment_uv(direction),roughness*_engine_image_lighting.settings.w*0.5).rgb*weight;
+        total += weight;
+    }
+    return color/max(total,0.00001)*_engine_image_lighting.settings.x;
+}
+fn _engine_lightmap_uv(uv0:vec2<f32>,uv1:vec2<f32>)->vec2<f32> {
+    let t = _engine_image_lighting.uv;
+    let uv = select(uv0,uv1,t.rotation_set.z>0.5)*t.offset_scale.zw;
+    return t.offset_scale.xy+vec2<f32>(t.rotation_set.x*uv.x-t.rotation_set.y*uv.y,t.rotation_set.y*uv.x+t.rotation_set.x*uv.y);
+}
 struct _engine_SkinPalette { matrices: array<mat4x4<f32>, 64> };
 @group(3) @binding(0) var<uniform> _engine_skin_palette: _engine_SkinPalette;
 struct _engine_VertexInput {
@@ -60,6 +121,10 @@ struct _engine_VertexOutput {
     @location(5) uv: vec2<f32>,
     @location(6) tangent: vec4<f32>,
     @location(7) uv1: vec2<f32>,
+    @location(8) terrain_weights: vec4<f32>,
+    @location(9) terrain_local: vec3<f32>,
+    @location(10) terrain_normal: vec3<f32>,
+    @location(11) lod_fade: f32,
 };
 // ENGINE_MATERIAL_PROGRAM
 // Skin palettes are mesh-local; the mesh instance matrix is applied once after blending.
@@ -84,7 +149,8 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
 @vertex fn _engine_vertex_main(input: _engine_VertexInput) -> _engine_VertexOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
     let skin = _engine_skin_matrix(input);
-    let local = skin * vec4<f32>(input.position, 1.0);
+    var local = skin * vec4<f32>(input.position, 1.0);
+    if input.material.z < -0.5 { local.y += input.tangent.w * clamp(-input.material.z-1.,0.,1.); }
     // Match CPU affine point transforms even when normalized f32 weights sum to 1 +/- ULP.
     let world = model * vec4<f32>(local.xyz, 1.0);
     var output: _engine_VertexOutput;
@@ -99,6 +165,22 @@ fn _engine_skin_normal(matrix: mat4x4<f32>, normal: vec3<f32>) -> vec3<f32> {
     output.uv1 = input.uv1;
     output.world = world.xyz;
     output.material = input.material;
+    output.terrain_weights = vec4<f32>(input.joints) / 65535.;
+    output.terrain_weights /= max(dot(output.terrain_weights,vec4<f32>(1.)),0.00001);
+    output.terrain_local = local.xyz;
+    output.terrain_normal = input.normal;
+    output.lod_fade = input.normal0.w;
+    // Terrain has no skeleton. Reuse inactive skin/UV1 lanes so WebGL2 stays
+    // within its portable sixteen vertex attributes. Maps still use UV0.
+    if input.material.z < -0.5 {
+        output.color = input.color * input.weights;
+        output.material.x = input.uv1.x;
+        output.material.y = input.uv1.y;
+        let terrain_normal=normalize(mix(input.normal,input.tangent.xyz,clamp(-input.material.z-1.,0.,1.)));
+        output.normal=normalize(mat3x3<f32>(input.normal0.xyz,input.normal1.xyz,input.normal2.xyz)*terrain_normal);
+        output.terrain_normal=terrain_normal;
+        output.tangent=vec4<f32>(0.);
+    }
     output.shadow_position = _engine_camera.light_projection * world;
     return output;
 }
@@ -111,19 +193,23 @@ struct _engine_ShadowOutput {
     @location(4) world: vec3<f32>,
     @location(5) normal: vec3<f32>,
     @location(6) color: vec3<f32>,
+    @location(7) lod_fade: f32,
 };
 @vertex fn _engine_vertex_shadow(input: _engine_VertexInput) -> _engine_ShadowOutput {
     let model = mat4x4<f32>(input.model0, input.model1, input.model2, input.model3);
-    let local = _engine_skin_matrix(input) * vec4<f32>(input.position, 1.0);
+    var local = _engine_skin_matrix(input) * vec4<f32>(input.position, 1.0);
+    if input.material.z < -0.5 { local.y += input.tangent.w * clamp(-input.material.z-1.,0.,1.); }
     var output: _engine_ShadowOutput;
     output.clip = _engine_camera.light_projection * model * vec4<f32>(local.xyz, 1.0);
     output.uv = input.uv;
     output.uv1 = input.uv1;
     output.opacity = input.color.a;
+    output.lod_fade = input.normal0.w;
     output.facing_flags = input.material.w;
     output.world = (model * vec4<f32>(local.xyz,1.)).xyz;
     output.normal = normalize(mat3x3<f32>(input.normal0.xyz,input.normal1.xyz,input.normal2.xyz)*_engine_skin_normal(_engine_skin_matrix(input),input.normal));
     output.color = input.color.rgb;
+    if input.material.z < -0.5 { output.color *= input.weights.rgb; }
     return output;
 }
 fn _engine_mapped_uv(index: u32, uv0: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
@@ -133,7 +219,14 @@ fn _engine_mapped_uv(index: u32, uv0: vec2<f32>, uv1: vec2<f32>) -> vec2<f32> {
     let s = transform.rotation_set.y;
     return transform.offset_scale.xy + vec2<f32>(c * uv.x - s * uv.y, s * uv.x + c * uv.y);
 }
+fn _engine_lod_discard(pixel:vec2<f32>, fade:f32)->bool {
+    let x=u32(pixel.x)%4u; let y=u32(pixel.y)%4u;
+    let bayer=array<u32,16>(0u,8u,2u,10u,12u,4u,14u,6u,3u,11u,1u,9u,15u,7u,13u,5u);
+    let threshold=(f32(bayer[y*4u+x])+0.5)/16.;
+    return (fade>0. && threshold<fade) || (fade<0. && threshold>=-fade);
+}
 @fragment fn _engine_fragment_shadow(input: _engine_ShadowOutput, @builtin(front_facing) front: bool) {
+    if _engine_lod_discard(input.clip.xy,input.lod_fade) {discard;}
     // Sample before divergent discard; mask color and shadow use the same alpha.
     let effect = _engine_material(MaterialInput(vec4(input.color,input.opacity),_engine_surface.emissive_normal.rgb,input.normal,input.uv,input.world,_engine_camera.lights_info.z));
     let alpha = textureSample(_engine_base_color_texture, _engine_base_color_sampler, _engine_mapped_uv(0u, effect.uv, input.uv1)).a * effect.base_color.a;
@@ -166,7 +259,7 @@ fn _engine_point_shadow_face(delta: vec3<f32>) -> u32 {
 fn _engine_local_shadow_visibility(light: _engine_LocalLight, world: vec3<f32>, ndotl: f32) -> f32 {
     if light.inner_kind.z < 0.5 || _engine_camera.settings.z < 0.5 { return 1.0; }
     var index = u32(light.inner_kind.z) - 1u;
-    if light.inner_kind.w > 1.5 { index += _engine_point_shadow_face(world - light.position_range.xyz); }
+    if light.inner_kind.w > 5.5 { index += _engine_point_shadow_face(world - light.position_range.xyz); }
     let clip = _engine_camera.local_projections[index] * vec4<f32>(world, 1.0);
     let p = clip.xyz / clip.w;
     let face_uv = p.xy * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
@@ -243,7 +336,55 @@ fn _engine_mapped_normal(input: _engine_VertexOutput, uv: vec2<f32>, normal_texe
     return select(-mapped, mapped, facing);
 }
 
-@fragment fn _engine_fragment_main(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+// Color-packed 24-bit depth is portable on WebGL, unlike noncomparison depth reads.
+@fragment fn _engine_fragment_soft_depth(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if _engine_lod_discard(input.clip.xy,input.lod_fade) {discard;}
+    let effect = _engine_material(MaterialInput(input.color,_engine_surface.emissive_normal.rgb,input.normal,input.uv,input.world,_engine_camera.lights_info.z));
+    let texel = textureSample(_engine_base_color_texture,_engine_base_color_sampler,_engine_mapped_uv(0u,effect.uv,input.uv1));
+    let facing = select(front,!front,input.material.w>=2.);
+    let double_sided = fract(input.material.w*0.5)>0.25;
+    if (!double_sided && !facing) || (_engine_surface.alpha.x==1. && texel.a*effect.base_color.a<_engine_surface.alpha.y) {discard;}
+    let packed = u32(clamp(input.clip.z,0.,1.)*16777215.);
+    return vec4<f32>(f32((packed>>16u)&255u),f32((packed>>8u)&255u),f32(packed&255u),255.)/255.;
+}
+
+
+// Explicit local-space projection remains stable when an owner moves. Textures
+// are sRGB color; numeric roughness/metallic retain source weight ownership.
+fn _engine_terrain_color(input:_engine_VertexOutput)->vec3<f32> {
+    if input.material.z >= -0.5 || _engine_program_parameters.values[8].x < 0.5 { return vec3<f32>(1.); }
+    let n=abs(normalize(input.terrain_normal));
+    let blend=n/max(n.x+n.y+n.z,0.00001);
+    var result=vec3<f32>(0.);
+    let p0=input.terrain_local*_engine_program_parameters.values[0].x;
+    let xz0=textureSampleLevel(_engine_program_texture_0,_engine_program_sampler_0,fract(p0.xz),0.).rgb;
+    let xy0=textureSampleLevel(_engine_program_texture_0,_engine_program_sampler_0,fract(p0.xy),0.).rgb;
+    let zy0=textureSampleLevel(_engine_program_texture_0,_engine_program_sampler_0,fract(p0.zy),0.).rgb;
+    let color0=select(xz0,zy0*blend.x+xz0*blend.y+xy0*blend.z,_engine_program_parameters.values[0].y>0.5);
+    result+=color0*_engine_program_parameters.values[4].rgb*input.terrain_weights[0];
+    let p1=input.terrain_local*_engine_program_parameters.values[1].x;
+    let xz1=textureSampleLevel(_engine_program_texture_1,_engine_program_sampler_1,fract(p1.xz),0.).rgb;
+    let xy1=textureSampleLevel(_engine_program_texture_1,_engine_program_sampler_1,fract(p1.xy),0.).rgb;
+    let zy1=textureSampleLevel(_engine_program_texture_1,_engine_program_sampler_1,fract(p1.zy),0.).rgb;
+    let color1=select(xz1,zy1*blend.x+xz1*blend.y+xy1*blend.z,_engine_program_parameters.values[1].y>0.5);
+    result+=color1*_engine_program_parameters.values[5].rgb*input.terrain_weights[1];
+    let p2=input.terrain_local*_engine_program_parameters.values[2].x;
+    let xz2=textureSampleLevel(_engine_program_texture_2,_engine_program_sampler_2,fract(p2.xz),0.).rgb;
+    let xy2=textureSampleLevel(_engine_program_texture_2,_engine_program_sampler_2,fract(p2.xy),0.).rgb;
+    let zy2=textureSampleLevel(_engine_program_texture_2,_engine_program_sampler_2,fract(p2.zy),0.).rgb;
+    let color2=select(xz2,zy2*blend.x+xz2*blend.y+xy2*blend.z,_engine_program_parameters.values[2].y>0.5);
+    result+=color2*_engine_program_parameters.values[6].rgb*input.terrain_weights[2];
+    let p3=input.terrain_local*_engine_program_parameters.values[3].x;
+    let xz3=textureSampleLevel(_engine_program_texture_3,_engine_program_sampler_3,fract(p3.xz),0.).rgb;
+    let xy3=textureSampleLevel(_engine_program_texture_3,_engine_program_sampler_3,fract(p3.xy),0.).rgb;
+    let zy3=textureSampleLevel(_engine_program_texture_3,_engine_program_sampler_3,fract(p3.zy),0.).rgb;
+    let color3=select(xz3,zy3*blend.x+xz3*blend.y+xy3*blend.z,_engine_program_parameters.values[3].y>0.5);
+    result+=color3*_engine_program_parameters.values[7].rgb*input.terrain_weights[3];
+    return result;
+}
+
+fn _engine_shade_mesh(input: _engine_VertexOutput, front: bool) -> vec4<f32> {
+    if _engine_lod_discard(input.clip.xy,input.lod_fade) {discard;}
     let effect = _engine_material(MaterialInput(input.color,_engine_surface.emissive_normal.rgb,input.normal,input.uv,input.world,_engine_camera.lights_info.z));
     var shaded_input = input;
     shaded_input.normal = effect.normal;
@@ -261,35 +402,53 @@ fn _engine_mapped_normal(input: _engine_VertexOutput, uv: vec2<f32>, normal_texe
     let l = normalize(_engine_camera.light_direction.xyz);
     let nl = max(dot(n, l), 0.0);
     let shadow = _engine_shadow_visibility(input.shadow_position, nl);
+    let baked = textureSample(_engine_lightmap_texture,_engine_lightmap_sampler,_engine_lightmap_uv(input.uv,input.uv1)).rgb * _engine_image_lighting.lightmap.y;
+    let roughness = clamp(input.material.x * mr.g, 0.045, 1.0);
+    let v = normalize(_engine_camera.eye.xyz - input.world);
+    var reflected = vec3<f32>(0.);
+    if _engine_image_lighting.sh[0].w>0.5 {
+        reflected = _engine_environment_specular(reflect(-v,n),roughness);
+    }
     let alpha = effect.base_color.a * texel.a;
     if (!double_sided && !facing) || (_engine_surface.alpha.x == 1.0 && alpha < _engine_surface.alpha.y) { discard; }
-    let v = normalize(_engine_camera.eye.xyz - input.world);
-    let roughness = clamp(input.material.x * mr.g, 0.045, 1.0);
     let metallic = clamp(input.material.y * mr.b, 0.0, 1.0);
-    let base = max(effect.base_color.rgb * texel.rgb, vec3<f32>(0.0));
-    let sky = _engine_camera.ambient_exposure.rgb * (0.55 + 0.45 * max(n.y, 0.0));
-    var color = sky * base * (1.0 - metallic * 0.65) * occlusion
+    let base = max(effect.base_color.rgb * texel.rgb * _engine_terrain_color(input), vec3<f32>(0.0));
+    var sky = _engine_camera.ambient_exposure.rgb * (0.55 + 0.45 * max(n.y, 0.0));
+    if _engine_image_lighting.sh[0].w>0.5 { sky = _engine_environment_diffuse(n); }
+    if _engine_image_lighting.lightmap.x>0.5 { sky = baked; }
+    let f0 = mix(vec3<f32>(0.04),base,metallic);
+    let fresnel = f0+(vec3<f32>(1.)-f0)*pow(1.-max(dot(n,v),0.),5.);
+    var color = sky * base * (1.0 - metallic * 0.65) * occlusion + reflected*fresnel*occlusion
         + _engine_brdf(n, v, l, base, roughness, metallic) * _engine_camera.light_color.rgb * shadow;
     for (var index = 0u; index < 16u; index += 1u) {
         if f32(index) >= _engine_camera.lights_info.x { break; }
         let light = _engine_camera.lights[index];
-        let delta = light.position_range.xyz - input.world;
-        let distance_squared = dot(delta, delta);
-        let direction = delta / max(sqrt(distance_squared), 0.00001);
-        let relative = distance_squared / (light.position_range.w * light.position_range.w);
-        let range_falloff = max(1.0 - relative * relative, 0.0);
-        var attenuation = range_falloff * range_falloff / max(distance_squared, 0.01);
-        if light.inner_kind.y > 0.5 {
-            let cosine = dot(-direction, light.direction_outer.xyz);
-            let width = light.inner_kind.x - light.direction_outer.w;
-            // Coincident inner/outer cones represent a hard edge; avoid smoothstep(0,0).
-            let cone = select(select(0.0, 1.0, cosine >= light.direction_outer.w),
-                clamp((cosine - light.direction_outer.w) / max(width, 0.00001), 0.0, 1.0), width > 0.00001);
-            attenuation *= cone * cone;
+        let samples = select(1u,4u,light.inner_kind.y>1.5);
+        for (var sample=0u; sample<samples; sample+=1u) {
+            var emitter=light;
+            if samples==4u {
+                emitter.position_range=vec4<f32>(light.position_range.xyz
+                    + light.area_x.xyz*select(-1.,1.,(sample&1u)!=0u)
+                    + light.area_y.xyz*select(-1.,1.,(sample&2u)!=0u),light.position_range.w);
+                if light.inner_kind.z>0.5 { emitter.inner_kind.z+=f32(sample); }
+            }
+            let delta=emitter.position_range.xyz-input.world;
+            let distance_squared=dot(delta,delta);
+            let direction=delta/max(sqrt(distance_squared),0.00001);
+            let relative=distance_squared/(light.position_range.w*light.position_range.w);
+            let range_falloff=max(1.-relative*relative,0.);
+            var attenuation=range_falloff*range_falloff/max(distance_squared,0.01);
+            if light.inner_kind.y>1.5 {
+                attenuation*=max(dot(-direction,light.direction_outer.xyz),0.)/4.;
+            } else if light.inner_kind.y>0.5 {
+                let cosine=dot(-direction,light.direction_outer.xyz);
+                let width=light.inner_kind.x-light.direction_outer.w;
+                let cone=select(select(0.,1.,cosine>=light.direction_outer.w),clamp((cosine-light.direction_outer.w)/max(width,0.00001),0.,1.),width>0.00001);
+                attenuation*=cone*cone;
+            }
+            color+=_engine_brdf(n,v,direction,base,roughness,metallic)*light.color_intensity.rgb*light.color_intensity.w*attenuation
+                *_engine_local_shadow_visibility(emitter,input.world,max(dot(n,direction),0.));
         }
-        color += _engine_brdf(n, v, direction, base, roughness, metallic)
-            * light.color_intensity.rgb * light.color_intensity.w * attenuation
-            * _engine_local_shadow_visibility(light, input.world, max(dot(n, direction), 0.0));
     }
     color += effect.emission * emissive;
     let distance = length(_engine_camera.eye.xyz - input.world);
@@ -312,3 +471,7 @@ struct _engine_LineOutput { @builtin(position) clip: vec4<f32>, @location(0) col
     }
     return vec4<f32>(color,1.0);
 }
+
+@fragment fn _engine_fragment_main(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { return _engine_shade_mesh(input,front); }
+@fragment fn _engine_fragment_oit(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { return _engine_oit(_engine_shade_mesh(input,front),input.clip.z).accumulation; }
+@fragment fn _engine_fragment_reveal(input: _engine_VertexOutput, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> { return _engine_oit(_engine_shade_mesh(input,front),input.clip.z).revealage; }

@@ -73,6 +73,7 @@ function fixture(kind) {
     snapshot: JSON.parse(owner.game_host_state_json()),
   };
   const context = vm.createContext({
+    worldPreloader: { refresh() {}, cancel() {}, status: () => ({ phase: 'idle' }) },
     state,
     renderer,
     simulation: owner,

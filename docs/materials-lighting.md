@@ -1,7 +1,7 @@
 # Materials and local lighting
 
 The 3D renderer uses metallic-roughness GGX shading with an existing directional
-light and ambient term, plus up to sixteen authored point or spot lights. The same
+light and ambient term, plus up to sixteen authored point, spot or rectangular lights. The same
 material, skinning, alpha and light paths run on WebGPU and WebGL2. Renderer work
 is presentation only: drawing, framing and geometric picking do not change the
 complete simulation state or checkpoints.
@@ -11,18 +11,18 @@ complete simulation state or checkpoints.
 `engine.material@1` keeps its required `color`, `roughness` and `metallic` fields.
 Its optional channels are:
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `color_texture` | null | PNG/JPEG content ID; RGB decoded from sRGB, alpha linear |
-| `normal_texture` | null | Linear tangent-space normal map, positive green along the tangent frame's bitangent |
-| `normal_scale` | 1 | Scales the sampled normal's X/Y before normalization; 0–16 |
-| `metallic_roughness_texture` | null | Linear data: green multiplies roughness, blue multiplies metallic |
-| `emissive` | `[0,0,0]` | Linear emission factor, each channel 0–100 |
-| `emissive_texture` | null | RGB decoded from sRGB and multiplied by `emissive` |
-| `opacity` | 1 | Linear alpha factor, 0–1 |
-| `alpha_mode` | `opaque` | `opaque`, `mask` or `blend` |
-| `alpha_cutoff` | 0.5 | Mask discards when texture alpha × opacity is below this value |
-| `double_sided` | false | Draw both sides, flipping the shading normal on the back face |
+| Field                        | Default   | Meaning                                                                             |
+| ---------------------------- | --------- | ----------------------------------------------------------------------------------- |
+| `color_texture`              | null      | PNG/JPEG content ID; RGB decoded from sRGB, alpha linear                            |
+| `normal_texture`             | null      | Linear tangent-space normal map, positive green along the tangent frame's bitangent |
+| `normal_scale`               | 1         | Scales the sampled normal's X/Y before normalization; 0–16                          |
+| `metallic_roughness_texture` | null      | Linear data: green multiplies roughness, blue multiplies metallic                   |
+| `emissive`                   | `[0,0,0]` | Linear emission factor, each channel 0–100                                          |
+| `emissive_texture`           | null      | RGB decoded from sRGB and multiplied by `emissive`                                  |
+| `opacity`                    | 1         | Linear alpha factor, 0–1                                                            |
+| `alpha_mode`                 | `opaque`  | `opaque`, `mask` or `blend`                                                         |
+| `alpha_cutoff`               | 0.5       | Mask discards when texture alpha × opacity is below this value                      |
+| `double_sided`               | false     | Draw both sides, flipping the shading normal on the back face                       |
 
 An authored material replaces the complete imported primitive material. Each texture selects UV0 or UV1 and an optional independent transform;
 boxes and spheres provide generated UV0 only. Mapped imported primitives must
@@ -43,7 +43,7 @@ image bytes through the project asset operation, then use guarded scene edits.
 }
 ```
 
-`kind` is `point` or `spot`. Position follows the composed world transform; a
+`kind` is `point`, `spot` or `rect`. Rectangles use explicit metre dimensions, four samples and optional four-view shadows; see [area lighting](area-transparency.md). Position follows the composed world transform; a
 spot points along its normalized world local **−Z** axis. Scale does not multiply
 range. Cone angles are radians, with `0 <= inner_cone <= outer_cone <= pi/2`.
 Equal angles produce a hard cone edge. Intensity is a nonnegative renderer-relative
@@ -85,8 +85,7 @@ shadows. Transparent primitive instances are sorted far to near by their bounds
 center's camera depth, with stable ties. They are drawn after opaque/masked 3D and
 before 2D overlays.
 
-This is primitive sorting, not order-independent transparency: intersecting,
-concave or mutually overlapping transparent triangles can have ordering artifacts.
+The default sorting can show ordering artifacts for intersecting, concave or mutually overlapping triangles. Opt-in [weighted transparency](area-transparency.md) blends 3D mesh/effect fragments independently of primitive sorting, subject to documented approximation and device/budget bounds.
 Fog remains a surface operation. Lighting, emission and transparency now accumulate
 in the selected linear scene target before final exposure and ACES tone mapping.
 See [renderer extensibility](renderer-extensibility.md) for HDR capability fallback,

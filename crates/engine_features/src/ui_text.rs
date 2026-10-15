@@ -61,6 +61,8 @@ pub struct UiTextSpan {
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiText {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shaping: Option<crate::UiShaping>,
     /// Empty spans measure the live UiState text (or authored UiElement text).
     /// Explicit spans replace it and cannot be combined with resource binding.
     pub spans: Vec<UiTextSpan>,
@@ -73,6 +75,7 @@ pub struct UiText {
 impl Default for UiText {
     fn default() -> Self {
         Self {
+            shaping: None,
             spans: Vec::new(),
             wrap: UiTextWrap::Word,
             align: UiTextAlign::Start,
@@ -95,6 +98,8 @@ pub struct UiTextFragment {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiTextReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shaped: Option<crate::UiShapedReport>,
     pub font: String,
     pub plain_text: String,
     pub size: [f32; 2],
@@ -107,6 +112,21 @@ pub struct UiTextReport {
 }
 
 pub fn validate_ui_text(text: &UiText) -> Result<(), String> {
+    if text
+        .shaping
+        .as_ref()
+        .is_some_and(|s| uuid::Uuid::parse_str(&s.font).is_err())
+    {
+        return Err("Shaping requires an explicit font entity UUID".into());
+    }
+    if text.shaping.is_some()
+        && (text.letter_spacing != 0. || text.spans.iter().any(|s| s.bold || s.italic))
+    {
+        return Err(
+            "Shaped text uses explicit font face, no synthetic bold/italic or extra letter spacing"
+                .into(),
+        );
+    }
     if text.spans.len() > MAX_TEXT_SPANS
         || text.spans.iter().map(|span| span.text.len()).sum::<usize>() > 8192
         || !text.line_height.is_finite()
@@ -163,6 +183,9 @@ pub fn measure_ui_text(
     width: f32,
 ) -> Result<UiTextReport, String> {
     validate_ui_text(text)?;
+    if text.shaping.is_some() {
+        return Err("Shaped measurement requires its explicit font bytes; use measure_shaped_text or scene/world layout".into());
+    }
     if plain.len() > 8192
         || !font_size.is_finite()
         || !(6.0..=256.0).contains(&font_size)
@@ -340,6 +363,7 @@ pub fn measure_ui_text(
         height += line_height;
     }
     Ok(UiTextReport {
+        shaped: None,
         font: ui_font_family().into(),
         plain_text,
         size: [max_width, height],
@@ -354,8 +378,8 @@ pub fn measure_ui_text(
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiText>(UI_TEXT,json!({
-        "requires":[crate::UI],
-        "description":"Measured rich text with the embedded OFL Roboto font. Empty spans use live bound text. Rust owns line breaks and positions; browser paints identical font bytes without kerning/ligatures. No complex shaping/bidi or system-font fallback.",
-        "fields":{"spans":"0..128 {text,color?:float4,font_size?:6..256,bold?:bool,italic?:bool,underline?:bool}; <=8192 UTF-8 bytes; explicit spans cannot coexist with UI binding","wrap":"none | word | character; default word","align":"start | center | end","line_height":"1..4; default 1.2","letter_spacing":"0..64 CSS pixels","max_lines":"1..256"}
+        "requires":[crate::UI],"entity_references":["/shaping/font"],
+        "description":"Measured rich text with the embedded OFL Roboto font. Empty spans use live bound text. Rust owns line breaks and positions; browser paints identical font bytes without kerning/ligatures. Optional shaping references an explicit hash-bound embedded UiFont entity; Rust emits glyph outlines with bidi/ligatures. No system-font fallback.",
+        "fields":{"shaping":"optional {font:font entity UUID,direction:auto|ltr|rtl}; explicit face, no synthetic bold/italic/letter spacing; up to16 shaped labels/32KiB logical text per UI tree","spans":"0..128 {text,color?:float4,font_size?:6..256,bold?:bool,italic?:bool,underline?:bool}; <=8192 UTF-8 bytes; explicit spans cannot coexist with UI binding","wrap":"none | word | character; default word","align":"start | center | end","line_height":"1..4; default 1.2","letter_spacing":"0..64 CSS pixels","max_lines":"1..256"}
     }),validate_ui_text).map(|_| ())
 }

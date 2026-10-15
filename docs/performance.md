@@ -4,6 +4,79 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Sprite and tile camera culling — 2026-10-11
+
+The renderer already batched the large fixture into one draw. The missing
+optimization was camera visibility: it expanded, sorted and uploaded every tile
+and sprite, including offscreen geometry. Each view now conservatively rejects
+sprite bounds and 16×16 tile chunks before expansion, then tests individual cells
+in intersecting chunks. Wholly contained maps/chunks bypass per-tile clipping;
+wholly outside maps skip all cells. Painter order and geometric picking are preserved.
+
+The immutable fixture contains three occupied 128×128 maps, 1,000 sprites spread
+offscreen and five translucent overlapping edge sprites: 50,157 source quads.
+The centered view emits 201 quads, visits 1,024 of 49,152 tile slots and uploads
+22,512 instance bytes instead of 5,617,584 (99.6% less). A fully empty view visits
+zero tile slots and emits zero quads. Complete source limits and asset admission
+still apply; this does not add streaming or unload textures.
+
+| Backend / view | Before CPU median | After CPU median |
+| --- | ---: | ---: |
+| WebGL / centered | 6.4 ms | 2.3 ms |
+| WebGL / panned | 6.4 ms | 2.1 ms |
+| WebGL / perspective | 6.5 ms | 2.4 ms |
+| WebGL / empty | 6.4 ms | 1.7 ms |
+| WebGL / all visible | 6.4 ms | 6.2 ms |
+| WebGPU / centered | 6.1 ms | 2.0 ms |
+| WebGPU / panned | 6.1 ms | 1.9 ms |
+| WebGPU / perspective | 6.1 ms | 1.9 ms |
+| WebGPU / empty | 6.0 ms | 1.6 ms |
+| WebGPU / all visible | 6.1 ms | 5.7 ms |
+
+These are medians of three local per-run medians on an Apple M5 Pro desktop
+running Chromium 155.0.8059.39,
+with alternating baseline/candidate order. Each camera warms 15 draws, then
+measures 50 draws separated by animation frames. The timer surrounds the public
+`ArenaRenderer.draw` call: it includes the Wasm presentation adapter, CPU draw
+preparation and command submission, but does not wait for GPU completion or step
+simulation. No compilation or other acceptance run overlapped these timings;
+desktop scheduling and thermal state remained uncontrolled. These figures are
+not game FPS, GPU timings or mobile performance promises.
+
+An initial implementation tested every occupied tile, even inside wholly visible
+maps. The overview exposed a regression (about 6.1–6.4 ms to 10.2–10.7 ms), so that
+version was replaced with the containment fast path before the final three pairs.
+The all-visible result is comparable to baseline; small differences should not be
+treated as a general speedup. The focused views reduced CPU submission by 63–73%.
+
+All paired screenshots and complete state/checkpoint hashes match exactly on
+each backend. Additional checks cover an independently sized secondary view,
+offscreen missing textures/programs, clipping boundaries, composed transforms,
+large translations, sparse/partial tile rows, source capacity and unculled picking.
+[Portable evidence](sprite-culling-performance.json) retains raw samples, binary
+hashes, counters and verification scope. Full local captures are under
+`test-results/sprite-culling/`; they describe the recorded build only.
+
+Retain a baseline package before rebuilding and use fresh output directories:
+
+```sh
+mkdir -p test-results/culling-baseline-web
+cp -R web/pkg test-results/culling-baseline-web/pkg
+node scripts/check-sprite-culling-browser.mjs --web test-results/culling-baseline-web \
+  --output test-results/culling-before
+# Make the renderer change, then rebuild outside all timing runs.
+./scripts/build-web.sh
+node scripts/check-sprite-culling-browser.mjs --output test-results/culling-after \
+  --reference test-results/culling-before
+```
+
+The harness also includes an all-visible overview to expose culling overhead.
+`--cases center,pan,perspective,empty` selects the four focused camera workloads;
+`--cases overview` isolates the all-visible case. Reference reports must contain
+every selected case. Source snapshots and checkpoints are compared exactly;
+the existing sprite color acceptance uses fixed expected ACES display values
+at exposure 1 (255→232 and 128→154), retaining its three-byte tolerance.
+
 ## Agent discovery — 2026-10-09
 
 Discovery now moves owned catalog descriptors instead of cloning them, and hashes

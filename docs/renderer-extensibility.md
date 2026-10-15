@@ -29,21 +29,23 @@ renderer capabilities instead of treating fallback as equivalent HDR output.
     "tint": [1, 1, 1],
     "fxaa": true
   },
-  "views": [{
-    "id": "overview",
-    "size": [320, 240],
-    "camera": {
-      "projection": "orthographic",
-      "target": [0, 0, 0],
-      "yaw": 0.8,
-      "pitch": 1.2,
-      "distance": 30,
-      "ortho_height": 30
-    },
-    "rect": [0.7, 0.05, 0.25, 0.3],
-    "order": 0,
-    "opacity": 1
-  }]
+  "views": [
+    {
+      "id": "overview",
+      "size": [320, 240],
+      "camera": {
+        "projection": "orthographic",
+        "target": [0, 0, 0],
+        "yaw": 0.8,
+        "pitch": 1.2,
+        "distance": 30,
+        "ortho_height": 30
+      },
+      "rect": [0.7, 0.05, 0.25, 0.3],
+      "order": 0,
+      "opacity": 1
+    }
+  ]
 }
 ```
 
@@ -185,3 +187,19 @@ states. Screenshots still require visual inspection; CPU compiler success is not
 GPU evidence, and a rendered fixture is not a performance measurement.
 The [acceptance record](renderer-extensibility-acceptance.json) identifies the
 verified artifacts, commands, browser observations and remaining device limits.
+
+## Speculative world preparation
+
+`prepare_render_pipeline_hint` stages a validated authored configuration without
+selecting it as the manual or active configuration. The normal active/manual/
+one-candidate target cache and 512 MiB staging limit apply. `render_pipeline_hint_ready`
+checks against the current viewport; `discard_render_pipeline_hints` revokes pending
+work and keeps the active/manual target sets. No renderer borrow spans the GPU
+error-scope await. `has_render_asset(kind, hash)` is a read-only cache observation.
+
+Studio and the player use these APIs through the bounded world render stager.
+It yields between assets and preserves active + warm resource references. Runtime
+startup and final lighting, material, font and scene validation remain in ordinary
+candidate admission. See [world preloading](worlds.md#background-render-asset-preloading).
+
+[Area lighting and weighted transparency](area-transparency.md) adds rectangular emitters and the optional `transparency: "weighted"` pipeline mode, with explicit float-blend admission and per-view budgets.

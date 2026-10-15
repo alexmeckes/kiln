@@ -43,6 +43,13 @@ Keep movement and animation writes behind their subsystem adapters. Interaction
 and animation conditions read producer-owned prior-tick observations, never the
 lossy diagnostic event ring; preserve pending requests and deliveries on restore.
 
+`docs/perception.md` defines bounded sight/hearing, completed-physics visibility and
+producer-owned awareness memory. Install PerceptionPlugin after features and physics.
+Behaviors read the prior completed frame; pending hearing is explicit next-tick
+state, never the diagnostic ring or device audio. Remembered UUIDs are provenance,
+not live references. Preserve sampled frames across zero-time edits and replay them
+on restore; physics query results remain immutable observations.
+
 `docs/ui-controls.md` defines widgets, localization and ordered input messages.
 Browser edits carry the observed value revision and commit only at a fixed tick.
 Multi-tick advance repeats held actions but delivers messages only on its first
@@ -50,8 +57,8 @@ tick. Locale selection is explicit checkpoint state; DOM focus and composition
 remain device observations. Keep fallback reports and unsupported shaping limits
 visible to authors.
 
-`docs/lighting2d.md` defines opt-in sprite/tile illumination, masks and polygon
-occluders. Rendering remains read-only and preserves geometric picking. Validate
+`docs/lighting2d.md` defines opt-in sprite/tile illumination, normal atlases, bounded soft shadows, masks and polygon
+occluders. Physics-derived silhouettes are read-only presentation and share the complete polygon budget. Rendering remains read-only and preserves geometric picking. Validate
 complete lighting capacity and planar composed transforms before GPU admission.
 Legacy sprites and particles remain unlit unless their contract opts in.
 
@@ -64,7 +71,7 @@ Legacy sprites and particles remain unlit unless their contract opts in.
 `docs/characters.md` describes character inspect/prepare/apply. Preparation returns a fragment without writing a scene; persist it through guarded scene operations. Keep imported source node indices, joint UUIDs and skin palette order distinct. Export carries a project's bounded `CREDITS.md` attribution file.
 
 `docs/retargeting.md` defines explicit local-rest transfer: inspect both assets,
-provide a node map and translation policy, then apply the returned target fragment
+provide a node map and translation policy, optionally reviewed anatomical axes/poles and local length ratios, then apply the returned target fragment
 with the destination's original guards. Retarget preparation requires a current
 compiled project and never rebuilds it. `docs/ik.md` defines two-bone pose modifiers;
 sampled targets are checkpoint state, and restore reconstructs animation plus IK.
@@ -74,9 +81,13 @@ Keep the base pose separate from solved poses when changing playback or crossfad
 
 `docs/physics2d.md` defines swept capsule motors and fixed tile collision. Motor
 inputs belong before `physics2d.step`; button edges belong in the game plugin.
-`docs/platforms2d.md` defines translating support carry and one-way character
-platforms and per-run tile support/drop identity. `docs/joints2d.md` defines stable
-2D joint endpoints, local frames, motors and complete solver restoration.
+`docs/platforms2d.md` defines translating and opt-in solid rotating carry, earliest
+relative-contact pushes, one-way tops and per-run tile support/drop identity.
+One-way tops remain upright; swept receipts, rather than sensor history, own
+carrier/crush observations. `docs/joints2d.md` defines stable
+2D joint endpoints, local frames, motors, hard ropes and break/repair latches.
+Peak-substep joint load is a diagnostic solver observation; never substitute
+anchor error or last-substep impulse for it. Preserve complete solver restoration.
 `docs/mechanics2d.md` connects polygons, compound colliders, shape queries and tile
 surfaces to a playable game example. One-way filtering affects motor sweeps, not
 dynamic bodies, rays or geometric collision events; inspect motor support and
@@ -91,9 +102,20 @@ points; forward seeks sample only on the next real trail update. Preflight resta
 capacity across the complete cue batch before property writes. Preview replaces
 game callbacks with an isolated schedule and binds its selected owner on restore;
 its fresh clock rejects retained nonzero trail clocks rather than clearing them.
-`docs/root-motion.md` defines translation and optional Y-axis turn extraction. Root-motion deltas are
+`docs/root-motion.md` defines translation, optional Y-axis turn and opt-in full quaternion extraction. Full rotation requires a centered pivot and all/no translation axes; planar consumers reject it. Root-motion deltas are
 read-only intent: one scheduled consumer converts/applies them to its movement
 system. The extractor never writes the rig owner's physical transform.
+`docs/advanced-animation.md` defines bounded motion warping, shared-tree full-body IK and moving-surface foot anchors. Preserve raw extraction; consumers use resolved intent after `features.motion_warp`. Shared-body and two-bone solvers cannot own one rig. Restore sampled frames/targets and replay poses; do not infer contacts or physical balance.
+`docs/character-environment.md` defines prior-physics ground probes, tracked foot
+anchors, normal alignment and exclusive capped capsule balance. Probe before
+animation; never resample consumed root intent after physics. Preserve sampled
+surface frames and support hulls; balance cannot share navigation/root-motion
+authority. This is kinematic support correction, not ragdoll dynamics.
+`docs/physical-characters.md` defines explicit standalone-rig ragdoll authority and
+ray/swept-volume suspension vehicles with explicit geared torque and differential state. Keep skeletal joints separate from physical bodies, retain
+pending handoffs, publish solved poses before trails/cameras, and preserve actual
+wheel impulses and full solver state. Game code owns recovery and driver policy.
+
 `docs/character-root-motion.md` defines the optional physics bridge and per-tick
 displacement authority. Bound rigs follow their capsule ancestor; never consume
 their motion a second time by directly moving the rig. Inspect requested and actual
@@ -107,16 +129,26 @@ ambiguous persistent UUIDs or bypass source/clock guards on restore.
 `docs/animation-modifiers.md`, `docs/physics3d-geometry.md`, `docs/render-capabilities.md`
 and `docs/ui.md` define expanded animation, collider preparation, local shadows/LOD/morphs
 and measured rich text. Browser text uses the same embedded hash-bound font bytes as Rust;
-font readiness is part of candidate admission. Complex-script shaping remains unsupported.
+font readiness is part of candidate admission. `docs/text-shaping.md` defines opt-in authored font packets, Rust shaping/bidi and browser outline painting; never reshape those glyphs in JavaScript or infer a device locale.
 
 `docs/physics2d.md`, `docs/animation-blending.md` and `docs/materials-lighting.md` define the lab systems and their bounds. Standalone blend graphs exclusively own their rig and emit no clip markers. Unified animation controllers instead own embedded graphs, explicit phase synchronization and an authored event source. Frozen transition poses are root-stripped and pre-IK; destination graphs alone supply root motion. Texture roles determine linear/sRGB interpretation; picking remains geometric for alpha materials.
+
+`docs/environment-lighting.md` defines explicit equirectangular image lighting, static owner-selected probes and baked irradiance maps. Keep dormant texture dependencies, original scene guards and complete candidate image/UV admission. GPU receipts are presentation observations, never gameplay authority.
+
+`docs/terrain3d.md` defines bounded heightfields, optional XZ/triplanar layer textures,
+edge-preserving geometric LOD morphs, atomic brushes and immutable terrain pages.
+Physics and rendering share one source; collision stays full resolution and holes
+remove both cell triangles. Never change collision with camera detail or substitute
+box picking. Page admission uses the original simulation plan and complete candidate;
+generated chunks are owner-controlled, and saved edits survive eviction. Retain
+complete original document guards for authored source edits.
 
 `docs/navigation.md` defines static world-space navigation surfaces, bounded planar
 recipe preparation and capsule followers. Preparation is read-only; persist the
 candidate through guarded scene operations. Route clearance includes physics skin.
 Game policy runs before `navigation.follow`; only `physics.step` moves capsules.
 Inspect `navigation.complete` receipts for actual motion. Navigation and root motion
-cannot share displacement authority; physical blockers do not silently edit a mesh.
+cannot share displacement authority; physical blockers do not silently edit a mesh. Explicit carving subtracts sampled AABBs from immutable surfaces per capsule profile; restore uses saved samples, not pending live obstacle edits. Ride links require explicit carrier/station bindings; physics alone owns support carry, while navigation retains replayable dock/board/ride/leave decisions.
 
 `docs/navigation2d.md`, `docs/navigation2d-following.md` and
 `docs/navigation2d-authoring.md` define explicit world-XY weighted grids, conservative
@@ -127,7 +159,10 @@ consumed inside physics before backend publication; completion reads its matchin
 receipt and never writes motor intent. Preserve request identity, scene-scoped
 ownership and exact zero-delta history. Use explicit release for a manual handoff;
 historical route and hit UUIDs are provenance, while an agent's grid is a live
-entity reference. No implicit collider bake, dynamic carving or platformer routing.
+entity reference. No implicit collider bake. `docs/navigation-expansion.md` defines explicit sampled
+2D carving, local crowd steering, tile-run platformer stations and bounded rotating
+2D/3D carriers. Preserve recorded obstacle/neighbor frames through receipts and
+restore; never resample post-physics or synthesize proxy tile colliders.
 
 ### Effects, sprites, maps and audio
 
@@ -143,6 +178,12 @@ Validate newly admitted emitters before sampling. The emission clock advances
 only while emitting; preserve its relation to the age clock and legacy sampler
 lanes. Preview burst overrides affect startup births, not authored schedules.
 
+`docs/effects-expansion.md` defines point-swept visual collisions, delayed acyclic
+sub-emitter delivery, mesh particles, opaque-depth fading and clipped decals.
+Save historical particle motion and pending deliveries; never apply particle
+impulses or recurse into child updates in the same tick. Typed dormant mesh/decal
+assets remain dependencies. Renderer projections never alter receiver geometry.
+
 `docs/trails.md` defines bounded fixed-tick point histories and read-only ribbon
 presentation. Sample after solved rig and physical movement; controls run before
 `features.trails`. World points retain birth positions; local points follow the
@@ -152,6 +193,11 @@ Keep clocks, retained serial suffixes and strip breaks valid on restore. Candida
 previews preserve original guards and validate the complete selected application
 before isolation; preview motion never becomes authored component data.
 
+`docs/skeletal2d.md` defines bounded image-driven single-chain preparation and explicit planar bone bindings and weighted Sprite
+triangles. Prepare inverse binds from observed authored transforms, never silently
+rebind after source edits. Interpolate bone poses before skinning; renderer and
+picking share deformed triangles. Sprite retains texture/UV/tint ownership, while
+mesh-local meters replace quad size/anchor. Colliders never deform implicitly.
 `docs/sprites.md` defines named rectangular frames and fixed-tick sprite clips.
 Playback projects into presentation; never overwrite authored Sprite UVs/pivots
 with sampled frames. Game clip decisions run before `features.sprite_animation`.
@@ -169,8 +215,8 @@ substitution after terrain resolution. Sampled tile frames never overwrite the
 authored visual/collision projection. Detached previews omit ownership and
 physics; publish the separate complete candidate operations with original guards.
 
-`docs/audio.md` defines deterministic cues, bus envelopes, ducking and synchronized
-music. Game requests run before `features.audio_mixer`; Web Audio only renders
+`docs/audio.md` defines deterministic cues, quantized pitch/fractional source phase, bus envelopes, ducking and synchronized
+music. Explicit listeners, acoustic boxes and versioned completed-physics queries project occlusion read-only; bounded device DSP never supplies simulation state. Game requests run before `features.audio_mixer`; Web Audio only renders
 resolved intent. Voice admission, private variation counters and pending fades
 are checkpoint state. Device completion never drives gameplay. Isolated audio
 previews retain original guards and never run game startup; dormant cue assets
@@ -248,13 +294,13 @@ cargo test --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 ```
 
-| Change | Additional verification route |
-| --- | --- |
-| Simulation, registry or checkpoints | Matching native/Wasm builds and the subsystem's exact conformance helper |
-| Public authoring, transactions or jobs | Relevant CLI tests and public-interface workflow, including conflicts/retries/recovery |
-| Terrain, sprites or platforms | Feature/physics tests, CLI preparation tests when affected, and the relevant Engine Lab proof |
-| Browser/renderer/device behavior | Host tests; renderer changes also need Wasm Clippy, shader tests and a real browser check of affected backends |
-| Desktop runtime | Native shell Clippy and actual OS acceptance described above |
+| Change                                 | Additional verification route                                                                                  |
+| -------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| Simulation, registry or checkpoints    | Matching native/Wasm builds and the subsystem's exact conformance helper                                       |
+| Public authoring, transactions or jobs | Relevant CLI tests and public-interface workflow, including conflicts/retries/recovery                         |
+| Terrain, sprites or platforms          | Feature/physics tests, CLI preparation tests when affected, and the relevant Engine Lab proof                  |
+| Browser/renderer/device behavior       | Host tests; renderer changes also need Wasm Clippy, shader tests and a real browser check of affected backends |
+| Desktop runtime                        | Native shell Clippy and actual OS acceptance described above                                                   |
 
 The [scripts guide](scripts/README.md) states prerequisites and output effects.
 Bundled runtime conformance uses fresh `target/debug/engine` and `web/pkg`;
@@ -278,3 +324,71 @@ source and rebuild. Use `.engine/scratch/` for prepared requests/drafts,
 `.engine/evidence/` for project reports, and ignored `test-results/` for repository
 acceptance runs. Retained evidence describes its recorded build and scope; it does
 not establish correctness of later changes.
+
+## Build storage discipline
+
+Before a large proof, check free disk and `du -sh target test-results`; do not
+start disposable native/Wasm builds with less than 12 GiB free. Reuse the same
+project's warm cache while iterating; never copy `target` into evidence or share
+one Cargo target across independent games. Use focused crate/target checks before
+broad workspace checks, and iteration verification before full export acceptance.
+
+Disposable proof owners must stop their child processes and call
+`scripts/build_storage.py::finish_proof` from `finally`, on success and failure.
+Keep authored fixtures, logs, reports, saves and exports. Cache retention requires
+an explicit `--keep-build-cache` for a specific ongoing investigation. Report
+cleanup failures; do not silently claim artifacts were removed. Do not perform
+this teardown on the user's actively developed project.
+
+After a completed task, inspect offline fixtures with
+`python3 scripts/clean-build-artifacts.py --project PROJECT`; apply the bounded
+plan with `--apply`. Keep selected publications and the latest two per profile;
+debug/change history pins preserve all publications until explicitly retired.
+Do not delete evidence/export trees wholesale. Treat 8 GiB of SDK `target` output
+as a maintenance trigger: once Cargo/services are idle, clean unused profiles or
+use `cargo clean --profile dev`, then rebuild only the needed CLI/test targets.
+Do not immediately repopulate every target just to verify cleanup. The
+[storage guide](docs/build-storage.md) defines scope, limitations and commands.
+
+`docs/multiplayer.md` defines authoritative peer input, ownership epochs and predictive reconciliation. Keep tickets outside scenes/checkpoints, reject obsolete generations and simulation identities, and use host transfer for ownership changes. Missing input is neutral; only the server advances authority. Connected Wasm clients cannot also use ordinary local stepping.
+
+`docs/atlas-packing.md` defines read-only generated atlas preparation. Preserve original scene/catalog guards through immutable PNG import and scene apply. Keep frame names, source image bounds, trim/pivot offsets and packed pixel/UV rectangles distinct. Do not rotate, resize, repin recipes or silently create extra pages.
+
+`docs/rig-mapping.md` defines conservative selected-skin mapping proposals. Keep source node indices distinct from palette slots and UUIDs, reject greedy ambiguity resolution, and preserve left/right and mapped-parent consistency. Proposals do not transfer animation or publish scenes; use explicit reviewed retarget and original destination guards.
+
+Private multiplayer uses explicit `ReplicationViewPolicy` and server-selected
+interest. Never ship full checkpoints/source to a private-view client. Default
+entities remain server-only; reviewed presentation and public asset allowlists are
+explicit disclosures. Keep the public client bundle free of server-linked game
+defaults. `ViewClient` consumes observations and never restores server authority.
+
+Network world travel uses private views and the composed continuous clock. Keep
+prepared projections separate from live client acknowledgement, retain original
+world epochs, and activate only after all connected peers admit the destination.
+Lease clocks continue while simulation is frozen. Preserve source authority on
+failed admission; campaign saves never include tickets or readiness state.
+
+`docs/mesh-lod.md` defines bounded static simplification and streamed immutable
+mesh levels. Preserve source frames/materials and explicit reduction receipts.
+The base mesh is the always-resident final level; background detail never pauses
+or steps simulation. Dither/picking use resident representations, while physics
+remains independent. Validate all dormant levels and preserve original scene guards.
+
+`docs/background-regions.md` defines pure typed reduced offscreen models. WorldSession
+pins the root policy; only unloaded regions advance on real simulation ticks.
+Flush pending time inside candidate entry, preserve session state across archives,
+and use explicit revision-guarded loaded handoffs. Never step dormant physics or
+perform I/O in model callbacks.
+
+Physical-character expansion uses explicit `engine.character_frame@1` gravity
+frames and bounded virtual-mass pushing. Existing world-Y displacement adapters
+reject nonidentity frames. Ragdoll balance samples completed external contacts
+before physics and applies capped external assistance; it is not joint-muscle
+control. Automatic recovery selects authored clips from a saved body orientation;
+game policy owns the trigger and root relocation. Preserve pending choices,
+sampled inputs and solver continuation. Read-only ragdoll fitting returns a complete
+closed group; publish it with original guards, never partial generated entities.
+
+`docs/area-transparency.md` defines four-sample rectangular lighting and weighted transparency. Preserve complete shadow/target capacity checks and prior targets on failed admission. Weighted passes require float blending, bound total submitted transparent triangles and fragment radiance, and never change depth/picking/simulation authority. Additive and XY passes retain their documented order.
+
+`docs/cloud-progress.md` defines authenticated per-account/game progress CAS and explicit two-sided review. Keep credentials outside saves/scenes, preserve original local and remote guards, retain exact pending request IDs after uncertain outcomes, and never load a runtime as a synchronization side effect.

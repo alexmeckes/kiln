@@ -1,0 +1,167 @@
+{
+  "format": "engine-world",
+  "version": 1,
+  "root_scene": "da000000-0000-4000-8000-000000000001",
+  "scenes": {
+    "da000000-0000-4000-8000-000000000001": {
+      "schema_version": 1,
+      "id": "da000000-0000-4000-8000-000000000001",
+      "label": "Archived room",
+      "entities": {
+        "da000000-0000-4000-8000-000000000003": {
+          "label": "Archive policy",
+          "parent": null,
+          "components": {
+            "engine.world@1": {
+              "entry_scene": "da000000-0000-4000-8000-000000000001",
+              "scenes": {
+                "da000000-0000-4000-8000-000000000001": {
+                  "path": "a.scene.json"
+                },
+                "da000000-0000-4000-8000-000000000002": {
+                  "path": "b.scene.json"
+                }
+              },
+              "transitions": {
+                "da000000-0000-4000-8000-000000000007": {
+                  "label": "Leave",
+                  "from": "da000000-0000-4000-8000-000000000001",
+                  "to": "da000000-0000-4000-8000-000000000002"
+                },
+                "da000000-0000-4000-8000-000000000008": {
+                  "label": "Return",
+                  "from": "da000000-0000-4000-8000-000000000002",
+                  "to": "da000000-0000-4000-8000-000000000001"
+                }
+              }
+            },
+            "engine.world_archive@1": {
+              "scenes": [
+                "da000000-0000-4000-8000-000000000001",
+                "da000000-0000-4000-8000-000000000002"
+              ]
+            }
+          }
+        },
+        "da000000-0000-4000-8000-000000000004": {
+          "label": "Falling body",
+          "parent": null,
+          "components": {
+            "engine.transform3d@1": {
+              "translation": [
+                0,
+                3,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            },
+            "engine.rigid_body@1": {
+              "kind": "dynamic",
+              "mass": 1,
+              "restitution": 0.2,
+              "friction": 0.6,
+              "velocity": [
+                0,
+                0,
+                0
+              ],
+              "gravity_scale": 1
+            },
+            "engine.collider@1": {
+              "shape": "sphere",
+              "sensor": false
+            }
+          }
+        },
+        "da000000-0000-4000-8000-000000000005": {
+          "label": "Floor",
+          "parent": null,
+          "components": {
+            "engine.transform3d@1": {
+              "translation": [
+                0,
+                -1,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                8,
+                0.2,
+                8
+              ]
+            },
+            "engine.rigid_body@1": {
+              "kind": "fixed",
+              "mass": 1,
+              "restitution": 0.2,
+              "friction": 0.6,
+              "velocity": [
+                0,
+                0,
+                0
+              ],
+              "gravity_scale": 1
+            },
+            "engine.collider@1": {
+              "shape": "box",
+              "sensor": false
+            }
+          }
+        },
+        "da000000-0000-4000-8000-000000000006": {
+          "label": "Frozen timer",
+          "parent": null,
+          "components": {
+            "engine.behavior@1": {
+              "initial": "waiting",
+              "states": [
+                {
+                  "name": "waiting",
+                  "transitions": [
+                    {
+                      "to": "done",
+                      "trigger": {
+                        "kind": "after",
+                        "ticks": {
+                          "kind": "literal",
+                          "value": {
+                            "type": "integer",
+                            "value": 12
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                {
+                  "name": "done"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "da000000-0000-4000-8000-000000000002": {
+      "schema_version": 1,
+      "id": "da000000-0000-4000-8000-000000000002",
+      "label": "Elsewhere",
+      "entities": {}
+    }
+  }
+}

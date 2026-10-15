@@ -22,6 +22,11 @@ pub struct ImpulseJoint {
     /// The impulses applied by this joint.
     pub impulses: SpatialVector,
 
+    /// Engine observation: peak absolute constraint-row impulse per axis across
+    /// the current step's biased solves. Never read by the solver. Hosts reset
+    /// this before each full step; complete checkpoints retain the observation.
+    pub peak_impulses: SpatialVector,
+
     // A joint needs to know its handle to simplify its removal.
     pub(crate) handle: ImpulseJointHandle,
 

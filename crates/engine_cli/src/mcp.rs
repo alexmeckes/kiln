@@ -1,8 +1,8 @@
 //! MCP stdio adapter pinned to the published 2025-11-25 handshake protocol.
 //! No private API implementation is duplicated here: tools call Project methods.
 use crate::CliError;
-use crate::project::{MAX_ASSET_BYTES, Project, confined_path};
-use crate::store::{MAX_DOCUMENT_BYTES, apply_request_schema, read_bounded};
+use crate::project::{Project, confined_path};
+use crate::store::{MAX_DOCUMENT_BYTES, apply_request_schema};
 use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
@@ -276,7 +276,20 @@ impl McpAdapter {
             }
             "engine_build_status" => crate::toolchain::status(self.project.root()),
             "engine_test" => crate::toolchain::test_project(self.project.root()),
-            "engine_inspect" => self.project.inspect(&text("path")?),
+            "engine_inspect" => {
+                let source_only = args
+                    .get("source_only")
+                    .cloned()
+                    .map(serde_json::from_value::<bool>)
+                    .transpose()
+                    .map_err(crate::serialization_error)?
+                    .unwrap_or(false);
+                if source_only {
+                    self.project.inspect_source(&text("path")?)
+                } else {
+                    self.project.inspect(&text("path")?)
+                }
+            }
             "engine_apply" => self.project.apply(
                 &text("path")?,
                 serde_json::from_value(args.get("request").cloned().ok_or_else(|| {
@@ -293,11 +306,7 @@ impl McpAdapter {
                 .project
                 .create_scene(&text("path")?, &text("template")?),
             "engine_assets" => Ok(json!({"assets":self.project.assets()?})),
-            "engine_asset_import" => {
-                let path = confined_path(self.project.root(), &text("path")?, false)?;
-                self.project
-                    .import_asset(&read_bounded(&path, MAX_ASSET_BYTES)?)
-            }
+            "engine_asset_import" => self.project.import_asset_path(&text("path")?),
             "engine_scenario" => self.project.scenario(
                 serde_json::from_value(args.get("request").cloned().unwrap_or(Value::Null))
                     .map_err(|error| {
@@ -425,8 +434,8 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_inspect",
-            "Inspect a scene before editing; returns document_revision and complete content",
-            json!({"path":path}),
+            "Inspect a scene before editing; returns document_revision and complete content. source_only:true refuses build/recovery and never runs startup.",
+            json!({"path":path,"source_only":{"type":"boolean","default":false}}),
             vec!["path"],
             true,
         ),
@@ -481,7 +490,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_sprites",
-            "Inspect sprite clips or run an isolated fixed-tick preview without game startup. Returns original source guards and sampled state. Persist candidate animation through guarded apply/transact.",
+            "Prepare a static sprite from an imported texture and pixel rectangle, inspect clips, or run an isolated preview without game startup. Returns original guards and candidate operations/state. Persist through guarded apply/transact.",
             json!({"request":crate::sprites::request_schema()}),
             vec!["request"],
             true,
@@ -579,7 +588,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_asset_import",
-            "Import a GLB, PNG, JPEG or WAV source file already inside the project into immutable content-addressed storage",
+            "Import a project-local GLB, PNG, JPEG or WAV into immutable storage. Use result.asset_id (not id) as the component asset reference; repeated identical bytes return the same receipt.",
             json!({"path":path}),
             vec!["path"],
             false,

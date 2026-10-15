@@ -4,10 +4,12 @@ import { ProgressPanel } from './progress-panel.js';
 import {
   configureGameCamera,
   RuntimeGeneration,
+  WorldAssetPreloader,
   admitPreparedScene,
   sessionStatus,
   recoverableTransition,
   retainRenderAssets,
+  updateMeshStreaming,
   verifyWorldPayload,
   verifyWorldIdentity,
   loadRenderAssets,
@@ -18,6 +20,11 @@ import {
   FixedStepAccounting,
   observeFixedTick,
 } from './player-runtime.js';
+
+const worldPreloader = new WorldAssetPreloader({
+  programDependencies: (bytes) => JSON.parse(WasmSimulation.material_program_dependencies(bytes)),
+  renderContext: () => ({ renderer }),
+});
 
 const query = new URLSearchParams(location.search);
 const measuring = query.get('measure') === '1';
@@ -33,6 +40,9 @@ const slotInput = document.getElementById('save-slot');
 const saveStatus = document.getElementById('save-status');
 const host = new GameHost(canvas, document.getElementById('game-ui'), {
   onError: fail,
+  inspectAudio: (bytes) => JSON.parse(WasmSimulation.inspect_audio_asset(bytes)),
+  decodeFlac: (bytes) => WasmSimulation.decode_flac_audio(bytes),
+  decodeCompressed: (bytes) => WasmSimulation.decode_compressed_audio(bytes),
   onAudioError: audioWarning,
   pointerWorld: (x, y) => {
     if (!renderer || JSON.parse(renderer.camera_json()).projection !== '2d') return null;
@@ -108,15 +118,70 @@ function updateHost() {
   tick = snapshot.tick;
   host.update(snapshot, {
     simulation,
-    running: running && !loadingAssets && !operationBusy,
+    running: playing() && !loadingAssets && !operationBusy,
     playing: true,
     camera: JSON.parse(renderer.camera_json()),
   });
 }
 
+function playerControls() {
+  return simulation?.player_controls_json ? JSON.parse(simulation.player_controls_json()) : null;
+}
+function playing() {
+  return running && !playerControls()?.paused;
+}
+function setPaused(paused) {
+  if (operationBusy || faulted || loadingAssets || !simulation) return;
+  if (playerControls()) simulation.set_player_paused(paused);
+  running = !paused;
+  host.clearInput();
+  host.stopVoices();
+  resetClock('pause', true);
+  updateControls();
+  updateHost();
+  canvas.focus();
+}
+function controlAction(action, value, repeat = false) {
+  const controls = playerControls();
+  if (!controls || action !== controls.pause_action || !(value > 0)) return false;
+  if (!repeat && !document.hidden) {
+    try {
+      setPaused(playing());
+    } catch (error) {
+      fail(error);
+    }
+  }
+  return true;
+}
+host.onControlAction = controlAction;
+host.onControlSample = (sample, repeat) => {
+  if (!simulation || !playerControls()) return false;
+  try {
+    const mapped = JSON.parse(simulation.map_input(JSON.stringify(sample)));
+    return Object.entries(mapped.actions).some(([action, value]) =>
+      controlAction(action, value, repeat),
+    );
+  } catch (error) {
+    fail(error);
+    return false;
+  }
+};
+let pauseGamepadHeld = false;
+function pollPauseGamepad() {
+  const controls = playerControls();
+  if (!controls || !host.sampleGamepads) return;
+  const mapped = JSON.parse(
+    simulation.map_input(JSON.stringify({ gamepads: host.sampleGamepads() })),
+  );
+  const held = (mapped.actions[controls.pause_action] || 0) > 0;
+  if (held && !pauseGamepadHeld) controlAction(controls.pause_action, 1);
+  pauseGamepadHeld = held;
+}
+
 function updateControls() {
-  pauseButton.disabled = operationBusy || faulted || !simulation;
-  pauseButton.textContent = running ? 'Pause' : 'Resume';
+  pauseButton.disabled = operationBusy || loadingAssets || faulted || !simulation;
+  pauseButton.textContent = playing() ? 'Pause' : 'Resume';
+  pauseButton.setAttribute('aria-pressed', String(!playing()));
   restartButton.disabled =
     operationBusy || (loadingAssets && !transitionLoading) || !WasmSimulation || !scene;
   saveButton.disabled = operationBusy || loadingAssets || faulted || !simulation || !saves;
@@ -135,6 +200,7 @@ async function playerOperation(operation) {
   if (loadingAssets && !transitionLoading)
     throw new Error('Wait for the current game assets to finish loading');
   runtimeGeneration.invalidate();
+  worldPreloader.cancel({ clear: true });
   if (transitionLoading) {
     const status = sessionStatus(simulation);
     simulation.cancel_transition(status.epoch);
@@ -150,7 +216,6 @@ async function playerOperation(operation) {
   running = false;
   host.enabled = false;
   host.clearInput();
-  host.stopVoices();
   updateControls();
   try {
     const resume = await operation();
@@ -162,7 +227,10 @@ async function playerOperation(operation) {
     operationBusy = false;
     resetClock('load', true);
     updateControls();
-    if (simulation && !faulted) updateHost();
+    if (simulation && !faulted) {
+      updateHost();
+      worldPreloader.refresh(simulation);
+    }
   }
 }
 async function prepareSimulation(json = null, preparationHash = null) {
@@ -243,6 +311,7 @@ function installSimulation({ candidate, restored }) {
   previousSimulation?.free();
   try {
     retainRenderAssets(renderer, [simulation]);
+    worldPreloader.refresh(simulation);
   } catch (error) {
     error.runtimeCommitted = true;
     fail(error);
@@ -274,12 +343,13 @@ function preparePendingTransition() {
     owner,
     renderer,
     token,
+    preloader: worldPreloader,
     onActivated: () => {
-      host.reset();
       snapshot = JSON.parse(owner.game_host_state_json());
-      host.configure(snapshot.scene);
+      host.configure(snapshot.scene, snapshot);
       errorPanel.hidden = true;
       saveMessage('Scene transition complete.');
+      worldPreloader.refresh(owner);
     },
   })
     .catch((error) => {
@@ -372,18 +442,28 @@ function draw(now) {
     dropped_seconds: 0,
   };
   try {
-    if (running && !document.hidden && !loadingAssets) {
+    pollPauseGamepad();
+    if (playing() && !document.hidden && !loadingAssets && !operationBusy) {
       frame.dropped_seconds = Math.max(0, elapsed - 0.1);
       droppedSeconds += frame.dropped_seconds;
       clockAccounting.admit(elapsed, Math.min(elapsed, 0.1));
       accumulator += Math.min(elapsed, 0.1);
       const before = performance.now();
       while (accumulator >= 1 / 60) {
+        if (simulation.needs_chunk_pages?.()) {
+          resetClock('assets');
+          break;
+        }
         try {
           simulation.set_profiling?.(profiler.enabled);
           observeFixedTick(
             simulation,
-            () => simulation.action_step(1, JSON.stringify(host.input(simulation))),
+            () => {
+              const input = host.input(simulation);
+              const controls = playerControls();
+              if (controls) delete input.actions[controls.pause_action];
+              simulation.action_step(1, JSON.stringify(input));
+            },
             () => {
               frame.steps++;
               clockAccounting.consume();
@@ -395,6 +475,11 @@ function draw(now) {
           if (!recoverableTransition(failed)) throw error;
           preparePendingTransition();
           resetClock('transition');
+          break;
+        }
+        if (!playing()) {
+          resetClock('pause', true);
+          updateControls();
           break;
         }
         if (sessionStatus(simulation).phase !== 'active') {
@@ -415,7 +500,10 @@ function draw(now) {
     const alpha = presentationClock.sample(
       simulation,
       accumulator,
-      running && !document.hidden && !loadingAssets && sessionStatus(simulation).phase === 'active',
+      playing() &&
+        !document.hidden &&
+        !loadingAssets &&
+        sessionStatus(simulation).phase === 'active',
     );
     const cameraStart = performance.now();
     if (renderer.set_scene_camera_interpolated)
@@ -425,7 +513,8 @@ function draw(now) {
     const hostStart = performance.now();
     host.update(snapshot, {
       simulation,
-      running: running && !loadingAssets,
+      running: playing() && !loadingAssets,
+      audioRunning: playing() && (!loadingAssets || transitionLoading),
       playing: true,
       camera: JSON.parse(renderer.camera_json()),
     });
@@ -434,7 +523,8 @@ function draw(now) {
       JSON.parse(renderer.missing_assets(simulation)).length +
       JSON.parse(renderer.missing_textures(simulation)).length +
       JSON.parse(renderer.missing_material_programs?.(simulation) || '[]').length +
-      Number(renderer.render_pipeline_ready?.(simulation) === false);
+      Number(renderer.render_pipeline_ready?.(simulation) === false) +
+      Number(simulation.needs_chunk_pages?.() || false);
     if (missing && !loadingAssets) {
       const owner = simulation;
       const token = runtimeGeneration.begin(owner);
@@ -450,6 +540,12 @@ function draw(now) {
         .catch((error) => {
           if (token.isCurrent() && simulation === owner) fail(error);
         });
+    }
+    if (!missing && !loadingAssets && !transitionLoading) {
+      const owner = simulation;
+      updateMeshStreaming(renderer, owner, undefined, {
+        isCurrent: () => simulation === owner && !loadingAssets && !transitionLoading,
+      });
     }
     if (!missing) {
       const renderStart = performance.now();
@@ -480,17 +576,8 @@ function draw(now) {
 }
 
 pauseButton.addEventListener('click', () => {
-  if (operationBusy || faulted) return;
   try {
-    running = !running;
-    host.clearInput();
-    host.stopVoices();
-    resetClock('pause', true);
-    updateControls();
-    // A key can arrive before the next animation frame after Resume.
-    // Admit physical input synchronously at the transport boundary.
-    updateHost();
-    canvas.focus();
+    setPaused(playing());
   } catch (error) {
     fail(error);
   }
@@ -556,7 +643,9 @@ new ResizeObserver(() => {
       clock: clockAccounting.report(accumulator),
       runtime_generation: runtimeGeneration.generation,
       session: simulation ? sessionStatus(simulation) : null,
+      controls: { running: playing(), registered: playerControls() },
       transition_loading: transitionLoading,
+      preloading: worldPreloader.status(),
       interpolation: presentationClock.status(),
       devices: host.deviceState(),
     }),
@@ -572,6 +661,7 @@ new ResizeObserver(() => {
         scene_revision: manifest?.scene_revision ?? null,
         tick: simulation?.current_tick?.() ?? tick,
         session: simulation ? sessionStatus(simulation) : null,
+        controls: { running: playing(), registered: playerControls() },
       },
       runtime: simulation?.runtime_profile_json
         ? JSON.parse(simulation.runtime_profile_json())
@@ -596,6 +686,7 @@ new ResizeObserver(() => {
             frames,
             tick,
             session: simulation ? sessionStatus(simulation) : null,
+            controls: { running: playing(), registered: playerControls() },
             devices: host.deviceState(),
             world_id: scene?.format === 'engine-world' ? scene.root_scene : null,
             dropped_seconds: droppedSeconds,

@@ -427,6 +427,7 @@ pub(super) fn xy_draws<'a>(quads: &[sprites::Quad<'a>], chunks: &[Chunk<'a>]) ->
             && last.linear == quad.linear
             && last.additive == quad.additive
             && last.surface == quad.surface
+            && last.normal_texture == quad.normal_texture
         {
             last.end += 1;
             continue;
@@ -434,6 +435,7 @@ pub(super) fn xy_draws<'a>(quads: &[sprites::Quad<'a>], chunks: &[Chunk<'a>]) ->
         result.push(XyDraw::Quads(sprites::QuadBatch {
             texture: quad.texture,
             surface: quad.surface,
+            normal_texture: quad.normal_texture,
             linear: quad.linear,
             additive: quad.additive,
             start: index as u32,

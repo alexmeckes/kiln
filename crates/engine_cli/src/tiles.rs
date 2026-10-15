@@ -12,6 +12,7 @@ use engine_features::{LEVEL_DERIVED_COMPONENTS, LEVEL_MAP, LevelMap, ResolvedTil
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 mod changes;
+mod chunks;
 mod schema;
 
 use changes::cell_changes;
@@ -20,6 +21,19 @@ pub use schema::request_schema;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TilesRequest {
+    ChunkInspect {
+        scene: String,
+        map: String,
+        #[serde(default)]
+        center: Option<[i32; 2]>,
+    },
+    ChunkPrepare {
+        scene: String,
+        map: String,
+        document_revision: String,
+        validation_catalog: String,
+        candidate: Box<engine_features::ChunkedLevelMap>,
+    },
     Inspect {
         scene: String,
         #[serde(default)]
@@ -48,7 +62,9 @@ pub enum TilesRequest {
 impl TilesRequest {
     fn scene(&self) -> &str {
         match self {
-            Self::Inspect { scene, .. }
+            Self::ChunkInspect { scene, .. }
+            | Self::ChunkPrepare { scene, .. }
+            | Self::Inspect { scene, .. }
             | Self::Prepare { scene, .. }
             | Self::Preview { scene, .. } => scene,
         }
@@ -122,6 +138,24 @@ impl Project {
             "compared_cells": engine_features::MAX_LEVEL_CELLS * 2,
         });
         match request {
+            TilesRequest::ChunkInspect { map, center, .. } => {
+                chunks::inspect(self, &loaded, &map, center, &mut result)?
+            }
+            TilesRequest::ChunkPrepare {
+                map,
+                document_revision,
+                validation_catalog,
+                candidate,
+                ..
+            } => chunks::prepare(
+                self,
+                &loaded,
+                &map,
+                &document_revision,
+                &validation_catalog,
+                *candidate,
+                &mut result,
+            )?,
             TilesRequest::Inspect { map, .. } => {
                 let ids: Vec<_> = match map {
                     Some(id) => vec![id],

@@ -29,6 +29,45 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
     {
         return Err("Particle capacity must be 1..2048, rate 0..12000/s, burst 0..8192".into());
     }
+    if !source.soft_distance.is_finite()
+        || !(0. ..=100.).contains(&source.soft_distance)
+        || (source.soft_distance > 0. && source.dimension != ParticleDimension::Billboard)
+    {
+        return Err("Soft particles require billboards and fade distance 0..100".into());
+    }
+    if let Some(mesh) = &source.mesh
+        && (!crate::asset_id(mesh)
+            || source.texture.is_some()
+            || source.blend != ParticleBlend::Alpha
+            || source.soft_distance != 0.)
+    {
+        return Err(
+            "Mesh particles require a SHA256 GLB, alpha blending, no atlas and no soft fade".into(),
+        );
+    }
+    if let Some(c) = &source.collision
+        && (source.space != ParticleSpace::World
+            || !(1..=16).contains(&c.max_hits)
+            || !c.restitution.is_finite()
+            || !(0. ..=1.).contains(&c.restitution)
+            || !c.friction.is_finite()
+            || !(0. ..=1.).contains(&c.friction))
+    {
+        return Err(
+            "Particle collisions require world space, max_hits 1..16 and restitution/friction 0..1"
+                .into(),
+        );
+    }
+    if source.sub_emitters.len() > 2
+        || source
+            .sub_emitters
+            .iter()
+            .any(|s| !(1..=16).contains(&s.count) || uuid::Uuid::parse_str(&s.target).is_err())
+    {
+        return Err(
+            "Particles allow at most two sub-emitters with UUID targets and count 1..16".into(),
+        );
+    }
     validate_shapes(source)?;
     validate_timed_bursts(source)?;
     if source.lifetime_ticks[0] == 0
@@ -191,6 +230,8 @@ pub fn validate_particle_state(state: &ParticleState) -> Result<(), String> {
     if !crate::asset_id(&state.source_hash)
         || state.elapsed_ticks > engine_core::MAX_TICK
         || state.emission_ticks > state.elapsed_ticks
+        || state.sub_emitted > engine_core::MAX_TICK
+        || state.sub_dropped > engine_core::MAX_TICK
         || state.rate_remainder >= 60
         || state.particles.len() > MAX_PARTICLES_PER_EMITTER as usize
         || state.pending.len() > MAX_PARTICLE_BURSTS
@@ -205,6 +246,9 @@ pub fn validate_particle_state(state: &ParticleState) -> Result<(), String> {
     let mut last = None;
     let mut validated_frame = None;
     for particle in &state.particles {
+        if let Some(motion) = &particle.motion {
+            dynamics::validate_motion(motion)?;
+        }
         if particle.serial >= state.next_serial
             || last.is_some_and(|v| v >= particle.serial)
             || particle.lifetime_ticks == 0
@@ -269,6 +313,19 @@ pub(crate) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
             ));
         }
     }
+    let sources: std::collections::BTreeMap<_, _> = scene
+        .entities
+        .iter()
+        .filter_map(|(id, e)| {
+            e.components
+                .get(PARTICLE_EMITTER)
+                .and_then(|v| serde_json::from_value::<ParticleEmitter>(v.clone()).ok())
+                .map(|s| (id.clone(), s))
+        })
+        .collect();
+    if let Err(error) = validate_graph(&sources) {
+        errors.push(Diagnostic::new("particle_links", "/entities", error));
+    }
     if count > MAX_PARTICLE_EMITTERS || capacity > u64::from(MAX_WORLD_PARTICLES) {
         errors.push(Diagnostic::new(
             "particle_capacity",
@@ -286,6 +343,68 @@ pub(super) fn validate_population(world: &EngineWorld) -> Result<(), String> {
         .sum();
     if ids.len() > MAX_PARTICLE_EMITTERS || capacity > u64::from(MAX_WORLD_PARTICLES) {
         return Err("Particle world exceeds 64 emitters or 8192 reserved slots".into());
+    }
+    let sources = ids
+        .iter()
+        .map(|id| {
+            (
+                id.clone(),
+                world.get::<ParticleEmitter>(id).unwrap().clone(),
+            )
+        })
+        .collect();
+    validate_graph(&sources)?;
+    for id in ids {
+        if let Some(c) = &world.get::<ParticleEmitter>(&id).unwrap().collision {
+            dynamics::adapter(world, c)?;
+        }
+    }
+    Ok(())
+}
+fn validate_graph(
+    sources: &std::collections::BTreeMap<String, ParticleEmitter>,
+) -> Result<(), String> {
+    if sources
+        .values()
+        .filter(|s| s.mesh.is_some())
+        .map(|s| u64::from(s.capacity))
+        .sum::<u64>()
+        > 256
+    {
+        return Err("At most 256 reserved mesh particle slots per world".into());
+    }
+    if sources
+        .values()
+        .filter(|s| s.collision.is_some())
+        .map(|s| u64::from(s.capacity))
+        .sum::<u64>()
+        > 512
+    {
+        return Err("At most 512 reserved colliding particle slots per world".into());
+    }
+    fn visit(
+        id: &str,
+        sources: &std::collections::BTreeMap<String, ParticleEmitter>,
+        path: &mut Vec<String>,
+    ) -> Result<(), String> {
+        if path.iter().any(|n| n == id) {
+            return Err("Sub-emitter graph contains a cycle".into());
+        }
+        if path.len() >= 8 {
+            return Err("Sub-emitter graph exceeds depth 8".into());
+        }
+        let source = sources
+            .get(id)
+            .ok_or("Sub-emitter target must be an emitter in the same world")?;
+        path.push(id.into());
+        for child in &source.sub_emitters {
+            visit(&child.target, sources, path)?;
+        }
+        path.pop();
+        Ok(())
+    }
+    for id in sources.keys() {
+        visit(id, sources, &mut Vec::new())?;
     }
     Ok(())
 }
@@ -363,6 +482,22 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
             Mat4::IDENTITY
         };
         for particle in &state.particles {
+            match (&source.collision, &particle.motion) {
+                (None, None) => {}
+                (Some(c), Some(m)) if m.hits < c.max_hits && m.hits <= particle.age_ticks => {
+                    if particle.age_ticks == 0
+                        && Some(m.clone())
+                            != dynamics::birth_motion(
+                                source,
+                                particle.serial,
+                                particle.birth_frame,
+                            )?
+                    {
+                        return Err("Newborn particle motion disagrees with sampled birth".into());
+                    }
+                }
+                _ => return Err("Particle physical motion disagrees with source or age".into()),
+            }
             if particle.lifetime_ticks != runtime::lifetime(source, particle.serial)
                 || particle.born_tick > world.tick()
                 || u64::from(particle.age_ticks) > world.tick() - particle.born_tick

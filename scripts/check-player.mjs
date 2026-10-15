@@ -7,6 +7,7 @@ import {
   readBounded,
   loadRenderAssets,
   RuntimeGeneration,
+  WorldAssetPreloader,
   PresentationClock,
   BrowserProfiler,
   FixedStepAccounting,
@@ -14,6 +15,7 @@ import {
   sessionStatus,
   recoverableTransition,
   retainRenderAssets,
+  updateMeshStreaming,
   admitPreparedScene,
   verifyWorldPayload,
   verifyWorldIdentity,
@@ -81,6 +83,20 @@ class FakeHost {
   }
 }
 class FakeSimulation {
+  player_controls_json() {
+    return JSON.stringify(this.controls ?? null);
+  }
+  set_player_paused(paused) {
+    this.controls.paused = paused;
+  }
+  map_input(json) {
+    const sample = JSON.parse(json);
+    return JSON.stringify({
+      actions: {
+        pause: sample.keys?.includes('KeyP') || sample.gamepads?.[0]?.buttons?.[0] ? 1 : 0,
+      },
+    });
+  }
   set_profiling(enabled) {
     this.profiling = enabled;
   }
@@ -98,7 +114,7 @@ class FakeSimulation {
       format: 'fixture',
       build: 'fixture-a',
       label,
-      checkpoint: { tick: this.tick ?? 1 },
+      checkpoint: { tick: this.tick ?? 1, controls: this.controls ?? null },
     });
   }
   saved_candidate(json) {
@@ -112,6 +128,7 @@ class FakeSimulation {
     if (save.build !== 'fixture-a') throw new Error('Incompatible compiled application');
     if (save.corrupt) throw new Error('Invalid save checksum');
     this.tick = save.checkpoint.tick;
+    this.controls = save.checkpoint.controls;
   }
   free() {
     this.freed = true;
@@ -152,6 +169,7 @@ const renderer = {
 const context = vm.createContext({
   GameHost: FakeHost,
   RuntimeGeneration,
+  WorldAssetPreloader,
   PresentationClock,
   BrowserProfiler,
   FixedStepAccounting,
@@ -159,6 +177,7 @@ const context = vm.createContext({
   sessionStatus,
   recoverableTransition,
   retainRenderAssets,
+  updateMeshStreaming,
   admitPreparedScene,
   verifyWorldPayload,
   verifyWorldIdentity,
@@ -464,3 +483,55 @@ const afterWaitClock = context.window.enginePlayer.progress().clock;
 assert(Math.abs(afterWaitClock.accumulator_seconds - (0.04 - 2 / 60)) < 1e-12);
 assert.equal(afterWaitClock.reset_discarded_seconds, beforeWaitDiscarded);
 assert(Math.abs(afterWaitClock.reconciliation_error_seconds) < 1e-12);
+
+// A game-paused save has one resume path, shared by toolbar and mapped input.
+vm.runInContext("simulation.controls={pause_action:'pause',paused:false}; running=true;", context);
+element('pause').listeners.get('click')();
+assert.equal(vm.runInContext('simulation.controls.paused', context), true);
+await vm.runInContext('saveSlot()', context);
+await vm.runInContext('loadSlot()', context);
+assert.equal(vm.runInContext('simulation.controls.paused', context), true);
+assert.equal(vm.runInContext('playing()', context), false);
+element('pause').listeners.get('click')();
+assert.equal(vm.runInContext('simulation.controls.paused', context), false);
+assert.equal(vm.runInContext('host.enabled', context), true);
+assert.equal(vm.runInContext("host.onControlSample({keys:['KeyP']},false)", context), true);
+assert.equal(vm.runInContext('playing()', context), false);
+vm.runInContext("host.onControlSample({keys:['KeyP']},true)", context);
+assert.equal(vm.runInContext('playing()', context), false, 'Key repeats do not resume');
+await vm.runInContext('saveSlot()', context);
+await vm.runInContext('loadSlot()', context);
+vm.runInContext("host.onControlSample({keys:['KeyP']},false)", context);
+assert.equal(vm.runInContext('simulation.controls.paused', context), false);
+assert.equal(vm.runInContext('playing()', context), true, 'One mapped key resumes a loaded pause');
+vm.runInContext("host.onControlAction('pause',1)", context);
+assert.equal(vm.runInContext('playing()', context), false, 'UI pause uses the same authority');
+console.log(
+  'Registered controls: toolbar, mapped key, repeat, UI, paused save and single resume passed',
+);
+
+vm.runInContext(
+  'host.sampleGamepads=()=>[{buttons:[1]}]; pauseGamepadHeld=false; pollPauseGamepad()',
+  context,
+);
+assert.equal(vm.runInContext('playing()', context), true, 'Gamepad can resume');
+vm.runInContext('pollPauseGamepad()', context);
+assert.equal(vm.runInContext('playing()', context), true, 'Held gamepad does not toggle twice');
+vm.runInContext(
+  'host.sampleGamepads=()=>[]; pollPauseGamepad(); host.sampleGamepads=()=>[{buttons:[1]}]; pollPauseGamepad()',
+  context,
+);
+assert.equal(
+  vm.runInContext('playing()', context),
+  false,
+  'Released and re-pressed gamepad pauses',
+);
+
+vm.runInContext('loadingAssets=true; updateControls()', context);
+assert.equal(
+  element('pause').disabled,
+  true,
+  'Pause cannot advertise an unavailable asset-loading command',
+);
+vm.runInContext('loadingAssets=false; updateControls()', context);
+assert.equal(element('pause').disabled, false);

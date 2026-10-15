@@ -1,0 +1,283 @@
+# Verify a game from source to browser
+
+Run the supported command after finishing source edits:
+
+```sh
+cargo build -p engine_cli --locked
+./target/debug/engine verify \
+  --project /absolute/my-game \
+  --output /absolute/my-game/.engine/evidence/acceptance-01
+```
+
+Requires Python 3.9+, Node 22+, the pinned Rust/Wasm/bindgen tools, and this SDK's
+`npm ci` dependencies. The command resolves the verifier from the project’s declared SDK. Install Chromium with `npx playwright install chromium` if
+neither Playwright Chromium nor local Google Chrome is available. `--python` and `--node` select interpreter executables. The underlying
+`python3 scripts/verify-game.py` entry point remains supported, with `--engine`
+for selecting its CLI. `engine verify` returns the usual JSON envelope and exits
+nonzero for any failed stage. `--mode full` is the default.
+
+For the development loop, use an explicit iteration run:
+
+```sh
+./target/debug/engine verify --project /absolute/my-game --mode iteration \
+  --output /absolute/my-game/.engine/evidence/iteration-01
+```
+
+| Check | `iteration` | `full` (default) |
+| --- | --- | --- |
+| Matching development native/Wasm build | Required | Required |
+| Rust tests and declared scenarios | Required | Required |
+| Authored UI at configured viewports | Required | Required |
+| Exact native/Wasm parity and JSON save continuation | Required | Required |
+| Final authored-source and selected-build freshness | Required | Required |
+| Release export | Skipped | Required |
+| Live UI, rendering and project browser hook | Skipped | Required |
+
+Iteration requires Python, Node and the Rust/Wasm/bindgen tools, but does not launch
+a browser or require Chromium. It validates the same authored configuration and
+hook path, while leaving the hook unexecuted. A stale retained release does not
+block iteration. Run full verification before accepting an exported game.
+
+Both the compact command result and `report.json` include `mode`, `coverage`,
+`browser_backend` and `full_acceptance`. Coverage entries are `passed`, `skipped`
+or `not_completed`; logs explain an incomplete stage. `passed:true` means the
+requested mode passed. **`full_acceptance:true` requires a successful full run
+with `--backend both`**. Iteration and explicitly narrowed browser runs always
+report `full_acceptance:false`. This remains bounded acceptance of the declared
+checks, not proof of game completeness.
+
+The output directory must be new, outside the project or beneath its
+`.engine/evidence/`. Successful full runs leave a standalone package in `OUTPUT/player`,
+screenshots and browser reports in `OUTPUT/browser`, and a compact `report.json`
+linking every stage's full JSON response and stderr log. Stdout is one compact
+JSON result; progress goes to stderr. Iteration retains the same development
+evidence and report without a player package or browser directory. Nonzero exit
+means the requested workflow did not pass.
+
+Progress identifies each stage, elapsed seconds and its retained stderr log.
+While a command runs, the coordinator emits a heartbeat every 15 seconds. Build
+children report lock waiting, dependency resolution, source observation, artifact
+verification, native/Wasm Cargo, staging and scenario phases, with five-second
+phase heartbeats. A heartbeat means the phase is still open, not a percentage or
+proof that the compiler is making progress. `ended`/`finished` records describe
+process lifetime; only the final result establishes success.
+
+The report retains the development rebuild plan, actual artifact actions,
+compilation/staging timings and Cargo's fresh/compiled artifact counts. Rust test
+and scenario timings are separate. A `compiled` build action means Cargo ran;
+zero compiled artifacts means Cargo reused its outputs. Tests still execute on
+every verification. An unchanged verified bundle skips native/Wasm Cargo entirely.
+Warm reuse clears the old publication's Cargo capture metadata so earlier compiler
+work cannot be mistaken for work done in the current attempt.
+
+For iteration measurements, run into a fresh evidence directory after each edit
+and compare the same stage names in `report.json`. Measure unchanged, scene-only,
+CLI-authoring-only and gameplay-source edits separately. Compare build plans and
+artifact counts alongside wall time; machine load, cache temperature and profile
+changes can dominate a single sample. Compare runs using the same mode. Scene
+edits still run validation, scenarios and parity even when compiled artifacts are
+reused; full mode also runs export and browser checks.
+
+## Complete declared suite
+
+`engine test-suite --project ROOT` observes every scenario declared in `engine.toml`
+without compiling, selecting an application or running game startup. It returns
+ordered case paths, exact revisions, a manifest revision and a `suite_id` binding
+all source bytes, declaration order and the canonical project root. `engine verify`
+uses this operation before and after building. Scenario bytes are checked again
+before replay and at completion; source/build guards cover the remaining stages.
+Never refresh a conflicting pin just to continue an old verification run.
+
+Verification supports the manifest's maximum of **128 scenarios**, the ordinary
+scenario limit of **100,000 ticks per case**, and an **8 MiB complete pinned suite**
+(including encoded sources/requests). It does not inherit change evaluation's
+eight-case, 10,000-tick-per-case or 20,000-tick-per-side limits. Those limits remain
+on `engine change` plans. Both verification modes require every declared case;
+no case is sampled or silently omitted. Keep regression cases in the manifest,
+including proximity, partial progress and reset cases previously run separately.
+
+Native tests and parity replay emit each case's path, one-based index, total and
+elapsed time. Replay reports distinguish native execution, scene preparation and
+Wasm parity/save continuation. The simulation report is updated at case/phase
+boundaries, so an interrupted run retains its active case. A failed case records
+its path, phase and error; `not_run` lists the remaining cases and the overall
+result stays failed. Timings are observations, not coverage claims. The existing
+per-child deadline still bounds the complete simulation stage.
+
+## Sequence and failure behavior
+
+1. Validate declared manifest paths without compiling. Create scene and scenario
+   files before listing them in `engine.toml`; `manifest_input_missing` identifies
+   the field and path. The runner does not invent placeholder passing tests.
+2. Build/select matching development native and Wasm artifacts, then discover the
+   project through the public CLI. At least one declared scenario is required.
+3. Run `engine test`, checking both the transport envelope and `result.passed`.
+   Failed assertions stop the workflow even when the transport returned `ok:true`.
+4. Check every discovered authored scene using Rust UI layout at all configured
+   viewports. Unexpected diagnostics stop acceptance before export; retain
+   `ui/report.json` and each full layout.
+5. Replay every declared scenario using the selected native and Wasm application.
+   Require exact final snapshots and serialized save continuation in both runtimes,
+   including loading the native save into Wasm. Retain `simulation/report.json`.
+6. Verify selected build identity, SDK freshness and the authored-content guard.
+   Iteration ends here with explicit skipped export/browser coverage. Full mode
+   exports a fresh release player, preserving the selected development build.
+7. Serve that package on an owned ephemeral loopback port. Verify WebGL and WebGPU
+   independently at 1280×800; assert the exported build ID, submitted frames,
+   advancing ticks, absence of runtime/browser/network errors and asset hashes.
+   Resize the live player through the same UI viewports, check Rust diagnostics,
+   and capture each viewport before running an optional game hook.
+8. Recheck authored content, package bytes, selected development identity and
+   retained release freshness. Only then mark the complete run passed.
+
+No stage rebuilds or retries *after a detected change* to turn earlier evidence
+into success. Stop editing, inspect the failed stage's logs, and run again into a
+new directory. Partial output remains for diagnosis and must not be treated as an
+accepted package. Each child command has a deadline (`--timeout`, 1800 seconds by
+default); on Unix, timeout/interruption terminates the runner's own process group.
+Windows terminates the direct child only. Browser phases have their own deadline
+(`--browser-timeout`, 120 seconds by default).
+
+The runner sequences its own commands; it does not lock out editors, unrelated
+build processes or hostile writers. File/freshness guards are checked between
+stages and cannot detect an edit that is reverted between observations. Public
+build/export publication guards remain authoritative. Keep source quiescent while
+running acceptance. Hidden/generated directories are excluded from the additional
+content inventory; the engine independently tracks its declared build inputs.
+
+## Project configuration and UI checks
+
+The command automatically reads authored `verification.json` if present. `--config`
+selects another authored project file; `--browser-check` overrides the configured
+hook. Config and hook must stay outside generated/hidden folders and participate
+in the source guard. No configuration is required for the default checks.
+
+```json
+{
+  "browser_check": "tools/check-player.mjs",
+  "ui": {
+    "viewports": [[1280, 720], [390, 844], [844, 390]],
+    "allow": []
+  }
+}
+```
+
+Omit `browser_check` until a real project hook exists. UI checks consume the
+engine's existing layout diagnostics: clipped/offscreen UI, overflow, overlapping
+controls and small hit targets. They also flag measured-text truncation and
+unsupported glyphs. The default policy fails on every diagnostic. For intentional
+scrolling or another reviewed exception, add an exact entity/code allowance:
+
+```json
+{"entity":"84000000-0000-4000-8000-000000000001","code":"ui_clipped","reason":"This row intentionally scrolls inside the inventory panel"}
+```
+
+Allowances apply to that UUID and code across scenes/viewports; they never suppress
+other codes or a truncated diagnostic report. Every used allowance and its reason
+remain in the report. Inspect before allowing: automatic suppression of scrolling
+could hide an accidentally unreachable control. Viewports are configurable (1–16).
+
+Authored inspection executes no game startup. Live inspection checks the initial
+running state in each browser viewport; it does not visit every menu or gameplay
+state. Browser viewport sizes include player chrome, so live content dimensions
+can differ from the standalone authored canvas sizes. Reports retain actual layout
+viewports. Legacy text without `engine.ui_text@1` has no font measurement; its box
+is checked but glyph overflow needs a screenshot or game hook. These are layout
+checks, not visual quality or accessibility certification.
+
+## Native/Wasm parity and save continuation
+
+Each scenario uses `checkpoint_at` when declared, otherwise its midpoint. This is
+an **input-frame boundary**, from zero through `ticks`, not the simulation tick:
+registered pause controls can freeze the clock while admitting resume input.
+The native scenario's `continuation` result retains the serialized save envelope,
+restored final snapshot and pass/fail result. The verifier also round-trips a Wasm
+save through JSON and loads the native save into Wasm, checks both restored states
+immediately, then replays the same remaining input frames. Every final snapshot
+must match exactly; there are no ignored fields or numeric tolerances. First
+mismatch paths and both snapshots are retained on failure.
+
+Scene and world-session scenarios are supported, including admitted travel.
+At least one declared case must continue after its checkpoint. Choose additional
+cases or explicit boundaries for moving physics, held buttons, pause, active
+effects and world travel. A midpoint alone does not cover every save state. Seeds
+must fit the Wasm API's unsigned 32-bit range; unsupported seeds fail explicitly.
+
+This proves final-state parity for the declared traces and one checkpoint per
+case in the selected development build. It does not compare every intermediate
+native tick, import Wasm saves back into native, prove arbitrary gameplay, or
+establish release-build parity. The separately built release package is checked
+in a real browser. Save files in evidence may contain game progress.
+
+## Browser readiness and game-specific checks
+
+Use `--backend webgl` or `--backend webgpu` to narrow an explicitly recorded check.
+`both` is the default and requires both; it never silently falls back. `webgl2` is
+accepted as an alias for `webgl` by these verification scripts. The player's URL
+still uses `backend=webgl`, `webgpu` or `auto`.
+
+Browser readiness means `window.enginePlayer.ready` resolved after asset admission
+and the first submitted frame. The runner waits for the observation API before
+awaiting that promise. Do not use `networkidle` as a game readiness condition:
+polling or background requests can keep the network busy after a usable frame.
+Startup errors and readiness deadlines are retained per backend, with screenshots
+when capture is possible. Browser contexts and the static server are closed.
+Requests cancelled by Chromium (`net::ERR_ABORTED`, including obsolete requests
+during reload) are retained separately from network failures. They do not bypass
+readiness, advancing-frame, runtime-fault or final build/backend identity checks.
+
+Default browser checks establish launch/render/tick health. They do **not** prove
+gameplay completion, physical audio output, enjoyment or performance. Simulation
+parity is established by the separate scenario stage above. Add game-specific acceptance through a trusted
+ES module under the project's authored `tools/` directory:
+
+```js
+// tools/check-player.mjs
+import assert from 'node:assert/strict';
+
+export async function check({ page, backend, output }) {
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(
+    () => enginePlayer.snapshot().resources['my_game.run@1'].phase === 'running',
+  );
+  await page.keyboard.down('ArrowRight');
+  try {
+    await page.waitForFunction(
+      () => enginePlayer.snapshot().resources['my_game.run@1'].reached_exit,
+    );
+  } finally {
+    await page.keyboard.up('ArrowRight');
+  }
+  assert.equal(await page.locator('#error').isVisible(), false);
+  return { checks: ['start and reach exit'], backend };
+}
+```
+
+Replace those resource names and assertions with the actual game's contracts.
+Throw on failure or return an object with `passed: false`; other return values are
+retained as evidence.
+Use physical keyboard/pointer input and read-only snapshots. Include partial-run
+save/reload/continuation, pause under held input, restart, and win/loss where
+applicable. The hook is trusted local code and participates in the source guard:
+
+```sh
+python3 scripts/verify-game.py --project /absolute/my-game \
+  --output /absolute/my-game/.engine/evidence/acceptance-02 \
+  --browser-check /absolute/my-game/tools/check-player.mjs
+```
+
+To check an already exported package without compiling or selecting a build:
+
+```sh
+node scripts/verify-player.mjs --export /absolute/player \
+  --output /absolute/browser-evidence-01 --backend both
+```
+
+Run the workflow failure-path tests with `python3 scripts/check-verify-game.py`.
+`node scripts/check-verify-player.mjs` additionally exercises readiness rejection,
+deadlines, polling, mismatched build IDs and failing hooks in controlled browser
+fixtures. `node scripts/check-verify-simulation.mjs` exercises exact mismatch and broken
+continuation rejection. All three are included in CI.
+These exercise failed assertions, source/SDK/build changes, mismatched browser
+evidence, modified Wasm output, malformed command responses and deadlines; they
+are distinct from real browser and compiler integration checks.

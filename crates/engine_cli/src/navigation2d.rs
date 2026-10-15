@@ -24,6 +24,27 @@ pub struct Navigation2dCandidate {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Navigation2dRequest {
+    PlatformerPrepare {
+        scene: String,
+        graph: String,
+        document_revision: String,
+        validation_catalog: String,
+        recipe: engine_physics2d::PlatformerPrepare2d,
+    },
+    PlatformerInspect {
+        scene: String,
+        graph: String,
+    },
+    PlatformerRoute {
+        scene: String,
+        graph: String,
+        document_revision: String,
+        validation_catalog: String,
+        start: String,
+        goal: String,
+        radius: f32,
+        height: f32,
+    },
     Inspect {
         scene: String,
         grid: String,
@@ -52,7 +73,10 @@ pub enum Navigation2dRequest {
 impl Navigation2dRequest {
     fn scene(&self) -> &str {
         match self {
-            Self::Inspect { scene, .. }
+            Self::PlatformerPrepare { scene, .. }
+            | Self::PlatformerInspect { scene, .. }
+            | Self::PlatformerRoute { scene, .. }
+            | Self::Inspect { scene, .. }
             | Self::Prepare { scene, .. }
             | Self::Route { scene, .. } => scene,
         }
@@ -101,6 +125,24 @@ fn observed_grid(scene: &engine_model::Scene, id: &str) -> Result<Navigation2dCa
     })
 }
 
+fn observed_platformer(
+    scene: &engine_model::Scene,
+    id: &str,
+) -> Result<engine_physics2d::PlatformerGraph2d, CliError> {
+    let value = scene
+        .entities
+        .get(id)
+        .and_then(|e| e.components.get(engine_physics2d::PLATFORMER_GRAPH2D))
+        .ok_or_else(|| {
+            CliError::new(
+                "platformer_graph_missing",
+                "Selected entity lacks a platformer graph",
+                json!({"entity":id}),
+            )
+        })?;
+    serde_json::from_value(value.clone()).map_err(crate::serialization_error)
+}
+
 impl Project {
     pub fn navigation2d(&self, request: Navigation2dRequest) -> Result<Value, CliError> {
         // Resolve the current application before locks. Observation never builds
@@ -119,6 +161,98 @@ impl Project {
             "Conservative square clearance against declared grid cells and exclusions only. Physical geometry is not inferred; runtime followers report actual motor obstruction."
         );
         match request {
+            Navigation2dRequest::PlatformerPrepare {
+                graph,
+                document_revision,
+                validation_catalog,
+                recipe,
+                ..
+            } => {
+                check_guards(&loaded, &document_revision, &validation_catalog)?;
+                let original = loaded.model.entities.get(&graph).ok_or_else(|| {
+                    navigation_error(
+                        "Platformer preparation requires an existing graph destination entity"
+                            .into(),
+                    )
+                })?;
+                let prepared = engine_physics2d::prepare_platformer2d(&loaded.model, &recipe)
+                    .map_err(navigation_error)?;
+                let value = wire_value(&prepared.graph)?;
+                let operations = component_change_operations(
+                    &loaded.document_id,
+                    &graph,
+                    engine_physics2d::PLATFORMER_GRAPH2D,
+                    original
+                        .components
+                        .get(engine_physics2d::PLATFORMER_GRAPH2D),
+                    Some(&value),
+                )?;
+                let mut candidate = loaded.model.clone();
+                candidate
+                    .entities
+                    .get_mut(&graph)
+                    .unwrap()
+                    .components
+                    .insert(engine_physics2d::PLATFORMER_GRAPH2D.into(), value);
+                let registry =
+                    engine_runtime::application_registry().map_err(crate::runtime_error)?;
+                let diagnostics = candidate.validate_with_registry(&registry);
+                if !diagnostics.is_empty() {
+                    return Err(CliError::new(
+                        "platformer_candidate_invalid",
+                        "Complete prepared scene failed admission; existing graph goal references may need explicit updates",
+                        json!({"diagnostics":diagnostics}),
+                    ));
+                }
+                if serde_json::to_vec(&candidate)
+                    .map_err(crate::serialization_error)?
+                    .len()
+                    > engine_model::MAX_JSON_BYTES
+                {
+                    return Err(navigation_error(
+                        "Prepared scene exceeds persisted byte limit".into(),
+                    ));
+                }
+                {
+                    let _guard = self.observation_guard()?;
+                    self.validate_assets(&candidate)?;
+                }
+                result["entity"] = json!(graph);
+                result["preparation"] = wire_value(&prepared)?;
+                result["operations"] = json!(operations);
+                result["clearance_authority"] = json!(
+                    "Conservative fixed-box envelopes and capsule sweeps against authored convex tile polygons for the selected controller; moving bodies remain runtime obstacles. No startup or game callback executed. Publish these exact operations with the original response guards."
+                );
+            }
+            Navigation2dRequest::PlatformerInspect { graph, .. } => {
+                result["source"] = wire_value(&observed_platformer(&loaded.model, &graph)?)?;
+                result["entity"] = json!(graph);
+                result["clearance_authority"] = json!(
+                    "Explicit station/link graph only; physical landing, carrier support and obstruction are runtime observations."
+                );
+            }
+            Navigation2dRequest::PlatformerRoute {
+                graph,
+                document_revision,
+                validation_catalog,
+                start,
+                goal,
+                radius,
+                height,
+                ..
+            } => {
+                check_guards(&loaded, &document_revision, &validation_catalog)?;
+                let source = observed_platformer(&loaded.model, &graph)?;
+                let route =
+                    engine_physics2d::route_platformer2d(&source, &start, &goal, radius, height)
+                        .map_err(navigation_error)?;
+                result["entity"] = json!(graph);
+                result["route"] =
+                    json!({"status":if route.is_some(){"found"}else{"disconnected"},"links":route});
+                result["clearance_authority"] = json!(
+                    "Declared link envelopes only. A route is not physical clearance or successful traversal evidence."
+                );
+            }
             Navigation2dRequest::Inspect {
                 grid,
                 profile,
@@ -243,6 +377,9 @@ pub fn request_schema() -> Value {
     json!({
         "description": "Inspect, prepare or route on explicit world-XY navigation grids without startup or live physics. Rows advance +Y from the minimum corner. Touching blocked cells or the outer edge fails conservative square clearance.",
         "oneOf": [
+            {"type":"object","additionalProperties":false,"required":["action","scene","graph","document_revision","validation_catalog","recipe"],"properties":{"action":{"const":"platformer_prepare"},"scene":scene,"graph":{"type":"string","format":"uuid"},"document_revision":document,"validation_catalog":catalog,"recipe":{"type":"object","additionalProperties":false,"required":["actor","speed","max_flight_ticks"],"properties":{"actor":{"type":"string","format":"uuid"},"speed":{"type":"number","minimum":0.01,"maximum":100},"max_flight_ticks":{"type":"integer","minimum":1,"maximum":600}}}}},
+            {"type":"object","additionalProperties":false,"required":["action","scene","graph"],"properties":{"action":{"const":"platformer_inspect"},"scene":scene,"graph":{"type":"string","format":"uuid"}}},
+            {"type":"object","additionalProperties":false,"required":["action","scene","graph","document_revision","validation_catalog","start","goal","radius","height"],"properties":{"action":{"const":"platformer_route"},"scene":scene,"graph":{"type":"string","format":"uuid"},"document_revision":document,"validation_catalog":catalog,"start":{"type":"string","format":"uuid"},"goal":{"type":"string","format":"uuid"},"radius":{"type":"number","minimum":0.001,"maximum":100},"height":{"type":"number","minimum":0.002,"maximum":1000}}},
             {
                 "type": "object", "additionalProperties": false,
                 "required": ["action", "scene", "grid", "profile"],
@@ -266,7 +403,9 @@ pub fn request_schema() -> Value {
                             "frame": engine_features::navigation_grid2d_schema()
                         }
                     },
-                    "query": {"oneOf": [query, {"type": "null"}]}
+                    "query": {"oneOf": [
+            {"type":"object","additionalProperties":false,"required":["action","scene","graph"],"properties":{"action":{"const":"platformer_inspect"},"scene":scene,"graph":{"type":"string","format":"uuid"}}},
+            {"type":"object","additionalProperties":false,"required":["action","scene","graph","document_revision","validation_catalog","start","goal","radius","height"],"properties":{"action":{"const":"platformer_route"},"scene":scene,"graph":{"type":"string","format":"uuid"},"document_revision":document,"validation_catalog":catalog,"start":{"type":"string","format":"uuid"},"goal":{"type":"string","format":"uuid"},"radius":{"type":"number","minimum":0.001,"maximum":100},"height":{"type":"number","minimum":0.002,"maximum":1000}}},query, {"type": "null"}]}
                 }
             },
             {

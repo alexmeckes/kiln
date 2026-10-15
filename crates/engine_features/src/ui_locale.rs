@@ -11,6 +11,43 @@ use crate::{UI, UI_TEXT, UiElement, UiText};
 pub const UI_LOCALE: &str = "engine.ui_locale@1";
 pub const UI_LOCALE_STATE: &str = "engine.ui_locale_state@1";
 pub const UI_LOCALIZED: &str = "engine.ui_localized@1";
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(untagged)]
+pub enum UiMessage {
+    Text(String),
+    Plural(UiPluralTemplate),
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct UiPluralTemplate {
+    pub count: String,
+    pub forms: BTreeMap<String, String>,
+}
+impl From<String> for UiMessage {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+impl From<&str> for UiMessage {
+    fn from(value: &str) -> Self {
+        Self::Text(value.into())
+    }
+}
+fn plural_rules(language: &str) -> Result<intl_pluralrules::PluralRules, String> {
+    let locale: unic_langid::LanguageIdentifier =
+        language.parse().map_err(|_| "Invalid plural locale")?;
+    intl_pluralrules::PluralRules::create(
+        locale.clone(),
+        intl_pluralrules::PluralRuleType::CARDINAL,
+    )
+    .or_else(|_| {
+        intl_pluralrules::PluralRules::create(
+            unic_langid::LanguageIdentifier::from_parts(locale.language, None, None, &[]),
+            intl_pluralrules::PluralRuleType::CARDINAL,
+        )
+    })
+    .map_err(|_| format!("No pinned cardinal plural rules for {language}"))
+}
 pub const UI_LOCALE_CHANNEL: &str = "engine.ui.locale@1";
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -19,7 +56,7 @@ pub struct UiLocale {
     pub initial: String,
     #[serde(default)]
     pub fallbacks: Vec<String>,
-    pub dictionaries: BTreeMap<String, BTreeMap<String, String>>,
+    pub dictionaries: BTreeMap<String, BTreeMap<String, UiMessage>>,
 }
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +74,12 @@ pub struct UiLocalized {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiLocalizationReport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plural_category: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plural_form: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plural_rules_locale: Option<String>,
     pub catalog: String,
     pub key: String,
     pub selected: String,
@@ -98,11 +141,37 @@ pub fn validate_ui_locale(locale: &UiLocale) -> Result<(), String> {
             return Err("Invalid locale name or dictionary exceeds 512 keys".into());
         }
         for (key, value) in dictionary {
-            bytes += key.len() + value.len();
-            if !name(key) || value.len() > 4096 || bytes > 256 * 1024 {
-                return Err("Locale catalog key, template or 256 KiB budget exceeded".into());
+            let templates: Vec<&str> = match value {
+                UiMessage::Text(text) => vec![text],
+                UiMessage::Plural(plural) => {
+                    plural_rules(language)?;
+                    if !name(&plural.count)
+                        || !plural.forms.contains_key("other")
+                        || plural.forms.keys().any(|k| {
+                            !["zero", "one", "two", "few", "many", "other"].contains(&k.as_str())
+                        })
+                    {
+                        return Err("Plural template needs named count, required other and known cardinal categories".into());
+                    }
+                    let mut expected = None;
+                    for template in plural.forms.values() {
+                        let mut args = template_arguments(template)?;
+                        args.insert(plural.count.clone());
+                        if expected.as_ref().is_some_and(|old| old != &args) {
+                            return Err("Plural forms must use the same named arguments (count may be implicit)".into());
+                        }
+                        expected = Some(args);
+                    }
+                    plural.forms.values().map(String::as_str).collect()
+                }
+            };
+            for template in templates {
+                bytes += key.len() + template.len();
+                if !name(key) || template.len() > 4096 || bytes > 256 * 1024 {
+                    return Err("Locale catalog key,template or256KiB budget exceeded".into());
+                }
+                template_arguments(template)?;
             }
-            template_arguments(value)?;
         }
     }
     Ok(())
@@ -147,7 +216,41 @@ pub fn resolve_localized_text(
                 localized.key
             )
         })?;
-    let expected = template_arguments(template)?;
+    let (template, plural_category, plural_form, count) = match template {
+        UiMessage::Text(text) => (text, None, None, None),
+        UiMessage::Plural(plural) => {
+            let count = localized
+                .arguments
+                .get(&plural.count)
+                .ok_or("Plural count argument missing")?;
+            let n: u64 = count
+                .parse()
+                .map_err(|_| "Plural count must be a canonical unsigned integer string")?;
+            if n > 9_007_199_254_740_991 || n.to_string() != *count {
+                return Err("Plural count must be canonical and <=2^53-1".into());
+            }
+            let category = format!(
+                "{:?}",
+                plural_rules(resolved)?.select(n).map_err(str::to_string)?
+            )
+            .to_lowercase();
+            let form = if plural.forms.contains_key(&category) {
+                category.clone()
+            } else {
+                "other".into()
+            };
+            (
+                &plural.forms[&form],
+                Some(category),
+                Some(form),
+                Some(&plural.count),
+            )
+        }
+    };
+    let mut expected = template_arguments(template)?;
+    if let Some(count) = count {
+        expected.insert(count.clone());
+    }
     if expected != localized.arguments.keys().cloned().collect() {
         return Err("Localization arguments must exactly match template placeholders".into());
     }
@@ -168,7 +271,15 @@ pub fn resolve_localized_text(
     if text.len() > 8192 {
         return Err("Localized output exceeds 8192 bytes".into());
     }
+    let plural_rules_locale = if plural_category.is_some() {
+        Some(plural_rules(resolved)?.get_locale().to_string())
+    } else {
+        None
+    };
     Ok(UiLocalizationReport {
+        plural_rules_locale,
+        plural_category,
+        plural_form,
         catalog: localized.catalog.clone(),
         key: localized.key.clone(),
         selected: selected.into(),
@@ -239,7 +350,7 @@ pub fn ui_locale_message(entity: &str, edit: UiLocaleEdit) -> Result<InputMessag
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<UiLocale>(UI_LOCALE,json!({"description":"Explicit locale catalog. No implicit browser locale; ordered fallback, literal named interpolation, no plural/shaping rules.","fields":{"initial":"known locale id","fallbacks":"up to 4 distinct known locale ids","dictionaries":"up to 16 locale -> (up to 512 key -> template) maps, 256 KiB total"}}),validate_ui_locale)?;
+    builder.register_component::<UiLocale>(UI_LOCALE,json!({"description":"Explicit locale catalog. No implicit browser locale; ordered fallback, literal named interpolation and cardinal plural messages with pinned CLDR rules.","fields":{"initial":"known locale id","fallbacks":"up to 4 distinct known locale ids","dictionaries":"up to16 locale -> (up to512 key -> string or {count,forms:{one?,other,...}}) maps;256KiB total; cardinal CLDR37, exact locale then language rules; required other"}}),validate_ui_locale)?;
     builder.register_component::<UiLocaleState>(UI_LOCALE_STATE,json!({"scope":"runtime","requires":[UI_LOCALE],"fields":{"selected":"known locale id","revision":"integer 0..MAX_TICK"}}),|state|if name(&state.selected)&&state.revision<=engine_core::MAX_TICK{Ok(())}else{Err("Invalid locale state".into())})?;
     builder.register_component::<UiLocalized>(UI_LOCALIZED,json!({"requires":[UI],"entity_references":["/catalog"],"description":"Replaces plain UI label. Cannot coexist with resource binding or explicit rich text spans. {name} interpolations are literal strings.","fields":{"catalog":{"type":"string","format":"uuid"},"key":"bounded dictionary key","arguments":"up to 16 named literal string arguments"}}),validate_ui_localized)?;
     builder

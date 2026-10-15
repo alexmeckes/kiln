@@ -3,6 +3,15 @@ use engine_core::EngineWorld;
 use glam::{Mat4, Vec3};
 use std::collections::BTreeSet;
 
+pub fn particle_mesh_ids(world: &EngineWorld) -> Vec<String> {
+    world
+        .query::<ParticleEmitter>()
+        .into_iter()
+        .filter_map(|id| world.get::<ParticleEmitter>(&id)?.mesh.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
 pub fn particle_texture_ids(world: &EngineWorld) -> Vec<String> {
     world
         .query::<ParticleEmitter>()
@@ -45,6 +54,9 @@ pub(super) fn particle_position(
     particle: &Particle,
     local_frame: Mat4,
 ) -> Result<Vec3, String> {
+    if let Some(motion) = &particle.motion {
+        return Ok(Vec3::from_array(motion.position));
+    }
     let frame = Mat4::from_cols_array_2d(&particle.birth_frame);
     let start = frame.transform_point3(sampling::position(source, particle.serial));
     let velocity = frame.transform_vector3(sampling::velocity(source, particle.serial));
@@ -108,6 +120,8 @@ pub(super) fn render_particle(
         color,
         uv_rect,
         texture: source.texture.as_ref().map(|t| t.asset.clone()),
+        mesh: source.mesh.clone(),
+        soft_distance: source.soft_distance,
         dimension: source.dimension,
         blend: source.blend,
         layer: source.layer,

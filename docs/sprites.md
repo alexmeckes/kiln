@@ -38,6 +38,49 @@ UTF-8 bytes. A clip must contain at least one step, each lasting at least one ti
 A frame rectangle must have positive area within `[0,1]`. Pivots stay within
 `[0,1]`, and optional dimensions within `[0.001,1000]`.
 
+Weighted triangle meshes and bone animation use the optional
+[SpriteSkin2d contract](skeletal2d.md). Sprite texture/frame/tint ownership remains
+shared; explicit mesh geometry replaces quad size and anchor.
+
+## Set up a sprite from image pixels
+
+Import art with `engine asset-import --project ROOT --path sources/atlas.png`.
+Use `result.asset_id` as `texture`; `engine assets --project ROOT` lists imports.
+Then inspect the destination scene and submit this to `engine sprites --project
+ROOT --request REQUEST.json` (or `engine_sprites` / `POST /api/sprites`):
+
+```json
+{
+  "action": "prepare",
+  "scene": "scenes/main.scene.json",
+  "entity": "b1000000-0000-4000-8000-000000000001",
+  "texture": "IMPORTED_ASSET_ID",
+  "pixel_rect": [32, 16, 16, 16],
+  "size": [1, 1],
+  "anchor": [0.5, 0],
+  "document_revision": "ORIGINAL_DOCUMENT_REVISION",
+  "validation_catalog": "ORIGINAL_VALIDATION_CATALOG"
+}
+```
+
+`pixel_rect` is **[x, y, width, height] from the image's top-left**, in whole pixels.
+The operation decodes the imported PNG/JPEG, checks bounds, and converts to the
+runtime's **[left, top, right, bottom]** UVs. The example selects pixels x=32..48,
+y=16..32. `size` is in world units; `anchor` is normalized from the quad's bottom-left.
+Omitted size/anchor and existing tint/filter/layer/flips are preserved (new sprites
+use normal defaults). The entity must already exist and support a valid Sprite.
+
+Preparation is read-only and runs no startup. It returns `candidate_component`,
+texture dimensions and exact `operations`. Publish those operations with ordinary
+`engine apply`, copying the returned document ID/revision and validation catalog
+into the original request guards. A changed scene/catalog rejects preparation;
+publication rechecks those same guards. Do not substitute newer guards blindly.
+
+This operation sets up static sprites. It rejects entities already controlled by
+sprite animation so a runtime frame cannot silently override the prepared UVs.
+Use the named-frame animation preview below for animated sprites; frame UVs use
+the same explicit left/top/right/bottom convention.
+
 ## Runtime contract
 
 `engine.sprite_animation_state@1` stores source hash, selected clip, integer
@@ -115,6 +158,35 @@ The returned state describes the private preview source: an optional clip and
 forced autoplay can change its source hash. Never copy that state into authored
 content. The original source passed to the helper is unchanged.
 
+## Camera visibility and rendering cost
+
+Each render view conservatively culls sprite rectangles and tile cells against
+its homogeneous camera clip planes, including near/far planes. The test uses
+composed geometry (size, pivot, rotation, reflection and shear), retaining
+intersections and numerically uncertain edges. Tilemaps first reject fixed 16×16
+cell chunks, avoiding cell reads and quad construction for offscreen chunks.
+Wholly contained maps/chunks skip per-tile clipping checks.
+No authored data, animation clocks or checkpoints change during culling. Camera
+changes and secondary views are evaluated independently on every draw.
+
+Visible quads keep the existing layer, world-Z, UUID and tile-index painter order;
+only adjacent compatible materials/textures are batched. Picking still queries
+the complete geometry. Camera visibility does not unload assets, relax source
+capacity limits, hide missing textures/programs or bypass surface validation.
+The complete active source remains limited to 65,536 sprite/tile cells; this is
+render-work reduction, not world streaming or occlusion culling.
+
+`ArenaRenderer.capabilities_json().sprites.visibility` reports `source_cells`,
+`visited_tile_cells`, `skipped_tile_cells`, `tested_quads`, `emitted_quads` and
+`culled_sprites` for the last view (primary after a completed frame). Cell counts
+include empty slots; `tested_quads` counts individual clipping checks and skips
+contained tile regions. Tested/emitted quad counts exclude particles. Secondary
+`render_pipeline.views` receipts expose their own `sprite_visibility` and
+`sprite_batches`. The existing `sprites.quad_count` plus
+`instance_upload_bytes`/`instance_buffer_bytes` describe the shared sprite/XY
+particle buffer. Buffer capacity can retain a previous larger view; it does not
+shrink on each draw. See [measurement scope](performance.md#sprite-and-tile-camera-culling--2026-10-11).
+
 ## Verification
 
 ```sh
@@ -123,6 +195,7 @@ cargo test -p engine_features --test sprite_animation --locked
 node crates/engine_features/examples/verify_sprite_animation.mjs
 cargo test -p engine_render -p engine_web --lib --locked
 node scripts/check-sprites-browser.mjs --output .engine/scratch/sprites-browser-NEW
+node scripts/check-sprite-culling-browser.mjs --output test-results/culling-NEW
 cargo clippy -p engine_web --target wasm32-unknown-unknown --locked -- -D warnings
 ```
 
@@ -135,3 +208,5 @@ also require browser verification on both backends.
 This milestone supports explicit rectangular frames. It does not trim or pack
 images, infer sprite sheets, implement skeletal 2D deformation, animate collision
 shapes, or perform pixel-perfect picking.
+
+Separate source images can now be [packed automatically](atlas-packing.md) with deterministic padding, pivot-preserving trim and complete named frame/clip setup.

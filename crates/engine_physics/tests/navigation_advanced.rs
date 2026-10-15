@@ -157,3 +157,25 @@ fn resigned_traversal_phase_corruption_is_rejected_atomically() {
         assert_eq!(engine.checkpoint().unwrap(), original);
     }
 }
+
+#[test]
+fn carving_routes_around_obstacles_and_restores_pending_edits() {
+    run_carving().unwrap();
+}
+
+#[test]
+fn physical_carriers_board_ride_leave_and_resume_exactly() {
+    run_carrier(false).unwrap();
+}
+#[test]
+fn carrier_obstruction_blocks_navigation_without_pushing_through_ceiling() {
+    run_carrier(true).unwrap();
+}
+#[test]
+fn horizontal_carrier_carries_exactly_once_and_docks() {
+    run_carrier_case(false, true).unwrap();
+}
+#[test]
+fn carrier_velocity_edits_reconcile_without_advancing_and_restore_exactly() {
+    run_carrier_velocity_edit().unwrap();
+}

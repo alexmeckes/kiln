@@ -165,8 +165,8 @@ Loading rechecks the observed slot revision and runtime owner, supplies the
 reviewed preparation hash, admits candidate assets and a first draw, then swaps
 the active runtime and pauses. Validation, asset, drawing or superseded-operation
 failures retain the previous owner. Loading and migration do not publish a new
-save; Save progress is a separate guarded action. This milestone does not add
-cloud sync or a progress-file upload/download UI.
+save; Save progress is a separate guarded action. The shared panel also offers [guarded cloud synchronization](cloud-progress.md)
+with explicit two-sided review. It does not add arbitrary progress-file upload/download.
 
 ## Verification
 

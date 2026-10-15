@@ -28,6 +28,88 @@ impl ArenaRenderer {
         self.renderer.capabilities_json()
     }
 
+    /// Admit and draw only the server-selected render projection. No full
+    /// Simulation or checkpoint is constructed on the private-view client.
+    pub fn prepare_network_view(
+        &mut self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<js_sys::Promise, JsValue> {
+        let entities = view.client.frame().map_err(error)?.presentation();
+        self.renderer.prepare_scene_render_pipeline(&entities)
+    }
+    pub fn missing_network_view_assets(
+        &self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<String, JsValue> {
+        Ok(self
+            .renderer
+            .missing_assets(&view.client.frame().map_err(error)?.presentation()))
+    }
+    pub fn missing_network_view_textures(
+        &self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<String, JsValue> {
+        Ok(self
+            .renderer
+            .missing_textures(&view.client.frame().map_err(error)?.presentation(), vec![]))
+    }
+    pub fn missing_network_view_programs(
+        &self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<String, JsValue> {
+        Ok(self
+            .renderer
+            .missing_material_programs(&view.client.frame().map_err(error)?.presentation()))
+    }
+    pub fn network_view_asset_ids(
+        &self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<String, JsValue> {
+        Ok(self
+            .renderer
+            .render_asset_ids(&view.client.frame().map_err(error)?.presentation(), vec![]))
+    }
+    pub fn streaming_network_view_meshes(
+        &self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<String, JsValue> {
+        Ok(self
+            .renderer
+            .streaming_mesh_assets(&view.client.frame().map_err(error)?.presentation()))
+    }
+    pub fn validate_network_view_meshes(
+        &self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<(), JsValue> {
+        self.renderer
+            .validate_streaming_meshes(&view.client.frame().map_err(error)?.presentation())
+    }
+    pub fn draw_network_view(
+        &mut self,
+        view: &crate::network_view::WasmNetworkView,
+    ) -> Result<(), JsValue> {
+        let frame = view.client.frame().map_err(error)?;
+        let entities = frame.presentation();
+        self.renderer
+            .set_presentation_time((frame.tick % 60_000_000) as f32 / 60.)?;
+        self.renderer.draw_entities(&entities, &[])?;
+        self.last_interpolation_alpha = 1.;
+        Ok(())
+    }
+    pub fn pick_network_view(
+        &self,
+        view: &crate::network_view::WasmNetworkView,
+        nx: f32,
+        ny: f32,
+    ) -> Result<String, JsValue> {
+        if !nx.is_finite() || !ny.is_finite() {
+            return Err(error("Picking coordinates must be finite"));
+        }
+        Ok(self
+            .renderer
+            .pick(&view.client.frame().map_err(error)?.presentation(), nx, ny))
+    }
+
     pub fn frame_count(&self) -> u32 {
         self.renderer.frame_count()
     }
@@ -105,6 +187,18 @@ impl ArenaRenderer {
     pub fn import_glb(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, JsValue> {
         self.renderer.import_glb(asset_id, bytes)
     }
+    pub fn has_render_asset(&self, kind: &str, id: &str) -> Result<bool, JsValue> {
+        self.renderer.has_render_asset(kind, id)
+    }
+    pub fn prepare_render_pipeline_hint(&mut self, json: &str) -> Result<js_sys::Promise, JsValue> {
+        self.renderer.prepare_render_pipeline_hint(json)
+    }
+    pub fn discard_render_pipeline_hints(&mut self) {
+        self.renderer.discard_render_pipeline_hints();
+    }
+    pub fn render_pipeline_hint_ready(&self, json: &str) -> bool {
+        self.renderer.render_pipeline_hint_ready(json)
+    }
 
     /// Import one PNG/JPEG image in color and data representations. Replacement is atomic.
     pub fn import_texture(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, JsValue> {
@@ -139,6 +233,10 @@ impl ArenaRenderer {
         &mut self,
         simulation: &WasmSimulation,
     ) -> Result<js_sys::Promise, JsValue> {
+        self.renderer
+            .validate_particle_mesh_assets(&engine_features::particle_mesh_ids(
+                simulation.simulation().engine().world(),
+            ))?;
         self.renderer
             .prepare_scene_render_pipeline(simulation.simulation().engine().presentation_ref())
     }
@@ -254,10 +352,20 @@ impl ArenaRenderer {
     /// then release unreachable GPU/CPU caches after commit or cancellation.
     pub fn render_asset_ids(&self, simulation: &WasmSimulation) -> String {
         let engine = simulation.simulation().engine();
-        self.renderer.render_asset_ids(
-            engine.presentation_ref(),
-            effect_texture_ids(engine.world()),
-        )
+        let mut references: serde_json::Value =
+            serde_json::from_str(&self.renderer.render_asset_ids(
+                engine.presentation_ref(),
+                effect_texture_ids(engine.world()),
+            ))
+            .expect("renderer references");
+        let meshes = references["meshes"].as_array_mut().unwrap();
+        for id in engine_features::particle_mesh_ids(engine.world()) {
+            let id = serde_json::Value::String(id);
+            if !meshes.contains(&id) {
+                meshes.push(id);
+            }
+        }
+        references.to_string()
     }
 
     pub fn missing_textures(&self, simulation: &WasmSimulation) -> String {
@@ -268,9 +376,25 @@ impl ArenaRenderer {
         )
     }
 
-    pub fn missing_assets(&self, simulation: &WasmSimulation) -> String {
+    pub fn streaming_mesh_assets(&self, simulation: &WasmSimulation) -> String {
         self.renderer
-            .missing_assets(simulation.simulation().engine().presentation_ref())
+            .streaming_mesh_assets(simulation.simulation().engine().presentation_ref())
+    }
+    pub fn validate_streaming_meshes(&self, simulation: &WasmSimulation) -> Result<(), JsValue> {
+        self.renderer
+            .validate_streaming_meshes(simulation.simulation().engine().presentation_ref())
+    }
+    pub fn missing_assets(&self, simulation: &WasmSimulation) -> String {
+        let engine = simulation.simulation().engine();
+        let mut missing: std::collections::BTreeSet<String> =
+            serde_json::from_str(&self.renderer.missing_assets(engine.presentation_ref()))
+                .expect("renderer missing mesh references");
+        for id in engine_features::particle_mesh_ids(engine.world()) {
+            if !self.renderer.has_render_asset("mesh", &id).unwrap_or(false) {
+                missing.insert(id);
+            }
+        }
+        serde_json::to_string(&missing).expect("mesh references")
     }
 
     /// Picking uses the alpha of the last successfully submitted frame.
@@ -318,6 +442,8 @@ impl ArenaRenderer {
         // browser time never advance it; wrapping avoids unbounded f32 inputs.
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
+        self.renderer
+            .validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
         let particles = engine_features::extract_particles(engine.world()).map_err(error)?;
         let trails = engine_features::extract_trails(engine.world()).map_err(error)?;
         self.renderer
@@ -340,6 +466,8 @@ impl ArenaRenderer {
             .presentation
             .entities(engine, alpha)
             .map_err(error)?;
+        self.renderer
+            .validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
         let particles = engine_features::extract_particles(engine.world()).map_err(error)?;
         let trails = engine_features::extract_trails(engine.world()).map_err(error)?;
         self.renderer

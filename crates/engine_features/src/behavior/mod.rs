@@ -2,6 +2,9 @@
 //! Authored graphs select capabilities; all clocks, signal delivery and decisions
 //! are authoritative state shared by native and Wasm runtimes.
 mod builtin;
+mod hierarchy;
+pub mod tree;
+pub use tree::*;
 pub mod interaction;
 mod registry;
 mod runtime;
@@ -183,6 +186,10 @@ pub struct BehaviorTransition {
 #[serde(deny_unknown_fields)]
 pub struct BehaviorNode {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial: Option<String>,
     #[serde(default)]
     pub enter: Vec<BehaviorCall>,
     #[serde(default)]
@@ -204,13 +211,26 @@ pub struct Behavior {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BehaviorDecision {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
     pub transition: u32,
     pub eligible: bool,
     pub reason: String,
 }
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BehaviorFrame {
+    pub state: String,
+    pub entered_tick: u64,
+    pub elapsed_ticks: u64,
+}
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct BehaviorState {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hierarchy: Vec<BehaviorFrame>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_transition_owner: Option<String>,
     pub source_hash: String,
     pub state: String,
     pub previous: Option<String>,
@@ -257,6 +277,8 @@ impl Plugin for BehaviorPlugin {
         }
         let mut system = SystemDescriptor::new("features.behavior")
             .reads(BEHAVIOR)
+            .reads(BEHAVIOR_TREE)
+            .writes(BEHAVIOR_TREE_STATE)
             .reads(crate::SEQUENCE_CUES)
             .writes(BEHAVIOR_STATE)
             .writes(BEHAVIOR_SIGNALS);
@@ -327,10 +349,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .map(|i| format!("/bindings/{i}/entity_id"))
         .collect();
     builder.register_component::<Behavior>(BEHAVIOR, json!({
-        "description":"Bounded deterministic gameplay state machine over registered typed Rust commands/conditions. One transition per owner per tick, descending priority then source order. Binding table owns all UUID references.",
+        "description":"Bounded deterministic gameplay state machine over registered typed Rust commands/conditions. One transition per owner per tick, descending priority then deepest source and authored order. Optional parent/default-child hierarchy retains parent timers. Binding table owns all UUID references.",
         "entity_references":references,
-        "limits":{"owners":MAX_BEHAVIORS,"states":MAX_BEHAVIOR_STATES,"transitions":MAX_BEHAVIOR_TRANSITIONS,"parameters":MAX_BEHAVIOR_PARAMETERS,"bindings":MAX_BEHAVIOR_BINDINGS,"calls_per_list":MAX_BEHAVIOR_CALLS},
-        "fields":{"initial":"existing state name","parameters":"map of names to {type:bool|integer|number|text,value}","bindings":"array {name,entity_id:UUID}","states":"array {name,enter?:[call],exit?:[call],transitions?:[{to,priority?:integer,trigger,conditions?:[call]}]}","call":"{capability,target?:binding name,arguments?:map argument -> {kind:literal,value} | {kind:parameter,name} | {kind:binding,name} (entity arguments only)}","trigger":"{kind:always} | {kind:after,ticks:integer argument} | {kind:signal,name,source?:binding} | {kind:input,action,edge?:pressed|released|held,threshold?:0..1} | {kind:sequence_marker,source:binding,name}"}
+        "limits":{"owners":MAX_BEHAVIORS,"states":MAX_BEHAVIOR_STATES,"depth":8,"transitions":MAX_BEHAVIOR_TRANSITIONS,"parameters":MAX_BEHAVIOR_PARAMETERS,"bindings":MAX_BEHAVIOR_BINDINGS,"calls_per_list":MAX_BEHAVIOR_CALLS},
+        "fields":{"initial":"existing state name","parameters":"map of names to {type:bool|integer|number|text,value}","bindings":"array {name,entity_id:UUID}","states":"array {name,parent?:state,initial?:direct child,enter?:[call],exit?:[call],transitions?:[{to,priority?:integer,trigger,conditions?:[call]}]}","call":"{capability,target?:binding name,arguments?:map argument -> {kind:literal,value} | {kind:parameter,name} | {kind:binding,name} (entity arguments only)}","trigger":"{kind:always} | {kind:after,ticks:integer argument} | {kind:signal,name,source?:binding} | {kind:input,action,edge?:pressed|released|held,threshold?:0..1} | {kind:sequence_marker,source:binding,name}"}
     }), validate_behavior)?;
     builder.register_component::<BehaviorState>(BEHAVIOR_STATE, json!({"scope":"runtime","requires":[BEHAVIOR],"description":"Source-bound active state, frozen timers, parameter values, input edges and ordered transition decisions."}), validate_behavior_state)?;
     builder.register_resource(
@@ -343,5 +365,6 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .register_scene_validator("engine.behavior.scene@1", move |scene| {
             registry.validate_scene(scene)
         })?;
+    tree::register(builder)?;
     Ok(())
 }

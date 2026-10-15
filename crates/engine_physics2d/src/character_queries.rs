@@ -49,7 +49,7 @@ impl QueryScene {
                 && let Some(dt) = dt
             {
                 let body = &physics.world.bodies[link.body];
-                let end = Pose::from_translation(body.linvel() * dt) * *body.position();
+                let end = body.predict_position_using_velocity(dt);
                 colliders[link.collider].set_position(end);
             }
             if let Some(tiles) = &link.tiles
