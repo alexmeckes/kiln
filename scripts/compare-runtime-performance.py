@@ -9,8 +9,74 @@ import statistics
 import subprocess
 
 
+PROGRAMS = ('runtime_hotpaths_bench', 'sprite_animation_bench')
+SIDES = ('baseline', 'candidate')
+OPERATIONS = (
+    'scene_projection', 'presentation', 'checkpoint',
+    'edited_candidate', 'complete_tick',
+)
+SPRITE_WORKLOADS = ('static', 'animated', 'controlled')
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def run_benchmark(executable, output_root, pair, side, program):
+    """Run one retained executable; compilation is deliberately outside this tool."""
+    name = f'{pair}-{side}-{program}'
+    output = (output_root / name).resolve()
+    with (output_root / f'{name}.log').open('w') as log:
+        subprocess.run(
+            [str(executable), '--output', str(output)],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=True,
+            timeout=180,
+        )
+    return json.loads((output / 'report.json').read_text())
+
+
+def compare_states(output_root, pair, program):
+    """Timing differences are meaningful only if complete saved outputs agree."""
+    baseline = output_root / f'{pair}-baseline-{program}'
+    candidate = output_root / f'{pair}-candidate-{program}'
+    files = sorted(path.name for path in baseline.glob('*.json') if path.name != 'report.json')
+    candidate_files = sorted(
+        path.name for path in candidate.glob('*.json') if path.name != 'report.json'
+    )
+    assert files and files == candidate_files
+    for name in files:
+        assert (baseline / name).read_bytes() == (candidate / name).read_bytes(), (
+            f'State mismatch: {pair}/{program}/{name}'
+        )
+
+
+def median_comparison(cohorts, read_median):
+    """Give each run equal weight by comparing medians of per-run medians."""
+    row = {
+        side: statistics.median(read_median(cohort['results'][side]) for cohort in cohorts)
+        for side in SIDES
+    }
+    row['reduction_percent'] = 100 * (1 - row['candidate'] / row['baseline'])
+    return row
+
+
+def summarize(cohorts):
+    summary = {}
+    runtime_results = cohorts[0]['results']['baseline']['runtime_hotpaths_bench']['results']
+    for workload in runtime_results:
+        for operation in OPERATIONS:
+            summary[f'{workload}/{operation}'] = median_comparison(
+                cohorts,
+                lambda result: result['runtime_hotpaths_bench']['results'][workload][operation]['median_ms'],
+            )
+    for workload in SPRITE_WORKLOADS:
+        summary[f'sprites/{workload}'] = median_comparison(
+            cohorts,
+            lambda result: result['sprite_animation_bench'][workload]['median_ms'],
+        )
+    return summary
 
 
 def main():
@@ -20,43 +86,35 @@ def main():
     parser.add_argument('--output', type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=False, exist_ok=False)
-    programs = ['runtime_hotpaths_bench', 'sprite_animation_bench']
-    binaries = {side: {p: (getattr(args, side) / p).resolve() for p in programs}
-                for side in ['baseline', 'candidate']}
-    report = {'passed': False, 'platform': platform.platform(),
-              'scope': 'Native release CPU; three alternating pairs; no builds during measurements. Exact complete state comparisons. No GPU/device/transport claim.',
-              'executables': {s: {p: digest(f) for p, f in files.items()} for s, files in binaries.items()},
-              'cohorts': []}
+    binaries = {
+        side: {program: (getattr(args, side) / program).resolve() for program in PROGRAMS}
+        for side in SIDES
+    }
+    report = {
+        'passed': False,
+        'platform': platform.platform(),
+        'scope': 'Native release CPU; three alternating pairs; no builds during measurements. Exact complete state comparisons. No GPU/device/transport claim.',
+        'executables': {
+            side: {program: digest(path) for program, path in programs.items()}
+            for side, programs in binaries.items()
+        },
+        'cohorts': [],
+    }
     try:
         for pair in range(3):
-            cohort = {'order': ['baseline', 'candidate'] if pair % 2 == 0 else ['candidate', 'baseline'], 'results': {}}
-            for side in cohort['order']:
+            order = ['baseline', 'candidate'] if pair % 2 == 0 else ['candidate', 'baseline']
+            cohort = {'order': order, 'results': {}}
+            for side in order:
                 cohort['results'][side] = {}
-                for program in programs:
-                    output = (args.output / f'{pair}-{side}-{program}').resolve()
-                    with (args.output / f'{pair}-{side}-{program}.log').open('w') as log:
-                        subprocess.run([str(binaries[side][program]), '--output', str(output)],
-                                       stdout=log, stderr=subprocess.STDOUT, check=True, timeout=180)
-                    cohort['results'][side][program] = json.loads((output / 'report.json').read_text())
-            for program in programs:
-                baseline = args.output / f'{pair}-baseline-{program}'
-                candidate = args.output / f'{pair}-candidate-{program}'
-                files = sorted(p.name for p in baseline.glob('*.json') if p.name != 'report.json')
-                assert files and files == sorted(p.name for p in candidate.glob('*.json') if p.name != 'report.json')
-                for name in files:
-                    assert (baseline / name).read_bytes() == (candidate / name).read_bytes(), f'State mismatch: {pair}/{program}/{name}'
+                for program in PROGRAMS:
+                    cohort['results'][side][program] = run_benchmark(
+                        binaries[side][program], args.output, pair, side, program,
+                    )
+            for program in PROGRAMS:
+                compare_states(args.output, pair, program)
+            # A failed or incomplete pair never contributes to the summary.
             report['cohorts'].append(cohort)
-        summary = {}
-        for count in report['cohorts'][0]['results']['baseline']['runtime_hotpaths_bench']['results']:
-            for operation in ['scene_projection', 'presentation', 'checkpoint', 'edited_candidate', 'complete_tick']:
-                row = {s: statistics.median(c['results'][s]['runtime_hotpaths_bench']['results'][count][operation]['median_ms'] for c in report['cohorts']) for s in binaries}
-                row['reduction_percent'] = 100 * (1 - row['candidate'] / row['baseline'])
-                summary[f'{count}/{operation}'] = row
-        for workload in ['static', 'animated', 'controlled']:
-            row = {s: statistics.median(c['results'][s]['sprite_animation_bench'][workload]['median_ms'] for c in report['cohorts']) for s in binaries}
-            row['reduction_percent'] = 100 * (1 - row['candidate'] / row['baseline'])
-            summary[f'sprites/{workload}'] = row
-        report.update(passed=True, summary=summary)
+        report.update(passed=True, summary=summarize(report['cohorts']))
     finally:
         (args.output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
     print(json.dumps(report['summary'], indent=2))

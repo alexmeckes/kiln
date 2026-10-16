@@ -21,16 +21,14 @@ the engine.
 | Connect a coding agent | [Agent interface](#build-games-through-the-agent-interface) · [Quickstart](docs/agent-quickstart.md) |
 | Change engine code | [AGENTS.md](AGENTS.md) · [Task-based code map](docs/code-map.md#where-to-make-a-change) |
 | Check what exists | [Capabilities below](#capabilities) · [Implementation status and limits](docs/implementation-status.md) |
+| Test or ship a game | [Verify and export](#verify-and-export) · [Verification modes](docs/game-verification.md) |
+| Investigate runtime cost | [Profiling API](docs/performance-api.md) · [Measured performance](docs/performance.md) |
 
 This is an actively developed engine. The [design](docs/design.md) describes the
 larger direction; [implementation status](docs/implementation-status.md) is the
 reference for shipped contracts and their verification scope.
 
 ## What we are building
-
-The core product is an engine whose authoring and verification tools are usable
-directly by coding agents, with the same operations available to human creators.
-Rendering, physics and content tools support that complete workflow.
 
 - **One project, shared tools.** CLI, MCP, HTTP and Studio use the same Rust
   project operations. Scenes and assets have stable identities; edits carry
@@ -46,16 +44,16 @@ Rendering, physics and content tools support that complete workflow.
   service, an agent or model credentials. The web is the primary runtime;
   optional desktop shells wrap the same player.
 
-The [design](docs/design.md) sets the broader goals and delivery gates. The
-[agent-first architecture](docs/agent-first-architecture.md) explains the tooling
-choices and evaluation approach. The reference games below exercise the engine;
-the full public-preview gates and broader agent-productivity evaluation remain open.
+The [agent-first architecture](docs/agent-first-architecture.md) explains the tooling
+and evaluation approach. The reference games exercise these contracts; full
+public-preview gates and broader agent-productivity evaluation remain open.
 
 ## Run the bundled Studio
 
 Install [Rust through rustup](https://rustup.rs/) and a native linker for your
-platform. The repository pins Rust in `rust-toolchain.toml`. Clone the repository,
-then run the build in a Bash-compatible shell:
+platform. The repository pins Rust and the Wasm target in `rust-toolchain.toml`.
+Use a Bash-compatible shell and allow at least 12 GiB of free disk for build
+headroom. Clone the repository, then run:
 
 ```sh
 git clone https://github.com/alexmeckes/game-engine.git
@@ -106,7 +104,11 @@ the previous working application and report structured compiler diagnostics.
 compiling. Development and release builds remain separate; export packages a
 release build while preserving the selected development preview.
 
-For acceptance from source through a real exported browser player, run:
+For acceptance from source through an exported browser player, install Python
+3.9+, Node.js 22+ and the SDK's `npm ci` dependencies first. Full verification
+also needs local Google Chrome or Playwright Chromium; see the
+[verification prerequisites](docs/game-verification.md). Then run into a fresh
+output directory:
 
 ```sh
 ./target/debug/engine verify --project ../my-game \
@@ -114,9 +116,8 @@ For acceptance from source through a real exported browser player, run:
 ```
 
 This sequences build, declared tests, UI layout checks, native/Wasm save comparisons,
-release export and WebGL/WebGPU checks,
-rejects changed inputs, and retains logs behind a compact report. See the
-[verification guide](docs/game-verification.md) for browser prerequisites,
+release export and WebGL/WebGPU checks. It rejects changed inputs and retains logs
+behind a compact report. The [verification guide](docs/game-verification.md) explains
 gameplay hooks and the limits of smoke checks.
 
 During development, add `--mode iteration` to run the dev build, tests, authored
@@ -135,8 +136,7 @@ compatibility. Exact checkpoints require compatible simulation and content;
 schema migrations across updates.
 
 New projects share one [pause/resume/save flow](docs/player-controls.md) across
-keyboard and player controls. The verifier checks declared native/Wasm final-state
-parity and save continuation before exporting and checking the browser player.
+keyboard and player controls.
 
 ## Build games through the agent interface
 
@@ -177,17 +177,18 @@ stdout is reserved for protocol responses. CLI, MCP and HTTP delegate to the
 same `Project` operations. No model credentials are required by the engine or
 exported games.
 
-For a local top-down player, the [controllable character recipe](docs/controllable-character.md)
-wires input, a swept motor, sprite clips, camera, respawn HUD and existing pause
-controls. Discover `kind:"recipe"` to check installation, then use
-`engine character` to prepare and validate the guarded scene edit. Attach the
-[interaction recipe](docs/interaction-recipe.md) for explicit targets, typed
-completion actions and prompt/progress UI.
-[Runtime entity lifecycle](docs/entity-lifecycle.md) covers prefab spawning, atomic
-reference repair and subtree destruction, and exact save continuation across respawns.
+For a local top-down game, discover `kind:"recipe"` and use `engine character`
+to prepare and validate a guarded scene edit. These recipes compose existing
+engine systems:
 
-The [objective and game-flow recipe](docs/objective-game-flow.md) adds explicit
-objective counters/prerequisites, result HUD and saved run restart.
+| Recipe | Wiring supplied |
+| --- | --- |
+| [Controllable character](docs/controllable-character.md) | Input, swept motor, sprite clips, camera, respawn HUD and pause controls |
+| [Interaction](docs/interaction-recipe.md) | Explicit targets, typed completion actions and prompt/progress UI |
+| [Objectives and game flow](docs/objective-game-flow.md) | Objective counters/prerequisites, result HUD and saved run restart |
+
+[Entity lifecycle](docs/entity-lifecycle.md) covers prefab spawning, atomic
+reference repair, subtree destruction and save continuation across respawns.
 
 Use the [isolated debugger](docs/debugger.md) for step/assert/trace, replay and
 checkpoint experiments, and [profiling operations](docs/performance-api.md) for
@@ -196,36 +197,32 @@ named system timings. Keep drafts in `.engine/scratch/`, project reports in
 
 ## Capabilities
 
-Each guide documents the actual contract, bounds and verification route.
+The table groups the main systems. Follow a domain guide for supported operations,
+bounds and verification; [implementation status](docs/implementation-status.md)
+contains the detailed inventory.
 
-| Area | Available engine features | Guides |
+| Area | Systems | Entry guides |
 | --- | --- | --- |
-| Gameplay | Typed Rust plugins, hierarchical state machines, reactive/parallel behavior trees, vision/hearing memory, navigation requests, contact/sensor conditions, animation controls/events, timers, signals and checkpoints | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Plugin example](#extend-the-engine-in-rust) |
-| 2D | Sprites and clips, animated semantic tilemaps, streamed chunks, connected terrain, capsule and top-down motors, weighted XY navigation with physical followers, one-way platforms, explicit walk/jump/drop/carrier routes, joints, point lights and polygon shadows | [Sprites](docs/sprites.md) · [Tilesets](docs/tilesets.md) · [Animated tiles](docs/animated-tiles.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation2d.md) · [Navigation authoring](docs/navigation2d-authoring.md) · [Platformer routes](docs/platformer-navigation2d.md) · [Chunks](docs/chunked-worlds.md) · [Mechanisms](docs/mechanics2d.md) · [Lighting](docs/lighting2d.md) |
-| 3D | Rigid bodies, capsule movement, joints, convex/compound/mesh geometry, navigation, camera obstruction, textured paged heightfield terrain with deformation and smooth LOD, ragdoll handoffs/balance/recovery, collider fitting, arbitrary-gravity capsules, mass-aware pushing, geared/differential vehicles with swept tire contacts and filtered queries | [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) · [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) |
-| Animation | GLB rigs/clips, controllers, blend spaces, override/additive layers, translation/yaw/XYZ root motion, calibrated retargeting, two-bone/shared-body IK, motion warping, moving-surface foot anchors, morphs and property sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Modifiers](docs/animation-modifiers.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
-| Rendering | PBR materials, image lighting, static reflection probes, baked lightmaps, decals, shadows, static mesh simplification, streamed/dithered LOD, picking, named camera targets, HDR/post-processing and portable fragment programs | [Mesh detail](docs/mesh-lod.md) · [Environment lighting](docs/environment-lighting.md) · [Capabilities](docs/render-capabilities.md) · [Materials](docs/materials-lighting.md) · [Extensions](docs/renderer-extensibility.md) |
-| UI and input | Responsive layout, measured rich text, focus, virtual controls, typed form values, authored OpenType fonts, bidi/shaping and plural localization | [UI](docs/ui.md) · [Controls/localization](docs/ui-controls.md) · [Fonts/shaping](docs/text-shaping.md) |
-| Effects and audio | Pooled particles, physical collisions, mesh particles, soft depth fading, sub-emitters, shaped emission, timed bursts, textured trails/ribbons, atlas flipbooks, overlapping cues, bus fades/ducking, synchronized music, imported impulse/room reverb, MP3/AAC/Opus decoding, short-clip independent speed and bounded streaming | [Effects expansion](docs/effects-expansion.md) · [Particles](docs/particles.md) · [Emission](docs/vfx-expansion.md) · [Trails](docs/trails.md) · [Trail authoring](docs/trails-authoring.md) · [Audio](docs/audio.md) |
-| Content and worlds | Automatic atlas packing, reviewed rig mapping, asset reimport, nested prefabs/variants/parameters, additive layers, region streaming, travel, unloaded-world and ordinary-layer retention, explicit offscreen region models, on-demand tile source pages, staged render preparation and campaign saves | [Atlas packing](docs/atlas-packing.md) · [Rig mapping](docs/rig-mapping.md) · [Assets](docs/asset-pipeline.md) · [Prefabs](docs/prefab-composition.md) · [Worlds](docs/worlds.md) · [Offscreen models](docs/background-regions.md) |
-| Multiplayer | Eight-peer authoritative sessions, ownership, input admission, exact delta replication, client prediction/reconciliation, remote-pose interpolation, explicit private views/interest, historical hit queries, private-view world travel and HTTP with authenticated HTTPS proxy ingress | [Multiplayer](docs/multiplayer.md) |
+| Gameplay | Typed Rust plugins, hierarchical state machines, behavior trees, vision/hearing memory, signals and checkpoints | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Plugin example](#extend-the-engine-in-rust) |
+| 2D | Sprites/clips, animated tilemaps, streamed chunks, swept motors, weighted navigation, platforms, joints and lighting | [Sprites](docs/sprites.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation2d.md) · [Lighting](docs/lighting2d.md) |
+| 3D | Rigid bodies, capsule movement, collision queries, navigation, terrain, ragdolls and vehicles | [Geometry](docs/physics3d-geometry.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
+| Animation | Rigs/clips, controllers, blending/layers, root motion, retargeting, IK, motion warping, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
+| Rendering | PBR materials, image lighting, probes/lightmaps, shadows, decals, mesh LOD, camera targets, post-processing and fragment programs | [Capabilities](docs/render-capabilities.md) · [Materials](docs/materials-lighting.md) · [Environment](docs/environment-lighting.md) · [Extensions](docs/renderer-extensibility.md) |
+| UI and input | Responsive layout, measured text, focus, virtual controls, typed form values, font shaping and localization | [UI](docs/ui.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
+| Effects and audio | Particles with visual collision responses, sub-emitters, trails, decals, audio mixing, synchronized music and spatial audio | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) · [Audio](docs/audio.md) |
+| Content and worlds | Asset import/reimport, atlas packing, rig mapping, nested prefabs, additive layers, region streaming, preloading and campaign saves | [Assets](docs/asset-pipeline.md) · [Prefabs](docs/prefab-composition.md) · [Worlds](docs/worlds.md) · [Offscreen models](docs/background-regions.md) |
+| Multiplayer | Authoritative sessions for up to eight peers, ownership, replication, prediction/reconciliation, private views and world travel | [Multiplayer](docs/multiplayer.md) |
 
-These are bounded systems, not a claim of full Godot parity. Current limits
-include no dynamic binary plugin loading, arbitrary checkpoint migration,
-multithreaded behavior execution or automatic anatomical inference. Reviewed axis/length retarget calibration and bounded image-driven sprite chain preparation are available. See [implementation status](docs/implementation-status.md#current-boundaries)
-for precise subsystem limits and [performance evidence](docs/performance.md) for
-measured workloads; desktop results do not establish mobile readiness.
+Current boundaries include no dynamic binary plugin loading, arbitrary checkpoint
+migration, multithreaded behavior execution or automatic anatomical inference.
+Reviewed rig mapping and retarget calibration are explicit authoring steps. See
+[precise subsystem limits](docs/implementation-status.md#current-boundaries).
 
-The latest additions also expose guarded authoring operations: prepare animated
-maps through [tile tools](docs/animated-tiles.md), inspect and prepare routes through
-[2D navigation tools](docs/navigation2d-authoring.md), and preview effects through
-[particle](docs/particles.md) and [trail tools](docs/trails-authoring.md).
-[Top-down motors](docs/top-down2d.md) resolve motion through swept-circle physics;
-navigation followers use completed movement receipts. Tile animation changes
-presentation without rewriting collision, and trail history is sampled at fixed
-ticks and retained in checkpoints. Trails also support typed behavior and
-[sequence controls](docs/sequences.md). See the [scripts guide](scripts/README.md)
-for their focused proofs.
+[Performance evidence](docs/performance.md) records the measured workload, build
+and comparison method for each optimization. Native CPU, browser frame timing and
+GPU checks cover different costs; a result from one does not establish the others
+or mobile readiness. Use the [profiling API](docs/performance-api.md) to locate
+costs in your own game before choosing an optimization.
 
 ## Play and debug the reference games
 
@@ -264,8 +261,9 @@ policy.
 
 Choose focused checks from the [code map](docs/code-map.md#where-to-make-a-change).
 The [scripts guide](scripts/README.md) documents prerequisites and which checks
-create temporary projects or evidence. Node.js 22+ and `npm ci` install the pinned
-browser tooling; Python 3 is needed for Python acceptance helpers.
+create temporary projects or evidence. Run affected checks first; the broad
+workspace checks below are for a wider regression pass. Browser tooling requires
+Node.js 22+ and `npm ci`; acceptance helpers require Python 3.9+.
 
 ```sh
 cargo fmt --all -- --check
@@ -287,6 +285,11 @@ and scope, not a guarantee for later source. The current
 regression checks, native/Wasm comparisons, both browser GPU backends and real
 macOS save/relaunch acceptance. Older records retain their original deadline and
 startup failures rather than rewriting historical evidence.
+
+Keep one warm compiler cache per active project. Check `du -sh target test-results`
+before large proofs; at 8 GiB of SDK `target` output, stop Cargo/services and clean
+unused profiles. Keep reports, saves and exports. The [storage guide](docs/build-storage.md)
+explains bounded cleanup and when `cargo clean --profile dev` is appropriate.
 
 After building the bundled CLI and Wasm, export the Physics Workshop to a fresh
 output directory:
@@ -315,7 +318,7 @@ extension with a typed component, resource, logical action and ordered systems.
 It participates in validation, inspection, state hashes and checkpoints:
 
 ```sh
-cargo run -p engine_core --example motion_plugin
+cargo run -p engine_core --example motion_plugin --locked
 node crates/engine_core/examples/verify_motion.mjs
 ```
 
@@ -342,9 +345,3 @@ and tests. Crate READMEs provide local entry points. Generated `target/`,
 `web/pkg/`, `.engine/`, exports and `test-results/` are ignored: fix source and
 rebuild rather than editing generated copies. Use `rg --no-ignore` with an
 explicit generated path when investigating retained evidence.
-
-The [capability expansion record](docs/engine-expansion-acceptance.md) summarizes
-network replication/travel, streamed terrain and mesh detail, physical characters,
-area lighting/transparency, animation, expanded audio, vehicles, polygon routes
-and cloud progress, with evidence and explicit limits. See
-[implementation status](docs/implementation-status.md) for the current inventory.

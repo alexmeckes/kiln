@@ -56,6 +56,7 @@ pub use render_pipeline::{
     PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera, SurfaceDefinition,
     TransparencyMode, ViewProjection,
 };
+mod physics_authoring;
 mod validation;
 pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap};
 pub use validation::ValidationContext;
@@ -1047,60 +1048,8 @@ pub fn default_registry() -> ComponentRegistry {
     registry
         .register_scene_validator("game.arena.rules@1", arena_scene_rules)
         .unwrap();
-    register_physics_authoring(&mut registry);
+    physics_authoring::register(&mut registry);
     registry
-}
-
-fn register_physics_authoring(registry: &mut ComponentRegistry) {
-    registry.register_raw("engine.rigid_body@1",json!({"requires":[TRANSFORM,"engine.collider@1"],"fields":{"kind":{"type":"string","enum":["dynamic","fixed","kinematic"]},"mass":{"type":"number","minimum":0.001,"maximum":100000},"restitution":{"type":"number","minimum":0,"maximum":1},"friction":{"type":"number","minimum":0,"maximum":10},"velocity":{"type":"number_array","length":3,"minimum":-1000,"maximum":1000},"gravity_scale":{"type":"number","minimum":-10,"maximum":10}}}),|value,path| {
-        #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Rigid {kind:String,mass:f64,restitution:f64,friction:f64,velocity:[f64;3],gravity_scale:f64}
-        let mut diagnostics=Vec::new();
-        if let Some(v)=parse_component::<Rigid>(value,path,&mut diagnostics) {
-            if !["dynamic","fixed","kinematic"].contains(&v.kind.as_str()){diagnostics.push(Diagnostic::new("invalid_component",format!("{path}/kind"),"Expected dynamic, fixed, or kinematic."));}
-            check_number(v.mass,0.001,100000.,format_args!("{path}/mass"),&mut diagnostics);
-            check_number(v.restitution,0.,1.,format_args!("{path}/restitution"),&mut diagnostics);
-            check_number(v.friction,0.,10.,format_args!("{path}/friction"),&mut diagnostics);
-            check_number(v.gravity_scale,-10.,10.,format_args!("{path}/gravity_scale"),&mut diagnostics);
-            for(i,speed)in v.velocity.iter().enumerate(){check_number(*speed,-1000.,1000.,format_args!("{path}/velocity/{i}"),&mut diagnostics);}
-        } diagnostics
-    }).unwrap();
-    registry.register_raw("engine.collider@1",json!({"requires":[TRANSFORM,"engine.rigid_body@1"],"fields":{"shape":{"type":"string","enum":["box","sphere"]},"sensor":{"type":"boolean"}}}),|value,path| {
-        #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Collider {shape:String,#[serde(rename="sensor")]_sensor:bool}
-        match serde_json::from_value::<Collider>(value.clone()) {Ok(v) if ["box","sphere"].contains(&v.shape.as_str())=>Vec::new(),_=>vec![Diagnostic::new("invalid_component",path,"Collider requires box/sphere shape and boolean sensor.")]}
-    }).unwrap();
-    registry
-        .register_scene_validator("engine.physics.authoring@1", |scene| {
-            let mut diagnostics = Vec::new();
-            let mut count = 0;
-            for (id, entity) in &scene.entities {
-                if entity.components.contains_key("engine.rigid_body@1") {
-                    count += 1;
-                    if entity.components.contains_key(BODY) {
-                        diagnostics.push(Diagnostic::new("physics_authority_conflict", format!("/entities/{id}/components"), "An entity cannot use both engine.body@1 and engine.rigid_body@1 simulation authorities."));
-                    }
-                    let mut current = entity.parent.as_deref();
-                    let mut visited = BTreeSet::new();
-                    while let Some(parent) = current {
-                        if !visited.insert(parent) { break; }
-                        let Some(ancestor) = scene.entities.get(parent) else { break; };
-                        if ancestor.components.contains_key("engine.rigid_body@1") {
-                            diagnostics.push(Diagnostic::new("invalid_physics_parent", format!("/entities/{id}/parent"), "Rigid bodies may have nonphysical parents but cannot be descendants of another rigid body."));
-                            break;
-                        }
-                        current = ancestor.parent.as_deref();
-                    }
-                }
-            }
-            if count > 2048 {
-                diagnostics.push(Diagnostic::new(
-                    "physics_body_limit",
-                    "/entities",
-                    "At most2048 rigid bodies are supported.",
-                ));
-            }
-            diagnostics
-        })
-        .unwrap();
 }
 
 pub fn arena_scene_rules(scene: &Scene) -> Vec<Diagnostic> {
