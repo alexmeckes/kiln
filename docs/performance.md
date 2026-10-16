@@ -4,6 +4,46 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Validation allocation — 2026-10-16
+
+Component validation remained the largest measured part of the stress fixture's
+world validation after decode sharing. This pass removes two sources of temporary
+allocation. Sprite animation frames use the same borrowed geometry validator as
+Sprite, without constructing a Sprite with a dummy texture and filter for each
+frame. Texture, tint, layer and filter validation still runs on the owning Sprite;
+frame size, pivot and UV bounds retain their error precedence and messages.
+
+Scene validation also reuses one component-path buffer per call. Ordinary JSON
+pointer segments borrow their source text; names containing `~` or `/` still
+escape correctly. Raw callbacks receive the same complete paths, and diagnostics
+own their strings before the buffer is reused. No result persists between calls,
+and all registered validators still run in their original order.
+
+Five controlled Node/V8 pairs compare the exported Wasm against `faa2d7d`, using
+the existing 165-entity fixture and alternating 12-tick batches. Every pair was
+faster: validation time fell **4.2%** and complete simulation time **2.4%** (median
+within-pair changes). This is a modest further gain on top of decode sharing,
+not a cumulative percentage or a universal game speedup. Each side warms 240 ticks
+and measures 240; complete final snapshots match across all runs.
+
+Exact native/packaged-Wasm snapshots and save continuation pass, as does the
+13-frame sprite conformance check. Thirty focused model/feature tests, library
+Clippy and formatting pass; the CLI and Wasm were rebuilt together.
+
+Four candidate macOS WKWebView runs passed across two attempts, but both full
+comparisons remain incomplete: the baseline stalled once during module startup
+and once during frame warmup. The cause is not established. Both failures remain
+in the evidence; no macOS frame-time improvement or passing native regression
+gate is claimed. Shell sources and the packaged native executable are unchanged.
+
+Use the controlled measurement command below to repeat the comparison.
+[The evidence record](validation-allocation-performance.json) contains all five
+pairs, source/package/report hashes and both native attempt outcomes. Owned shell
+caches were removed in `finally` on both attempts; offline fixture inspection
+found no remaining cleanup candidates. SDK `target` is 7.3 GiB, below the 8 GiB
+maintenance threshold, and retained `test-results` is 3.9 GiB. No new game or CI
+run was needed. These measurements establish neither memory nor startup gains.
+
 ## Identical animation decoding — 2026-10-16
 
 This pass reduces repeated decoding of identical animation data. `ComponentRegistry::share_identical_component_decode` explicitly opts a

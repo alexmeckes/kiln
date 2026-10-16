@@ -46,16 +46,12 @@ pub fn validate_sprite_animation(source: &SpriteAnimation) -> Result<(), String>
         if !name(id) {
             return Err("Sprite frame names require 1..96 printable bytes".into());
         }
-        let sprite = engine_model::Sprite {
-            texture: "0".repeat(64),
-            uv_rect: frame.uv_rect,
-            anchor: frame.pivot,
-            size: frame.size.unwrap_or([1.; 2]),
-            ..Default::default()
-        };
-        sprite
-            .validate()
-            .map_err(|error| format!("Frame {id}: {error}"))?;
+        engine_model::validate_sprite_geometry(
+            &frame.size.unwrap_or([1.; 2]),
+            &frame.pivot,
+            &frame.uv_rect,
+        )
+        .map_err(|error| format!("Frame {id}: {error}"))?;
     }
     for (id, clip) in &source.clips {
         if !name(id) || clip.frames.is_empty() {

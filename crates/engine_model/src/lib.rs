@@ -58,7 +58,7 @@ pub use render_pipeline::{
 };
 mod physics_authoring;
 mod validation;
-pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap};
+pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap, validate_sprite_geometry};
 pub use validation::ValidationContext;
 
 pub const TRANSFORM: &str = "engine.transform3d@1";
@@ -188,6 +188,9 @@ impl Scene {
             return diagnostics;
         }
         let context = ValidationContext::new(self, registry);
+        // Callbacks borrow the path only for this invocation; diagnostics own
+        // their strings. Reuse capacity without retaining any validation result.
+        let mut component_path = String::new();
         for (id, entity) in &self.entities {
             let path = format!("/entities/{}", pointer_segment(id));
             validate_id(id, &path, &mut diagnostics);
@@ -218,7 +221,10 @@ impl Scene {
                 continue;
             }
             for (kind, value) in &entity.components {
-                let component_path = format!("{path}/components/{}", pointer_segment(kind));
+                component_path.clear();
+                component_path.push_str(&path);
+                component_path.push_str("/components/");
+                component_path.push_str(&pointer_segment(kind));
                 match registry.components.get(kind) {
                     Some(spec) => {
                         if spec.cache_decode {
@@ -245,7 +251,7 @@ impl Scene {
                     }
                     None => diagnostics.push(Diagnostic::new(
                         "unknown_component",
-                        component_path,
+                        &component_path,
                         format!("Component {kind} is not registered."),
                     )),
                 }
@@ -317,8 +323,12 @@ impl Scene {
     }
 }
 
-fn pointer_segment(segment: &str) -> String {
-    segment.replace('~', "~0").replace('/', "~1")
+fn pointer_segment(segment: &str) -> std::borrow::Cow<'_, str> {
+    if segment.contains(['~', '/']) {
+        std::borrow::Cow::Owned(segment.replace('~', "~0").replace('/', "~1"))
+    } else {
+        std::borrow::Cow::Borrowed(segment)
+    }
 }
 
 fn validate_id(id: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {

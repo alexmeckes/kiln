@@ -110,3 +110,73 @@ fn scene_numeric_paths_keep_escaped_entity_prefixes() {
         ]
     );
 }
+
+#[test]
+fn reused_paths_preserve_raw_callback_inputs_and_owned_errors() {
+    use engine_model::ComponentRegistry;
+    use std::sync::{Arc, Mutex};
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let mut registry = ComponentRegistry::new();
+    for name in ["a.long~/component@1", "z@1"] {
+        let received = received.clone();
+        registry
+            .register_raw(name, json!({}), move |_, path| {
+                received.lock().unwrap().push(path.to_owned());
+                vec![Diagnostic::new(
+                    "raw_error",
+                    path,
+                    "Retained callback diagnostic",
+                )]
+            })
+            .unwrap();
+    }
+    let first = "a1000000-0000-4000-8000-000000000001";
+    let second = "a1000000-0000-4000-8000-000000000002";
+    let scene = Scene {
+        schema_version: 1,
+        id: "a1000000-0000-4000-8000-000000000000".into(),
+        label: "Diagnostic buffer reuse".into(),
+        entities: BTreeMap::from([
+            (
+                first.into(),
+                EntityDef {
+                    label: "First".into(),
+                    parent: None,
+                    components: BTreeMap::from([
+                        ("a.long~/component@1".into(), json!({})),
+                        ("z@1".into(), json!({})),
+                        ("zz/unknown@1".into(), json!({})),
+                    ]),
+                },
+            ),
+            (
+                second.into(),
+                EntityDef {
+                    label: "Second".into(),
+                    parent: None,
+                    components: BTreeMap::from([("z@1".into(), json!({}))]),
+                },
+            ),
+        ]),
+    };
+    let paths = [
+        format!("/entities/{first}/components/a.long~0~1component@1"),
+        format!("/entities/{first}/components/z@1"),
+        format!("/entities/{second}/components/z@1"),
+    ];
+    let errors = scene.validate_with_registry(&registry);
+    assert_eq!(*received.lock().unwrap(), paths);
+    assert_eq!(
+        errors,
+        vec![
+            Diagnostic::new("raw_error", &paths[0], "Retained callback diagnostic"),
+            Diagnostic::new("raw_error", &paths[1], "Retained callback diagnostic"),
+            Diagnostic::new(
+                "unknown_component",
+                format!("/entities/{first}/components/zz~1unknown@1"),
+                "Component zz/unknown@1 is not registered."
+            ),
+            Diagnostic::new("raw_error", &paths[2], "Retained callback diagnostic"),
+        ]
+    );
+}

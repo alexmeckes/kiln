@@ -277,3 +277,55 @@ fn equal_source_reuse_still_checks_each_actor_and_detects_source_changes() {
         );
     }
 }
+
+#[test]
+fn frame_geometry_keeps_sprite_bounds_and_error_precedence() {
+    let size_error = "2D dimensions must be finite within [0.001,1000]";
+    let anchor_error = "Sprite anchor must be within [0,1]";
+    let uv_error = "UV rectangle must be [left,top,right,bottom] within [0,1] with positive area";
+    let unit = [1., 1.];
+    let anchor = [0.5, 0.5];
+    let uv = [0., 0., 1., 1.];
+    for (size, pivot, rect, error) in [
+        ([0.001, 1000.], [-0.0, 1.], [-0.0, 0., 1., 1.], None),
+        ([0., 1.], [-1., 0.], [0.; 4], Some(size_error)),
+        ([1001., 1.], anchor, uv, Some(size_error)),
+        ([f32::NAN, 1.], anchor, uv, Some(size_error)),
+        ([f32::INFINITY, 1.], anchor, uv, Some(size_error)),
+        (unit, [-0.001, 0.], [0.; 4], Some(anchor_error)),
+        (unit, [1.001, 0.], uv, Some(anchor_error)),
+        (unit, [f32::NAN, 0.], uv, Some(anchor_error)),
+        (unit, anchor, [0.; 4], Some(uv_error)),
+        (unit, anchor, [0., 0., 1.001, 1.], Some(uv_error)),
+        (unit, anchor, [0., 0., f32::NAN, 1.], Some(uv_error)),
+    ] {
+        let sprite = engine_model::Sprite {
+            texture: "0".repeat(64),
+            size,
+            anchor: pivot,
+            uv_rect: rect,
+            ..Default::default()
+        };
+        assert_eq!(
+            sprite.validate(),
+            error.map_or(Ok(()), |message| Err(message.into()))
+        );
+        let mut source = demo::source();
+        let frame = source.frames.get_mut("idle").unwrap();
+        frame.size = Some(size);
+        frame.pivot = pivot;
+        frame.uv_rect = rect;
+        assert_eq!(
+            validate_sprite_animation(&source),
+            error.map_or(Ok(()), |message| Err(format!("Frame idle: {message}")))
+        );
+    }
+    let invalid_sprite = engine_model::Sprite {
+        size: [0.; 2],
+        ..Default::default()
+    };
+    assert_eq!(
+        invalid_sprite.validate().unwrap_err(),
+        "Texture must be a lowercase SHA256 content ID"
+    );
+}
