@@ -1414,22 +1414,20 @@ impl EngineWorld {
         let mut current = Some(id);
         let mut seen = BTreeSet::new();
         while let Some(id) = current {
-            if !seen.insert(id.to_owned()) {
+            if !seen.insert(id) {
                 return Err("Hierarchy cycle".into());
             }
             let meta = self.entities.get(id).ok_or("Unknown parent entity")?;
-            chain.push(id);
+            chain.push(self.ecs.get::<Transform>(meta.entity));
             current = meta.parent.as_deref();
         }
         let mut matrix = Mat4::IDENTITY;
-        for id in chain.into_iter().rev() {
-            if let Some(t) = self.get::<Transform>(id) {
-                matrix *= Mat4::from_scale_rotation_translation(
-                    Vec3::from_array(t.scale),
-                    Quat::from_array(t.rotation),
-                    Vec3::from_array(t.translation),
-                );
-            }
+        for t in chain.into_iter().rev().flatten() {
+            matrix *= Mat4::from_scale_rotation_translation(
+                Vec3::from_array(t.scale),
+                Quat::from_array(t.rotation),
+                Vec3::from_array(t.translation),
+            );
         }
         if !matrix.is_finite() {
             return Err(format!("Entity {id} has a non-finite world matrix"));
@@ -1441,7 +1439,10 @@ impl EngineWorld {
     /// pins glam's scalar/libm path across native and Wasm. Do not normalize or
     /// round the result to hide differences between arithmetic implementations.
     pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
-        let (s, r, t) = self.world_matrix(id)?.to_scale_rotation_translation();
+        Self::decompose_world_matrix(id, self.world_matrix(id)?)
+    }
+    fn decompose_world_matrix(id: &str, matrix: Mat4) -> Result<Transform, String> {
+        let (s, r, t) = matrix.to_scale_rotation_translation();
         if !s.is_finite() || !r.is_finite() || !t.is_finite() {
             return Err(format!("Entity {id} has a non-finite world transform"));
         }
@@ -1456,10 +1457,15 @@ impl EngineWorld {
             .entities
             .iter()
             .map(|(id, meta)| {
-                let transform = self.world_transform(id)?;
-                let shape = self.get::<Shape>(id);
-                let material = self.get::<Material>(id);
-                let presentation = self.get::<Presentation>(id).cloned().unwrap_or_default();
+                // Resolve this immutable entity once. Reuse the exact composed
+                // matrix for decomposition and geometry; never round or regroup
+                // hierarchy multiplication to manufacture matching snapshots.
+                let entity = self.ecs.entity(meta.entity);
+                let matrix = self.world_matrix(id)?;
+                let transform = Self::decompose_world_matrix(id, matrix)?;
+                let shape = entity.get::<Shape>();
+                let material = entity.get::<Material>();
+                let presentation = entity.get::<Presentation>().cloned().unwrap_or_default();
                 Ok(RenderEntity {
                     id: id.clone(),
                     label: meta.label.clone(),
@@ -1475,36 +1481,36 @@ impl EngineWorld {
                         .unwrap_or([1.0; 3]),
                     role: presentation.role,
                     active: presentation.active,
-                    mesh_id: self.get::<Mesh>(id).map(|m| m.asset.clone()),
-                    terrain: self.get::<Terrain>(id).map(|t| t.0.clone()),
-                    decal: self.get::<Decal>(id).map(|t| t.0.clone()),
-                    environment_lighting: self.get::<EnvironmentLighting>(id).map(|t| t.0.clone()),
-                    reflection_probe: self.get::<ReflectionProbe>(id).map(|t| t.0.clone()),
-                    lightmap: self.get::<Lightmap>(id).map(|t| t.0.clone()),
-                    mesh_node: self.get::<Mesh>(id).and_then(|m| m.node_index),
+                    mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
+                    terrain: entity.get::<Terrain>().map(|t| t.0.clone()),
+                    decal: entity.get::<Decal>().map(|t| t.0.clone()),
+                    environment_lighting: entity.get::<EnvironmentLighting>().map(|t| t.0.clone()),
+                    reflection_probe: entity.get::<ReflectionProbe>().map(|t| t.0.clone()),
+                    lightmap: entity.get::<Lightmap>().map(|t| t.0.clone()),
+                    mesh_node: entity.get::<Mesh>().and_then(|m| m.node_index),
                     skin: skin::presentation(self, id)?,
                     sprite_skin: sprite_skin2d::presentation(self, id)?,
-                    morph_weights: self.get::<MorphWeights>(id).cloned(),
+                    morph_weights: entity.get::<MorphWeights>().cloned(),
                     roughness: material.map_or(0.65, |m| m.roughness),
                     metallic: material.map_or(0., |m| m.metallic),
                     material_override: material.is_some(),
                     color_texture: material.and_then(|m| m.color_texture.clone()),
                     material_features: material.and_then(Material::features),
-                    surface: self.get::<Surface>(id).map(|surface| surface.0.clone()),
-                    render_pipeline: self
-                        .get::<RenderPipeline>(id)
+                    surface: entity.get::<Surface>().map(|surface| surface.0.clone()),
+                    render_pipeline: entity
+                        .get::<RenderPipeline>()
                         .map(|pipeline| pipeline.0.clone()),
-                    light: self.get::<Light>(id).map(|light| light.0.clone()),
-                    light2d: self.get::<Light2d>(id).map(|v| v.0.clone()),
-                    light2d_environment: self.get::<Light2dEnvironment>(id).map(|v| v.0.clone()),
-                    light2d_receiver: self.get::<Light2dReceiver>(id).map(|v| v.0.clone()),
-                    light2d_occluder: self.get::<Light2dOccluder>(id).map(|v| v.0.clone()),
-                    lod: self.get::<Lod>(id).map(|lod| lod.0.clone()),
-                    mesh_lod: self.get::<MeshLod>(id).map(|lod| lod.0.clone()),
-                    world_matrix: Some(self.world_matrix(id)?.to_cols_array_2d()),
-                    sprite: self.get::<Sprite>(id).cloned(),
-                    tilemap: self.get::<Tilemap>(id).cloned(),
-                    camera2d: self.get::<Camera2d>(id).cloned(),
+                    light: entity.get::<Light>().map(|light| light.0.clone()),
+                    light2d: entity.get::<Light2d>().map(|v| v.0.clone()),
+                    light2d_environment: entity.get::<Light2dEnvironment>().map(|v| v.0.clone()),
+                    light2d_receiver: entity.get::<Light2dReceiver>().map(|v| v.0.clone()),
+                    light2d_occluder: entity.get::<Light2dOccluder>().map(|v| v.0.clone()),
+                    lod: entity.get::<Lod>().map(|lod| lod.0.clone()),
+                    mesh_lod: entity.get::<MeshLod>().map(|lod| lod.0.clone()),
+                    world_matrix: Some(matrix.to_cols_array_2d()),
+                    sprite: entity.get::<Sprite>().cloned(),
+                    tilemap: entity.get::<Tilemap>().cloned(),
+                    camera2d: entity.get::<Camera2d>().cloned(),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

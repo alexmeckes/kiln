@@ -4,6 +4,59 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Presentation and hierarchy traversal — 2026-10-16
+
+A second pass resolves each presentation entity once for its component reads,
+computes its world matrix once for both decomposition and exact geometry, and
+borrows ancestor IDs/transforms during traversal instead of cloning UUIDs and
+looking them up again. It preserves root-to-leaf multiplication, transform-less
+anchors, finite-value checks, stable entity ordering and presentation modifiers.
+There is no persistent transform cache, validation shortcut or checkpoint change.
+
+Three alternating native release pairs compare baseline `5984404` with the new
+implementation, using identical updated benchmark sources on both sides. The
+median of three per-run medians, in milliseconds:
+
+| Workload / operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| 1,000 flat entities: presentation | 1.803 | 0.660 | 63.4% |
+| 1,000 flat entities: complete tick | 4.922 | 3.861 | 21.6% |
+| 1,000 nested entities: presentation | 3.849 | 1.337 | 65.3% |
+| 1,000 nested entities: complete tick | 7.456 | 5.016 | 32.7% |
+| 1,000 nested entities: isolated structural edit | 35.953 | 30.695 | 14.6% |
+| 100 static sprites: complete profiled tick | 0.644 | 0.554 | 14.0% |
+| 100 animated sprites: complete profiled tick | 3.054 | 2.928 | 4.1% |
+| 100 animated sprites with per-tick controls | 7.740 | 7.596 | 1.9% |
+
+The updated runtime fixture measures presentation directly (10 warm calls, 100
+samples) and adds sixteen-node chains with child UUIDs ordered before parents.
+The 1,000-entity hierarchy has 62 full chains and one eight-node chain. All runtime
+arms now use rotation and nonuniform scale as well as translation; do not combine
+these cohorts with the earlier sparse-transform measurements below. Remaining
+workload counts, timers and comparison procedure are unchanged. Complete snapshots,
+checkpoints and edited checkpoints match byte-for-byte in all three pairs. The
+one-entity and 100-entity arms, plus unaffected scene/checkpoint costs, remain in
+[portable evidence](presentation-performance.json), including samples, source and
+executable hashes, phase summaries and state hashes. Full reports and retained
+executables are in `test-results/presentation-performance/`.
+
+These are native CPU fixtures, not browser frame-rate or GPU measurements. No
+builds or tests overlapped timing; desktop scheduling and thermal state were
+uncontrolled. Small differences in unaffected operations and the heavily controlled
+sprite arm should not be treated as established improvements. Final profiled
+world validation remains about 2.65 ms for 1,000 flat entities and 3.15 ms for the
+hierarchy, while presentation is about 0.66 ms and 1.35 ms respectively. Active
+physics/behavior workloads and browser frame budgets still need measurement before
+choosing broader changes.
+
+Use the commands below with **both binaries rebuilt from the same current benchmark
+source**. The comparison script now includes direct presentation and the hierarchy
+arm; older retained benchmarks do not contain those measurements. Existing exact
+arithmetic, skin, modifier and lifecycle tests cover the changed path, with an added
+regression for repeated reads after mutation/removal/reparenting and invalid-transform
+diagnostics. Native/Wasm motion, sprite animation and entity-lifecycle fixtures
+check complete presentation and save continuation without claiming device evidence.
+
 ## Runtime projection and dormant features — 2026-10-16
 
 Scene projection previously tried every registered component codec on every entity.
@@ -53,10 +106,10 @@ three-pair summary. [Portable evidence](runtime-performance.json) records all pa
 operation samples, phase summaries, source/executable hashes and exact-state hashes.
 Local full evidence is under `test-results/runtime-performance/`.
 
-The remaining 1,000-entity profiled cost is mostly world validation (2.71 ms) and
-presentation (1.73 ms). Per-actor sprite control validation also remains material.
-A follow-up should measure representative active physics/behavior scenes and
-browser frame budgets before choosing another optimization.
+At the end of this first pass, the remaining 1,000-entity profiled cost was mostly
+world validation (2.71 ms) and presentation (1.73 ms). The second pass above measures
+and reduces presentation overhead; per-actor sprite control validation remains
+material.
 
 Build each version separately using the same benchmark source, retain just the
 two executables in BASELINE_DIR/CANDIDATE_DIR, and stop compilation before pairing:

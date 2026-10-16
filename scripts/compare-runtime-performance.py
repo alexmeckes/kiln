@@ -47,8 +47,8 @@ def main():
                     assert (baseline / name).read_bytes() == (candidate / name).read_bytes(), f'State mismatch: {pair}/{program}/{name}'
             report['cohorts'].append(cohort)
         summary = {}
-        for count in ['1', '100', '1000']:
-            for operation in ['scene_projection', 'checkpoint', 'edited_candidate', 'complete_tick']:
+        for count in report['cohorts'][0]['results']['baseline']['runtime_hotpaths_bench']['results']:
+            for operation in ['scene_projection', 'presentation', 'checkpoint', 'edited_candidate', 'complete_tick']:
                 row = {s: statistics.median(c['results'][s]['runtime_hotpaths_bench']['results'][count][operation]['median_ms'] for c in report['cohorts']) for s in binaries}
                 row['reduction_percent'] = 100 * (1 - row['candidate'] / row['baseline'])
                 summary[f'{count}/{operation}'] = row
