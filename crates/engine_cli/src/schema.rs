@@ -96,7 +96,9 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
         "scenario" => "Run fixed-tick named actions and assert generic scene or campaign state.",
         "profile" => "Measure a pinned scenario using a current compiled application.",
         "debug" => "Control isolated runtime experiments, queries, traces, replay and evidence.",
-        "character" => "Inspect imported GLB characters, prepare rigs or retarget animation clips.",
+        "character" => {
+            "Inspect imported GLB characters, prepare rigs, retarget animation clips or prepare/validate the controllable 2D character recipe."
+        }
         "material" => {
             "Inspect validated material programs, prepare guarded surface bindings or describe isolated previews."
         }

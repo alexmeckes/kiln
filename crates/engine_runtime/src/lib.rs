@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 pub mod network;
 pub mod progress;
+pub mod recipes;
 pub mod session;
 pub const RUNTIME_VERSION: &str = engine_core::CORE_VERSION;
 

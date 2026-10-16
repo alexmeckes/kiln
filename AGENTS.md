@@ -278,6 +278,12 @@ Without `--project`, an existing scene inside a manifest project still discovers
 that project. Outside a manifest project, legacy single-file `apply` does not
 resolve project assets. Export uses a fresh output directory and never overwrites an existing package. Studio edits and CLI edits share the same journal; Studio polls external scene changes and successful code rebuilds.
 
+`docs/controllable-character.md` defines the opt-in local 2D recipe. Discover
+installation before preparing; preserve original scene/catalog guards through
+apply. Recipe controls write motor intent before physics, presentation reads
+completed movement, and pause uses the existing kernel control. Keep respawn
+edges in checkpoint state and game-specific health/death policy outside the recipe.
+
 ## Gameplay and verification
 
 Use `crates/engine_core/examples/support/motion.rs` as the minimal complete custom plugin. Register serializable typed data, validators, named actions and ordered systems. Components/resources participate in snapshots and checkpoints. System access metadata is advisory; plugins are trusted Rust code. Returned system errors quarantine the runtime rather than rolling arbitrary writes back.

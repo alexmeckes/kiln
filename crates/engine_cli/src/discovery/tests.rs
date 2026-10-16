@@ -10,6 +10,7 @@ fn catalog(components: Value) -> Catalog {
         "a".repeat(64),
         json!({"components":components,"resources":{},"actions":{},"systems":[],"startup":[]}),
         BTreeMap::new(),
+        BTreeMap::new(),
     )
     .unwrap()
 }
@@ -191,6 +192,7 @@ fn incremental_sizes_match_full_serialization_at_byte_and_cursor_boundaries() {
     let catalog = Catalog::from_values(
         "a".repeat(64),
         json!({"components":components,"resources":{},"actions":{},"systems":systems,"startup":[]}),
+        BTreeMap::new(),
         BTreeMap::new(),
     )
     .unwrap();

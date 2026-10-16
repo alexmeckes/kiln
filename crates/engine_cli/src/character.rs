@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+#[path = "character_controllable.rs"]
+mod controllable;
 #[path = "character_ragdoll.rs"]
 mod ragdoll;
 #[path = "character_retarget.rs"]
@@ -20,6 +22,15 @@ pub use engine_assets::RetargetClipSelection as ClipSelection;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CharacterRequest {
+    PrepareControllable {
+        scene: String,
+        document_revision: String,
+        validation_catalog: String,
+        options: engine_runtime::recipes::CharacterRecipeOptions,
+    },
+    ValidateControllable {
+        scene: String,
+    },
     FitRagdoll {
         scene: String,
         rig: String,
@@ -95,6 +106,10 @@ pub fn request_schema() -> Value {
     schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","source_asset_id","target_asset_id","source_skin","target_skin"],"properties":{"operation":{"const":"map_rig"},"source_asset_id":identity,"target_asset_id":identity,"source_skin":{"type":"integer","minimum":0,"maximum":31},"target_skin":{"type":"integer","minimum":0,"maximum":31}}}));
     schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","asset_id","node","primitive","options"],"properties":{"operation":{"const":"simplify_mesh"},"asset_id":identity,"node":{"type":"integer","minimum":0},"primitive":{"type":"integer","minimum":0},"options":{"type":"object","additionalProperties":false,"required":["target_triangles","max_error"],"properties":{"target_triangles":{"type":"integer","minimum":1,"maximum":4096},"max_error":{"type":"number","minimum":0,"maximum":1000}}}}}));
     schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","scene","rig","document_revision","validation_catalog"],"properties":{"operation":{"const":"fit_ragdoll"},"scene":{"type":"string"},"rig":{"type":"string","format":"uuid"},"document_revision":{"type":"string"},"validation_catalog":{"type":"string"},"options":{"type":"object","additionalProperties":false,"properties":{"total_mass":{"type":"number","minimum":0.1,"maximum":100000,"default":70},"radius_ratio":{"type":"number","minimum":0.01,"maximum":0.5,"default":0.15},"minimum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.03},"maximum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.3},"terminal_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.08},"tails":{"type":"object","maxProperties":32,"additionalProperties":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-10,"maximum":10}}}}}}}));
+    schema["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .extend(controllable::request_schemas());
     schema
 }
 
@@ -138,11 +153,13 @@ pub fn node_id(root_id: &str, index: usize) -> Result<String, CliError> {
 
 impl Project {
     pub fn character(&self, request: CharacterRequest) -> Result<Value, CliError> {
-        // Preparation checks component support in the selected application. Its
-        // whole-scene gameplay rules run only when apply validates the merged scene.
+        // Legacy asset fragments defer whole-scene validation to apply. Observed
+        // recipes validate their complete candidate here without running startup.
         let observed = matches!(
             &request,
             CharacterRequest::Retarget { .. }
+                | CharacterRequest::PrepareControllable { .. }
+                | CharacterRequest::ValidateControllable { .. }
                 | CharacterRequest::MapRig { .. }
                 | CharacterRequest::SimplifyMesh { .. }
                 | CharacterRequest::FitRagdoll { .. }
@@ -163,6 +180,21 @@ impl Project {
             self.authored_guard()?
         };
         match request {
+            CharacterRequest::PrepareControllable {
+                scene,
+                document_revision,
+                validation_catalog,
+                options,
+            } => controllable::prepare(
+                self,
+                &scene,
+                &document_revision,
+                &validation_catalog,
+                options,
+            ),
+            CharacterRequest::ValidateControllable { scene } => {
+                controllable::validate(self, &scene)
+            }
             CharacterRequest::FitRagdoll {
                 scene,
                 rig,

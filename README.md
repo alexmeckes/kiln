@@ -177,6 +177,11 @@ stdout is reserved for protocol responses. CLI, MCP and HTTP delegate to the
 same `Project` operations. No model credentials are required by the engine or
 exported games.
 
+For a local top-down player, the [controllable character recipe](docs/controllable-character.md)
+wires input, a swept motor, sprite clips, camera, respawn HUD and existing pause
+controls. Discover `kind:"recipe"` to check installation, then use
+`engine character` to prepare and validate the guarded scene edit.
+
 Use the [isolated debugger](docs/debugger.md) for step/assert/trace, replay and
 checkpoint experiments, and [profiling operations](docs/performance-api.md) for
 named system timings. Keep drafts in `.engine/scratch/`, project reports in

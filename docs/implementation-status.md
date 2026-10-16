@@ -1,5 +1,10 @@
 # Implementation status
 
+The opt-in [controllable character recipe](controllable-character.md) composes a
+local 2D motor, sprite, camera, respawn HUD and existing pause controls. Focused
+discovery reports installation status; guarded preparation and scene admission
+share wiring validation. A small native/Wasm fixture checks exact saved continuation.
+
 Date: October 15, 2026. Stage: guarded multi-scene authoring, isolated campaign debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, a shared skinned-character pipeline, and multi-scene campaign sessions. Imported-character game integration and standalone save/reload pass on both desktop GPU backends. Twelve earlier fresh-agent submissions passed independent simulation checks and 47/48 browser runs; conflicting fixture instructions invalidate that cohort's strict clean admission. Twenty complete edit-to-play samples measured 7.87s median and 10.14s p95, narrowly missing the 10s target. The full public-preview design gates remain open.
 
 The [engine capability expansion](engine-capabilities-acceptance.json) adds bounded

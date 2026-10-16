@@ -406,7 +406,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_discover",
-            "Discover bounded capability summaries or exact selected component, resource, action, system and authoring contracts from the current application. Read-only: never builds, writes or runs game startup. Use returned identities for discovery consistency; obtain original authoring guards with inspect/query before editing.",
+            "Discover bounded capability summaries or exact selected component, resource, action, system, recipe and authoring contracts from the current application. Read-only: never builds, writes or runs game startup. Use returned identities for discovery consistency; obtain original authoring guards with inspect/query before editing.",
             json!({"request":crate::discovery::request_schema()}),
             vec!["request"],
             true,
@@ -553,7 +553,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_character",
-            "Inspect character skeletons, source clips, materials and diagnostics; prepare or explicitly retarget a deterministic authored entity fragment for guarded engine_apply. Read-only: preparation never overwrites a scene.",
+            "Inspect character skeletons/clips/materials; prepare or retarget asset fragments, or prepare_controllable/validate_controllable for the opt-in local 2D character recipe. Recipe preparation requires a current application, returns original guards and complete entity.create operations, validates wiring without startup, and never writes a scene. Publish with guarded engine_apply.",
             json!({"request":crate::character::request_schema()}),
             vec!["request"],
             true,

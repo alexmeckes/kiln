@@ -13,6 +13,11 @@ For engine source work, start with [AGENTS.md](../AGENTS.md) and the relevant
 [code-map row](code-map.md#where-to-make-a-change). The longer examples below are
 references; running every workflow is not a prerequisite to an ordinary edit.
 
+For a local top-down player, start with the [controllable character
+recipe](controllable-character.md): discover `kind:"recipe"`, install its opt-in
+plugin once, then prepare and validate the complete input/motor/sprite/camera/HUD
+wiring through `engine character`. It uses the existing pause and save flow.
+
 ## Import, prepare, verify
 
 - `engine asset-import --project ROOT --path sources/atlas.png` uses the same
@@ -35,16 +40,18 @@ references; running every workflow is not a prerequisite to an ordinary edit.
 
 ## Find the right application
 
-These are exact CLI shapes; `schema` and `inspect` do **not** accept `--project`. Set `ENGINE` to the absolute executable path and `PROJECT` to the absolute game directory:
+These are exact CLI shapes. `schema` uses the working directory; `inspect` also
+supports an explicit project. Set `ENGINE` to the absolute executable path and
+`PROJECT` to the absolute game directory:
 
 ```sh
 "$ENGINE" build-status --project "$PROJECT"
 "$ENGINE" project --project "$PROJECT"
 (cd "$PROJECT" && "$ENGINE" schema)
-"$ENGINE" inspect "$PROJECT/scenes/main.scene.json"
+"$ENGINE" inspect --source-only --project "$PROJECT" scenes/main.scene.json
 ```
 
-`schema` selects the custom application only when the current directory itself contains `engine.toml`; it does not search parent directories. `inspect SCENE` resolves the existing scene and searches its ancestors for the nearest manifest. Outside a manifest project, these commands use the bundled runtime. MCP/HTTP operations use the project root supplied when their service starts.
+`schema` selects the custom application only when the current directory itself contains `engine.toml`; it does not search parent directories. `inspect SCENE` without `--project` resolves the existing scene and searches its ancestors for the nearest manifest. `inspect --source-only --project ROOT SCENE` returns authored content and guards without startup or an implicit build. Outside a manifest project, these commands use the bundled runtime. MCP/HTTP operations use the project root supplied when their service starts.
 
 Discovery does not change authored scenes, but manifest project operations can compile missing or stale applications. `build-status` recomputes freshness without compiling or selecting a build; authored `query` also never builds and requires an already current selected application. See [build effects below](#independent-projects-and-builds) before using discovery as a cheap polling loop.
 

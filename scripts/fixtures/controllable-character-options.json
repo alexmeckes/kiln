@@ -1,0 +1,60 @@
+{
+  "actor": "ca200000-0000-4000-8000-000000000001",
+  "visual": "ca200000-0000-4000-8000-000000000002",
+  "camera": "ca200000-0000-4000-8000-000000000003",
+  "hud": "ca200000-0000-4000-8000-000000000004",
+  "texture": "b46fadf5f8e8bd44079d9d478d50b4aca93f8d2779f728f6533e2a75e5da35d8",
+  "spawn": [
+    0,
+    0
+  ],
+  "max_speed": 3,
+  "idle_clip": "idle",
+  "move_clip": "move",
+  "animation": {
+    "frames": {
+      "idle": {
+        "uv_rect": [
+          0,
+          0,
+          0.5,
+          1
+        ]
+      },
+      "stride": {
+        "uv_rect": [
+          0.5,
+          0,
+          1,
+          1
+        ]
+      }
+    },
+    "clips": {
+      "idle": {
+        "looped": true,
+        "frames": [
+          {
+            "frame": "idle",
+            "duration_ticks": 6
+          }
+        ]
+      },
+      "move": {
+        "looped": true,
+        "frames": [
+          {
+            "frame": "idle",
+            "duration_ticks": 3
+          },
+          {
+            "frame": "stride",
+            "duration_ticks": 3
+          }
+        ]
+      }
+    },
+    "initial_clip": "idle",
+    "autoplay": true
+  }
+}

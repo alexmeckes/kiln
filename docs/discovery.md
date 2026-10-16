@@ -20,7 +20,7 @@ List matching names and short descriptions:
 ```
 
 Omit `kind` to search all categories. Kinds are `component`, `resource`, `action`,
-`system`, `startup` and `operation`. Search matches names and descriptions without
+`system`, `startup`, `operation` and `recipe`. Search matches names and descriptions without
 case sensitivity; it is a text filter, not semantic search. The response includes
 `rows`, `matched_count` and `next_cursor`. Each row identifies its kind, exact name
 and descriptor revision. Shortened descriptions explicitly set
@@ -66,6 +66,12 @@ The operation category covers JSON-request contracts, including `apply`,
 It is not a list of every CLI command. Describing an operation does not execute
 it or imply that the described operation is read-only. For example, transactions
 publish source edits and change preparation can retain candidate records.
+
+Recipe descriptors expose executable engine compositions, including prerequisites,
+availability in the selected application, wiring rules and preparation operations.
+Start with `{"operation":"list","kind":"recipe"}`; the
+[controllable character recipe](controllable-character.md) remains discoverable
+even when its opt-in plugin is absent. Read `available` before preparing it.
 
 ## Identities and pagination
 
