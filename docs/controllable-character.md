@@ -131,6 +131,10 @@ scene to contain a character.
   exclusive movement, sprite-clip and camera authority; metadata cannot prove
   arbitrary Rust callback behavior.
 
+The [interaction recipe](interaction-recipe.md) attaches explicit targets, typed
+completion actions and a dedicated prompt HUD to this character. Its extended
+fixture adds real Chromium/WebKit keyboard and DOM UI checks.
+
 ## Small-fixture evidence
 
 ```sh

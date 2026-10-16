@@ -180,7 +180,9 @@ exported games.
 For a local top-down player, the [controllable character recipe](docs/controllable-character.md)
 wires input, a swept motor, sprite clips, camera, respawn HUD and existing pause
 controls. Discover `kind:"recipe"` to check installation, then use
-`engine character` to prepare and validate the guarded scene edit.
+`engine character` to prepare and validate the guarded scene edit. Attach the
+[interaction recipe](docs/interaction-recipe.md) for explicit targets, typed
+completion actions and prompt/progress UI.
 
 Use the [isolated debugger](docs/debugger.md) for step/assert/trace, replay and
 checkpoint experiments, and [profiling operations](docs/performance-api.md) for

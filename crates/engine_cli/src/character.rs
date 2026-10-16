@@ -13,6 +13,9 @@ use std::collections::BTreeMap;
 
 #[path = "character_controllable.rs"]
 mod controllable;
+#[path = "character_interaction.rs"]
+mod interaction;
+pub use interaction::InteractionRecipeOptions;
 #[path = "character_ragdoll.rs"]
 mod ragdoll;
 #[path = "character_retarget.rs"]
@@ -22,6 +25,15 @@ pub use engine_assets::RetargetClipSelection as ClipSelection;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CharacterRequest {
+    PrepareInteraction {
+        scene: String,
+        document_revision: String,
+        validation_catalog: String,
+        options: InteractionRecipeOptions,
+    },
+    ValidateInteraction {
+        scene: String,
+    },
     PrepareControllable {
         scene: String,
         document_revision: String,
@@ -110,6 +122,10 @@ pub fn request_schema() -> Value {
         .as_array_mut()
         .unwrap()
         .extend(controllable::request_schemas());
+    schema["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .extend(interaction::schemas());
     schema
 }
 
@@ -158,6 +174,8 @@ impl Project {
         let observed = matches!(
             &request,
             CharacterRequest::Retarget { .. }
+                | CharacterRequest::PrepareInteraction { .. }
+                | CharacterRequest::ValidateInteraction { .. }
                 | CharacterRequest::PrepareControllable { .. }
                 | CharacterRequest::ValidateControllable { .. }
                 | CharacterRequest::MapRig { .. }
@@ -180,6 +198,19 @@ impl Project {
             self.authored_guard()?
         };
         match request {
+            CharacterRequest::PrepareInteraction {
+                scene,
+                document_revision,
+                validation_catalog,
+                options,
+            } => interaction::prepare(
+                self,
+                &scene,
+                &document_revision,
+                &validation_catalog,
+                options,
+            ),
+            CharacterRequest::ValidateInteraction { scene } => interaction::validate(self, &scene),
             CharacterRequest::PrepareControllable {
                 scene,
                 document_revision,

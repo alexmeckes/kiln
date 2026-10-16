@@ -1,5 +1,10 @@
 # Reusable hold interactions
 
+For agent-authored local top-down interactions, use the opt-in
+[interaction recipe](interaction-recipe.md) to wire selection, input, prompt UI
+and typed completion commands. The lower-level helper below remains available
+for custom gameplay policies.
+
 Use `engine_features::HoldInteraction` inside a game-owned registered resource or
 component for terminals, switches, rescues and other fixed-tick hold actions.
 The helper supplies bounded progress, interruption policies and a once-per-cycle

@@ -17,6 +17,9 @@ For a local top-down player, start with the [controllable character
 recipe](controllable-character.md): discover `kind:"recipe"`, install its opt-in
 plugin once, then prepare and validate the complete input/motor/sprite/camera/HUD
 wiring through `engine character`. It uses the existing pause and save flow.
+Then attach the [interaction recipe](interaction-recipe.md) for explicit targets,
+typed completion commands and a prompt/progress HUD; prepare and validate it
+through the same guarded character operation.
 
 ## Import, prepare, verify
 

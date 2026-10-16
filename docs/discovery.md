@@ -71,7 +71,9 @@ Recipe descriptors expose executable engine compositions, including prerequisite
 availability in the selected application, wiring rules and preparation operations.
 Start with `{"operation":"list","kind":"recipe"}`; the
 [controllable character recipe](controllable-character.md) remains discoverable
-even when its opt-in plugin is absent. Read `available` before preparing it.
+even when its opt-in plugin is absent. The [interaction recipe](interaction-recipe.md)
+adds explicit target selection and typed completion calls. Read `available` before
+preparing either recipe.
 
 ## Identities and pagination
 

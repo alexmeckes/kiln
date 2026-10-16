@@ -249,7 +249,7 @@ pub fn validate_character_wiring(scene: &Scene, pause_action: &str) -> Vec<Diagn
 
 // Check declared reachability, not a live device. Existing InputMap validation
 // owns device ranges; this catches inert actions and one-direction-only axes.
-fn binding_reaches(binding: &InputBinding, positive: bool) -> bool {
+pub(super) fn binding_reaches(binding: &InputBinding, positive: bool) -> bool {
     match binding {
         InputBinding::Keyboard { value, .. } | InputBinding::MouseButton { value, .. } => {
             if positive {

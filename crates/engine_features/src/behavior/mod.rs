@@ -6,7 +6,9 @@ mod hierarchy;
 pub mod tree;
 pub use tree::*;
 pub mod interaction;
+mod invocation;
 mod registry;
+pub use invocation::BoundBehaviorCall;
 mod runtime;
 mod validation;
 

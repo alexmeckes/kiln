@@ -44,10 +44,16 @@ impl Catalog {
         let validation_catalog = crate::store::digest(
             &serde_json::to_vec(&authoring).map_err(crate::serialization_error)?,
         );
-        let recipes = BTreeMap::from([(
-            engine_runtime::recipes::CHARACTER_RECIPE.to_owned(),
-            engine_runtime::recipes::character_recipe_descriptor(&runtime),
-        )]);
+        let recipes = BTreeMap::from([
+            (
+                engine_runtime::recipes::CHARACTER_RECIPE.to_owned(),
+                engine_runtime::recipes::character_recipe_descriptor(&runtime),
+            ),
+            (
+                engine_runtime::recipes::INTERACTION_RECIPE.to_owned(),
+                engine_runtime::recipes::interaction_recipe_descriptor(&runtime),
+            ),
+        ]);
         Self::from_values(
             validation_catalog,
             runtime,

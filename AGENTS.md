@@ -284,6 +284,12 @@ apply. Recipe controls write motor intent before physics, presentation reads
 completed movement, and pause uses the existing kernel control. Keep respawn
 edges in checkpoint state and game-specific health/death policy outside the recipe.
 
+`docs/interaction-recipe.md` adds explicit bounded targets and shared typed
+capability calls. Prepare without executing callbacks; preserve original guards.
+Selection reads completed movement, target switches while held require release,
+and synchronous completion errors quarantine. Restore sampled progress/selection
+without re-evaluating conditions or reissuing effects.
+
 ## Gameplay and verification
 
 Use `crates/engine_core/examples/support/motion.rs` as the minimal complete custom plugin. Register serializable typed data, validators, named actions and ordered systems. Components/resources participate in snapshots and checkpoints. System access metadata is advisory; plugins are trusted Rust code. Returned system errors quarantine the runtime rather than rolling arbitrary writes back.
