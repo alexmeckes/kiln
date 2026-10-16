@@ -340,21 +340,33 @@ fn validate_label(label: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
-fn check_number(value: f64, min: f64, max: f64, path: &str, diagnostics: &mut Vec<Diagnostic>) {
+fn check_number(
+    value: f64,
+    min: f64,
+    max: f64,
+    path: std::fmt::Arguments<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     if !value.is_finite() || value < min || value > max {
         diagnostics.push(Diagnostic::new(
             "number_out_of_range",
-            path,
+            path.to_string(),
             format!("Expected a finite number in [{min}, {max}]."),
         ));
     }
 }
 
-fn check_integer(value: u32, min: u32, max: u32, path: &str, diagnostics: &mut Vec<Diagnostic>) {
+fn check_integer(
+    value: u32,
+    min: u32,
+    max: u32,
+    path: std::fmt::Arguments<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     if value < min || value > max {
         diagnostics.push(Diagnostic::new(
             "integer_out_of_range",
-            path,
+            path.to_string(),
             format!("Expected an integer in [{min}, {max}]."),
         ));
     }
@@ -773,7 +785,7 @@ fn validate_legacy_component(
                         *v,
                         -100_000.0,
                         100_000.0,
-                        &format!("{path}/translation/{index}"),
+                        format_args!("{path}/translation/{index}"),
                         diagnostics,
                     );
                 }
@@ -782,7 +794,7 @@ fn validate_legacy_component(
                         *v,
                         0.001,
                         1000.0,
-                        &format!("{path}/scale/{index}"),
+                        format_args!("{path}/scale/{index}"),
                         diagnostics,
                     );
                 }
@@ -797,7 +809,13 @@ fn validate_legacy_component(
         SHAPE => {
             if let Some(component) = parse_component::<Shape>(value, path, diagnostics) {
                 for (index, v) in component.color.iter().enumerate() {
-                    check_number(*v, 0.0, 1.0, &format!("{path}/color/{index}"), diagnostics);
+                    check_number(
+                        *v,
+                        0.0,
+                        1.0,
+                        format_args!("{path}/color/{index}"),
+                        diagnostics,
+                    );
                 }
             }
         }
@@ -810,14 +828,14 @@ fn validate_legacy_component(
                     component.speed,
                     0.001,
                     100.0,
-                    &format!("{path}/speed"),
+                    format_args!("{path}/speed"),
                     diagnostics,
                 );
                 check_number(
                     component.dash_speed,
                     0.001,
                     100.0,
-                    &format!("{path}/dash_speed"),
+                    format_args!("{path}/dash_speed"),
                     diagnostics,
                 );
                 if component.dash_speed < component.speed {
@@ -831,21 +849,21 @@ fn validate_legacy_component(
                     component.dash_ticks,
                     1,
                     600,
-                    &format!("{path}/dash_ticks"),
+                    format_args!("{path}/dash_ticks"),
                     diagnostics,
                 );
                 check_integer(
                     component.cooldown_ticks,
                     1,
                     36_000,
-                    &format!("{path}/cooldown_ticks"),
+                    format_args!("{path}/cooldown_ticks"),
                     diagnostics,
                 );
                 check_integer(
                     component.health,
                     1,
                     10_000,
-                    &format!("{path}/health"),
+                    format_args!("{path}/health"),
                     diagnostics,
                 );
                 if component.cooldown_ticks < component.dash_ticks {
@@ -863,14 +881,14 @@ fn validate_legacy_component(
                     component.amount,
                     1,
                     10_000,
-                    &format!("{path}/amount"),
+                    format_args!("{path}/amount"),
                     diagnostics,
                 );
                 check_integer(
                     component.respawn_ticks,
                     0,
                     36_000,
-                    &format!("{path}/respawn_ticks"),
+                    format_args!("{path}/respawn_ticks"),
                     diagnostics,
                 );
             }
@@ -881,14 +899,14 @@ fn validate_legacy_component(
                     component.speed,
                     0.001,
                     100.0,
-                    &format!("{path}/speed"),
+                    format_args!("{path}/speed"),
                     diagnostics,
                 );
                 check_integer(
                     component.damage,
                     1,
                     10_000,
-                    &format!("{path}/damage"),
+                    format_args!("{path}/damage"),
                     diagnostics,
                 );
             }
@@ -1039,11 +1057,11 @@ fn register_physics_authoring(registry: &mut ComponentRegistry) {
         let mut diagnostics=Vec::new();
         if let Some(v)=parse_component::<Rigid>(value,path,&mut diagnostics) {
             if !["dynamic","fixed","kinematic"].contains(&v.kind.as_str()){diagnostics.push(Diagnostic::new("invalid_component",format!("{path}/kind"),"Expected dynamic, fixed, or kinematic."));}
-            check_number(v.mass,0.001,100000.,&format!("{path}/mass"),&mut diagnostics);
-            check_number(v.restitution,0.,1.,&format!("{path}/restitution"),&mut diagnostics);
-            check_number(v.friction,0.,10.,&format!("{path}/friction"),&mut diagnostics);
-            check_number(v.gravity_scale,-10.,10.,&format!("{path}/gravity_scale"),&mut diagnostics);
-            for(i,speed)in v.velocity.iter().enumerate(){check_number(*speed,-1000.,1000.,&format!("{path}/velocity/{i}"),&mut diagnostics);}
+            check_number(v.mass,0.001,100000.,format_args!("{path}/mass"),&mut diagnostics);
+            check_number(v.restitution,0.,1.,format_args!("{path}/restitution"),&mut diagnostics);
+            check_number(v.friction,0.,10.,format_args!("{path}/friction"),&mut diagnostics);
+            check_number(v.gravity_scale,-10.,10.,format_args!("{path}/gravity_scale"),&mut diagnostics);
+            for(i,speed)in v.velocity.iter().enumerate(){check_number(*speed,-1000.,1000.,format_args!("{path}/velocity/{i}"),&mut diagnostics);}
         } diagnostics
     }).unwrap();
     registry.register_raw("engine.collider@1",json!({"requires":[TRANSFORM,"engine.rigid_body@1"],"fields":{"shape":{"type":"string","enum":["box","sphere"]},"sensor":{"type":"boolean"}}}),|value,path| {

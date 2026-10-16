@@ -7,10 +7,10 @@ use crate::Scene;
 use serde::de::DeserializeOwned;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-type DecodeKey = (String, String, TypeId);
+type DecodeKey<'scene> = (&'scene str, &'scene str, TypeId);
 type Decoded = Result<Rc<dyn Any>, String>;
 
 /// An ephemeral view supplied to opt-in scene validators. `decode` reuses a
@@ -21,7 +21,8 @@ type Decoded = Result<Rc<dyn Any>, String>;
 /// interior mutability. Raw validators retain their independent decoding behavior.
 pub struct ValidationContext<'scene> {
     scene: &'scene Scene,
-    decoded: RefCell<BTreeMap<DecodeKey, Decoded>>,
+    decoded: RefCell<BTreeMap<DecodeKey<'scene>, Decoded>>,
+    component_names: BTreeSet<&'scene str>,
 }
 
 impl<'scene> ValidationContext<'scene> {
@@ -29,6 +30,11 @@ impl<'scene> ValidationContext<'scene> {
         Self {
             scene,
             decoded: RefCell::new(BTreeMap::new()),
+            component_names: scene
+                .entities
+                .values()
+                .flat_map(|entity| entity.components.keys().map(String::as_str))
+                .collect(),
         }
     }
 
@@ -45,15 +51,22 @@ impl<'scene> ValidationContext<'scene> {
         entity: &str,
         component: &str,
     ) -> Result<Option<Rc<T>>, String> {
-        let Some(value) = self
-            .scene
-            .entities
-            .get(entity)
-            .and_then(|definition| definition.components.get(component))
-        else {
+        // The immutable source owns both this presence index and cache keys.
+        // Absent component types need no per-entity lookup; validators still run.
+        if !self.component_names.contains(component) {
+            return Ok(None);
+        }
+        let Some((entity_id, definition)) = self.scene.entities.get_key_value(entity) else {
             return Ok(None);
         };
-        let key = (entity.to_owned(), component.to_owned(), TypeId::of::<T>());
+        let Some((component_name, value)) = definition.components.get_key_value(component) else {
+            return Ok(None);
+        };
+        let key = (
+            entity_id.as_str(),
+            component_name.as_str(),
+            TypeId::of::<T>(),
+        );
         let cached = {
             let mut decoded = self.decoded.borrow_mut();
             decoded

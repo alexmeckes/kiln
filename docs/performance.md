@@ -4,6 +4,55 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Validation lookup and diagnostic allocation — 2026-10-16
+
+A third pass reduces successful-validation overhead. Each immutable validation
+context indexes the component names present in the source scene, so typed lookups
+for entirely absent component types avoid repeated entity searches. Decode cache
+keys borrow the source's entity/component names instead of allocating strings.
+The index and decoded values expire with that one validation call; every registered
+validator still executes in its original order. Unregistered authored values remain
+visible to context lookups, and malformed values keep their original serde errors.
+
+Numeric bounds checks and entity asset-reference resolution now construct diagnostic
+paths only when reporting an error. The checks, shared asset expansion budgets,
+error text, escaping and ordering remain unchanged. No validation result persists
+between ticks, and catalog/checkpoint formats are unchanged.
+
+Three alternating native release pairs compare the retained `7ec3396` executables
+against this pass, using identical benchmark sources. Values are the median of
+three per-run medians, in milliseconds:
+
+| Workload / operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| 1,000 flat entities: world validation | 2.674 | 1.909 | 28.6% |
+| 1,000 nested entities: world validation | 3.117 | 2.259 | 27.5% |
+| 1,000 flat entities: complete tick | 3.796 | 2.997 | 21.1% |
+| 1,000 nested entities: complete tick | 5.416 | 4.445 | 17.9% |
+| 1,000 flat entities: checkpoint | 5.805 | 5.121 | 11.8% |
+| 1,000 flat entities: isolated structural edit | 26.417 | 22.148 | 16.2% |
+| 100 static sprites: complete profiled tick | 0.581 | 0.487 | 16.2% |
+| 100 animated sprites: complete profiled tick | 3.005 | 2.806 | 6.6% |
+| 100 animated sprites with per-tick controls | 7.739 | 7.459 | 3.6% |
+
+Complete snapshots/checkpoints and edited results match byte-for-byte in every
+pair. [Portable evidence](validation-performance.json) retains all workload arms,
+operation samples, phase summaries, source/executable hashes and state hashes.
+Full reports, executables and a separate exploratory CPU sample are under
+`test-results/validation-performance/`. The sampled run is excluded from the paired
+cohorts. The benchmark commands below remain unchanged; no compiler or test suite
+ran alongside measurements. These are native CPU fixtures, not browser/GPU or mobile
+performance guarantees; desktop scheduling and thermal state were uncontrolled.
+Small sprite-control differences are less decisive than the validation improvement.
+
+Regression coverage checks exact numeric diagnostic order/text/paths, escaped asset
+error prefixes, absent-to-present-to-absent components, malformed and unregistered
+authored values, repeated decoding, typed aliases, and unchanged callback execution.
+Model, core and active animation tests cover the callers. Native/Wasm motion,
+rig/camera, sprite animation and entity-lifecycle fixtures check complete state and
+save continuation. Validation remains a material cost; broader active physics and
+behavior workloads and actual browser frame budgets remain useful next measurements.
+
 ## Presentation and hierarchy traversal — 2026-10-16
 
 A second pass resolves each presentation entity once for its component reads,
@@ -43,8 +92,8 @@ executables are in `test-results/presentation-performance/`.
 These are native CPU fixtures, not browser frame-rate or GPU measurements. No
 builds or tests overlapped timing; desktop scheduling and thermal state were
 uncontrolled. Small differences in unaffected operations and the heavily controlled
-sprite arm should not be treated as established improvements. Final profiled
-world validation remains about 2.65 ms for 1,000 flat entities and 3.15 ms for the
+sprite arm should not be treated as established improvements. At the end of this pass, profiled
+world validation was about 2.65 ms for 1,000 flat entities and 3.15 ms for the
 hierarchy, while presentation is about 0.66 ms and 1.35 ms respectively. Active
 physics/behavior workloads and browser frame budgets still need measurement before
 choosing broader changes.

@@ -176,11 +176,10 @@ impl ComponentRegistry {
         let mut budget = ResolutionBudget::default();
         let mut references = Vec::new();
         for (component, value) in &entity.components {
-            let prefix = format!("/components/{}", pointer_segment(component));
             let spec = self.components.get(component).ok_or_else(|| {
                 vec![Diagnostic::new(
                     "unknown_component",
-                    &prefix,
+                    format!("/components/{}", pointer_segment(component)),
                     format!("Component {component} is not registered."),
                 )]
             })?;
@@ -192,7 +191,7 @@ impl ComponentRegistry {
                 &mut references,
             )
             .map_err(|mut error| {
-                error.path = format!("{prefix}{}", error.path);
+                error.path = format!("/components/{}{}", pointer_segment(component), error.path);
                 vec![error]
             })?;
         }

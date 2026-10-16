@@ -286,3 +286,51 @@ fn keys_include_entity_component_and_requested_type_and_raw_contract_is_unchange
         )]
     );
 }
+
+#[test]
+fn absent_types_still_run_validators_and_new_unregistered_sources_are_observed() {
+    let mut registry = ComponentRegistry::new();
+    registry
+        .register_context_scene_validator("fixture.observe@1", |context| {
+            VALIDATIONS.with(|count| count.set(count.get() + 1));
+            assert!(
+                context
+                    .decode::<Counted>("missing", COMPONENT)
+                    .unwrap()
+                    .is_none()
+            );
+            match context.decode::<Counted>(FIRST, COMPONENT) {
+                Ok(Some(value)) => vec![Diagnostic::new("observed", "/", value.value.to_string())],
+                Ok(None) => vec![Diagnostic::new("absent", "/", "No source")],
+                Err(error) => vec![Diagnostic::new("decode_error", "/", error)],
+            }
+        })
+        .unwrap();
+    let mut source = scene(json!({"value":7}));
+    source.entities.get_mut(FIRST).unwrap().components.clear();
+    reset_counts();
+    assert_eq!(source.validate_with_registry(&registry)[0].code, "absent");
+    source
+        .entities
+        .get_mut(FIRST)
+        .unwrap()
+        .components
+        .insert(COMPONENT.into(), json!({"value":7}));
+    let diagnostics = source.validate_with_registry(&registry);
+    // Context lookup observes authored values even without a registry entry.
+    assert_eq!(diagnostics[0].code, "unknown_component");
+    assert_eq!(diagnostics[1], Diagnostic::new("observed", "/", "7"));
+    source
+        .entities
+        .get_mut(FIRST)
+        .unwrap()
+        .components
+        .insert(COMPONENT.into(), json!({"value":"bad"}));
+    assert_eq!(
+        source.validate_with_registry(&registry)[1].code,
+        "decode_error"
+    );
+    source.entities.get_mut(FIRST).unwrap().components.clear();
+    assert_eq!(source.validate_with_registry(&registry)[0].code, "absent");
+    assert_eq!(counts(), (2, 4));
+}
