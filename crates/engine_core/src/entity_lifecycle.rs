@@ -1,0 +1,162 @@
+//! Atomic structural batches and checkpointed entity incarnation identity.
+use super::*;
+pub const ENTITY_LIFECYCLE: &str = "engine.entity_lifecycle@1";
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EntityLifecycle {
+    serial: u64,
+    /// Initial authored entities have generation zero; only live spawned IDs are stored.
+    generations: BTreeMap<String, u64>,
+}
+impl EntityLifecycle {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if self.serial > MAX_TICK
+            || self.generations.len() > engine_model::MAX_ENTITIES
+            || self
+                .generations
+                .values()
+                .any(|v| *v == 0 || *v > self.serial)
+        {
+            return Err("Invalid entity lifecycle bounds".into());
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EntityBatch {
+    pub spawn: BTreeMap<String, EntityDef>,
+    /// Complete replacements of surviving entities (same incarnation).
+    pub replace: BTreeMap<String, EntityDef>,
+    /// Roots and their original descendants; overlap is deduplicated.
+    pub despawn: BTreeSet<String>,
+}
+impl EngineWorld {
+    /// Incarnation is stable through saves, changes only on committed creation.
+    pub fn entity_generation(&self, id: &str) -> Option<u64> {
+        self.contains(id).then(|| {
+            self.resource::<EntityLifecycle>()
+                .unwrap()
+                .generations
+                .get(id)
+                .copied()
+                .unwrap_or(0)
+        })
+    }
+    pub(crate) fn next_generation(&self) -> Result<u64, String> {
+        self.resource::<EntityLifecycle>()
+            .unwrap()
+            .serial
+            .checked_add(1)
+            .filter(|n| *n <= MAX_TICK)
+            .ok_or("Entity lifecycle serial exhausted".into())
+    }
+    pub(crate) fn record_spawn(&mut self, ids: &[String], generation: u64) {
+        let lifecycle = self.resource_mut::<EntityLifecycle>().unwrap();
+        lifecycle.serial = generation;
+        for id in ids {
+            lifecycle.generations.insert(id.clone(), generation);
+        }
+    }
+    pub(crate) fn record_despawn(&mut self, ids: &BTreeSet<String>) {
+        let lifecycle = self.resource_mut::<EntityLifecycle>().unwrap();
+        for id in ids {
+            lifecycle.generations.remove(id);
+        }
+    }
+    pub(crate) fn validate_lifecycle(&self) -> Result<(), String> {
+        if self
+            .resource::<EntityLifecycle>()
+            .unwrap()
+            .generations
+            .keys()
+            .any(|id| !self.contains(id))
+        {
+            return Err("Entity lifecycle contains a non-live entity".into());
+        }
+        Ok(())
+    }
+    /// Validate and decode the complete final scene before committing structural
+    /// edits. Surviving declared references into removed subtrees must be repaired
+    /// explicitly in `replace`, never silently nulled or heuristically cascaded.
+    /// Game resources/events are untouched. Schedule before affected subsystem consumers;
+    /// use Engine::edited_candidate for an isolated zero-time reconciled edit.
+    pub fn apply_entity_batch(&mut self, batch: EntityBatch) -> Result<Vec<String>, String> {
+        if batch.spawn.len() + batch.replace.len() + batch.despawn.len()
+            > engine_model::MAX_ENTITIES
+            || serde_json::to_vec(&batch).map_err(|e| e.to_string())?.len()
+                > engine_model::MAX_JSON_BYTES
+        {
+            return Err("Entity batch exceeds scene count/byte bounds".into());
+        }
+        let mut candidate = self.scene()?;
+        let mut removed = batch.despawn.clone();
+        if removed.iter().any(|id| !self.contains(id)) {
+            return Err("Unknown despawn root".into());
+        }
+        loop {
+            let before = removed.len();
+            for (id, e) in &candidate.entities {
+                if e.parent.as_ref().is_some_and(|p| removed.contains(p)) {
+                    removed.insert(id.clone());
+                }
+            }
+            if removed.len() == before {
+                break;
+            }
+        }
+        if batch
+            .replace
+            .keys()
+            .any(|id| !self.contains(id) || removed.contains(id))
+            || batch
+                .spawn
+                .keys()
+                .any(|id| self.contains(id) || batch.replace.contains_key(id))
+        {
+            return Err(
+                "Entity batch has conflicting creation/replacement/removal identities".into(),
+            );
+        }
+        for id in &removed {
+            candidate.entities.remove(id);
+        }
+        candidate.entities.extend(batch.replace);
+        let spawned: Vec<_> = batch.spawn.keys().cloned().collect();
+        candidate.entities.extend(batch.spawn);
+        for (owner, e) in &candidate.entities {
+            for reference in self
+                .registry
+                .model
+                .entity_references(e)
+                .map_err(|e| serde_json::to_string(&e).unwrap())?
+            {
+                if removed.contains(&reference.entity_id) {
+                    return Err(format!(
+                        "Surviving reference from {owner} component {} at {} to removed entity {}; repair explicitly in the batch",
+                        reference.component, reference.pointer, reference.entity_id
+                    ));
+                }
+            }
+        }
+        let generation = if spawned.is_empty() {
+            None
+        } else {
+            Some(self.next_generation()?)
+        };
+        // Private decoding keeps both existing entities and resource/backend state
+        // intact even when a custom runtime codec fails after model validation.
+        let staged = EngineWorld::from_scene(candidate, self.seed, self.registry.clone())?;
+        if removed.is_empty() && spawned.is_empty() && staged.scene()? == self.scene()? {
+            return Ok(vec![]);
+        }
+        self.ecs = staged.ecs;
+        self.entities = staged.entities;
+        self.record_despawn(&removed);
+        if let Some(g) = generation {
+            self.record_spawn(&spawned, g);
+        }
+        self.mark_presentation_discontinuity();
+        Ok(removed.into_iter().collect())
+    }
+}

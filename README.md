@@ -183,6 +183,9 @@ controls. Discover `kind:"recipe"` to check installation, then use
 `engine character` to prepare and validate the guarded scene edit. Attach the
 [interaction recipe](docs/interaction-recipe.md) for explicit targets, typed
 completion actions and prompt/progress UI.
+[Runtime entity lifecycle](docs/entity-lifecycle.md) covers prefab spawning, atomic
+reference repair and subtree destruction, and exact save continuation across respawns.
+
 The [objective and game-flow recipe](docs/objective-game-flow.md) adds explicit
 objective counters/prerequisites, result HUD and saved run restart.
 

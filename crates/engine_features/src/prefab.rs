@@ -228,8 +228,8 @@ fn apply_overrides(
     Ok(())
 }
 /// Component descriptors may declare entity_references:["/target",...]. Such
-/// UUID strings, null scalar references and flat arrays of UUID strings are
-/// supported. Declared fields are remapped explicitly; arbitrary UUID-looking strings
+/// UUID strings, null scalar references, flat arrays of UUID strings and wildcard
+/// object/array selectors are supported. Declared fields are remapped explicitly; arbitrary UUID-looking strings
 /// (asset IDs, labels, user data) are never heuristically rewritten.
 /// Remap all explicitly declared component entity references through a closed
 /// identity map. Shared by prefab instantiation and additive scene admission.
@@ -238,44 +238,35 @@ pub fn remap_entity_references(
     map: &BTreeMap<String, String>,
     registry: &ComponentRegistry,
 ) -> Result<(), Vec<Diagnostic>> {
-    let catalog = registry.catalog();
-    for (name, component) in &mut entity.components {
-        let Some(paths) = catalog["components"][name]["entity_references"].as_array() else {
-            continue;
-        };
-        for pointer in paths.iter().filter_map(Value::as_str) {
-            let Some(value) = component.pointer_mut(pointer) else {
-                continue;
-            };
-            if value.is_null() {
-                continue;
-            }
-            let remap = |value: &mut Value| -> Result<(), Vec<Diagnostic>> {
-                let local = value.as_str().ok_or_else(|| {
+    let references = registry.entity_references(entity).map_err(|mut errors| {
+        // Preserve the public prefab diagnostic while sharing selector semantics.
+        for error in &mut errors {
+            error.code = "invalid_prefab_reference".into();
+        }
+        errors
+    })?;
+    // Resolve all destinations before publishing any remap. Wildcard and explicit
+    // selectors can overlap; concrete paths are deduplicated by the shared walker.
+    let updates = references
+        .into_iter()
+        .map(|r| {
+            let mapped = map.get(&r.entity_id).ok_or_else(|| {
                 error(
                     "invalid_prefab_reference",
-                    pointer,
-                    "Declared entity reference must be a UUID string, null scalar, or flat array of UUID strings",
+                    &r.pointer,
+                    format!("Entity reference {} is outside this template", r.entity_id),
                 )
             })?;
-                let mapped = map.get(local).ok_or_else(|| {
-                    error(
-                        "invalid_prefab_reference",
-                        pointer,
-                        format!("Entity reference {local} is outside this template"),
-                    )
-                })?;
-                *value = Value::String(mapped.clone());
-                Ok(())
-            };
-            if let Value::Array(values) = value {
-                for entry in values {
-                    remap(entry)?;
-                }
-            } else {
-                remap(value)?;
-            }
-        }
+            Ok((r.component, r.pointer, mapped.clone()))
+        })
+        .collect::<Result<Vec<_>, Vec<Diagnostic>>>()?;
+    for (component, pointer, id) in updates {
+        *entity
+            .components
+            .get_mut(&component)
+            .unwrap()
+            .pointer_mut(&pointer)
+            .unwrap() = Value::String(id);
     }
     Ok(())
 }

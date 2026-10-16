@@ -1,5 +1,7 @@
 # Implementation status
 
+[Runtime entity lifecycle](entity-lifecycle.md) supports atomic structural batches with explicit reference repair, wildcard prefab reference remapping, and checkpointed entity generations that distinguish same-UUID physics body/joint respawns. The engine-only native/Wasm fixture covers spawn, recycle, rejected removal, repaired subtree destruction and exact save continuation. Low-level destruction remains available; resource/queued-work cleanup stays explicit plugin policy.
+
 The opt-in [controllable character recipe](controllable-character.md) composes a
 local 2D motor, sprite, camera, respawn HUD and existing pause controls. Focused
 discovery reports installation status; guarded preparation and scene admission

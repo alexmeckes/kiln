@@ -106,8 +106,10 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             }
             crate::platform::validate_motion(policy, &config, &collider, &transform)?;
         }
+        let generation = world.entity_generation(&id).unwrap();
         desired.push((
             id,
+            generation,
             local,
             parent,
             transform,
@@ -137,6 +139,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     }
     for (
         id,
+        generation,
         local,
         parent,
         transform,
@@ -150,9 +153,21 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         top_down_motor,
     ) in desired
     {
+        // A new incarnation must not inherit the previous entity's contact identity.
+        // Zero-time reconciliation emits no events; the next completed step observes
+        // fresh starts/enters for the replacement body.
+        if state
+            .links
+            .get(&id)
+            .is_some_and(|l| l.generation != generation)
+        {
+            state.contacts.retain(|(a, b)| a != &id && b != &id);
+            state.sensors.retain(|(a, b)| a != &id && b != &id);
+        }
         let previous = state.links.get(&id);
         let rebuild = previous.is_none_or(|l| {
-            l.config.kind != config.kind
+            l.generation != generation
+                || l.config.kind != config.kind
                 || l.config.mass != config.mass
                 || l.config.gravity_scale != config.gravity_scale
                 || l.config.lock_rotation != config.lock_rotation
@@ -163,8 +178,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || l.top_down.is_some() != top_down.is_some()
                 || l.world_template.scale != transform.scale
         });
-        let pose_changed =
-            previous.is_none_or(|l| l.last_local != local || l.parent_matrix != parent);
+        let pose_changed = previous.is_none_or(|l| {
+            l.generation != generation || l.last_local != local || l.parent_matrix != parent
+        });
         if rebuild {
             // Preserve the exact solver pose when only material/mass/filter changes.
             let pose = previous
@@ -195,6 +211,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             state.links.insert(
                 id,
                 BodyLink {
+                    generation,
                     body,
                     collider: handle,
                     config,

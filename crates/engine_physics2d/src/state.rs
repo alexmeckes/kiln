@@ -5,12 +5,13 @@ use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-breakable-rope-v7";
+pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-breakable-rope-lifecycle-v8";
 type Pair = (String, String);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BodyLink {
+    pub generation: u64,
     pub body: RigidBodyHandle,
     pub collider: ColliderHandle,
     pub config: RigidBody2d,
@@ -381,7 +382,8 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Top-down receipt clock or collision identity is inconsistent with the restored world".into());
         }
-        if world.get::<RigidBody2d>(&id) != Some(&link.config)
+        if world.entity_generation(&id) != Some(link.generation)
+            || world.get::<RigidBody2d>(&id) != Some(&link.config)
             || world.get::<Collider2d>(&id) != Some(&link.collider_config)
             || world.get::<Transform>(&id) != Some(&link.last_local)
             || world.get::<crate::TileCollider2d>(&id) != link.tiles.as_ref()

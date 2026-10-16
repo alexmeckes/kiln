@@ -341,6 +341,8 @@ Service capture is currently Unix-only. Other platforms report `details.capture_
 
 For characters, discover `engine_character` or the `character_schema` returned by `engine schema`, then use `engine character --project ROOT --request REQUEST.json`. MCP wraps the same request as `{"request": {...}}`. `inspect` reports source nodes, skins, clips and rest-pose bounds; `prepare` returns an entity fragment without writing a scene. Merge it using the destination's observed guards in one `engine_apply` transaction. The [character guide](characters.md) contains the complete request shapes and limits.
 
+For runtime spawning and destruction, read [entity lifecycle](entity-lifecycle.md): expand a prefab read-only, publish its complete fragment, and repair incoming references atomically when removing it.
+
 `engine prefab OP --project ROOT --request REQUEST.json` and MCP `engine_prefab_OP` expose `list`, `put`, `capture`, `instantiate` and `rebase`. HTTP uses `GET /api/prefabs` for listing and `POST /api/prefabs/OP` for mutations. CLI listing needs no `--request` file. List returns source paths, IDs, revisions and full templates. Every mutation requires a unique `request_id`; retry the same uncertain request unchanged.
 
 - `put`: `{path, expected_revision, template, request_id}`. Null revision creates a new source; otherwise supply the observed template revision.

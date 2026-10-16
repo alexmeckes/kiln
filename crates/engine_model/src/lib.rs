@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 mod asset_references;
+mod entity_references;
+pub use entity_references::EntityReference;
 mod convex2d;
 mod tile_collision;
 pub use asset_references::{

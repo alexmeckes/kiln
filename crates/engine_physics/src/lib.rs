@@ -119,7 +119,7 @@ pub const COLLIDER: &str = "engine.collider@1";
 pub const PHYSICS_STATE: &str = "engine.physics.state@1";
 pub const PHYSICS_SETTINGS: &str = "engine.physics.settings@1";
 const MAX_BODIES: usize = 2048;
-const BACKEND: &str = "rapier3d-0.36.0-f32-enhanced-determinism-postcard12-heightfields";
+const BACKEND: &str = "rapier3d-0.36.0-f32-enhanced-determinism-postcard13-heightfields-lifecycle";
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -164,6 +164,7 @@ impl Default for PhysicsSettings {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BodyLink {
+    generation: u64,
     body: RigidBodyHandle,
     collider: ColliderHandle,
     config: RigidBody,
@@ -622,7 +623,8 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
             .get::<Collider>(&id)
             .ok_or("Physics collider component missing")?;
         let parent = physical_parent(world, &id)?;
-        if transform != &link.last_local
+        if world.entity_generation(&id) != Some(link.generation)
+            || transform != &link.last_local
             || parent != link.parent_matrix
             || !pose_near(
                 &physical_world_transform(transform, parent)?,
@@ -775,6 +777,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         let transform = observed_physical_transform(world, &id, &local, parent)?;
         desired.push((
             id.clone(),
+            world.entity_generation(&id).unwrap(),
             transform,
             local,
             parent,
@@ -817,6 +820,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     }
     for (
         id,
+        generation,
         transform,
         local,
         parent,
@@ -830,10 +834,22 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         character,
     ) in desired
     {
+        // A new incarnation must not inherit the previous entity's contact identity.
+        // Zero-time reconciliation emits no events; the next completed step observes
+        // fresh starts/enters for the replacement body.
+        if physics
+            .links
+            .get(&id)
+            .is_some_and(|l| l.generation != generation)
+        {
+            physics.contacts.retain(|(a, b)| a != &id && b != &id);
+            physics.sensors.retain(|(a, b)| a != &id && b != &id);
+        }
         let platform = platform_ids.contains(&id);
         let platform_policy = platform_policies.get(&id).cloned();
         let rebuild = physics.links.get(&id).is_none_or(|link| {
-            link.last_transform.scale != transform.scale
+            link.generation != generation
+                || link.last_transform.scale != transform.scale
                 || link.config.kind != config.kind
                 || link.config.mass != config.mass
                 || link.config.restitution != config.restitution
@@ -854,7 +870,10 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 // the body's motion. Preserve angular velocity for dynamic to
                 // dynamic replacement, just as the component carries linvel.
                 // A change of authority starts with zero angular velocity.
-                let velocity = if old.config.kind == "dynamic" && config.kind == "dynamic" {
+                let velocity = if old.generation == generation
+                    && old.config.kind == "dynamic"
+                    && config.kind == "dynamic"
+                {
                     physics.world.bodies[old.body].angvel()
                 } else {
                     Vector::ZERO
@@ -906,6 +925,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             physics.links.insert(
                 id,
                 BodyLink {
+                    generation,
                     body,
                     collider: collider_handle,
                     config,

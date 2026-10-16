@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct JointLink {
+    generation: u64,
     handle: ImpulseJointHandle,
     config: PhysicsJoint2d,
     broken: bool,
@@ -158,7 +159,8 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         .into_iter()
         .map(|id| {
             let config = world.get::<PhysicsJoint2d>(&id).unwrap().clone();
-            (id, config)
+            let generation = world.entity_generation(&id).unwrap();
+            (id, (config, generation))
         })
         .collect();
     let physics = world
@@ -174,7 +176,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         let link = physics.joints.remove(&id).unwrap();
         physics.world.impulse_joints.remove(link.handle, true);
     }
-    for (id, config) in desired {
+    for (id, (config, generation)) in desired {
         let a = physics
             .links
             .get(&config.body_a)
@@ -185,14 +187,18 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             .get(&config.body_b)
             .ok_or("Missing joint body_b after reconciliation")?
             .body;
-        let existing = physics.joints.get(&id).and_then(|link| {
-            physics
-                .world
-                .impulse_joints
-                .get(link.handle)
-                .filter(|joint| joint.body1() == a && joint.body2() == b)
-                .map(|_| (link.handle, link.config.clone()))
-        });
+        let existing = physics
+            .joints
+            .get(&id)
+            .filter(|link| link.generation == generation)
+            .and_then(|link| {
+                physics
+                    .world
+                    .impulse_joints
+                    .get(link.handle)
+                    .filter(|joint| joint.body1() == a && joint.body2() == b)
+                    .map(|_| (link.handle, link.config.clone()))
+            });
         if let Some((handle, previous)) = existing {
             if previous == config {
                 continue;
@@ -228,6 +234,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             let retained = physics
                 .joints
                 .get(&id)
+                .filter(|link| link.generation == generation)
                 .map(|link| (link.broken, link.solver_impulse))
                 .unwrap_or((false, [0.; 2]));
             if let Some(previous) = physics.joints.remove(&id) {
@@ -240,6 +247,7 @@ pub(crate) fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             physics.joints.insert(
                 id,
                 JointLink {
+                    generation,
                     handle,
                     config,
                     broken: retained.0,
@@ -457,7 +465,9 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         .resource::<PhysicsState>()
         .ok_or("Missing physics state")?;
     for (id, link) in &physics.joints {
-        if world.get::<PhysicsJoint2d>(id) != Some(&link.config) {
+        if world.entity_generation(id) != Some(link.generation)
+            || world.get::<PhysicsJoint2d>(id) != Some(&link.config)
+        {
             return Err(format!(
                 "Physics joint {id} components disagree with backend state; schedule existing joint edits/removals before physics2d.step"
             ));

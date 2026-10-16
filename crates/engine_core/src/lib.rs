@@ -22,7 +22,9 @@ use std::{
 pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
-pub const CORE_VERSION: &str = "generic-kernel-v2";
+mod entity_lifecycle;
+pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
+pub const CORE_VERSION: &str = "generic-kernel-v3";
 mod extensions;
 mod player_controls;
 pub use player_controls::{PlayerControlsState, PlayerPause};
@@ -420,6 +422,12 @@ impl EngineBuilder {
             reconcile: vec![],
             restore_validators: vec![],
         };
+        out.register_resource(
+            ENTITY_LIFECYCLE,
+            entity_lifecycle::EntityLifecycle::default(),
+            entity_lifecycle::EntityLifecycle::validate,
+        )
+        .expect("builtin lifecycle state");
         out.bind_component::<Transform>("engine.transform3d@1")
             .unwrap();
         out.bind_component::<Shape>("engine.shape@1").unwrap();
@@ -1223,6 +1231,11 @@ impl EngineWorld {
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
+        let generation = if entities.is_empty() {
+            None
+        } else {
+            Some(self.next_generation()?)
+        };
         let mut inserted = Vec::with_capacity(entities.len());
         for (id, definition) in entities {
             if let Err(error) = self.insert_entity(&id, definition) {
@@ -1235,7 +1248,8 @@ impl EngineWorld {
             }
             inserted.push(id);
         }
-        if !inserted.is_empty() {
+        if let Some(generation) = generation {
+            self.record_spawn(&inserted, generation);
             // Invalidate only after commit: a failed batch must retain the live
             // world's history. IDs alone cannot detect same-tick replacements.
             self.mark_presentation_discontinuity();
@@ -1263,6 +1277,7 @@ impl EngineWorld {
                 break;
             }
         }
+        self.record_despawn(&removed);
         for id in &removed {
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
@@ -1353,6 +1368,7 @@ impl EngineWorld {
             .collect()
     }
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_lifecycle()?;
         let scene = self.scene()?;
         let errors = scene.validate_with_registry(&self.registry.model);
         if !errors.is_empty() {

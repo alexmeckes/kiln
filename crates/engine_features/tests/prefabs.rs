@@ -305,3 +305,48 @@ fn declared_reference_arrays_remap_flat_uuids_and_reject_nested_or_nonstring_ent
         );
     }
 }
+
+#[test]
+fn wildcard_remapping_is_atomic_and_deduplicates_overlapping_selectors() {
+    let mut registry = engine_model::ComponentRegistry::new();
+    registry
+        .register_raw(
+            "test.refs@1",
+            json!({"entity_references":["/bindings/*", "/bindings/a"]}),
+            |_, _| vec![],
+        )
+        .unwrap();
+    let mut e = EntityDef {
+        label: "Refs".into(),
+        parent: None,
+        components: BTreeMap::from([(
+            "test.refs@1".into(),
+            json!({"bindings":{"a":ROOT,"b":CHILD},"history":ROOT}),
+        )]),
+    };
+    let before = e.clone();
+    assert!(
+        remap_entity_references(
+            &mut e,
+            &BTreeMap::from([(ROOT.into(), INSTANCE.into())]),
+            &registry
+        )
+        .is_err()
+    );
+    assert_eq!(
+        e, before,
+        "missing second mapping must leave the first untouched"
+    );
+    remap_entity_references(
+        &mut e,
+        &BTreeMap::from([(ROOT.into(), CHILD.into()), (CHILD.into(), INSTANCE.into())]),
+        &registry,
+    )
+    .unwrap();
+    assert_eq!(e.components["test.refs@1"]["bindings"]["a"], json!(CHILD));
+    assert_eq!(
+        e.components["test.refs@1"]["bindings"]["b"],
+        json!(INSTANCE)
+    );
+    assert_eq!(e.components["test.refs@1"]["history"], json!(ROOT));
+}
