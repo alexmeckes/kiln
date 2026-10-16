@@ -234,3 +234,153 @@ pub fn run() -> Result<Value, String> {
         json!({"passed":true,"scope":"prefab wildcard remapping, atomic reference cleanup, 2D/3D solver incarnation, presentation membership and exact save continuation","tape":tape}),
     )
 }
+
+/// Same engine-only prefab/physics workload through the deferred boundary.
+/// All pending work, durable results and complete solver continuations are saved.
+#[allow(dead_code)] // Also compiled by the immediate-only fixture executable.
+pub fn run_deferred() -> Result<Value, String> {
+    use engine_core::deferred_commands::{
+        DeferredCancellation, DeferredCommandsPlugin, DeferredOutcome,
+    };
+    fn deferred_builder() -> Result<EngineBuilder, String> {
+        let mut b = builder()?;
+        b.add_plugin(DeferredCommandsPlugin)?;
+        b.enable_player_controls("pause")?;
+        Ok(b)
+    }
+    fn queued(
+        e: &mut Engine,
+        batch: EntityBatch,
+    ) -> Result<engine_core::deferred_commands::DeferredCommandId, String> {
+        let mut id = None;
+        *e = e.edited_candidate(|w| {
+            id = Some(w.defer_entity_batch(&w.entity_lifetime(WATCH).unwrap(), batch)?);
+            Ok(())
+        })?;
+        Ok(id.unwrap())
+    }
+    fn spawn_batch(e: &Engine, p: &PrefabExpansion) -> Result<EntityBatch, String> {
+        let mut watcher = e.world().scene()?.entities[WATCH].clone();
+        watcher.components.get_mut(LINKS).unwrap()["targets"]["target"] = json!(p.entity_map[TWO]);
+        Ok(EntityBatch {
+            spawn: p.entities.clone(),
+            replace: BTreeMap::from([(WATCH.into(), watcher)]),
+            ..Default::default()
+        })
+    }
+    fn remove_batch(e: &Engine) -> Result<EntityBatch, String> {
+        let mut watcher = e.world().scene()?.entities[WATCH].clone();
+        watcher.components.get_mut(LINKS).unwrap()["targets"]["target"] = Value::Null;
+        Ok(EntityBatch {
+            despawn: BTreeSet::from([ROOT.into()]),
+            replace: BTreeMap::from([(WATCH.into(), watcher)]),
+            ..Default::default()
+        })
+    }
+    fn continue_saved(e: &mut Engine, tape: &mut Vec<Value>) -> Result<(), String> {
+        let cp =
+            serde_json::from_value(json!(e.checkpoint()?)).map_err(|error| error.to_string())?;
+        let mut restored = deferred_builder()?.restore_checkpoint(scene(), cp)?;
+        assert_eq!(capture(e)?, capture(&restored)?);
+        tape.push(capture(e)?);
+        for _ in 0..2 {
+            e.step(InputState::default())?;
+            restored.step(InputState::default())?;
+            assert_eq!(capture(e)?, capture(&restored)?);
+            tape.push(capture(e)?);
+        }
+        Ok(())
+    }
+    let b = deferred_builder()?;
+    let p = expansion(&b)?;
+    let mut e = b.build(scene(), 71)?;
+    let batch = spawn_batch(&e, &p)?;
+    let spawn = queued(&mut e, batch)?;
+    assert_eq!(e.world().ids(), vec![WATCH]);
+    let mut tape = vec![];
+    continue_saved(&mut e, &mut tape)?;
+    assert_eq!(e.world().ids().len(), 4);
+    assert_eq!(
+        e.world().deferred_receipt(spawn).unwrap().outcome,
+        DeferredOutcome::Applied
+    );
+    let first_generation = e.world().entity_generation(ROOT).unwrap();
+
+    let batch = remove_batch(&e)?;
+    let cancelled = queued(&mut e, batch)?;
+    e = e.edited_candidate(|w| {
+        assert!(w.cancel_deferred_command(cancelled));
+        Ok(())
+    })?;
+    continue_saved(&mut e, &mut tape)?;
+    assert_eq!(e.world().ids().len(), 4);
+    assert_eq!(
+        e.world().deferred_receipt(cancelled).unwrap().outcome,
+        DeferredOutcome::Cancelled {
+            reason: DeferredCancellation::Explicit
+        }
+    );
+
+    let batch = remove_batch(&e)?;
+    let removed = queued(&mut e, batch)?;
+    // A saved pause leaves pending commands and both solvers untouched.
+    e.set_player_paused(true)?;
+    continue_saved(&mut e, &mut tape)?;
+    assert!(e.world().deferred_receipt(removed).is_none());
+    e.set_player_paused(false)?;
+    continue_saved(&mut e, &mut tape)?;
+    assert_eq!(e.world().ids(), vec![WATCH]);
+    assert_eq!(
+        e.world().deferred_receipt(removed).unwrap().outcome,
+        DeferredOutcome::Applied
+    );
+    for name in [
+        engine_physics::PHYSICS_STATE,
+        engine_physics2d::PHYSICS2D_STATE,
+    ] {
+        assert!(
+            e.world().resource_json(name)?["links"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    let batch = spawn_batch(&e, &p)?;
+    queued(&mut e, batch)?;
+    continue_saved(&mut e, &mut tape)?;
+    assert!(e.world().entity_generation(ROOT).unwrap() > first_generation);
+    let batch = remove_batch(&e)?;
+    let stale_target = queued(&mut e, batch)?;
+    e = e.edited_candidate(|w| {
+        w.despawn(ROOT)?;
+        w.spawn_batch(p.entities.clone())
+    })?;
+    continue_saved(&mut e, &mut tape)?;
+    assert_eq!(
+        e.world().deferred_receipt(stale_target).unwrap().outcome,
+        DeferredOutcome::Cancelled {
+            reason: DeferredCancellation::TargetExpired
+        }
+    );
+    assert_eq!(e.world().ids().len(), 4);
+
+    let batch = remove_batch(&e)?;
+    let stale_owner = queued(&mut e, batch)?;
+    e = e.edited_candidate(|w| {
+        let watcher = w.scene()?.entities[WATCH].clone();
+        w.despawn(WATCH)?;
+        w.spawn(WATCH, watcher)
+    })?;
+    continue_saved(&mut e, &mut tape)?;
+    assert_eq!(
+        e.world().deferred_receipt(stale_owner).unwrap().outcome,
+        DeferredOutcome::Cancelled {
+            reason: DeferredCancellation::OwnerExpired
+        }
+    );
+    assert_eq!(e.world().ids().len(), 4);
+    Ok(
+        json!({"passed":true,"scope":"deferred prefab spawning, repaired destruction, explicit/owner/target cancellation, pause and complete 2D/3D solver save continuation","tape":tape}),
+    )
+}

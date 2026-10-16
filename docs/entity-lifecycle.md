@@ -16,9 +16,94 @@ An absent deletion root is an error. Empty/unchanged batches are no-ops.
 The operation validates and decodes the complete candidate before committing.
 Failure leaves entities, resources, lifecycle generations and presentation history
 unchanged. Successful structural publication invalidates presentation interpolation.
-Resources and queued gameplay work remain the plugin's responsibility. This is an
-immediate scheduled operation, not a deferred command queue or a journaled authoring
-transaction. Use guarded project operations for persistent scene-file edits.
+Resources and subsystem-specific queued gameplay work remain the plugin's
+responsibility. This API commits immediately. For owned structural work at the
+next tick boundary, opt into the deferred queue below. Use guarded project
+operations for persistent scene-file edits.
+
+## Deferred commands and lifetime ownership
+
+Install `engine_core::deferred_commands::DeferredCommandsPlugin` with
+`EngineBuilder::add_plugin`. The kernel publishes its boundary in the runtime
+catalog and flushes once **after pause input admission, before all scheduled
+systems**, including physics. Work queued by a system executes at the next
+unpaused tick; work queued between ticks executes at the next unpaused step.
+Startup, checkpoint inspection/restoration and zero-time reconciliation never
+flush it. A paused step leaves the queue untouched. This is a structural-command
+boundary, not a timer, arbitrary callback runner or worker thread.
+
+```rust,ignore
+use engine_core::{EntityBatch, deferred_commands::DeferredCommandsPlugin};
+builder.add_plugin(DeferredCommandsPlugin)?;
+// Inside a game system (or Engine::edited_candidate between ticks):
+let owner = world.entity_lifetime(owner_id).ok_or("Missing owner")?;
+let ticket = world.defer_entity_batch(&owner, EntityBatch {
+    spawn: prepared_fragment,
+    ..Default::default()
+})?;
+```
+
+`EntityLifetime` contains a canonical UUID and its generation. Capture it when
+starting work; enqueue rejects a stale lifetime rather than attaching old work
+to a replacement with the same UUID. A pending command belongs to that owner
+incarnation. Destroying an owner cancels its pending commands at the next flush,
+including commands encountered later in the same flush. This ownership governs
+**pending work**, not the lifetime of entities it has already spawned; use authored
+parentage and explicit removal for those entities.
+
+Admission validates and privately decodes the complete candidate without changing
+live entities. Failed admission consumes neither a ticket nor a generation.
+Dependent new entities belong in one `EntityBatch`; a later command cannot target
+an entity that has not been created yet. Existing replacement/removal targets,
+the complete removal subtree, external parents and declared component references
+are pinned to their observed generations. Historical UUID strings are not links.
+
+Commands execute in ascending ticket order. A stale owner yields
+`Cancelled { reason: OwnerExpired }`; stale guarded endpoints yield `TargetExpired`.
+Each remaining batch revalidates the current complete scene and decodes privately
+before committing. A changed removal closure, new incoming reference, conflicting
+spawn or other invalid candidate yields `Rejected` without partial entity edits;
+later commands still execute. Newly attached descendants cannot be swept into an
+old removal. Complete replacements use the submitted definitions: same-incarnation
+component changes are not revision guarded and can be overwritten. Use explicit
+game policy when that is inappropriate.
+
+`cancel_deferred_command(ticket)` cancels pending work immediately, returning
+false if already completed, cancelled, acknowledged or unknown.
+`cancel_deferred_owned(&lifetime)` cancels all pending work for precisely that
+incarnation. Both produce `Explicit` cancellation receipts. Cancellation cannot
+undo an applied batch.
+
+`pending_deferred_commands()` lists pending tickets. `deferred_receipt(ticket)`
+and `deferred_receipts()` inspect completed results. Receipts are durable authority,
+not the diagnostic event ring: `take_deferred_receipt(ticket)` explicitly
+acknowledges a result and releases its slot. They remain readable after owner
+destruction, with the owner recorded as provenance. Tickets monotonically increase
+within one scene runtime and are not portable across independent runtimes.
+
+The queue allows **64 total pending commands plus unacknowledged receipts** and
+**512 KiB of serialized pending data**, including lifetime guards. Full admission
+fails; it never drops old work/results. Rejection text is bounded to 512 UTF-8 bytes.
+A receipt contains no entity payload, so its bounded storage is separate from the
+pending-data budget. Batches retain the existing scene entity/byte limits.
+
+The private `engine.deferred_commands@1` scene resource checkpoints pending batches,
+observed incarnations, the ticket serial and all unacknowledged results. Restore
+validates bounds, component payloads, endpoint guard coverage and generation limits.
+An owner or target that expired before a save is intentionally restorable: the next
+real boundary records cancellation. Restore never reruns completed commands or
+executes startup. The queue is not a session-scoped resource and must not be copied
+between worlds. Ordinary runtime checkpoints and full-world archives retain it;
+entity-only persistent/layer transfers do not transfer pending work. The opt-in
+resource and boundary contract participate in catalog identity. Direct builders
+without the plugin retain their existing catalog and schedule; compiled projects
+still follow normal simulation build-identity invalidation after an SDK change.
+
+Existing application-specific timers, audio requests, subscriptions and resource
+references are not automatically owned or cleaned up by this primitive. Registered
+codecs remain trusted and must be pure. A returned batch-validation failure becomes
+a receipt; invalid internal queue state or a subsequent failing system still
+quarantines the runtime under the normal kernel contract.
 
 ## Explicit reference cleanup
 
@@ -103,3 +188,22 @@ It reuses the SDK Cargo target and writes logs/results/generated bindings only t
 a fresh evidence directory. It creates no game, project build cache or export.
 Require 12 GiB free and pinned wasm-bindgen; follow [storage discipline](build-storage.md)
 when the shared SDK target reaches 8 GiB.
+
+### Deferred boundary proof
+
+```sh
+node scripts/check-entity-lifecycle.mjs test-results/NEW-DEFERRED-PROOF --deferred
+```
+
+This extends the same prefab fixture, without a new game or private build cache.
+It compares complete native/Wasm checkpoints and presentation across 21 observations:
+queued prefab spawning, explicit cancellation, paused pending removal, repaired
+subtree destruction, repeated spawning, recycled targets and recycled owners.
+Every stage restores from serialized checkpoint data and compares two subsequent
+steps, including complete 2D/3D solver state. Core tests additionally cover system
+submission ordering, same-flush owner destruction, conflicting batches, late
+references/descendants, stale submissions, capacity/byte bounds, acknowledgement
+and malformed saved queues. This is simulation evidence, not a browser/GPU claim.
+
+[Recorded acceptance](deferred-commands-acceptance.json) retains source/report hashes,
+the 25 focused checks, both conformance results and build-storage maintenance.

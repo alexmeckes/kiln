@@ -4,7 +4,7 @@ pub const ENTITY_LIFECYCLE: &str = "engine.entity_lifecycle@1";
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EntityLifecycle {
-    serial: u64,
+    pub(crate) serial: u64,
     /// Initial authored entities have generation zero; only live spawned IDs are stored.
     generations: BTreeMap<String, u64>,
 }
@@ -30,6 +30,12 @@ pub struct EntityBatch {
     pub replace: BTreeMap<String, EntityDef>,
     /// Roots and their original descendants; overlap is deduplicated.
     pub despawn: BTreeSet<String>,
+}
+pub(crate) struct PreparedEntityBatch {
+    pub staged: EngineWorld,
+    pub removed: BTreeSet<String>,
+    spawned: Vec<String>,
+    generation: Option<u64>,
 }
 impl EngineWorld {
     /// Incarnation is stable through saves, changes only on committed creation.
@@ -82,6 +88,35 @@ impl EngineWorld {
     /// Game resources/events are untouched. Schedule before affected subsystem consumers;
     /// use Engine::edited_candidate for an isolated zero-time reconciled edit.
     pub fn apply_entity_batch(&mut self, batch: EntityBatch) -> Result<Vec<String>, String> {
+        let prepared = self.prepare_entity_batch(batch)?;
+        self.commit_entity_batch(prepared)
+    }
+    pub(crate) fn commit_entity_batch(
+        &mut self,
+        prepared: PreparedEntityBatch,
+    ) -> Result<Vec<String>, String> {
+        let PreparedEntityBatch {
+            staged,
+            removed,
+            spawned,
+            generation,
+        } = prepared;
+        if removed.is_empty() && spawned.is_empty() && staged.scene()? == self.scene()? {
+            return Ok(vec![]);
+        }
+        self.ecs = staged.ecs;
+        self.entities = staged.entities;
+        self.record_despawn(&removed);
+        if let Some(g) = generation {
+            self.record_spawn(&spawned, g);
+        }
+        self.mark_presentation_discontinuity();
+        Ok(removed.into_iter().collect())
+    }
+    pub(crate) fn prepare_entity_batch(
+        &self,
+        batch: EntityBatch,
+    ) -> Result<PreparedEntityBatch, String> {
         if batch.spawn.len() + batch.replace.len() + batch.despawn.len()
             > engine_model::MAX_ENTITIES
             || serde_json::to_vec(&batch).map_err(|e| e.to_string())?.len()
@@ -147,16 +182,11 @@ impl EngineWorld {
         // Private decoding keeps both existing entities and resource/backend state
         // intact even when a custom runtime codec fails after model validation.
         let staged = EngineWorld::from_scene(candidate, self.seed, self.registry.clone())?;
-        if removed.is_empty() && spawned.is_empty() && staged.scene()? == self.scene()? {
-            return Ok(vec![]);
-        }
-        self.ecs = staged.ecs;
-        self.entities = staged.entities;
-        self.record_despawn(&removed);
-        if let Some(g) = generation {
-            self.record_spawn(&spawned, g);
-        }
-        self.mark_presentation_discontinuity();
-        Ok(removed.into_iter().collect())
+        Ok(PreparedEntityBatch {
+            staged,
+            removed,
+            spawned,
+            generation,
+        })
     }
 }

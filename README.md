@@ -187,7 +187,8 @@ engine systems:
 | [Interaction](docs/interaction-recipe.md) | Explicit targets, typed completion actions and prompt/progress UI |
 | [Objectives and game flow](docs/objective-game-flow.md) | Objective counters/prerequisites, result HUD and saved run restart |
 
-[Entity lifecycle](docs/entity-lifecycle.md) covers prefab spawning, atomic
+[Entity lifecycle](docs/entity-lifecycle.md) covers deferred structural commands
+with incarnation-owned cancellation and saved results, prefab spawning, atomic
 reference repair, subtree destruction and save continuation across respawns.
 
 Use the [isolated debugger](docs/debugger.md) for step/assert/trace, replay and

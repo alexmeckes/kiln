@@ -22,6 +22,7 @@ use std::{
 pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
+pub mod deferred_commands;
 mod entity_lifecycle;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
@@ -925,6 +926,12 @@ fn catalog(
         "startup": startup.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
         "reconcile": reconcile.iter().map(|s| &s.descriptor).collect::<Vec<_>>()
     });
+    if registry
+        .resources
+        .contains_key(deferred_commands::DEFERRED_COMMANDS)
+    {
+        value["deferred_commands"] = json!({"version":1,"boundary":"after_pause_admission_before_systems","order":"ticket_ascending","ownership":"entity_generation","scope":"scene"});
+    }
     if !registry.component_clocks.is_empty() || !registry.resource_clocks.is_empty() {
         value["dormancy_clocks"] =
             json!({"components":registry.component_clocks,"resources":registry.resource_clocks});
@@ -1761,6 +1768,16 @@ impl Engine {
         })?;
         if !self.admit_player_input(&mut input)? {
             return Ok(());
+        }
+        if self
+            .world
+            .resource::<deferred_commands::DeferredCommands>()
+            .is_some()
+        {
+            profiling::observe_phase(&mut profiler, "deferred_commands", || {
+                deferred_commands::flush(&mut self.world)
+            })
+            .inspect_err(|error| self.fault = Some(error.clone()))?;
         }
         let context = TickContext {
             tick: self.world.tick,

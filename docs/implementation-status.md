@@ -1,6 +1,6 @@
 # Implementation status
 
-[Runtime entity lifecycle](entity-lifecycle.md) supports atomic structural batches with explicit reference repair, wildcard prefab reference remapping, and checkpointed entity generations that distinguish same-UUID physics body/joint respawns. The engine-only native/Wasm fixture covers spawn, recycle, rejected removal, repaired subtree destruction and exact save continuation. Low-level destruction remains available; resource/queued-work cleanup stays explicit plugin policy.
+[Runtime entity lifecycle](entity-lifecycle.md) supports atomic structural batches with explicit reference repair, wildcard prefab reference remapping, and checkpointed entity generations that distinguish same-UUID physics body/joint respawns. The engine-only native/Wasm fixture covers spawn, recycle, rejected removal, repaired subtree destruction and exact save continuation. Low-level destruction remains available. Opt-in deferred structural commands run before systems at the next unpaused tick, pin owners and endpoints to entity generations, and retain bounded pending work and unacknowledged completion receipts through checkpoints. Subsystem-specific queued work and resource cleanup remain explicit plugin policy. See the [deferred boundary contract](entity-lifecycle.md#deferred-commands-and-lifetime-ownership).
 
 The opt-in [controllable character recipe](controllable-character.md) composes a
 local 2D motor, sprite, camera, respawn HUD and existing pause controls. Focused
@@ -15,7 +15,7 @@ HUD and in-place restart through a typed game reset callback. Game effects remai
 plugin-owned; restart preserves the simulation clock and unrelated solver/world
 state. The focused fixture includes real browser save/load across page reloads.
 
-Date: October 15, 2026. Stage: guarded multi-scene authoring, isolated campaign debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, a shared skinned-character pipeline, and multi-scene campaign sessions. Imported-character game integration and standalone save/reload pass on both desktop GPU backends. Twelve earlier fresh-agent submissions passed independent simulation checks and 47/48 browser runs; conflicting fixture instructions invalidate that cohort's strict clean admission. Twenty complete edit-to-play samples measured 7.87s median and 10.14s p95, narrowly missing the 10s target. The full public-preview design gates remain open.
+Date: October 16, 2026. Stage: guarded multi-scene authoring, isolated campaign debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, a shared skinned-character pipeline, and multi-scene campaign sessions. Imported-character game integration and standalone save/reload pass on both desktop GPU backends. Twelve earlier fresh-agent submissions passed independent simulation checks and 47/48 browser runs; conflicting fixture instructions invalidate that cohort's strict clean admission. Twenty complete edit-to-play samples measured 7.87s median and 10.14s p95, narrowly missing the 10s target. The full public-preview design gates remain open.
 
 The [engine capability expansion](engine-capabilities-acceptance.json) adds bounded
 3D hulls/compounds and queries, triangle-derived navigation and traversal, local
