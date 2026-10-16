@@ -217,7 +217,7 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
-    /// Inspect/prepare GLB characters, or prepare/validate local character and interaction recipes.
+    /// Inspect/prepare GLB characters, or prepare/validate local character, interaction and objective/game-flow recipes.
     Character {
         #[arg(long, default_value = ".")]
         project: PathBuf,

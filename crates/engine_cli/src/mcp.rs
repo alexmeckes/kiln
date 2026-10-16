@@ -553,7 +553,7 @@ pub fn tool_definitions() -> Vec<Value> {
         ),
         (
             "engine_character",
-            "Inspect character skeletons/clips/materials; prepare or retarget asset fragments, or prepare_controllable/validate_controllable and prepare_interaction/validate_interaction for opt-in local 2D recipes. Recipe preparation requires a current application, returns original guards and complete entity.create operations, validates wiring without startup, and never writes a scene. Publish with guarded engine_apply.",
+            "Inspect character skeletons/clips/materials; prepare or retarget asset fragments, or prepare_controllable/validate_controllable, prepare_interaction/validate_interaction and prepare_game_flow/validate_game_flow for opt-in local 2D recipes. Recipe preparation requires a current application, returns original guards and complete scene operations, validates wiring without startup, and never writes a scene. Publish with guarded engine_apply.",
             json!({"request":crate::character::request_schema()}),
             vec!["request"],
             true,

@@ -7,6 +7,11 @@ share wiring validation. A small native/Wasm fixture checks exact saved continua
 The [interaction recipe](interaction-recipe.md) adds explicit target selection,
 typed eligibility/completion calls and prompt/progress UI. Its extended fixture
 checks real browser input and exact native replay of captured samples.
+The [objective/game-flow recipe](objective-game-flow.md) adds bounded explicit
+interaction-source counters, acyclic prerequisites, won/failed state, a dedicated
+HUD and in-place restart through a typed game reset callback. Game effects remain
+plugin-owned; restart preserves the simulation clock and unrelated solver/world
+state. The focused fixture includes real browser save/load across page reloads.
 
 Date: October 15, 2026. Stage: guarded multi-scene authoring, isolated campaign debugging, three independent games, reusable 2D/3D gameplay systems, incremental development builds, standalone player packaging, a shared skinned-character pipeline, and multi-scene campaign sessions. Imported-character game integration and standalone save/reload pass on both desktop GPU backends. Twelve earlier fresh-agent submissions passed independent simulation checks and 47/48 browser runs; conflicting fixture instructions invalidate that cohort's strict clean admission. Twenty complete edit-to-play samples measured 7.87s median and 10.14s p95, narrowly missing the 10s target. The full public-preview design gates remain open.
 

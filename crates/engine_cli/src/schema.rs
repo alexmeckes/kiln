@@ -97,7 +97,7 @@ pub(crate) fn operation_description(name: &str) -> Option<&'static str> {
         "profile" => "Measure a pinned scenario using a current compiled application.",
         "debug" => "Control isolated runtime experiments, queries, traces, replay and evidence.",
         "character" => {
-            "Inspect imported GLB characters, prepare rigs, retarget animation clips or prepare/validate local character and interaction recipes."
+            "Inspect imported GLB characters, prepare rigs, retarget animation clips or prepare/validate local character, interaction and objective/game-flow recipes."
         }
         "material" => {
             "Inspect validated material programs, prepare guarded surface bindings or describe isolated previews."

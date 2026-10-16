@@ -290,6 +290,14 @@ Selection reads completed movement, target switches while held require release,
 and synchronous completion errors quarantine. Restore sampled progress/selection
 without re-evaluating conditions or reissuing effects.
 
+`docs/objective-game-flow.md` defines opt-in interaction-source objectives and
+in-place run restart. Keep explicit source receipts, acyclic prerequisite wiring,
+latched terminal phases and held-input barriers. Reset game-owned effects through
+the registered command before physics; the clock and unrelated solver/world state
+continue. Restore validates receipts without callbacks or failure resampling;
+never repin changed live recipe sources on restart.
+
+
 ## Gameplay and verification
 
 Use `crates/engine_core/examples/support/motion.rs` as the minimal complete custom plugin. Register serializable typed data, validators, named actions and ordered systems. Components/resources participate in snapshots and checkpoints. System access metadata is advisory; plugins are trusted Rust code. Returned system errors quarantine the runtime rather than rolling arbitrary writes back.

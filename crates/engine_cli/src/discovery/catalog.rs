@@ -46,6 +46,10 @@ impl Catalog {
         );
         let recipes = BTreeMap::from([
             (
+                engine_runtime::recipes::GAME_FLOW_RECIPE.to_owned(),
+                engine_runtime::recipes::game_flow_recipe_descriptor(&runtime),
+            ),
+            (
                 engine_runtime::recipes::CHARACTER_RECIPE.to_owned(),
                 engine_runtime::recipes::character_recipe_descriptor(&runtime),
             ),

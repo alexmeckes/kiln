@@ -135,6 +135,7 @@ impl ProjectService {
                     | "stale_discovery_cursor"
                     | "stale_discovery_catalog"
                     | "character_recipe_conflict"
+                    | "game_flow_recipe_conflict"
                     | "interaction_recipe_conflict"
                     | "change_build_conflict"
                     | "change_suite_conflict"

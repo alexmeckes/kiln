@@ -124,7 +124,9 @@ interactor reports `interaction_missing` through this explicit validation comman
   Prompts are authored strings, with bounded recipe progress/completion feedback.
 - Pause stops the owning schedule. Respawn interrupts the current interaction
   and requires release if held, but never rearms completed targets or clears
-  game-owned rewards. A fresh run is an explicit application decision.
+  game-owned rewards. A fresh run is an explicit application decision; the optional
+  [objective/game-flow recipe](objective-game-flow.md) coordinates in-place
+  restart with a mandatory game-owned reset command.
 - Each target's entire hold counter/configuration is source-pinned checkpoint
   state. Selection, held/release latches, respawn observation and resolved prompt
   are saved too. Restore validates them without re-evaluating eligibility or

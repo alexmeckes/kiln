@@ -183,6 +183,8 @@ controls. Discover `kind:"recipe"` to check installation, then use
 `engine character` to prepare and validate the guarded scene edit. Attach the
 [interaction recipe](docs/interaction-recipe.md) for explicit targets, typed
 completion actions and prompt/progress UI.
+The [objective and game-flow recipe](docs/objective-game-flow.md) adds explicit
+objective counters/prerequisites, result HUD and saved run restart.
 
 Use the [isolated debugger](docs/debugger.md) for step/assert/trace, replay and
 checkpoint experiments, and [profiling operations](docs/performance-api.md) for

@@ -63,6 +63,9 @@ pub(super) fn update(w: &mut EngineWorld, c: &TickContext) -> Result<(), String>
     let Some(owner) = w.query::<Interactor2d>().into_iter().next() else {
         return Ok(());
     };
+    if super::super::game_flow::blocks_controls(w) {
+        return Ok(());
+    }
     let source = w.get::<Interactor2d>(&owner).unwrap().clone();
     let registry = w
         .extension::<BehaviorRegistry>()
@@ -93,10 +96,11 @@ pub(super) fn update(w: &mut EngineWorld, c: &TickContext) -> Result<(), String>
         if distance > f64::from(target.radius).powi(2) {
             continue;
         }
-        let allowed = match &target.eligibility {
-            Some(call) => registry.evaluate_bound_condition(w, id, call, c)?,
-            None => true,
-        };
+        let allowed = super::super::game_flow::target_enabled(w, id)
+            && match &target.eligibility {
+                Some(call) => registry.evaluate_bound_condition(w, id, call, c)?,
+                None => true,
+            };
         let complete = w
             .get::<InteractionProgress>(id)
             .ok_or("Interaction progress missing")?

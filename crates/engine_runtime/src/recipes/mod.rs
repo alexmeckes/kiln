@@ -1,7 +1,9 @@
 //! Opt-in, executable compositions of existing engine systems. Game policy
-//! (health, death, objectives and when to request a respawn) remains in the game.
+//! (health, rewards and when to request a respawn) remains in the game.
 mod character;
+mod game_flow;
 mod interaction;
+pub use game_flow::*;
 pub use interaction::*;
 mod character_authoring;
 mod character_validation;

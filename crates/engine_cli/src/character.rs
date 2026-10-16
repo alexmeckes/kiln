@@ -13,8 +13,11 @@ use std::collections::BTreeMap;
 
 #[path = "character_controllable.rs"]
 mod controllable;
+#[path = "character_game_flow.rs"]
+mod game_flow;
 #[path = "character_interaction.rs"]
 mod interaction;
+pub use game_flow::GameFlowRecipeOptions;
 pub use interaction::InteractionRecipeOptions;
 #[path = "character_ragdoll.rs"]
 mod ragdoll;
@@ -25,6 +28,15 @@ pub use engine_assets::RetargetClipSelection as ClipSelection;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CharacterRequest {
+    PrepareGameFlow {
+        scene: String,
+        document_revision: String,
+        validation_catalog: String,
+        options: GameFlowRecipeOptions,
+    },
+    ValidateGameFlow {
+        scene: String,
+    },
     PrepareInteraction {
         scene: String,
         document_revision: String,
@@ -126,6 +138,10 @@ pub fn request_schema() -> Value {
         .as_array_mut()
         .unwrap()
         .extend(interaction::schemas());
+    schema["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .extend(game_flow::schemas());
     schema
 }
 
@@ -174,6 +190,8 @@ impl Project {
         let observed = matches!(
             &request,
             CharacterRequest::Retarget { .. }
+                | CharacterRequest::PrepareGameFlow { .. }
+                | CharacterRequest::ValidateGameFlow { .. }
                 | CharacterRequest::PrepareInteraction { .. }
                 | CharacterRequest::ValidateInteraction { .. }
                 | CharacterRequest::PrepareControllable { .. }
@@ -198,6 +216,19 @@ impl Project {
             self.authored_guard()?
         };
         match request {
+            CharacterRequest::PrepareGameFlow {
+                scene,
+                document_revision,
+                validation_catalog,
+                options,
+            } => game_flow::prepare(
+                self,
+                &scene,
+                &document_revision,
+                &validation_catalog,
+                options,
+            ),
+            CharacterRequest::ValidateGameFlow { scene } => game_flow::validate(self, &scene),
             CharacterRequest::PrepareInteraction {
                 scene,
                 document_revision,

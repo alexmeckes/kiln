@@ -132,3 +132,8 @@ For verification, run `cargo test -p engine_cli --test discovery --locked` and
 the discovery module's unit tests. Preserve transport parity, exact descriptor
 equality, custom application isolation, stale cursor/build rejection, no startup
 or source mutation, and explicit overflow behavior when extending this API.
+
+The `objective_game_flow2d@1` recipe is also discoverable when its opt-in plugin
+is absent. It describes objective sources, prerequisites, run phases, restart
+semantics and `prepare_game_flow` / `validate_game_flow` through `character`. See
+[objective/game-flow authoring](objective-game-flow.md).

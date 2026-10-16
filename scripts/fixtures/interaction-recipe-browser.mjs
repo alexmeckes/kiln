@@ -1,16 +1,28 @@
 // Real GameHost device capture and Rust UI, driven in explicit fixed-tick batches.
 // Canvas shapes are only fixture visualization; all decisions and state live in Rust.
-import init, { InteractionHarness } from '/fixture/interaction_recipe.js';
+const flowMode = new URLSearchParams(location.search).has('flow');
+const module = await import(
+  flowMode ? '/fixture/game_flow_recipe.js' : '/fixture/interaction_recipe.js'
+);
+const init = module.default;
+const Harness = flowMode ? module.GameFlowHarness : module.InteractionHarness;
 import { GameHost, SaveSlots } from '/game-host.js';
 window.ready = (async () => {
   await init();
-  const runtime = new InteractionHarness();
+  const runtime = new Harness();
   const canvas = document.querySelector('canvas');
   const layer = document.querySelector('#hud');
-  const tape = [];
+  const tape = flowMode ? JSON.parse(sessionStorage.getItem('flow-tape') || '[]') : [];
+  if (tape.length) tape.push({ reload: true });
+  const retainTape = () => {
+    if (flowMode) sessionStorage.setItem('flow-tape', JSON.stringify(tape));
+  };
   const errors = [];
   const host = new GameHost(canvas, layer, { onError: (e) => errors.push(String(e)) });
-  const slots = new SaveSlots('interaction-recipe-fixture', 'one-character-two-switches');
+  const slots = new SaveSlots(
+    flowMode ? 'game-flow-recipe-fixture' : 'interaction-recipe-fixture',
+    'one-character-two-switches',
+  );
   const simulation = {
     map_input(sample) {
       tape.push({ sample: JSON.parse(sample) });
@@ -53,19 +65,25 @@ window.ready = (async () => {
       if (!Number.isInteger(ticks) || ticks < 1 || ticks > 120)
         throw new Error('Bounded fixture ticks required');
       for (let i = 0; i < ticks; i++) runtime.step(JSON.stringify(host.input(simulation)));
+      retainTape();
       return render();
     },
     view: () => JSON.parse(runtime.view()),
     async save() {
       const checkpoint = JSON.parse(runtime.checkpoint());
-      await slots.write('mid', JSON.stringify({ label: 'Interaction halfway', checkpoint }));
+      await slots.write(
+        'mid',
+        JSON.stringify({ label: flowMode ? 'Objective run' : 'Interaction halfway', checkpoint }),
+      );
       tape.push({ save: true });
+      retainTape();
     },
     async load() {
       const save = JSON.parse(await slots.read('mid'));
       runtime.restore(JSON.stringify(save.checkpoint));
       host.clearInput();
       tape.push({ load: true });
+      retainTape();
       return render();
     },
     result: () => ({
@@ -76,9 +94,21 @@ window.ready = (async () => {
     }),
     async finish() {
       await slots.remove('mid');
+      if (flowMode) sessionStorage.removeItem('flow-tape');
       slots.database?.close();
       host.reset();
       runtime.free();
     },
   };
+  window.fixture.ioCount = 0;
+  for (const action of ['save', 'load']) {
+    document.querySelector(`#${action}`)?.addEventListener('click', async () => {
+      try {
+        await window.fixture[action]();
+        window.fixture.ioCount++;
+      } catch (e) {
+        errors.push(String(e));
+      }
+    });
+  }
 })();

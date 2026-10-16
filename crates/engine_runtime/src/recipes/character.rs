@@ -128,7 +128,8 @@ pub(super) fn canonical_id(id: &str) -> bool {
 fn controls(w: &mut EngineWorld, c: &TickContext) -> Result<(), String> {
     for id in w.query::<ControllableCharacter2d>() {
         let config = w.get::<ControllableCharacter2d>(&id).unwrap().clone();
-        let held = c.input.action(RESPAWN) > 0.;
+        let blocked = super::game_flow::blocks_controls(w);
+        let held = !blocked && c.input.action(RESPAWN) > 0.;
         let state = w
             .resource_mut::<CharacterState>()
             .ok_or("Missing character state")?;
@@ -141,7 +142,9 @@ fn controls(w: &mut EngineWorld, c: &TickContext) -> Result<(), String> {
                 .filter(|n| *n <= engine_core::MAX_TICK)
                 .ok_or("Respawn counter exhausted")?;
         }
-        let velocity = if reset {
+        let velocity = if blocked {
+            [0.; 2]
+        } else if reset {
             let pose = w
                 .get_mut::<Transform>(&id)
                 .ok_or("Character pose missing")?;

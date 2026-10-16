@@ -187,9 +187,7 @@ pub(super) fn prepare(
 }
 pub(super) fn schemas() -> Vec<Value> {
     let uuid = json!({"type":"string","format":"uuid"});
-    let call = json!({"type":"object","additionalProperties":false,"required":["call"],"properties":{
-        "bindings":{"type":"array","maxItems":32,"items":{"type":"object","additionalProperties":false,"required":["name","entity_id"],"properties":{"name":{"type":"string"},"entity_id":uuid}}},
-        "call":{"type":"object","additionalProperties":false,"required":["capability"],"properties":{"capability":{"type":"string"},"target":{"type":["string","null"],"description":"Explicit binding name, omitted means target owner"},"arguments":{"type":"object","description":"Typed BehaviorArgument values: literal {kind:literal,value:{type:integer,value:1}} or {kind:binding,name:binding}. No parameter arguments."}}}}});
+    let call = bound_call_schema();
     let target = json!({"type":"object","additionalProperties":false,"required":["radius","prompt","unavailable_prompt","hold","completion"],"properties":{
         "radius":{"type":"number","minimum":0.01,"maximum":100},"prompt":{"type":"string","minLength":1,"maxLength":128},"unavailable_prompt":{"type":"string","minLength":1,"maxLength":128},
         "hold":{"type":"object","additionalProperties":false,"required":["duration_ticks","on_release","on_ineligible"],"properties":{"duration_ticks":{"type":"integer","minimum":1,"maximum":216000},"on_release":{"enum":["retain","reset"]},"on_ineligible":{"enum":["retain","reset"]}}},
@@ -200,4 +198,11 @@ pub(super) fn schemas() -> Vec<Value> {
         "operation":{"const":"prepare_interaction"},"scene":{"type":"string"},"document_revision":{"type":"string"},"validation_catalog":{"type":"string"},
         "options":{"type":"object","additionalProperties":false,"required":["actor","hud","key","targets"],"properties":{"actor":uuid,"hud":uuid,"key":{"type":"string","description":"Unbound keyboard code, e.g. KeyE"},"targets":{"type":"object","minProperties":1,"maxProperties":64,"additionalProperties":target}}}}}),
     ]
+}
+
+pub(super) fn bound_call_schema() -> Value {
+    let uuid = json!({"type":"string","format":"uuid"});
+    json!({"type":"object","additionalProperties":false,"required":["call"],"properties":{
+        "bindings":{"type":"array","maxItems":32,"items":{"type":"object","additionalProperties":false,"required":["name","entity_id"],"properties":{"name":{"type":"string"},"entity_id":uuid}}},
+        "call":{"type":"object","additionalProperties":false,"required":["capability"],"properties":{"capability":{"type":"string"},"target":{"type":["string","null"],"description":"Explicit binding name, omitted means target owner"},"arguments":{"type":"object","description":"Typed BehaviorArgument values: literal {kind:literal,value:{type:integer,value:1}} or {kind:binding,name:binding}. No parameter arguments."}}}}})
 }

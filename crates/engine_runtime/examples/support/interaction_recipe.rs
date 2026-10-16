@@ -27,6 +27,11 @@ struct Open {
 #[serde(deny_unknown_fields)]
 struct Empty {}
 pub fn builder() -> Result<EngineBuilder, String> {
+    builder_with_registry(|_, _| Ok(()))
+}
+pub fn builder_with_registry(
+    configure: impl FnOnce(&mut EngineBuilder, &mut BehaviorRegistry) -> Result<(), String>,
+) -> Result<EngineBuilder, String> {
     let mut b = EngineBuilder::new();
     b.enable_player_controls("pause")?;
     b.register_component::<Door>(
@@ -113,6 +118,7 @@ pub fn builder() -> Result<EngineBuilder, String> {
         |_, _, _: &Empty| Ok(()),
         |w, id, _: &Empty, _| Ok(w.get::<Door>(id).ok_or("Door missing")?.open),
     )?;
+    configure(&mut b, &mut r)?;
     r.install(&mut b)?;
     b.add_plugin(engine_physics2d::Physics2dPlugin)?;
     b.add_plugin(FeaturesPlugin)?;

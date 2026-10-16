@@ -19,7 +19,9 @@ plugin once, then prepare and validate the complete input/motor/sprite/camera/HU
 wiring through `engine character`. It uses the existing pause and save flow.
 Then attach the [interaction recipe](interaction-recipe.md) for explicit targets,
 typed completion commands and a prompt/progress HUD; prepare and validate it
-through the same guarded character operation.
+through the same guarded character operation. Then attach the
+[objective and game-flow recipe](objective-game-flow.md) for explicit completion
+sources, prerequisites, result UI and a validated game-owned reset callback.
 
 ## Import, prepare, verify
 
