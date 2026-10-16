@@ -467,3 +467,43 @@ fn self_pause_from_callback_takes_effect_on_next_owner_visit() {
     assert_eq!(state(&engine, fixture::SWITCH).elapsed_ticks, before);
     assert_eq!(state(&engine, fixture::SWITCH).state, "opening");
 }
+
+#[test]
+fn ownerless_behavior_world_still_validates_pending_signal_delivery_on_restore() {
+    let mut b = EngineBuilder::new();
+    b.add_plugin(FeaturesPlugin).unwrap();
+    let mut s = fixture::scene(false);
+    // A plain emitter may broadcast even if there are no behavior consumers.
+    s.entities.retain(|id, _| id == fixture::SWITCH);
+    s.entities
+        .get_mut(fixture::SWITCH)
+        .unwrap()
+        .components
+        .retain(|name, _| name == "engine.transform3d@1");
+    let original = b.build(s, 19).unwrap();
+    let mut e = original
+        .edited_candidate(|w| {
+            emit_behavior_signal(w, fixture::SWITCH, None, "ownerless")?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(e.world().query::<Behavior>().is_empty());
+    assert!(e.world().query::<BehaviorTree>().is_empty());
+    let cp = e.checkpoint().unwrap();
+    let mut restored = e.restored_candidate(cp.clone()).unwrap();
+    let mut forged = cp.resources[BEHAVIOR_SIGNALS].clone();
+    forged["pending"][0]["delivery_tick"] = json!(999);
+    assert!(
+        e.replace_resources(std::collections::BTreeMap::from([(
+            BEHAVIOR_SIGNALS.into(),
+            forged
+        )]))
+        .is_err()
+    );
+    assert_eq!(e.checkpoint().unwrap(), cp);
+    for _ in 0..3 {
+        e.step(InputState::default()).unwrap();
+        restored.step(InputState::default()).unwrap();
+        assert_eq!(e.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    }
+}

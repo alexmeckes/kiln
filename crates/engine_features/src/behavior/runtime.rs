@@ -432,8 +432,10 @@ pub(super) fn trigger(
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     tree::validate_world(world)?;
     let registry = registry(world)?;
-    let scene = world.scene()?;
     let ids = world.query::<Behavior>();
+    // A scene is needed only for owner bindings. Queue validation below still
+    // runs with no owners, including pending deliveries restored from a save.
+    let scene = (!ids.is_empty()).then(|| world.scene()).transpose()?;
     if ids.len() > MAX_BEHAVIORS {
         return Err("Behavior owner capacity exceeded".into());
     }
@@ -534,7 +536,7 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 return Err("Unknown behavior input action".into());
             }
         }
-        registry.validate_source(&scene, &id, source, &state.parameters)?;
+        registry.validate_source(scene.as_ref().unwrap(), &id, source, &state.parameters)?;
     }
     let queue = world
         .resource::<BehaviorSignals>()

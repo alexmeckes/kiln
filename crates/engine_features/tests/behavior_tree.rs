@@ -138,3 +138,17 @@ fn malformed_tree_and_forged_source_or_cursor_reject() {
         assert!(e.restore(cp).is_err());
     }
 }
+
+#[test]
+fn removing_last_tree_source_cannot_leave_an_orphan_state() {
+    let e = builder().build(scene(tree()), 17).unwrap();
+    let before = e.checkpoint().unwrap();
+    assert!(
+        e.edited_candidate(|w| {
+            w.remove_component::<BehaviorTree>(OWNER)?;
+            Ok(())
+        })
+        .is_err()
+    );
+    assert_eq!(e.checkpoint().unwrap(), before);
+}

@@ -4,6 +4,77 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Runtime projection and dormant features — 2026-10-16
+
+Scene projection previously tried every registered component codec on every entity.
+It now resolves registered ECS component IDs once, then reuses the relevant codec
+list for each archetype (entities with the same component membership) within that
+one immutable call. Component values and validation results are never cached.
+Codec/error ordering stays in registered-name order, including sparse and
+implicitly required components. Insertion, removal, restore and atomic ECS swaps
+are observed on the next call.
+
+Queries for component types that have never entered the current ECS return empty
+without scanning all entity UUIDs. Behavior-machine/tree restore validators only
+project a scene when there are actual owners to validate. Pending signal delivery
+and orphan tree state are still checked with no owners, and ordinary whole-world
+validation remains unchanged. Core/catalog/checkpoint formats remain unchanged;
+compiled projects still apply their source-based build identity checks.
+
+Three alternating baseline/candidate pairs used retained native release executables
+on arm64 macOS. Both sides used identical benchmark source and workload settings.
+The table is the median of three per-run medians, in milliseconds:
+
+| Workload / operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| 1,000 sparse entities: complete tick | 12.269 | 4.959 | 59.6% |
+| 1,000 sparse entities: scene projection | 1.681 | 0.383 | 77.2% |
+| 1,000 sparse entities: checkpoint | 14.552 | 6.129 | 57.9% |
+| 1,000 sparse entities: isolated structural edit | 61.568 | 28.799 | 53.2% |
+| 100 static sprites: complete profiled tick | 1.465 | 0.648 | 55.7% |
+| 100 animated sprites: complete profiled tick | 5.360 | 3.251 | 39.3% |
+| 100 animated sprites with per-tick controls | 10.631 | 7.847 | 26.2% |
+
+The sparse fixture installs all 112 FeaturesPlugin component types, with only a
+Transform on each of 1, 100 or 1,000 entities. Scene projection and ordinary ticks
+warm 10 calls and measure 100; checkpoint and isolated edit warm 3 and measure 20.
+The edit includes candidate restoration, a validated entity replacement,
+zero-time reconciliation and final validation; it is not CLI transaction latency.
+Thirty subsequent profiled ticks locate remaining costs. The sprite fixture warms
+30 ticks and measures 240, including eight frames and two clips for animated actors.
+Timers exclude report serialization and disk writes. All complete snapshots and
+checkpoints, including the edited result, compare byte-for-byte across each pair.
+
+No compiler, test suite or other benchmark ran alongside these cohorts; unrelated
+desktop work, scheduling and thermal state were uncontrolled. These are native CPU
+fixture timings, not game FPS, browser/GPU measurements or mobile guarantees.
+The first exploratory cohort is retained separately and is not mixed into the
+three-pair summary. [Portable evidence](runtime-performance.json) records all paired
+operation samples, phase summaries, source/executable hashes and exact-state hashes.
+Local full evidence is under `test-results/runtime-performance/`.
+
+The remaining 1,000-entity profiled cost is mostly world validation (2.71 ms) and
+presentation (1.73 ms). Per-actor sprite control validation also remains material.
+A follow-up should measure representative active physics/behavior scenes and
+browser frame budgets before choosing another optimization.
+
+Build each version separately using the same benchmark source, retain just the
+two executables in BASELINE_DIR/CANDIDATE_DIR, and stop compilation before pairing:
+
+```sh
+cargo build -p engine_features --release --locked \
+  --example runtime_hotpaths_bench --example sprite_animation_bench
+python3 scripts/compare-runtime-performance.py --baseline BASELINE_DIR \
+  --candidate CANDIDATE_DIR --output NEW_DIRECTORY
+```
+
+The comparison runner performs no builds, rejects reused output directories and
+requires exact state equality. Keep at least 12 GiB free before release builds and
+follow [SDK cache retention](build-storage.md). No new game, independent target or
+export is needed. Regression coverage includes required/sparse components, changing
+archetypes, codec error order, resource queues, active behaviors, save continuation
+and the existing native/Wasm motion, behavior-composition and lifecycle fixtures.
+
 ## Sprite and tile camera culling — 2026-10-11
 
 The renderer already batched the large fixture into one draw. The missing

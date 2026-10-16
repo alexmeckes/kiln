@@ -464,15 +464,16 @@ pub(crate) fn update(
     Ok(())
 }
 pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
-    let scene = w.scene()?;
+    let ids = w.query::<BehaviorTree>();
+    let scene = (!ids.is_empty()).then(|| w.scene()).transpose()?;
     let r = registry(w)?;
-    if w.query::<BehaviorTree>().len() > 128 {
+    if ids.len() > 128 {
         return Err("Tree capacity exceeded".into());
     }
-    for id in w.query::<BehaviorTree>() {
+    for id in ids {
         let source = w.get::<BehaviorTree>(&id).unwrap();
         let s = inspect_behavior_tree(w, &id)?;
-        validation::source(&r, &scene, &id, source, &s.parameters)?;
+        validation::source(&r, scene.as_ref().unwrap(), &id, source, &s.parameters)?;
         if s.executing
             || s.admitted_tick > w.tick()
             || s.sampled_tick > w.tick()

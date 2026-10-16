@@ -1071,6 +1071,11 @@ impl EngineWorld {
         self.entities.keys().cloned().collect()
     }
     pub fn query<T: Component>(&self) -> Vec<String> {
+        // Bevy registers a type when it first enters this world. An absent type
+        // cannot match any entity; avoid scanning every UUID for dormant features.
+        if self.ecs.components().get_id(TypeId::of::<T>()).is_none() {
+            return Vec::new();
+        }
         self.entities
             .iter()
             .filter(|(_, m)| self.ecs.get::<T>(m.entity).is_some())
@@ -1330,9 +1335,33 @@ impl EngineWorld {
     }
     pub fn scene(&self) -> Result<Scene, String> {
         let mut entities = BTreeMap::new();
+        // Resolve codecs against actual ECS membership once per archetype, for
+        // this immutable call only. Keeping registry order preserves error order.
+        // Never retain this across inserts/removals, restoration or world swaps.
+        let mut archetype_codecs = BTreeMap::new();
+        let codec_ids: Vec<_> = self
+            .registry
+            .components
+            .iter()
+            .filter_map(|(name, binding)| {
+                self.ecs
+                    .components()
+                    .get_id(binding.ty)
+                    .map(|id| (id, name, binding))
+            })
+            .collect();
         for (id, meta) in &self.entities {
+            let entity = self.ecs.entity(meta.entity);
+            let archetype = entity.archetype();
+            let codecs = archetype_codecs.entry(archetype.id()).or_insert_with(|| {
+                codec_ids
+                    .iter()
+                    .filter(|(id, _, _)| archetype.contains(*id))
+                    .map(|(_, name, binding)| (*name, *binding))
+                    .collect::<Vec<_>>()
+            });
             let mut components = BTreeMap::new();
-            for (name, binding) in &self.registry.components {
+            for &(name, binding) in codecs.iter() {
                 if let Some(value) = (binding.encode)(&self.ecs, meta.entity)? {
                     validate_wire_numbers(&value).map_err(|e| format!("Component {name}: {e}"))?;
                     components.insert(name.clone(), value);
