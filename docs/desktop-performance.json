@@ -1,0 +1,277 @@
+{
+  "date": "2026-10-16",
+  "passed": true,
+  "scope": "actual macOS WKWebView, WebGL2, instrumented fixed workload",
+  "host": "macOS-26.6.2-arm64-arm-64bit",
+  "baseline": "447a23c runtime with the same opt-in native performance phase added; retained exported package",
+  "change": "Skip terrain restore scene projection only when both TerrainStream and TerrainChunk membership are empty. Normal world validation and orphan rejection remain enabled.",
+  "workload": {
+    "entities": 165,
+    "animated_sprites": 128,
+    "dynamic_bodies": 32,
+    "fixed_floor": 1,
+    "particle_emitters": 2,
+    "camera_entities": 2,
+    "warmup_frames": 60,
+    "minimum_measured_frames": 180,
+    "alternating_pairs": 3
+  },
+  "fixture_sha256": "d7753cd0b254ea2eced985ba46e61647f86acdf20da2a67778a3a4ff3b1a0f45",
+  "median_frame_ms": {
+    "candidate": {
+      "camera_ms": {
+        "p50_ms": 0,
+        "p95_ms": 0
+      },
+      "host_query_ms": {
+        "p50_ms": 2,
+        "p95_ms": 3
+      },
+      "host_update_ms": {
+        "p50_ms": 0,
+        "p95_ms": 0
+      },
+      "interval_ms": {
+        "p50_ms": 17,
+        "p95_ms": 18
+      },
+      "render_submit_ms": {
+        "p50_ms": 2,
+        "p95_ms": 3
+      },
+      "simulation_ms": {
+        "p50_ms": 9,
+        "p95_ms": 10.000000000000455
+      },
+      "total_cpu_ms": {
+        "p50_ms": 14,
+        "p95_ms": 15
+      }
+    },
+    "baseline": {
+      "camera_ms": {
+        "p50_ms": 0,
+        "p95_ms": 0
+      },
+      "host_query_ms": {
+        "p50_ms": 2,
+        "p95_ms": 3
+      },
+      "host_update_ms": {
+        "p50_ms": 0,
+        "p95_ms": 1
+      },
+      "interval_ms": {
+        "p50_ms": 19,
+        "p95_ms": 33
+      },
+      "render_submit_ms": {
+        "p50_ms": 2,
+        "p95_ms": 3
+      },
+      "simulation_ms": {
+        "p50_ms": 11.00000000000091,
+        "p95_ms": 25
+      },
+      "total_cpu_ms": {
+        "p50_ms": 16,
+        "p95_ms": 31
+      }
+    }
+  },
+  "cpu_change_percent": {
+    "p50_ms": -12.5,
+    "p95_ms": -51.61290322580645
+  },
+  "runtime_phase_mean_ms": {
+    "baseline": {
+      "tick.total": 10.96616541353386,
+      "phase.restore_validation": 3.105263157894795,
+      "phase.world_validation": 5.691729323308261
+    },
+    "candidate": {
+      "tick.total": 9.06043956043955,
+      "phase.restore_validation": 0.9497206703910818,
+      "phase.world_validation": 5.972527472527397
+    }
+  },
+  "startup_first_submission_ms": {
+    "baseline": 1183,
+    "candidate": 1251
+  },
+  "wasm_memory_before_and_after_bytes": 17104896,
+  "earlier_three_pair_cohort": {
+    "path": "test-results/desktop-perf-comparison/report.json",
+    "median_frame_ms": {
+      "candidate": {
+        "camera_ms": {
+          "p50_ms": 0,
+          "p95_ms": 0
+        },
+        "host_query_ms": {
+          "p50_ms": 2.0000000000009095,
+          "p95_ms": 3.0000000000004547
+        },
+        "host_update_ms": {
+          "p50_ms": 0,
+          "p95_ms": 0
+        },
+        "interval_ms": {
+          "p50_ms": 17,
+          "p95_ms": 28
+        },
+        "render_submit_ms": {
+          "p50_ms": 2,
+          "p95_ms": 3.0000000000004547
+        },
+        "simulation_ms": {
+          "p50_ms": 10,
+          "p95_ms": 21
+        },
+        "total_cpu_ms": {
+          "p50_ms": 15.00000000000091,
+          "p95_ms": 26
+        }
+      },
+      "baseline": {
+        "camera_ms": {
+          "p50_ms": 0,
+          "p95_ms": 0
+        },
+        "host_query_ms": {
+          "p50_ms": 2,
+          "p95_ms": 3
+        },
+        "host_update_ms": {
+          "p50_ms": 0,
+          "p95_ms": 0.9999999999990905
+        },
+        "interval_ms": {
+          "p50_ms": 19,
+          "p95_ms": 31
+        },
+        "render_submit_ms": {
+          "p50_ms": 2,
+          "p95_ms": 3
+        },
+        "simulation_ms": {
+          "p50_ms": 12,
+          "p95_ms": 23.00000000000091
+        },
+        "total_cpu_ms": {
+          "p50_ms": 17,
+          "p95_ms": 28.000000000000455
+        }
+      }
+    },
+    "cpu_change_percent": {
+      "p50_ms": -11.764705882347592,
+      "p95_ms": -7.14285714285865
+    }
+  },
+  "state_verification": {
+    "passed": true,
+    "scope": "Exact native/packaged-Wasm state and save continuation; no timing",
+    "players": [
+      {
+        "passed": true,
+        "checkpoint_at": 120,
+        "continued_input_frames": 120,
+        "exact_native_wasm": true,
+        "native_save_continuation": true,
+        "wasm_save_continuation": true,
+        "native_save_loaded_in_wasm": true,
+        "snapshot_sha256": "84e7b5be5236c4549f4a2b3d64747923e3b93ea90dc28ff094c0c2a395fe4667",
+        "wasm_sha256": "67f44c51a6ba6804706d4f4da83a6268628e00ede39a15259187572836e94e5f"
+      },
+      {
+        "passed": true,
+        "checkpoint_at": 120,
+        "continued_input_frames": 120,
+        "exact_native_wasm": true,
+        "native_save_continuation": true,
+        "wasm_save_continuation": true,
+        "native_save_loaded_in_wasm": true,
+        "snapshot_sha256": "84e7b5be5236c4549f4a2b3d64747923e3b93ea90dc28ff094c0c2a395fe4667",
+        "wasm_sha256": "d8c03399fcb332411f7c97dac9fb0eb48a940795b878e2f426abfb992c9a939a"
+      }
+    ]
+  },
+  "checks": [
+    "Validation completed before SDK dev/test cleanup:",
+    "- cargo test -p engine_physics --test terrain_stream --locked: 2 passed",
+    "- cargo test -p engine_features --lib terrain::stream::tests --locked: 1 passed",
+    "- cargo clippy -p engine_features --lib --locked -- -D warnings: passed",
+    "- cargo clippy -p engine_desktop --features shell --all-targets --locked -- -D warnings: passed",
+    "- cargo test -p engine_desktop --features shell --locked: 18 passed",
+    "- npm run format:check: passed",
+    "- npm run test:host: all 36 harnesses passed",
+    "- node scripts/check-terrain.mjs test-results/desktop-perf-terrain-parity --stream: exact native/Wasm state and continuation passed",
+    "- python3 scripts/check-desktop-export.py --output test-results/desktop-perf-native-acceptance --project test-results/desktop-perf-baseline-2/project --scene scenes/main.scene.json: native save/relaunch, complete snapshots/save equality, relocation, integrity and collision rejection passed",
+    "- Controlled measurement tests: warmup/reset boundary, timing excludes snapshot serialization, hidden/missing-submission/device-error rejection passed",
+    "- Reused non-fixture project rejected without cleaning its sentinel build cache",
+    "- cargo clean --profile dev removed 5.0 GiB after confirming compilers and services idle"
+  ],
+  "storage": {
+    "sdk_final": "5.4 GiB",
+    "evidence_final": "3.7 GiB",
+    "sdk_dev_cleanup": "5.0 GiB removed; only native CLI rebuilt",
+    "fixture_cleanup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/desktop-perf-baseline-2/project",
+      "apply": true,
+      "remove": [
+        {
+          "path": ".engine/desktop-target",
+          "allocated_bytes": 287723520
+        }
+      ],
+      "retained_builds": [],
+      "warnings": [],
+      "estimated_reclaim_bytes": 287723520,
+      "removed": [
+        ".engine/desktop-target"
+      ]
+    },
+    "offline_followup": "Both owned fixture dry-runs have no remaining removal candidates"
+  },
+  "limitations": [
+    "CPU spans include scheduling/preemption; not GPU duration or process CPU",
+    "Wasm memory is capacity, not whole-process memory",
+    "Startup uses warm OS caches; no cold-launch or world-transition claim",
+    "Falling bodies may settle during warmup; no sustained collision, world-transition or skeletal workload claim",
+    "Three local pairs and approximately millisecond timer granularity; p95 is sensitive to fixed-tick catch-up and scheduler variation",
+    "Prior cohort CPU p50 17 to 15 ms and p95 28 to 26 ms; final cohort 16 to 14 and 31 to 15, not a universal percentage gain",
+    "Windows, physical input and audible output not exercised; no CI run"
+  ],
+  "source_sha256": {
+    "crates/engine_features/src/terrain/stream.rs": "a6ca10db6d9cb2e78fc9892081d3287e2cf85bd0006a3f5558ae3a65f3e99b70",
+    "crates/engine_features/src/terrain/stream_tests.rs": "c8540823eba219a9d33f50a7660d97b66a5621689a1792207f3f9c23db90c359",
+    "crates/engine_desktop/src/main.rs": "bd423b15bb42ada7c366c8b5a81483a35f8abcc44b1e82b6f739710126801fe0",
+    "crates/engine_desktop/src/smoke.js": "dd0c094463c67ab59ba2bbba7851480d40e222f716bd9c8cfaad7aabf69dceda",
+    "scripts/check-desktop-performance.py": "f8fff1f426b263d5ae259ba32a056426b51cddc6e1b929e1617e898b2dcaf1ec",
+    "scripts/check-desktop-performance-state.mjs": "5373d0c8494cbb028934544cc2c63a9cfa7fd5242fcb658f76943920554404ba",
+    "scripts/check-desktop-performance-contract.mjs": "4158e43e0acde9ccde52e2b4ef44241a702a8ec29a92b9564cf39c3998d4f12e"
+  },
+  "evidence_sha256": {
+    "test-results/desktop-perf-final/candidate-2.json": "9408d4eb4bbcde97055cc6ae9aca070db2dd842dbcdd912444954e739ab57d6f",
+    "test-results/desktop-perf-final/report.json": "860556d49e3f729f2141602425c27bdd999d38bb5276c91dcffcc7e3e6f39005",
+    "test-results/desktop-perf-final/baseline-2.json": "1a89ecf9a915565d1ec483d9785013cc28f63bc50f42231b7c09d958c07d965e",
+    "test-results/desktop-perf-final/state-report.json": "fab31845164d24e08083cc57d75c1bbdecd20e59daef1afd508bf06cf3893195",
+    "test-results/desktop-perf-final/state-1-wasm-save.json": "c3c57319a6ca6aa38e9aa13b9dfb1837c2b2e0f541cdba2c8569e2cc080097bf",
+    "test-results/desktop-perf-final/baseline-0.json": "16c9358359d707a21286e14a921da3b26eb47bfeb63b0cd1deb0f8d72ed87874",
+    "test-results/desktop-perf-final/scenario-request.json": "19b529a5368be047a9339d02bd5ecca72b6f275be7acd2af81c11f48a392b431",
+    "test-results/desktop-perf-final/export.stdout.json": "ce1cca5e8708a8744616f3e28fa92d02ffdf527eb39481a938e4bebf5be966d0",
+    "test-results/desktop-perf-final/state-0-wasm-save.json": "c3c57319a6ca6aa38e9aa13b9dfb1837c2b2e0f541cdba2c8569e2cc080097bf",
+    "test-results/desktop-perf-final/baseline-1.json": "e56ec96dd979d631479f049f8ede815d4afd3acf050270591dbcca6bccc8473d",
+    "test-results/desktop-perf-final/candidate-0.json": "ed57244dde05827a3e181f3116fd2bb9b714e4b2de4ff3cbb17836843119d067",
+    "test-results/desktop-perf-final/scenario.stdout.json": "523c2bba1eb56f66c1d5fe3a904c6a1b47ee91b61c8544e2d4df2a0280ae1c3b",
+    "test-results/desktop-perf-final/candidate-1.json": "e034e2b4ddd1b63c63c2ce1edf3afa1f000c018aded4307c836071d380164ca4",
+    "test-results/desktop-perf-native-acceptance/report.json": "df2faad60d89920f86ffbd52f0fa3593abbdb8bf45010b640a7efe637b19f750",
+    "test-results/desktop-perf-terrain-parity/report.json": "6826067512f80d12611119421aab6483f038870d28fd5f4a7e23388650840e38",
+    "test-results/desktop-perf-comparison/report.json": "f6e726bf9b4e36a41069e944fcedbecc3c56d1c821deab8474fa15bb3c9fdb4d"
+  },
+  "package_manifests_sha256": {
+    "baseline": "51e2517492621ade49f18b4f7354eb688b9da79053df76ec0be6665b9720c0aa",
+    "candidate": "61f0e4d950d2f9d89ff3227e5c68005af9ba0836400be5082cd25266ac491606"
+  }
+}

@@ -111,6 +111,57 @@ signature, since someone able to replace the package can also replace its
 manifest. Complete worlds, all referenced assets and bounded `CREDITS.md`
 attribution are inherited from ordinary web export.
 
+## Packaged performance on macOS
+
+Use the real WKWebView check on an unlocked, interactive Mac after building the
+current CLI and release Wasm:
+
+```sh
+python3 scripts/check-desktop-performance.py --output test-results/desktop-performance-new
+```
+
+It authors a small generic stress scene through public operations: 128 animated
+sprites, 32 falling rigid bodies plus a floor, two particle emitters and a camera.
+There is no game project or new gameplay. Before timing, the check compares the
+complete native and packaged-Wasm state after 240 ticks, with save/load at tick
+120 and exact continuation. Comparison runs check both packages against that
+same native result. It then launches three fresh native processes, warms 60
+rendered frames and measures at least 180 frames
+per run. It rejects hidden measurement windows, runtime/device faults, missing
+render submissions and invalid samples. Keep the fixture visible and avoid other
+builds during the measurements.
+
+Reports retain frame p50/p95, simulation phases, render-submission CPU spans,
+navigation-to-first-submission startup marks and Wasm linear-memory capacity.
+These are instrumented local measurements, not GPU duration, physical display
+latency, whole-process memory or cold-cache startup. The falling bodies can settle
+during warmup; this is not a sustained collision benchmark. World travel, skinned
+characters, audio and Windows require separate workloads.
+
+For a before/after comparison, retain the baseline cache explicitly, then reuse
+that same fixture with the changed runtime:
+
+```sh
+python3 scripts/check-desktop-performance.py --output test-results/desktop-before --keep-build-cache
+# Make the change, then rebuild the native CLI and release Wasm.
+python3 scripts/check-desktop-performance.py --output test-results/desktop-after \
+  --fixture-project test-results/desktop-before/project \
+  --baseline test-results/desktop-before/package
+```
+
+The comparison alternates package order, requires identical scene content and
+matching observed backend/canvas/user agent, and rejects a regression over 10%
+in either the median CPU p50 or p95 across runs. Use
+`--max-regression-percent NUMBER` to set an investigation-specific tolerance.
+This relative check is not an absolute frame-budget guarantee. Keep baseline
+reports with their packages; neither proves a later build.
+
+Every output directory must be new. The proof removes its owned desktop compiler
+cache in `finally` unless `--keep-build-cache` is explicit; reports, saves, scenes
+and packages remain. `--fixture-project` accepts only a matching fixture from this
+check, never an ordinary `engine.toml` project. Native save/relaunch and integrity
+acceptance below remains a separate check.
+
 ## Verification and distribution
 
 ```sh
@@ -131,7 +182,7 @@ directory. `--verify-only` skips the native window and explicitly limits the
 evidence to packaging. Native smoke needs an interactive desktop.
 
 The application supports `--verify` for bounded JSON startup diagnostics without
-opening a window. `--smoke-report PATH --smoke-phase ready|save|restore` is an
+opening a window. `--smoke-report PATH --smoke-phase ready|save|restore|performance` is an
 opt-in acceptance mode using existing player controls and observations;
 `--data-dir PATH` isolates acceptance saves. It is not exposed in normal play.
 The [acceptance record](desktop-export-acceptance.json) records a successful

@@ -379,6 +379,12 @@ pub(crate) fn initialize(w: &mut EngineWorld, _: &TickContext) -> Result<(), Str
 }
 pub(crate) fn validate_world(w: &EngineWorld) -> Result<(), String> {
     let owners = w.query::<TerrainStream>();
+    // Without either owners or generated chunks there is no terrain projection
+    // to compare. Avoid serializing unrelated sprites, rigs and physics bodies
+    // on every fixed tick. Checking chunks too preserves orphan rejection.
+    if owners.is_empty() && w.query::<TerrainChunk>().is_empty() {
+        return Ok(());
+    }
     if owners.len() > 4 {
         return Err("At most four terrain manifests".into());
     }
@@ -731,3 +737,7 @@ pub fn needs_pages(w: &EngineWorld) -> Result<bool, String> {
     }
     Ok(false)
 }
+
+#[cfg(test)]
+#[path = "stream_tests.rs"]
+mod tests;

@@ -39,6 +39,7 @@ const hostChecks = [
   'check-audio-stream.mjs',
   'check-audio-panel.mjs',
   'check-desktop-storage.mjs',
+  'check-desktop-performance-contract.mjs',
   'check-progress-storage.mjs',
   'check-progress-cloud.mjs',
   'check-progress-admission.mjs',

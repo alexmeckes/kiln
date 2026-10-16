@@ -35,6 +35,60 @@
       tick: progress?.tick ?? null,
     });
   };
+  // Fixed bounded windows; diagnostic serialization happens outside measured frames.
+  const measurePerformance = async () => {
+    const player = window.enginePlayer;
+    const warmupStart = player.progress().frames;
+    await until(() => player.progress().frames >= warmupStart + 60, 'warmup frames');
+    if (document.hidden) throw new Error('Performance requires a visible native window');
+    let hidden = false;
+    const visibility = () => {
+      hidden ||= document.hidden;
+    };
+    document.addEventListener('visibilitychange', visibility);
+    const before = player.report();
+    const start = player.progress();
+    player.resetProfile();
+    player.setProfiling(true);
+    await until(() => player.progress().frames >= start.frames + 180, 'measured frames');
+    player.setProfiling(false);
+    document.removeEventListener('visibilitychange', visibility);
+    const profile = player.profile({ samples: true });
+    const after = player.report();
+    const end = player.progress();
+    if (
+      hidden ||
+      document.hidden ||
+      profile.observed_frames < 180 ||
+      profile.steps < 1 ||
+      profile.submissions !== profile.observed_frames ||
+      profile.invalid_samples !== 0
+    )
+      throw new Error('Incomplete, hidden or invalid performance interval');
+    send({
+      passed: errors.length === 0,
+      phase,
+      app_id: window.engineDesktop.app_id,
+      backend: profile.renderer,
+      startup_marks_ms: before.marks,
+      warmup_frames: 60,
+      start,
+      end,
+      profile,
+      memory: {
+        scope: 'Wasm linear memory capacity, not process RSS or GPU allocations',
+        before_bytes: before.wasm_linear_memory_bytes,
+        after_bytes: after.wasm_linear_memory_bytes,
+      },
+      canvas: {
+        width: document.getElementById('canvas').width,
+        height: document.getElementById('canvas').height,
+      },
+      user_agent: navigator.userAgent,
+      snapshot: player.snapshot(),
+      errors,
+    });
+  };
   const run = async () => {
     reportProgress('waiting_for_player');
     await until(() => window.enginePlayer && window.engineDesktop, 'player module');
@@ -51,6 +105,10 @@
       throw new Error('Desktop player lacks secure hashing or canvas dimensions');
     const profile = window.enginePlayer.profile();
     if (!profile.renderer) throw new Error('Desktop renderer did not report capabilities');
+    if (phase === 'performance') {
+      await measurePerformance();
+      return;
+    }
     const pause = document.getElementById('pause');
     if (pause.textContent === 'Pause') pause.click();
     await until(() => pause.textContent === 'Resume', 'paused player');

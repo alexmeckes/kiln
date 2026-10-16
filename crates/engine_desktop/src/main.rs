@@ -48,7 +48,7 @@ fn run() -> Result<()> {
                 options.smoke_phase = Some(
                     arguments
                         .next()
-                        .ok_or("--smoke-phase requires ready, save or restore")?,
+                        .ok_or("--smoke-phase requires ready, save, restore or performance")?,
                 )
             }
             _ => return Err(format!("Unknown argument: {argument}")),
@@ -57,10 +57,12 @@ fn run() -> Result<()> {
     if options
         .smoke_phase
         .as_deref()
-        .is_some_and(|phase| !matches!(phase, "ready" | "save" | "restore"))
+        .is_some_and(|phase| !matches!(phase, "ready" | "save" | "restore" | "performance"))
         || (options.smoke_phase.is_some() && options.smoke_report.is_none())
     {
-        return Err("--smoke-phase requires --smoke-report and ready, save or restore".into());
+        return Err(
+            "--smoke-phase requires --smoke-report and ready, save, restore or performance".into(),
+        );
     }
     let executable = std::env::current_exe().map_err(|e| e.to_string())?;
     let directory = executable

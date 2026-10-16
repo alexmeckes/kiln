@@ -392,8 +392,11 @@ input commits in Rust; lighting never changes physics or picking.
 The [acceptance record](gameplay-ui-lighting-acceptance.json) records passing
 focused checks, native/Wasm comparisons and both browser rendering backends.
 Full native validation remains incomplete: worker deadline assertions failed and
-later test/export processes stalled before `main`. Current-build native desktop
-acceptance has not completed.
+later test/export processes stalled before `main`. That earlier native desktop
+acceptance was incomplete. The subsequent [macOS packaged performance pass](desktop-exports.md#packaged-performance-on-macos)
+now covers a small stress fixture with real WKWebView execution, native
+save/relaunch and exact restoration; it does not close Windows or full-campaign
+native acceptance.
 
 | Area | Current contract and limit |
 | --- | --- |

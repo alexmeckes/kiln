@@ -4,6 +4,61 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Packaged macOS stress fixture — 2026-10-16
+
+A real exported macOS application now has a repeatable performance check, using
+WKWebView and Apple GPU/WebGL2 at a fixed 960 × 640 logical window size. The
+165-entity scene contains 128 animated sprites, 32 falling physics boxes, a floor,
+two particle emitters and a camera. It uses existing components, with no game
+project. Each fresh process warms 60 rendered frames and measures at least 180.
+Three baseline/candidate pairs alternate launch order; no builds run during timing.
+
+Simulation validation dominated frame work. Terrain restore validation serialized
+the complete world every tick even when no streamed terrain existed. It now
+avoids that projection when both terrain owners and generated chunks are absent.
+The ordinary world validation still executes, active terrain keeps its complete
+checks, and orphan chunks and forbidden children still fail validation.
+
+The final cohort's median of three per-run results is:
+
+| Observation | Before | After |
+| --- | ---: | ---: |
+| Frame CPU p50 | 16 ms | 14 ms |
+| Frame CPU p95 | 31 ms | 15 ms |
+| Animation-frame interval p50 / p95 | 19 / 33 ms | 17 / 18 ms |
+| Complete tick mean | 10.97 ms | 9.06 ms |
+| Restore-validation mean | 3.11 ms | 0.95 ms |
+| Render submission p50 | 2 ms | 2 ms |
+
+An earlier three-pair cohort measured frame CPU p50 **17 → 15 ms** and p95
+**28 → 26 ms**; restore validation fell from **3.20 → 1.05 ms**. Both cohorts
+are retained. Tail gains vary with fixed-step catch-up and scheduling; the final
+p95 reduction is not a universal speedup. General world validation remains the
+largest measured engine phase. CPU spans include preemption and instrumentation;
+these are not GPU completion or physical display timings. The WebView's observed
+millisecond-scale clock also limits interpretation of short spans.
+
+Wasm linear memory stayed at 17,104,896 bytes during every final interval. Median
+navigation-to-first-submission startup was 1,183 ms before and 1,251 ms after;
+this pass establishes no startup or memory improvement. Process startup, GPU
+memory, cold caches, active sustained collisions, world travel and skinned rigs
+need separate measurements.
+
+The command also checks complete native and both packaged-Wasm snapshots at
+240 ticks, with native/Wasm save continuation from tick 120 and native saves
+loaded in Wasm. All match exactly. Separate native acceptance passed actual
+save/relaunch on a new origin, relocation, output collision and payload corruption
+rejection. Terrain paging/deformation continuation remains exactly equal between
+native and Wasm; focused Rust tests, shell Clippy and the host suite pass.
+
+Run `python3 scripts/check-desktop-performance.py --output NEW_DIRECTORY`.
+[The desktop guide](desktop-exports.md#packaged-performance-on-macos) covers
+baseline comparisons, the 10% relative regression gate and automatic cache
+teardown. [The evidence record](desktop-performance.json) binds source, Wasm,
+packages and reports. The owned 274 MiB shell cache was removed; idle SDK dev/test
+cleanup removed 5 GiB and rebuilding only the CLI left `target` at 5.4 GiB.
+Reports, saves, fixtures and packages remain. No new game or CI run was needed.
+
 ## Validation lookup and diagnostic allocation — 2026-10-16
 
 A third pass reduces successful-validation overhead. Each immutable validation
