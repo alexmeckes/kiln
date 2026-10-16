@@ -187,7 +187,7 @@ impl Scene {
             ));
             return diagnostics;
         }
-        let context = ValidationContext::new(self);
+        let context = ValidationContext::new(self, registry);
         for (id, entity) in &self.entities {
             let path = format!("/entities/{}", pointer_segment(id));
             validate_id(id, &path, &mut diagnostics);
@@ -607,6 +607,7 @@ struct ComponentSpec {
     validate: ComponentValidator,
     typed: Option<TypedComponentValidation>,
     cache_decode: bool,
+    share_identical_decode: bool,
     asset_references: Option<Vec<AssetReferenceDeclaration>>,
 }
 
@@ -648,6 +649,7 @@ impl ComponentRegistry {
                 validate: std::sync::Arc::new(validate),
                 typed: None,
                 cache_decode: false,
+                share_identical_decode: false,
                 asset_references: None,
             },
         );
@@ -708,6 +710,25 @@ impl ComponentRegistry {
         spec.cache_decode = true;
         Ok(())
     }
+    /// Also reuse the last identical value decoded for this component across
+    /// entities during one immutable scene validation. This is an explicit
+    /// promise that `T` deserializes deterministically from JSON alone and that
+    /// consumers treat its decoded value as immutable (including interior state).
+    /// Semantic validators still execute for every entity in their original order.
+    /// Numeric representation and signed-zero bits must match; nothing is retained
+    /// across validation calls. Raw and differently typed registrations cannot opt in.
+    pub fn share_identical_component_decode<T: 'static>(
+        &mut self,
+        name: &str,
+    ) -> Result<(), String> {
+        self.cache_component_decode::<T>(name)?;
+        self.components
+            .get_mut(name)
+            .unwrap()
+            .share_identical_decode = true;
+        Ok(())
+    }
+
     pub fn register_scene_validator(
         &mut self,
         name: &str,

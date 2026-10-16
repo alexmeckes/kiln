@@ -1,6 +1,6 @@
 use crate::{AnimationController, AnimationControllerEventKind, Rig, SpriteAnimation};
 use engine_core::{Component, EngineBuilder, EngineWorld, MAX_TICK};
-use engine_model::Diagnostic;
+use engine_model::{Diagnostic, ValidationContext};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -396,40 +396,49 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "limits":{"frames_per_producer":2,"distinct_occurrences_per_frame":MAX_ANIMATION_OCCURRENCES},
         "fields":{"streams":"map sprite|rig|controller -> {source_hash,frames:[{tick,occurrences:[{clip,kind:marker|looped|finished,marker:null|string}]}]}"}
     }), validate_animation_observations)?;
-    builder.model_registry_mut().register_scene_validator(
+    let registry = builder.model_registry_mut();
+    registry.share_identical_component_decode::<AnimationObservations>(ANIMATION_OBSERVATIONS)?;
+    registry.register_context_scene_validator(
         "engine.animation_observations.scene@1",
-        |scene| {
-            scene
-                .entities
-                .iter()
-                .filter_map(|(id, entity)| {
-                    let value = entity.components.get(ANIMATION_OBSERVATIONS)?;
-                    let result = serde_json::from_value::<AnimationObservations>(value.clone())
-                        .and_then(|value| {
-                            for producer in value.streams.keys() {
-                                let required = match producer {
-                                    AnimationProducer::Sprite => crate::SPRITE_ANIMATION,
-                                    AnimationProducer::Rig => crate::RIG,
-                                    AnimationProducer::Controller => crate::ANIMATION_CONTROLLER,
-                                };
-                                if !entity.components.contains_key(required) {
-                                    return Err(serde::de::Error::custom(
-                                        "Animation observation producer is missing",
-                                    ));
-                                }
-                            }
-                            Ok(())
-                        });
-                    result.err().map(|error| {
-                        Diagnostic::new(
-                            "animation_observations",
-                            format!("/entities/{id}/components/{ANIMATION_OBSERVATIONS}"),
-                            error.to_string(),
-                        )
-                    })
-                })
-                .collect()
-        },
+        validate_scene,
     )?;
     Ok(())
+}
+
+fn validate_scene(context: &ValidationContext<'_>) -> Vec<Diagnostic> {
+    context
+        .scene()
+        .entities
+        .iter()
+        .filter_map(|(id, entity)| {
+            if !entity.components.contains_key(ANIMATION_OBSERVATIONS) {
+                return None;
+            }
+            // Reuse the component validator's immutable decode; producer membership
+            // still belongs to this entity even when another entity has identical data.
+            let result = context
+                .decode::<AnimationObservations>(id, ANIMATION_OBSERVATIONS)
+                .and_then(|value| {
+                    let value = value.expect("The authored component exists");
+                    for producer in value.streams.keys() {
+                        let required = match producer {
+                            AnimationProducer::Sprite => crate::SPRITE_ANIMATION,
+                            AnimationProducer::Rig => crate::RIG,
+                            AnimationProducer::Controller => crate::ANIMATION_CONTROLLER,
+                        };
+                        if !entity.components.contains_key(required) {
+                            return Err("Animation observation producer is missing".into());
+                        }
+                    }
+                    Ok(())
+                });
+            result.err().map(|error| {
+                Diagnostic::new(
+                    "animation_observations",
+                    format!("/entities/{id}/components/{ANIMATION_OBSERVATIONS}"),
+                    error,
+                )
+            })
+        })
+        .collect()
 }

@@ -454,3 +454,84 @@ fn zero_delta_admission_preserves_retained_sprite_rig_and_controller_observation
     }
     assert_eq!(candidate.snapshot().unwrap(), before);
 }
+
+#[test]
+fn shared_observation_decoding_keeps_each_owners_producer_and_parse_errors() {
+    let mut scene = fixture::scene();
+    scene.entities.retain(|id, _| id == fixture::SPRITE);
+    let owner = scene.entities.get_mut(fixture::SPRITE).unwrap();
+    owner.parent = None;
+    owner.components.clear();
+    owner.components.insert(
+        ANIMATION_OBSERVATIONS.into(),
+        json!({
+            "streams": {"sprite": {"source_hash": "0".repeat(64),
+                "frames": [{"tick": 0, "occurrences": []}]}}
+        }),
+    );
+    let second = owner.clone();
+    scene.entities.insert(fixture::OBSERVER.into(), second);
+    let builder = fixture::builder().unwrap();
+    let errors = scene.validate_with_registry(builder.model_registry());
+    assert_eq!(errors.len(), 2);
+    for (error, id) in errors.iter().zip(scene.entities.keys()) {
+        assert_eq!(error.code, "animation_observations");
+        assert_eq!(error.message, "Animation observation producer is missing");
+        assert_eq!(
+            error.path,
+            format!("/entities/{id}/components/{ANIMATION_OBSERVATIONS}")
+        );
+    }
+    let producer = fixture::scene().entities[fixture::SPRITE].clone();
+    for name in ["engine.transform3d@1", "engine.sprite@1", SPRITE_ANIMATION] {
+        scene
+            .entities
+            .get_mut(fixture::SPRITE)
+            .unwrap()
+            .components
+            .insert(name.into(), producer.components[name].clone());
+    }
+    let errors = scene.validate_with_registry(builder.model_registry());
+    assert_eq!(
+        errors.len(),
+        1,
+        "Only the owner without its producer must fail"
+    );
+    assert_eq!(
+        errors[0].path,
+        format!(
+            "/entities/{}/components/{ANIMATION_OBSERVATIONS}",
+            fixture::OBSERVER
+        )
+    );
+    for entity in scene.entities.values_mut() {
+        entity
+            .components
+            .insert(ANIMATION_OBSERVATIONS.into(), json!({"streams": false}));
+    }
+    let errors = scene.validate_with_registry(builder.model_registry());
+    assert_eq!(
+        errors.len(),
+        4,
+        "Both component and cross-validation retain parse diagnostics"
+    );
+    for (index, error) in errors.iter().enumerate() {
+        assert_eq!(
+            error.code,
+            if index < 2 {
+                "invalid_component"
+            } else {
+                "animation_observations"
+            }
+        );
+        assert_eq!(
+            error.message,
+            "invalid type: boolean `false`, expected a map"
+        );
+        let id = scene.entities.keys().nth(index % 2).unwrap();
+        assert_eq!(
+            error.path,
+            format!("/entities/{id}/components/{ANIMATION_OBSERVATIONS}")
+        );
+    }
+}

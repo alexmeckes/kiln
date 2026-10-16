@@ -1,0 +1,578 @@
+{
+  "date": "2026-10-16",
+  "passed": true,
+  "baseline_commit": "c47c70c",
+  "change": "Explicit per-validation decode sharing for identical sprite sources, playback state and animation observations; observation dependency checks reuse their first decode. Every semantic and per-entity dependency validator still executes.",
+  "scope": "Same 165-entity packaged stress fixture; macOS WKWebView/WebGL2 plus separate controlled Node/V8 simulation timing.",
+  "host": "macOS-26.6.2-arm64-arm-64bit",
+  "fixture_sha256": "d7753cd0b254ea2eced985ba46e61647f86acdf20da2a67778a3a4ff3b1a0f45",
+  "macos": {
+    "median_frame_ms": {
+      "candidate": {
+        "camera_ms": {
+          "p50_ms": 0,
+          "p95_ms": 0
+        },
+        "host_query_ms": {
+          "p50_ms": 2.9999999999995453,
+          "p95_ms": 3
+        },
+        "host_update_ms": {
+          "p50_ms": 0,
+          "p95_ms": 0
+        },
+        "interval_ms": {
+          "p50_ms": 17,
+          "p95_ms": 28
+        },
+        "render_submit_ms": {
+          "p50_ms": 2.0000000000009095,
+          "p95_ms": 3.0000000000004547
+        },
+        "simulation_ms": {
+          "p50_ms": 10,
+          "p95_ms": 20.00000000000091
+        },
+        "total_cpu_ms": {
+          "p50_ms": 15,
+          "p95_ms": 26
+        }
+      },
+      "baseline": {
+        "camera_ms": {
+          "p50_ms": 0,
+          "p95_ms": 0
+        },
+        "host_query_ms": {
+          "p50_ms": 2.0000000000004547,
+          "p95_ms": 3.0000000000004547
+        },
+        "host_update_ms": {
+          "p50_ms": 0,
+          "p95_ms": 1
+        },
+        "interval_ms": {
+          "p50_ms": 18,
+          "p95_ms": 30
+        },
+        "render_submit_ms": {
+          "p50_ms": 2,
+          "p95_ms": 3.0000000000004547
+        },
+        "simulation_ms": {
+          "p50_ms": 11,
+          "p95_ms": 22
+        },
+        "total_cpu_ms": {
+          "p50_ms": 16,
+          "p95_ms": 27.000000000000455
+        }
+      }
+    },
+    "cpu_change_percent": {
+      "p50_ms": -6.25,
+      "p95_ms": -3.70370370370533
+    },
+    "runs": [
+      {
+        "side": "candidate",
+        "label": "candidate-0",
+        "cpu": {
+          "cumulative_max_ms": 13,
+          "cumulative_mean_ms": 9.530386740331434,
+          "cumulative_total_ms": 1724.9999999999895,
+          "max_ms": 13,
+          "mean_ms": 9.530386740331434,
+          "observed": 181,
+          "p50_ms": 9,
+          "p95_ms": 11,
+          "retained": 181
+        },
+        "world_validation_mean_ms": 3.856353591160314,
+        "tick_mean_ms": 5.994475138121549,
+        "startup_ms": 1286,
+        "memory": {
+          "after_bytes": 17104896,
+          "before_bytes": 17104896,
+          "scope": "Wasm linear memory capacity, not process RSS or GPU allocations"
+        }
+      },
+      {
+        "side": "baseline",
+        "label": "baseline-0",
+        "cpu": {
+          "cumulative_max_ms": 12,
+          "cumulative_mean_ms": 9.405555555555516,
+          "cumulative_total_ms": 1692.9999999999927,
+          "max_ms": 12,
+          "mean_ms": 9.405555555555516,
+          "observed": 180,
+          "p50_ms": 9,
+          "p95_ms": 11.99999999999909,
+          "retained": 180
+        },
+        "world_validation_mean_ms": 3.911111111111063,
+        "tick_mean_ms": 5.9777777777777,
+        "startup_ms": 968,
+        "memory": {
+          "after_bytes": 17104896,
+          "before_bytes": 17104896,
+          "scope": "Wasm linear memory capacity, not process RSS or GPU allocations"
+        }
+      },
+      {
+        "side": "baseline",
+        "label": "baseline-1",
+        "cpu": {
+          "cumulative_max_ms": 32,
+          "cumulative_mean_ms": 17.405555555555562,
+          "cumulative_total_ms": 3133.0000000000014,
+          "max_ms": 32,
+          "mean_ms": 17.405555555555562,
+          "observed": 180,
+          "p50_ms": 16,
+          "p95_ms": 30,
+          "retained": 180
+        },
+        "world_validation_mean_ms": 6.355555555555553,
+        "tick_mean_ms": 9.617777777777786,
+        "startup_ms": 1054,
+        "memory": {
+          "after_bytes": 17104896,
+          "before_bytes": 17104896,
+          "scope": "Wasm linear memory capacity, not process RSS or GPU allocations"
+        }
+      },
+      {
+        "side": "candidate",
+        "label": "candidate-1",
+        "cpu": {
+          "cumulative_max_ms": 28,
+          "cumulative_mean_ms": 17.99447513812149,
+          "cumulative_total_ms": 3256.99999999999,
+          "max_ms": 28,
+          "mean_ms": 17.99447513812149,
+          "observed": 181,
+          "p50_ms": 16,
+          "p95_ms": 26,
+          "retained": 181
+        },
+        "world_validation_mean_ms": 6.593607305936033,
+        "tick_mean_ms": 10.073059360730591,
+        "startup_ms": 1460,
+        "memory": {
+          "after_bytes": 17104896,
+          "before_bytes": 17104896,
+          "scope": "Wasm linear memory capacity, not process RSS or GPU allocations"
+        }
+      },
+      {
+        "side": "candidate",
+        "label": "candidate-2",
+        "cpu": {
+          "cumulative_max_ms": 28,
+          "cumulative_mean_ms": 16.261111111111124,
+          "cumulative_total_ms": 2927.0000000000023,
+          "max_ms": 28,
+          "mean_ms": 16.261111111111124,
+          "observed": 180,
+          "p50_ms": 15,
+          "p95_ms": 26,
+          "retained": 180
+        },
+        "world_validation_mean_ms": 6.35858585858584,
+        "tick_mean_ms": 9.656565656565691,
+        "startup_ms": 1320,
+        "memory": {
+          "after_bytes": 17104896,
+          "before_bytes": 17104896,
+          "scope": "Wasm linear memory capacity, not process RSS or GPU allocations"
+        }
+      },
+      {
+        "side": "baseline",
+        "label": "baseline-2",
+        "cpu": {
+          "cumulative_max_ms": 28,
+          "cumulative_mean_ms": 18.538888888888902,
+          "cumulative_total_ms": 3337.0000000000023,
+          "max_ms": 28,
+          "mean_ms": 18.538888888888902,
+          "observed": 180,
+          "p50_ms": 16,
+          "p95_ms": 27.000000000000455,
+          "retained": 180
+        },
+        "world_validation_mean_ms": 6.851351351351341,
+        "tick_mean_ms": 10.306306306306272,
+        "startup_ms": 1330,
+        "memory": {
+          "after_bytes": 17104896,
+          "before_bytes": 17104896,
+          "scope": "Wasm linear memory capacity, not process RSS or GPU allocations"
+        }
+      }
+    ]
+  },
+  "controlled_simulation": {
+    "passed": true,
+    "scope": "Packaged Wasm in Node/V8; simulation only, no browser or GPU",
+    "node": "v24.15.0",
+    "warmup_ticks": 240,
+    "measured_ticks": 240,
+    "pairs": 5,
+    "wasm_sha256": {
+      "baseline": "67f44c51a6ba6804706d4f4da83a6268628e00ede39a15259187572836e94e5f",
+      "candidate": "7636902df5269b681a54e3ecac463e143974ed4194c0c5f42e94a1bb78ca9a4c"
+    },
+    "runs": [
+      {
+        "pair": 0,
+        "side": "baseline",
+        "per_tick_ms": 4.68645155,
+        "world_validation_mean_ms": 3.2112820916666616,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 0,
+        "side": "candidate",
+        "per_tick_ms": 4.54851840000001,
+        "world_validation_mean_ms": 3.06288264583334,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 1,
+        "side": "baseline",
+        "per_tick_ms": 4.856922400000012,
+        "world_validation_mean_ms": 3.3261921416667444,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 1,
+        "side": "candidate",
+        "per_tick_ms": 4.673945304166675,
+        "world_validation_mean_ms": 3.1570621499999825,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 2,
+        "side": "baseline",
+        "per_tick_ms": 4.680814758333327,
+        "world_validation_mean_ms": 3.2139876416666993,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 2,
+        "side": "candidate",
+        "per_tick_ms": 4.512518737499992,
+        "world_validation_mean_ms": 3.0460866666666866,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 3,
+        "side": "baseline",
+        "per_tick_ms": 4.892459545833314,
+        "world_validation_mean_ms": 3.359060745833358,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 3,
+        "side": "candidate",
+        "per_tick_ms": 4.71256405416663,
+        "world_validation_mean_ms": 3.18258941249995,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 4,
+        "side": "baseline",
+        "per_tick_ms": 4.767834562500047,
+        "world_validation_mean_ms": 3.2740841791665694,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 4,
+        "side": "candidate",
+        "per_tick_ms": 4.6086080041666415,
+        "world_validation_mean_ms": 3.121251587499804,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      }
+    ],
+    "paired_change_percent": {
+      "per_tick_ms": {
+        "all_pairs": [
+          -2.943232177445443,
+          -3.7673464956602287,
+          -3.595442877411781,
+          -3.676994975255199,
+          -3.3395990621351235
+        ],
+        "median": -3.595442877411781
+      },
+      "world_validation_mean_ms": {
+        "all_pairs": [
+          -4.621189967035944,
+          -5.084793194839654,
+          -5.224070336279918,
+          -5.253591604507502,
+          -4.667949365482393
+        ],
+        "median": -5.084793194839654
+      }
+    }
+  },
+  "earlier_controlled_cohort": {
+    "passed": true,
+    "scope": "Packaged Wasm in Node/V8; simulation only, no browser or GPU",
+    "node": "v24.15.0",
+    "warmup_ticks": 240,
+    "measured_ticks": 240,
+    "pairs": 5,
+    "wasm_sha256": {
+      "baseline": "67f44c51a6ba6804706d4f4da83a6268628e00ede39a15259187572836e94e5f",
+      "candidate": "7636902df5269b681a54e3ecac463e143974ed4194c0c5f42e94a1bb78ca9a4c"
+    },
+    "runs": [
+      {
+        "pair": 0,
+        "side": "baseline",
+        "per_tick_ms": 4.940275883333336,
+        "world_validation_mean_ms": 3.364295691666655,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 0,
+        "side": "candidate",
+        "per_tick_ms": 4.817423275000002,
+        "world_validation_mean_ms": 3.228284895833362,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 1,
+        "side": "baseline",
+        "per_tick_ms": 4.965307641666656,
+        "world_validation_mean_ms": 3.3883986166666165,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 1,
+        "side": "candidate",
+        "per_tick_ms": 4.80930730416665,
+        "world_validation_mean_ms": 3.229557979166676,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 2,
+        "side": "baseline",
+        "per_tick_ms": 4.573000687500015,
+        "world_validation_mean_ms": 3.1406095083333563,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 2,
+        "side": "candidate",
+        "per_tick_ms": 4.385885949999988,
+        "world_validation_mean_ms": 2.9658409458333534,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 3,
+        "side": "baseline",
+        "per_tick_ms": 4.844635762500002,
+        "world_validation_mean_ms": 3.3137380333333266,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 3,
+        "side": "candidate",
+        "per_tick_ms": 4.647047575000003,
+        "world_validation_mean_ms": 3.1271620124999573,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 4,
+        "side": "baseline",
+        "per_tick_ms": 4.641518745833294,
+        "world_validation_mean_ms": 3.190390433333323,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      },
+      {
+        "pair": 4,
+        "side": "candidate",
+        "per_tick_ms": 4.466143562499943,
+        "world_validation_mean_ms": 3.019916512500034,
+        "snapshot_sha256": "ff123e3d369f8aa2393fec6bc46cd43c840a4dc4e5b7c5538e5c88702b968fa2"
+      }
+    ],
+    "paired_change_percent": {
+      "per_tick_ms": {
+        "all_pairs": [
+          -2.4867560280953827,
+          -3.141806082485621,
+          -4.091727736046313,
+          -4.078494177610514,
+          -3.7784008411209324
+        ],
+        "median": -3.7784008411209324
+      },
+      "world_validation_mean_ms": {
+        "all_pairs": [
+          -4.042771750717122,
+          -4.687778961974731,
+          -5.564797598563864,
+          -5.630379316547551,
+          -5.343356068654515
+        ],
+        "median": -5.343356068654515
+      }
+    }
+  },
+  "state_verification": {
+    "passed": true,
+    "scope": "Exact native/packaged-Wasm state and save continuation; no timing",
+    "players": [
+      {
+        "passed": true,
+        "checkpoint_at": 120,
+        "continued_input_frames": 120,
+        "exact_native_wasm": true,
+        "native_save_continuation": true,
+        "wasm_save_continuation": true,
+        "native_save_loaded_in_wasm": true,
+        "snapshot_sha256": "84e7b5be5236c4549f4a2b3d64747923e3b93ea90dc28ff094c0c2a395fe4667",
+        "wasm_sha256": "7636902df5269b681a54e3ecac463e143974ed4194c0c5f42e94a1bb78ca9a4c"
+      },
+      {
+        "passed": true,
+        "checkpoint_at": 120,
+        "continued_input_frames": 120,
+        "exact_native_wasm": true,
+        "native_save_continuation": true,
+        "wasm_save_continuation": true,
+        "native_save_loaded_in_wasm": true,
+        "snapshot_sha256": "84e7b5be5236c4549f4a2b3d64747923e3b93ea90dc28ff094c0c2a395fe4667",
+        "wasm_sha256": "67f44c51a6ba6804706d4f4da83a6268628e00ede39a15259187572836e94e5f"
+      }
+    ]
+  },
+  "behavior_conformance": {
+    "passed": true,
+    "scope": "Exact default-runtime catalogs, snapshots and solver checkpoints: authored navigation arrival, parented following, physical blockage, unreachable goals, cancellation and pending-request save continuation; deduplicated 2D/3D sensor/contact frames, independent observers, enter/held/exit and exact save continuation; sprite/plain-rig/controller markers and completion independent of diagnostic-history overflow.",
+    "result_sha256": "8c25e1a5f0bd1e2b079395419be197ba0d446148fc0c8bf89ef37f4731eefbee",
+    "interactions": {
+      "three_dimensional": 2,
+      "two_dimensional": 2
+    },
+    "movement": {
+      "arrival": {
+        "status": "arrived",
+        "request_revision": 1,
+        "restored_ticks": 16
+      },
+      "blocked": {
+        "status": "blocked",
+        "request_revision": 1,
+        "restored_ticks": 16
+      },
+      "cancelled": {
+        "status": "idle",
+        "request_revision": 2,
+        "restored_ticks": 16
+      },
+      "parented": {
+        "status": "arrived",
+        "request_revision": 1,
+        "restored_ticks": 16
+      },
+      "unreachable": {
+        "status": "unreachable",
+        "request_revision": 1,
+        "restored_ticks": 16
+      }
+    }
+  },
+  "checks": [
+    "Model validation_context (8), validation_diagnostics (2), asset_references (10) passed",
+    "Features behavior_animation (12) and sprite_animation (8) passed",
+    "Model/features library Clippy with -D warnings passed",
+    "Fresh native CLI and release WebGL-enabled Wasm builds passed",
+    "Real macOS package comparison and exact state/save continuation passed",
+    "Exact native/Wasm behavior integration catalog, snapshot, checkpoint and continuation comparison passed",
+    "npm run format:check passed",
+    "Repeatable benchmark rejects an existing report without altering its bytes"
+  ],
+  "storage": {
+    "sdk_target": "7.2 GiB",
+    "retained_test_results": "3.8 GiB",
+    "fixture_cleanup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/desktop-perf-baseline-2/project",
+      "apply": true,
+      "remove": [
+        {
+          "path": ".engine/desktop-target",
+          "allocated_bytes": 287723520
+        }
+      ],
+      "retained_builds": [],
+      "warnings": [],
+      "estimated_reclaim_bytes": 287723520,
+      "removed": [
+        ".engine/desktop-target"
+      ]
+    },
+    "offline_followup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/desktop-perf-baseline-2/project",
+      "apply": false,
+      "remove": [],
+      "retained_builds": [],
+      "warnings": [],
+      "estimated_reclaim_bytes": 0
+    }
+  },
+  "limitations": [
+    "Node/V8 simulation timings do not establish WKWebView or GPU performance.",
+    "Mac median frame CPU was 16 to 15 ms, p95 27 to 26 ms; world-validation medians were effectively unchanged amid substantial host timing variation.",
+    "An initial sequential Node cohort varied across CPU timing regimes; all its measurements remain retained. Short alternating batches reduce that confound.",
+    "Controlled results report the median of within-pair percentage changes, with all pairs retained; no universal game speedup.",
+    "Workload repeats identical animation definitions and synchronized playback. Unique sources or diverse playback need separate measurement.",
+    "Wasm linear memory remained 17104896 bytes; startup median was 1054 to 1320 ms, with no startup or memory improvement claimed.",
+    "No new game or CI run."
+  ],
+  "source_sha256": {
+    "crates/engine_model/src/lib.rs": "b3eb321f0f6ee9e2e5dd5052bc30425a71bf0833aea4112b1be43929de119145",
+    "crates/engine_model/src/validation.rs": "8b97bbfacc765071e0685644e27c1d548a527aaf116728306ac5dacfdebf2255",
+    "crates/engine_model/tests/validation_context.rs": "f72eaab526694cdb69c2e9f7dc767d099e5a5cd6a16485e225742457ff105394",
+    "crates/engine_features/src/sprite_animation.rs": "9ab736186dfe00bcea374441f59dcc9dd00d295ff2c3b2f71e001c0239a1c993",
+    "crates/engine_features/src/behavior_animation/observations.rs": "f43573ddfbbcf59102e4bcf155ebd4ec4ad5c3a5ab0e15796050adb2a8688ffa",
+    "crates/engine_features/tests/behavior_animation.rs": "77a7b97741f301a69a6485e32cee149b0a34c32c82bf2ce03edd4dd210bb9b60",
+    "scripts/benchmark-packaged-simulation.mjs": "8da30909e827544a78b408e04294620bc22da2e5cbc32cfa62b82759bda4d88b"
+  },
+  "evidence_sha256": {
+    "test-results/desktop-perf-decode-final/candidate-2.json": "95b1e80b13f954795c543c0934aa0896635ddb0957c017aab539c633e6b82c58",
+    "test-results/desktop-perf-decode-final/report.json": "4e72c77f94abf96fba5800c797bdc2a0d80d775dd5d8e48755696089af13b396",
+    "test-results/desktop-perf-decode-final/baseline-2.json": "5d2ebe886da552d519bcf5b0cb6c48fe4dd44f7a0a655e6ba0b982fa794aa12f",
+    "test-results/desktop-perf-decode-final/state-report.json": "e9866b05bf58e29f198ee7f84a20ebabd513e0fe863bb8de7bc9639b9351cea1",
+    "test-results/desktop-perf-decode-final/state-1-wasm-save.json": "c3c57319a6ca6aa38e9aa13b9dfb1837c2b2e0f541cdba2c8569e2cc080097bf",
+    "test-results/desktop-perf-decode-final/baseline-0.json": "c07ad39abd2dcdd611ebfe2adeb4e6870cd58062530e81fbc81d4596764afb88",
+    "test-results/desktop-perf-decode-final/scenario-request.json": "19b529a5368be047a9339d02bd5ecca72b6f275be7acd2af81c11f48a392b431",
+    "test-results/desktop-perf-decode-final/export.stdout.json": "a06678fad5b49e65716e3be9a313b56879945e5ba7decbc80726cc2cea050708",
+    "test-results/desktop-perf-decode-final/state-0-wasm-save.json": "c3c57319a6ca6aa38e9aa13b9dfb1837c2b2e0f541cdba2c8569e2cc080097bf",
+    "test-results/desktop-perf-decode-final/baseline-1.json": "b39ce171b08dbe6e9db09e528f7065f2329109c8307dfde5c543d9499e3e1617",
+    "test-results/desktop-perf-decode-final/candidate-0.json": "77404abb4b6090769c49690a1e4d1f2462fce6eaf75646a3bcad7415a44d2503",
+    "test-results/desktop-perf-decode-final/scenario.stdout.json": "523c2bba1eb56f66c1d5fe3a904c6a1b47ee91b61c8544e2d4df2a0280ae1c3b",
+    "test-results/desktop-perf-decode-final/candidate-1.json": "b8dbc8d8217c11087e348c7a259f3ffc9cf604e3642040ebccd0654142fa16a7",
+    "test-results/desktop-perf-pass2/behavior-native.json": "338c4b8c5d55802a10a91f92f82837f0eda162bbe28b7d9cd59a24f05df67f1e",
+    "test-results/desktop-perf-pass2/behavior-wasm.json": "10aca611db57c97eaafff6d4885d795a95a5067064b8755f6307f99824aacd43",
+    "test-results/desktop-perf-pass2/behavior-report.json": "6afb60e5b6bae374f68434dda78a7f8287f8a7ed0a08d977006b1d5b1875d3b2",
+    "test-results/desktop-perf-pass2/simulation-timing.json": "29898e41c59a07cf64450e44104cfa179fb9920ffe400e936e5384f806f3f593",
+    "test-results/desktop-perf-pass2/simulation-interleaved-timing.json": "ca926c6b65d8df7ab6c4bf3e4f6c0a595eb64a1f94c79fc44bcd595151dfccd6",
+    "test-results/desktop-perf-pass2/simulation-repeatable-timing.json": "bac9a10fcf2a94a3dfff962cfd6af49a6859002ee159d55ecdfb5f4d8177a3e7",
+    "test-results/desktop-perf-pass2/storage-dry-run.json": "0087ce2c7a64eaa209a06834ff34d3baed2bfb7e435ffaeaa24a45e148f18373",
+    "test-results/desktop-perf-decode/report.json": "fe726f50bd825ae58e72c831406329158fb7c3c3c1c93f35061cd1c48f304455",
+    "test-results/desktop-perf-pass2/format-check.log": "f6f523fd6869aecb7fee709100df2ce7d06c56ca90d5d8481458d4e755aa1bbb",
+    "test-results/desktop-perf-pass2/benchmark-boundaries.json": "bbc964ec61619bccd6d600b9e292edfc9c5e1649b74fdc293ba77f19cfb09195"
+  },
+  "package_manifests_sha256": {
+    "baseline": "61f0e4d950d2f9d89ff3227e5c68005af9ba0836400be5082cd25266ac491606",
+    "candidate": "ee328689bb10bd993b730b5c8b6d58c4a3f184b0973d8904c40e73727364c48f"
+  }
+}

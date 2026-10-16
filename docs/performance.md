@@ -4,6 +4,57 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Identical animation decoding — 2026-10-16
+
+This pass reduces repeated decoding of identical animation data. `ComponentRegistry::share_identical_component_decode` explicitly opts a
+registered Rust type into reuse of its last identical JSON value during one
+immutable scene validation. Sprite animation sources, playback state and producer
+observation frames use this path. Observation dependency checks also reuse the component decode instead of
+cloning and parsing its JSON again. Every entity's semantic validator, dependency checks and source/state checks still execute in
+order; ordinary registrations keep their previous per-entity behavior.
+
+The contract requires deterministic deserialization and immutable decoded values.
+The memo stores at most one borrowed JSON value and decoded result per opted-in
+component/type, alongside the existing per-entity cache. Recursive equality retains
+numeric representation and signed-zero bits. It shares neither values nor errors
+across validation invocations, and changes no catalog or checkpoint format.
+
+The same 165-entity stress fixture was compared against `c47c70c`. Three real
+macOS WKWebView pairs passed the existing regression gate: median frame CPU
+**16 → 15 ms**, p95 **27 → 26 ms**. Per-tick validation medians were effectively
+unchanged in that cohort, with substantial timing variation between runs. These
+frame numbers alone do not isolate the optimization's CPU benefit.
+
+A separate Node/V8 comparison runs the exact exported Wasm modules in alternating
+12-tick batches, with 240 warmup and 240 measured ticks per side. Across five pairs,
+validation fell **5.1%** and complete simulation time **3.6%** (median within-pair
+changes); every pair improved. An earlier interleaved cohort measured **5.3%** and
+**3.8%**, respectively. This is simulation-only evidence, not a browser/GPU timing.
+The initial long sequential Node cohort was noisy and is also retained.
+
+All complete final snapshots match. The package check also verifies exact native
+and both packaged-Wasm saves and continuation; the separate behavior integration
+proof covers sprite, rig and controller events, navigation and physics observations.
+Forty focused model/feature tests and library Clippy pass. Signed zeros, numeric
+representation, malformed data, per-owner dependencies and changed sources are
+covered. No memory or startup improvement is claimed. Repeated identical data
+benefits from reuse; this fixture does not measure diverse unique animations.
+
+Repeat the controlled measurement after exporting and verifying both packages:
+
+```sh
+node --expose-gc scripts/benchmark-packaged-simulation.mjs \
+  BASELINE_PACKAGE CANDIDATE_PACKAGE NEW_REPORT.json
+```
+
+The report's parent directory must exist. Existing reports are refused. A passing
+report confirms matching state and valid samples; inspect all paired timings for
+the performance decision. It compiles nothing and creates no build cache.
+[The evidence record](animation-decode-performance.json) retains all pairs,
+source/package hashes and limits. The owned shell cache was removed in `finally`;
+offline inspection found no remaining cleanup candidates. SDK `target` is 7.2 GiB,
+below its 8 GiB maintenance threshold. No new game or CI run was needed.
+
 ## Packaged macOS stress fixture — 2026-10-16
 
 A real exported macOS application now has a repeatable performance check, using
