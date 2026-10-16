@@ -13,6 +13,11 @@ checkpoint state. A resume input frame runs one normal simulation tick. Explicit
 `Engine::set_player_paused` and `WorldSession::set_player_paused` commands change
 pause state without advancing time.
 
+Opt-in [time domains](time-domains.md) may advance independent timer clocks on
+paused step calls. They do not run the paused gameplay schedule or change its
+fixed timestep. Ordinary paused browser playback withholds those calls, so the
+plugin alone does not provide menu animation during a playback hold.
+
 ## Adopt the contract in an existing game
 
 If the game already owns a pause flag, register an adapter after its resource and

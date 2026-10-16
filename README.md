@@ -190,6 +190,8 @@ engine systems:
 [Entity lifecycle](docs/entity-lifecycle.md) covers deferred structural commands
 with incarnation-owned cancellation and saved results, prefab spawning, atomic
 reference repair, subtree destruction and save continuation across respawns.
+[Time domains and timers](docs/time-domains.md) add opt-in scaled clocks, explicit
+pause policies, owned cancellation and saved repeating/one-shot results.
 
 Use the [isolated debugger](docs/debugger.md) for step/assert/trace, replay and
 checkpoint experiments, and [profiling operations](docs/performance-api.md) for

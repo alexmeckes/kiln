@@ -24,6 +24,7 @@ pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub mod deferred_commands;
 mod entity_lifecycle;
+pub mod time;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
 mod extensions;
@@ -1766,18 +1767,38 @@ impl Engine {
             }
             Ok(())
         })?;
-        if !self.admit_player_input(&mut input)? {
-            return Ok(());
-        }
-        if self
-            .world
-            .resource::<deferred_commands::DeferredCommands>()
-            .is_some()
+        let gameplay_admitted = self.admit_player_input(&mut input)?;
+        if gameplay_admitted
+            && self
+                .world
+                .resource::<deferred_commands::DeferredCommands>()
+                .is_some()
         {
             profiling::observe_phase(&mut profiler, "deferred_commands", || {
                 deferred_commands::flush(&mut self.world)
             })
             .inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
+        if self.world.resource::<time::TimeState>().is_some() {
+            profiling::observe_phase(&mut profiler, "time_domains", || {
+                time::advance(&mut self.world, !gameplay_admitted)
+            })
+            .inspect_err(|error| self.fault = Some(error.clone()))?;
+            if !gameplay_admitted {
+                // Independent timer clocks mutate authoritative state even when
+                // the schedule is frozen. Keep cross-plugin invariants enforced.
+                profiling::observe_phase(&mut profiler, "paused_time_validation", || {
+                    self.world.validate()?;
+                    for validate in &self.restore_validators {
+                        validate(&self.world)?;
+                    }
+                    Ok(())
+                })
+                .inspect_err(|error| self.fault = Some(error.clone()))?;
+            }
+        }
+        if !gameplay_admitted {
+            return Ok(());
         }
         let context = TickContext {
             tick: self.world.tick,

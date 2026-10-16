@@ -8,17 +8,20 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 assert(
-  process.argv.length === 3 || (process.argv.length === 4 && process.argv[3] === '--deferred'),
-  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred]',
+  process.argv.length === 3 ||
+    (process.argv.length === 4 && ['--deferred', '--time-domains'].includes(process.argv[3])),
+  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains]',
 );
-const fixture = process.argv[3] === '--deferred' ? 'deferred_commands' : 'entity_lifecycle';
+const fixture =
+  { '--deferred': 'deferred_commands', '--time-domains': 'time_domains' }[process.argv[3]] ||
+  'entity_lifecycle';
 const output = resolve(process.argv[2]);
 mkdirSync(output, { recursive: false });
 const report = {
   passed: false,
   fixture,
   scope:
-    'Exact native/Node-Wasm lifecycle checkpoints and presentation data. No GPU or browser-device claim.',
+    'Exact native/Node-Wasm lifecycle/time checkpoints and presentation data. No GPU or browser-device claim.',
 };
 const run = (program, args, capture = false) =>
   execFileSync(program, args, {
