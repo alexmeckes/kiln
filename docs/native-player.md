@@ -1,0 +1,151 @@
+# Native desktop player
+
+`engine export --target macos|windows --backend native` packages a Rust
+application that runs `engine_runtime` and draws through the shared
+`engine_render::SceneRenderer` on an OS GPU surface. Tao supplies the window and
+input events; CPAL supplies audio output. No browser, WebView, JavaScript runtime
+or loopback server runs inside this player. The existing WebView export remains
+the default; see [desktop packaging](desktop-exports.md) for both routes.
+
+## Build and export
+
+Build on the destination OS and architecture with the pinned Rust toolchain and
+native linker. A macOS build requires Xcode Command Line Tools. Windows requires
+MSVC build tools; the native player itself does not require WebView2. Linux,
+cross-compilation and universal macOS binaries are not export targets here.
+
+```sh
+cargo build -p engine_cli --locked
+./scripts/build-web.sh
+target/debug/engine export --project . \
+  --scene examples/physics.scene.json --web web \
+  --target macos --backend native \
+  --app-id com.example.physics-workshop --app-name "Physics Workshop" \
+  --app-version 1.0.0 --output exports/native-workshop-1
+```
+
+The output must be new. Use `--target windows` on Windows. CLI, MCP
+`engine_export` and HTTP `/api/export` share the same `backend: "native"` option.
+For an independent game, select its project and scene; the exporter links that
+game's `application()` factory into the native executable. It checks the exported
+catalog against the compiled factory and never substitutes the bundled game.
+The first native export may download host dependencies through Cargo. Configured
+offline builds require those dependencies to be cached; no separate native
+warmup build is required.
+
+The exporter currently uses the common web-export operation to validate and
+stage complete scene/world content, assets and application bindings. Keep the
+matching Web build available even for native export. It then removes browser
+files and Wasm from the delivered native payload. This staging requirement is
+build tooling, not a runtime browser dependency. Selected development previews
+remain selected, and scene locks are released before compilation.
+
+Packages use the same portable layouts as WebView exports: a macOS `.app` or a
+Windows directory containing `engine-game.exe`, `desktop.json` and `player/`.
+Payload files are bounded and hashed before use. Launch the `.app` or executable;
+no development service is needed. Exports remain unsigned; installers, signing,
+notarization and automatic updates are separate distribution work.
+
+## Runtime and devices
+
+Simulation, registered game systems, world sessions and exact save validation run
+in the existing Rust runtime. Rendering consumes their read-only presentation;
+the native host does not reimplement game rules. Device adapters have a smaller
+supported surface than the browser player:
+
+| Area | Native contract |
+| --- | --- |
+| Input | Keyboard and mouse events use authored `InputMap` bindings and the shared Rust mapper. Short presses survive until one fixed sample. Focus loss, load and pause clear captured input; stale OS key repeats cannot resurrect a cleared key. Gamepad bindings and touch are unsupported. |
+| UI | Shared Rust layout, clipping, scrolling, resource-bound text and embedded-font rich text; button, hold and stick controls, pointer hit testing and keyboard focus. Typed form widgets and authored-font shaping are rejected, including hidden content. No accessibility tree or IME text entry. |
+| Audio | Immutable mono/stereo WAV, FLAC, MP3, AAC-LC ADTS and Ogg Opus mapping-family-0 clips; [shared codec bounds](audio.md#compressed-formats-imported-impulses-and-explicit-rooms) apply. Shared resolved mixer/legacy-source gain, pitch, loop phase and music-group admission. Spatial sound uses explicit equal-power stereo panning and the shared distance law, with explicit listener or camera/origin fallback. Segmented streams, independent speed, DSP, rooms and occlusion are rejected, including dormant cues. |
+| Saves | Existing runtime envelopes and app-scoped atomic native storage. Candidate simulation, assets and device capabilities are admitted before replacing the current runtime. A successful load pauses and resets device capture/audio phase. |
+
+The shared UI overlay is limited to 4,096 pixels per side, 32 MiB RGBA and
+32,768 glyphs. Native windows cap each logical side at 2,896 pixels so every
+allowed resize fits that budget; HiDPI framebuffer size follows GPU limits.
+Audio shares a 64-voice pool across legacy sources and the mixer, with a 128 MiB
+decoded/reserved clip cache and the shared 32 MiB per-file bounds. Missing output
+devices and unsupported content return errors; no silent null device is counted
+as working output. Native panning is not browser HRTF, and output samples are not
+promised to match Web Audio.
+
+The audio callback never changes game state. It linearly resamples PCM, follows
+resolved gains/pitch, clamps device output and retains continuous device phase
+between updates. Pause is silent; resume, load and explicit reset reconstruct
+logical phase. Callback counts, nonzero samples, contention and device errors are
+diagnostic observations, not checkpoint fields or proof of audible speakers.
+
+## Player controls and saves
+
+- **F5** writes the `quick` slot without changing the running/paused state.
+- **F9** validates and loads that slot, then leaves the game paused.
+- **Escape** releases UI focus first; otherwise it toggles global pause.
+
+The window title shows the paused state and the resume control. Missing,
+corrupted or incompatible saves leave the current game intact and display an
+error in the title; a successful save control clears it. Loading the same scene
+preserves the host's fallback camera framing, while authored cameras continue
+to follow the restored simulation.
+
+Focus loss or a hidden window suspends host stepping and silences device output.
+Returning does not replay background wall time. This is separate from the
+checkpointed global pause state. Game input still follows the shared
+[input-context](input-contexts.md) and [time-domain](time-domains.md) contracts.
+Applications without registered player controls use host-only pause, matching
+the browser fallback; their simulation, including independent clocks, stops
+entirely while paused. Register player controls to retain domain-aware paused
+stepping and checkpointed pause state.
+
+Save directories are `~/Library/Application Support/APP_ID/saves/` on macOS and
+`%LOCALAPPDATA%/APP_ID/saves/` on Windows. Keep `app_id` stable. The native controls
+currently expose one quick-save slot, using the existing store's bounded records
+and atomic replacement. Exact saves retain their simulation/catalog/content
+compatibility checks; this is not checkpoint migration or a new durable-progress
+UI. See [storage and envelopes](desktop-exports.md#saves-and-runtime-boundaries).
+
+## Verification
+
+Use an interactive desktop with a working GPU and audio output device. These
+checks use a small engine fixture, not a new game:
+
+```sh
+cargo test -p engine_desktop --features native --lib --locked
+cargo clippy -p engine_desktop --features native,shell --all-targets --locked -- -D warnings
+python3 scripts/check-native-player.py --output test-results/native-player-new
+python3 scripts/check-desktop-export.py --backend native --output test-results/native-export-new
+```
+
+The helper builds the native fixture and matching release-Wasm replay, opens a
+real native window, feeds scripted keyboard/pointer observations through the
+shipped adapters, checks UI action delivery, renders, and requires OS audio
+callbacks with nonzero samples and no device errors. It saves to disk, exits,
+relaunches, loads paused and resumes. Captured inputs and controls are replayed
+in Wasm with exact complete checkpoint/snapshot comparisons. A corrupted package
+must fail before device startup.
+
+`--skip-build` reuses current fixture binaries and explicitly does not establish
+build freshness. `--verify` on a packaged executable checks content/factory and
+non-device admission without opening a window; its result says
+`device_admission: "not_run"`. Neither replaces the actual window check. The
+export check exercises public packaging, relocation, three real processes,
+exact saved-state restoration, continuation and corruption rejection. Its
+`--project ROOT --scene PATH` option verifies a custom application factory;
+the default backend continues to exercise WebView packaging.
+
+Exact parity here means authoritative simulation and saved continuation. It does
+not mean identical GPU pixels, audio samples, physical keyboard/controller
+coverage, Windows execution or a performance improvement. Retain the actual
+reports for each build and OS; source-level support is not device acceptance.
+
+The [recorded macOS acceptance](native-player-acceptance.json) also includes a
+separate check with real OS keyboard and pointer events: movement, UI activation,
+save/load, camera preservation and visible pause/resume state. This does not
+establish controller coverage or audible speaker output.
+
+Before building, check free space and `du -sh target test-results`; require at
+least 12 GiB free. The fixture reuses SDK caches and creates no independent game
+target. Reports, saves and bindings stay in its fresh output directory, with
+proof cleanup in `finally`. Independent native game exports reuse that game's
+`.engine/desktop-target`; bundled native builds reuse SDK `target`. Follow the
+[storage policy](build-storage.md) when retiring proofs or reaching 8 GiB of SDK
+build output.

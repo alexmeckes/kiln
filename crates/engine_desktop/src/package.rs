@@ -17,6 +17,7 @@ pub enum RendererBackend {
     #[default]
     Webgl,
     Webgpu,
+    Native,
 }
 impl RendererBackend {
     pub fn as_str(self) -> &'static str {
@@ -24,6 +25,7 @@ impl RendererBackend {
             Self::Auto => "auto",
             Self::Webgl => "webgl",
             Self::Webgpu => "webgpu",
+            Self::Native => "native",
         }
     }
 }
@@ -90,6 +92,13 @@ impl DesktopConfig {
         if !(320..=8192).contains(&self.width) || !(240..=8192).contains(&self.height) {
             return Err("Window width must be 320..8192 and height 240..8192".into());
         }
+        if self.backend == RendererBackend::Native
+            && (self.width > 2896
+                || self.height > 2896
+                || u64::from(self.width) * u64::from(self.height) * 4 > 32 * 1024 * 1024)
+        {
+            return Err("Native window exceeds 2896 logical pixels per axis or 32 MiB RGBA".into());
+        }
         Ok(())
     }
 
@@ -117,23 +126,28 @@ impl DesktopConfig {
         if total > MAX_PACKAGE_BYTES {
             return Err("Desktop player exceeds 256 MiB".into());
         }
-        for required in [
-            "index.html",
-            "player.js",
-            "player.css",
-            "player-runtime.js",
-            "game-host.js",
-            "game-host-audio.js",
-            "game-host-ui.js",
-            "desktop-storage.js",
-            "progress-storage.js",
-            "progress-panel.js",
-            "pkg/engine_web.js",
-            "pkg/engine_web_bg.wasm",
-            "export-manifest.json",
-            "scene.json",
-            "assets.index.json",
-        ] {
+        let required: &[&str] = if self.backend == RendererBackend::Native {
+            &["export-manifest.json", "scene.json", "assets.index.json"]
+        } else {
+            &[
+                "index.html",
+                "player.js",
+                "player.css",
+                "player-runtime.js",
+                "game-host.js",
+                "game-host-audio.js",
+                "game-host-ui.js",
+                "desktop-storage.js",
+                "progress-storage.js",
+                "progress-panel.js",
+                "pkg/engine_web.js",
+                "pkg/engine_web_bg.wasm",
+                "export-manifest.json",
+                "scene.json",
+                "assets.index.json",
+            ]
+        };
+        for required in required {
             if !paths.contains_key(&required.to_string()) {
                 return Err(format!("Missing desktop payload: {required}"));
             }
@@ -212,7 +226,23 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
         return false;
     };
     let (hash, extension) = asset.split_once('.').unwrap_or((asset, ""));
-    is_hash(hash) && matches!(extension, "" | "wav" | "glb" | "png" | "jpg" | "jpeg")
+    is_hash(hash)
+        && matches!(
+            extension,
+            "" | "wav"
+                | "flac"
+                | "mp3"
+                | "aac"
+                | "opus"
+                | "audio"
+                | "glb"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "material"
+                | "tile"
+                | "terrain"
+        )
 }
 
 /// Refuse links at every component, including the caller's parent directories.
@@ -361,6 +391,32 @@ mod tests {
     }
 
     #[test]
+    fn native_payload_requires_content_without_a_browser_runtime() {
+        let (_temp, _root, package) = test_package();
+        let mut config = package.config;
+        config.backend = RendererBackend::Native;
+        config.payloads.retain(|payload| {
+            matches!(
+                payload.path.as_str(),
+                "scene.json" | "assets.index.json" | "export-manifest.json"
+            )
+        });
+        config.validate().unwrap();
+        config.backend = RendererBackend::Webgl;
+        assert!(config.validate().is_err());
+        config.backend = RendererBackend::Native;
+        config.width = 4096;
+        config.height = 4096;
+        assert!(config.validate_metadata().is_err());
+        config.width = 640;
+        config.height = 360;
+        config
+            .payloads
+            .retain(|payload| payload.path != "scene.json");
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
     fn immutable_verified_bytes_survive_source_changes_but_reverification_fails() {
         let (_temp, root, package) = test_package();
         let original = package.files["player.js"].clone();
@@ -416,5 +472,23 @@ mod tests {
         assert!(verify_package(&root.join("desktop.json"), &player).is_err());
         symlink(&player, root.join("linked-player")).unwrap();
         assert!(verify_package(&root.join("desktop.json"), &root.join("linked-player")).is_err());
+    }
+}
+#[test]
+fn payload_allowlist_covers_exported_asset_formats_without_arbitrary_paths() {
+    let id = "a".repeat(64);
+    for extension in [
+        "wav", "flac", "mp3", "aac", "opus", "audio", "glb", "png", "jpg", "jpeg", "material",
+        "tile", "terrain",
+    ] {
+        assert!(allowed_payload(&format!("assets/{id}.{extension}")));
+    }
+    for path in [
+        format!("assets/{id}.js"),
+        format!("assets/{id}.png/other"),
+        format!("assets/{id}.png.exe"),
+        format!("assets/../{id}.wav"),
+    ] {
+        assert!(!allowed_payload(&path), "{path}");
     }
 }

@@ -1,4 +1,10 @@
 #![allow(dead_code)]
+#[cfg(feature = "native")]
+use super::{
+    Vertex, camera, glb, lighting, lighting2d, local_shadows, material, morph, particles,
+    primitives, program_shader, skin, sprites, texture, trails, transform,
+};
+#[cfg(not(feature = "native"))]
 #[derive(Clone)]
 struct Vertex {
     position: [f32; 3],
@@ -9,44 +15,62 @@ struct Vertex {
     tangent: [f32; 4],
     uv1: [f32; 2],
 }
+#[cfg(not(feature = "native"))]
 #[path = "renderer_camera.rs"]
 mod camera;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_decals.rs"]
 mod decals;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_environment.rs"]
 mod environment;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_gltf.rs"]
 mod glb;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_lighting.rs"]
 mod lighting;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_lighting2d.rs"]
 mod lighting2d;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_local_shadows.rs"]
 mod local_shadows;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_material.rs"]
 mod material;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_morph.rs"]
 mod morph;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_particles.rs"]
 mod particles;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_primitives.rs"]
 mod primitives;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_program_shader.rs"]
 mod program_shader;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_skin.rs"]
 mod skin;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_sprites.rs"]
 mod sprites;
 #[path = "renderer_sprites_tests.rs"]
 mod sprites_tests;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_terrain.rs"]
 mod terrain;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_texture.rs"]
 mod texture;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_trails.rs"]
 mod trails;
 #[path = "renderer_trails_tests.rs"]
 mod trails_tests;
+#[cfg(not(feature = "native"))]
 #[path = "renderer_transform.rs"]
 mod transform;
 use glam::Vec3;
@@ -88,6 +112,7 @@ fn shader_validates_and_translates_every_entrypoint_to_webgl() {
         include_str!("present.wgsl"),
         include_str!("post.wgsl"),
         include_str!("oit-resolve.wgsl"),
+        include_str!("ui-overlay.wgsl"),
     ] {
         validate_shader(source);
     }

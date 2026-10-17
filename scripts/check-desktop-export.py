@@ -3,8 +3,9 @@
 
 Requires a built engine_cli and web/pkg. The default fixture is authored through
 MCP. --project/--scene instead exercises a compiled independent game. Native
-WebView smoke launches require an interactive desktop; --verify-only explicitly
-limits evidence to packaging/integrity, never claims rendering or saved play.
+WebView and Rust/wgpu launches require an interactive desktop. --backend native
+selects the native Rust player; webgl retains the WebView acceptance path.
+--verify-only limits evidence to packaging/integrity, never rendering or saved play.
 """
 import argparse
 from build_storage import finish_proof, require_build_space
@@ -23,7 +24,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def run_owned(command, timeout, input_text=None, **options):
-    """Timeouts reap the owned native window, WebView and compiler descendants."""
+    """Reap the owned window, WebView and compiler group on every exit path."""
     process_options = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
                        if os.name == "nt" else {"start_new_session": True})
     if input_text is not None:
@@ -32,22 +33,36 @@ def run_owned(command, timeout, input_text=None, **options):
                           **process_options, **options) as process:
         try:
             stdout, stderr = process.communicate(input=input_text, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            if os.name == "nt":
-                subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                               capture_output=True, timeout=15, check=False)
-            else:
-                os.killpg(process.pid, signal.SIGTERM)
+            return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        finally:
+            # communicate() may reap the leader while descendants still run.
+            # Always signal its group, including successful launches and errors
+            # other than TimeoutExpired, before releasing proof-owned storage.
             try:
-                process.communicate(timeout=5)
-            except subprocess.TimeoutExpired:
                 if os.name == "nt":
-                    process.kill()
+                    subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                                   capture_output=True, timeout=5, check=False)
                 else:
-                    os.killpg(process.pid, signal.SIGKILL)
-                process.communicate(timeout=5)
-            raise
-        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        pass
+            finally:
+                # A descendant can ignore SIGTERM after its leader has exited.
+                # Windows taskkill is best-effort once the parent has exited;
+                # the direct process is still killed and reaped below.
+                if os.name != "nt":
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=5)
 
 
 def run(command, log, timeout=900):
@@ -106,6 +121,94 @@ def native_report(result, phase, app_id):
     assert isinstance(save_json, str) and isinstance(json.loads(save_json), dict), result
 
 
+def require(condition, message):
+    """New native acceptance conditions remain active under Python -O."""
+    if not condition:
+        raise AssertionError(message)
+
+
+def read_native_report(path, app_id, operations, paused):
+    result = json.loads(path.read_text(encoding="utf-8"))
+    require(result.get("passed") is True and result.get("error") is None,
+            f"Native player failed: {result}")
+    require(result.get("runtime") == "native" and result.get("app_id") == app_id,
+            "Native report has the wrong runtime or application")
+    require(result.get("trace_truncated") is False, "Native trace is incomplete")
+    require(result.get("rejected_save_controls") == 0 and result.get("last_save_error") is None,
+            "Native save/load control was rejected")
+    require(result.get("paused") is paused, "Native player did not retain the requested pause state")
+    require(result.get("frames", 0) >= 2 and result.get("presented_frames", 0) >= 2,
+            "Native player did not present at least two GPU frames")
+    renderer = result.get("renderer", {})
+    require(renderer.get("requested_backend") == "native"
+            and renderer.get("backend") in ("Metal", "Vulkan", "Dx12"),
+            f"Unexpected native renderer: {renderer}")
+    trace = result.get("trace")
+    require(isinstance(trace, list) and [entry.get("operation", {}).get("op") for entry in trace] == operations,
+            "Native trace does not contain exactly the requested operations")
+    for entry in trace:
+        state = entry.get("state", {})
+        snapshot = state.get("snapshot", {})
+        require(isinstance(state.get("checkpoint"), dict) and snapshot.get("state_hash"),
+                "Native trace omitted the complete checkpoint/snapshot")
+        require(snapshot.get("fault") is None, "Native simulation faulted")
+    require(result.get("final") == trace[-1]["state"],
+            "Native state changed after the last scripted operation")
+    return result
+
+
+def native_save_relaunch(executable, output, app_id):
+    """Three real processes exercise moved package, persistent save and continuation."""
+    storage = output / "native-saves"
+    storage.mkdir()
+    scripts = [
+        ("save", [{"op": "step"}, {"op": "step"},
+                  {"op": "pause", "paused": True}, {"op": "save"}], True),
+        ("restore", [{"op": "load"}], True),
+        ("resume", [{"op": "load"}, {"op": "pause", "paused": False},
+                    {"op": "step"}], False),
+    ]
+    results = []
+    saved_files = None
+    for phase, script, paused in scripts:
+        script_path = output / f"native-{phase}.script.json"
+        result_path = output / f"native-{phase}.json"
+        script_path.write_text(json.dumps(script, indent=2) + "\n", encoding="utf-8")
+        run([executable, "--data-dir", storage.resolve(), "--script", script_path,
+             "--report", result_path], output / f"native-{phase}.log", timeout=150)
+        result = read_native_report(result_path, app_id, [entry["op"] for entry in script], paused)
+        results.append(result)
+        slots = {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                 for path in storage.glob("*.json")}
+        require(len(slots) == 1, "Native quick save did not publish exactly one slot")
+        if saved_files is None:
+            saved_files = slots
+        else:
+            require(slots == saved_files, "Loading or resuming overwrote the original save")
+    saved_state = results[0]["trace"][-1]["state"]
+    require(results[0]["trace"][-2]["state"] == saved_state,
+            "Saving changed the complete paused runtime state")
+    require(results[1]["trace"][0]["state"] == saved_state,
+            "Relaunch did not restore the complete paused saved state")
+    require(results[2]["trace"][0]["state"] == saved_state,
+            "The continuation process did not start at the original save")
+    saved_tick = saved_state["checkpoint"]["tick"]
+    resumed_tick = results[2]["trace"][-1]["state"]["checkpoint"]["tick"]
+    require(saved_tick >= 2 and resumed_tick == saved_tick + 1,
+            "Resume did not continue exactly one tick beyond the saved state")
+    return {
+        "runs": [{"phase": phase, **{key: value for key, value in result.items()
+                                      if key not in ("trace", "final")}}
+                 for (phase, _, _), result in zip(scripts, results)],
+        "exact_complete_restore": True,
+        "saved_tick": saved_tick,
+        "resumed_tick": resumed_tick,
+        "source_save_unchanged": True,
+        "save_slots_sha256": saved_files,
+        "scope": "native GPU presentation and exact same-build save/relaunch/continuation; no Wasm comparison in this check",
+    }
+
+
 def cli(engine, arguments, evidence, expected_error=None):
     result = run_owned(
         [engine, *arguments], 1800, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -157,6 +260,7 @@ def main():
     parser.add_argument("--web", type=Path, default=ROOT / "web")
     parser.add_argument("--project", type=Path)
     parser.add_argument("--scene", default="scenes/main.scene.json")
+    parser.add_argument("--backend", choices=("webgl", "native"), default="webgl")
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--keep-build-cache", action="store_true")
     args = parser.parse_args()
@@ -168,7 +272,9 @@ def main():
     checks = []
     report = {
         "passed": False, "target": target, "architecture": platform.machine(),
-        "scope": "package-verification-only" if args.verify_only else "native-webview-save-relaunch",
+        "backend": args.backend,
+        "scope": ("package-verification-only" if args.verify_only else
+                  "native-rust-save-relaunch" if args.backend == "native" else "native-webview-save-relaunch"),
         "checks": checks, "started_at": time.time(),
         "limitations": [
             "No signing/notarization or installer distribution claim",
@@ -188,7 +294,7 @@ def main():
         arguments = [
             "export", "--project", project, "--scene", scene, "--web", web,
             "--target", target, "--app-id", app_id, "--app-name", "Desktop Acceptance",
-            "--app-version", "1.0.0", "--backend", "webgl", "--output", package,
+            "--app-version", "1.0.0", "--backend", args.backend, "--output", package,
         ]
         receipt = cli(engine, arguments, output / "export")
         report["export"] = receipt
@@ -202,6 +308,11 @@ def main():
         assert json.loads((package / "export-manifest.json").read_text(encoding="utf-8")) == manifest
         assert manifest["target"] == target and manifest["app_id"] == app_id, manifest
         verify_manifest_files(package, manifest)
+        require(manifest.get("backend") == args.backend, "Export did not retain the selected backend")
+        if args.backend == "native":
+            require(not any(Path(payload["path"]).suffix in (".js", ".wasm")
+                            for payload in manifest["payloads"]),
+                    "Native delivery unexpectedly contains browser executable payloads")
         checks.append("receipt hashes account for every delivered file")
         cli(engine, arguments, output / "collision", expected_error="output_exists")
         checks.append("existing output is never replaced")
@@ -211,10 +322,25 @@ def main():
         package.rename(moved)
         executable = moved / launch
         run([executable, "--verify"], output / "verify.log", timeout=120)
+        if args.backend == "native":
+            verification = json.loads((output / "verify.log").read_text(encoding="utf-8"))
+            require(verification.get("ok") is True
+                    and verification.get("result", {}).get("verified") is True
+                    and verification["result"].get("runtime") == "native"
+                    and verification["result"].get("app_id") == app_id,
+                    "Moved native package did not verify its application and content")
         checks.append("moved application verifies all packaged content")
         report["executable_sha256"] = hashlib.sha256(executable.read_bytes()).hexdigest()
 
-        if not args.verify_only:
+        if not args.verify_only and args.backend == "native":
+            report["native"] = native_save_relaunch(executable, output, app_id)
+            checks.extend([
+                "actual native Rust player presents the shared renderer on the OS GPU backend",
+                "native quick save survives process exit and relaunch from the moved package",
+                "load restores the exact complete paused checkpoint, snapshot and session",
+                "a third process resumes exactly one tick without overwriting the source save",
+            ])
+        elif not args.verify_only:
             storage = output / "native-saves"
             storage.mkdir()
             snapshots = []
@@ -254,7 +380,8 @@ def main():
         (output / "corruption.log").write_text(negative.stdout + negative.stderr, encoding="utf-8")
         assert negative.returncode != 0, "A corrupt content payload was accepted"
         failure = json.loads(negative.stderr.strip())
-        assert failure["error"]["code"] == "desktop_startup", failure
+        expected_startup_code = "native_player" if args.backend == "native" else "desktop_startup"
+        assert failure["error"]["code"] == expected_startup_code, failure
         assert "integrity failure: scene.json" in failure["error"]["message"], failure
         checks.append("corrupt packaged content is rejected before gameplay")
         report["passed"] = True

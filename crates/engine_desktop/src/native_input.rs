@@ -1,0 +1,341 @@
+//! Device observations for the native host. Logical mapping stays in features;
+//! device state is deliberately absent from checkpoints.
+use engine_core::{EngineWorld, InputState, input_contexts::capture_reset_message};
+use engine_features::{InputBinding, InputMap, InputSample, map_inputs};
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub struct NativeInput {
+    physical: InputSample,
+    pending_keys: BTreeSet<String>,
+    pending_buttons: BTreeSet<u8>,
+    reset_pending: bool,
+    keyboard_captured: bool,
+}
+
+impl NativeInput {
+    /// The initial native device adapter has keyboard and pointer input. Reject
+    /// gamepad-only content explicitly instead of shipping silently dead controls.
+    pub fn validate(world: &EngineWorld) -> Result<(), String> {
+        for id in world.query::<InputMap>() {
+            let map = world.get::<InputMap>(&id).ok_or("Input map disappeared")?;
+            engine_features::validate_input_map(map)?;
+            if map.bindings.iter().any(|binding| {
+                matches!(
+                    binding,
+                    InputBinding::GamepadButton { .. } | InputBinding::GamepadAxis { .. }
+                )
+            }) {
+                return Err(format!(
+                    "Native input does not yet support gamepad bindings ({id})"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Codes use the same physical-key names as authored browser InputMap data.
+    pub fn key(&mut self, code: &str, down: bool, repeat: bool) -> Result<(), String> {
+        if code.is_empty() || code.len() > 64 || !code.bytes().all(|c| c.is_ascii_alphanumeric()) {
+            return Err("Native key requires a bounded physical code".into());
+        }
+        if down {
+            // Focus/capture reset can occur while the OS still repeats a held
+            // key. A repeat cannot re-admit a key whose ownership was cleared.
+            if repeat && !self.physical.keys.contains(code) {
+                return Ok(());
+            }
+            if self.physical.keys.len() >= 256 && !self.physical.keys.contains(code) {
+                return Err("Native keyboard exceeds 256 held keys".into());
+            }
+            if self.pending_keys.len() >= 256 && !self.pending_keys.contains(code) {
+                return Err("Native keyboard exceeds 256 pending keys".into());
+            }
+            self.physical.keys.insert(code.into());
+            self.pending_keys.insert(code.into());
+        } else {
+            self.physical.keys.remove(code);
+        }
+        Ok(())
+    }
+
+    pub fn mouse_button(&mut self, button: u8, down: bool) -> Result<(), String> {
+        if button >= 8 {
+            return Err("Native mouse button exceeds supported range".into());
+        }
+        if down {
+            self.physical.mouse_buttons.insert(button);
+            self.pending_buttons.insert(button);
+        } else {
+            self.physical.mouse_buttons.remove(&button);
+        }
+        Ok(())
+    }
+
+    pub fn motion(&mut self, delta: [f32; 2]) -> Result<(), String> {
+        if delta.iter().any(|v| !v.is_finite()) {
+            return Err("Native mouse motion must be finite".into());
+        }
+        for (value, delta) in self.physical.mouse_delta.iter_mut().zip(delta) {
+            *value = (*value + delta).clamp(-10000., 10000.);
+        }
+        Ok(())
+    }
+
+    pub fn wheel(&mut self, delta: f32) -> Result<(), String> {
+        if !delta.is_finite() {
+            return Err("Native wheel motion must be finite".into());
+        }
+        self.physical.wheel = (self.physical.wheel + delta).clamp(-10000., 10000.);
+        Ok(())
+    }
+
+    pub fn pointer_world(&mut self, point: Option<[f32; 2]>) -> Result<(), String> {
+        if point.is_some_and(|p| p.iter().any(|v| !v.is_finite() || v.abs() > 10000.)) {
+            return Err("Native world pointer is outside supported bounds".into());
+        }
+        self.physical.pointer_world = point;
+        Ok(())
+    }
+
+    /// Call on focus loss, pause/load and scene replacement. Queued UI device
+    /// edits must be cancelled separately by NativeUi::clear_input.
+    pub fn reset(&mut self) {
+        self.physical = InputSample::default();
+        self.pending_keys.clear();
+        self.pending_buttons.clear();
+        self.reset_pending = true;
+    }
+
+    /// Publish UI focus changes at the device event boundary, before accepting
+    /// later keydowns. Waiting until sampling would erase a fresh press made
+    /// after focus was released, or miss enter/leave transitions between ticks.
+    pub fn set_keyboard_captured(&mut self, captured: bool) {
+        if self.keyboard_captured != captured {
+            self.physical.keys.clear();
+            self.pending_keys.clear();
+            // A global reset message would suppress the authored UI action that
+            // entered focus. Release only physical keyboard ownership here.
+            self.keyboard_captured = captured;
+        }
+    }
+
+    pub fn sample(
+        &mut self,
+        world: &EngineWorld,
+        ui: InputState,
+        keyboard_captured: bool,
+    ) -> Result<InputState, String> {
+        self.set_keyboard_captured(keyboard_captured);
+        let mut physical = self.physical.clone();
+        physical.keys.extend(self.pending_keys.iter().cloned());
+        physical.mouse_buttons.extend(&self.pending_buttons);
+        if keyboard_captured {
+            physical.keys.clear();
+        }
+        let maps: Vec<_> = world
+            .query::<InputMap>()
+            .iter()
+            .filter_map(|id| world.get::<InputMap>(id).cloned())
+            .collect();
+        let mut input = map_inputs(&maps, &physical)?;
+        for (action, value) in ui.actions {
+            let combined = input.actions.entry(action).or_default();
+            *combined = (*combined + value).clamp(-1., 1.);
+        }
+        input.messages = ui.messages;
+        if self.reset_pending && world.has_input_contexts() {
+            input.messages.insert(0, capture_reset_message());
+        }
+        input.validate()?;
+        self.pending_keys.clear();
+        self.pending_buttons.clear();
+        self.physical.mouse_delta = [0.; 2];
+        self.physical.wheel = 0.;
+        self.reset_pending = false;
+        Ok(input)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_core::EngineBuilder;
+    use engine_features::{FeaturesPlugin, INPUT_MAP};
+    use serde_json::json;
+
+    fn engine() -> engine_core::Engine {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.register_action("move", "Move", -1., 1.).unwrap();
+        builder.register_action("fire", "Fire", 0., 1.).unwrap();
+        builder
+            .add_plugin(engine_core::input_contexts::InputContextsPlugin {
+                default_context: "game".into(),
+                contexts: vec![engine_core::input_contexts::InputContext {
+                    name: "game".into(),
+                    actions: ["move".into(), "fire".into()].into(),
+                    modal: false,
+                    buffer_samples: 6,
+                }],
+            })
+            .unwrap();
+        builder.build(serde_json::from_value(json!({"schema_version":1,"id":"d1000000-0000-4000-8000-000000000001","label":"Native input fixture","entities":{
+            "d1000000-0000-4000-8000-000000000002":{"label":"Input","parent":null,"components":{
+                INPUT_MAP:{"bindings":[{"kind":"keyboard","code":"KeyW","action":"move","value":1.},{"kind":"mouse_button","button":0,"action":"fire","value":1.}]}
+            }}
+        }})).unwrap(), 1).unwrap()
+    }
+
+    #[test]
+    fn quick_events_survive_one_sample_and_focus_reset_rejects_stale_repeat() {
+        let engine = engine();
+        let mut input = NativeInput::default();
+        input.key("KeyW", true, false).unwrap();
+        input.key("KeyW", false, false).unwrap();
+        input.mouse_button(0, true).unwrap();
+        input.mouse_button(0, false).unwrap();
+        let sample = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_eq!(sample.actions["move"], 1.);
+        assert_eq!(sample.actions["fire"], 1.);
+        let sample = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_eq!(sample.actions["move"], 0.);
+        assert_eq!(sample.actions["fire"], 0.);
+        input.key("KeyW", true, false).unwrap();
+        input.reset();
+        input.key("KeyW", true, true).unwrap();
+        assert_eq!(
+            input
+                .sample(engine.world(), InputState::default(), false)
+                .unwrap()
+                .actions["move"],
+            0.
+        );
+        input.key("KeyW", false, false).unwrap();
+        input.key("KeyW", true, false).unwrap();
+        assert_eq!(
+            input
+                .sample(engine.world(), InputState::default(), false)
+                .unwrap()
+                .actions["move"],
+            1.
+        );
+    }
+
+    #[test]
+    fn ui_capture_releases_gameplay_and_observation_does_not_mutate_world() {
+        let engine = engine();
+        let before = engine.checkpoint().unwrap();
+        let mut input = NativeInput::default();
+        input.key("KeyW", true, false).unwrap();
+        assert_eq!(
+            input
+                .sample(engine.world(), InputState::default(), true)
+                .unwrap()
+                .actions["move"],
+            0.
+        );
+        assert_eq!(
+            input
+                .sample(engine.world(), InputState::default(), false)
+                .unwrap()
+                .actions["move"],
+            0.
+        );
+        assert_eq!(engine.checkpoint().unwrap(), before);
+    }
+
+    #[test]
+    fn fresh_key_after_leaving_ui_focus_survives_the_next_sample() {
+        let engine = engine();
+        let mut input = NativeInput::default();
+        input.set_keyboard_captured(true);
+        input
+            .sample(engine.world(), InputState::default(), true)
+            .unwrap();
+        input.set_keyboard_captured(false);
+        input.key("KeyW", true, false).unwrap();
+        let sample = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_eq!(sample.actions["move"], 1.);
+        assert!(sample.messages.is_empty());
+    }
+
+    #[test]
+    fn focus_entered_and_left_between_samples_releases_old_held_keys() {
+        let engine = engine();
+        let mut input = NativeInput::default();
+        input.key("KeyW", true, false).unwrap();
+        assert_eq!(
+            input
+                .sample(engine.world(), InputState::default(), false)
+                .unwrap()
+                .actions["move"],
+            1.
+        );
+        input.set_keyboard_captured(true);
+        input.set_keyboard_captured(false);
+        input.key("KeyW", true, true).unwrap();
+        let sample = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_eq!(sample.actions["move"], 0.);
+        assert!(sample.messages.is_empty());
+        input.key("KeyW", false, false).unwrap();
+        input.key("KeyW", true, false).unwrap();
+        assert_eq!(
+            input
+                .sample(engine.world(), InputState::default(), false)
+                .unwrap()
+                .actions["move"],
+            1.
+        );
+    }
+
+    #[test]
+    fn entering_ui_focus_keeps_fresh_authored_action_and_records_explicit_reset() {
+        let mut engine = engine();
+        let mut input = NativeInput::default();
+        input.key("KeyW", true, false).unwrap();
+        let sample = input
+            .sample(
+                engine.world(),
+                InputState {
+                    actions: [("fire".into(), 1.)].into(),
+                    messages: Vec::new(),
+                },
+                true,
+            )
+            .unwrap();
+        assert!(sample.messages.is_empty());
+        engine.step(sample).unwrap();
+        assert!(
+            engine
+                .world()
+                .action_state("game", "fire")
+                .unwrap()
+                .just_pressed
+        );
+        assert_eq!(
+            engine.world().action_state("game", "move").unwrap().value,
+            0.
+        );
+        input.reset();
+        let reset = input
+            .sample(engine.world(), InputState::default(), false)
+            .unwrap();
+        assert_eq!(reset.messages, vec![capture_reset_message()]);
+        assert!(
+            input
+                .sample(engine.world(), InputState::default(), false)
+                .unwrap()
+                .messages
+                .is_empty()
+        );
+    }
+}

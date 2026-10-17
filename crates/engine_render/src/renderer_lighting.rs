@@ -6,7 +6,10 @@ pub(super) const MAX_LIGHTS: usize = 16;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "native"),
+    derive(bytemuck::Pod, bytemuck::Zeroable)
+)]
 pub(super) struct LightUniform {
     pub position_range: [f32; 4],
     pub color_intensity: [f32; 4],

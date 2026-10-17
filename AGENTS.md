@@ -1,6 +1,6 @@
 # Working on this engine
 
-This is a Rust browser game engine whose authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules.
+This is a Rust game engine with browser and native desktop players. Its authoring tools serve coding agents and a human editor. Keep the generic engine independent of example-game rules.
 
 ## Start with the task
 
@@ -21,7 +21,7 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 - `engine_cli`: shared project operations, transactions, scenarios, MCP, HTTP and export.
 - `engine_render`: read-only GPU rendering, geometry, picking and shaders. Accept sampled presentation data; do not depend on runtime sessions or browser bindings.
 - `engine_web`: Wasm runtime bindings and the renderer adapter. Keep authoritative state reads, interpolation sampling and input here. `web/` is Studio, a client of project operations.
-- `engine_desktop`: optional Wry/Tao window around the exact standalone player, bounded verified local transport and app-scoped native saves. No gameplay or authoring bridge.
+- `engine_desktop`: optional WebView shell or native Tao/wgpu player using the same Rust application factory and renderer. Device adapters consume shared input/UI/audio contracts; bounded package verification and app-scoped saves stay independent of game rules. No authoring bridge.
 
 ## Domain contracts
 
@@ -256,6 +256,14 @@ selected preview and release scene locks before shell compilation. Desktop runti
 changes require `cargo clippy -p engine_desktop --features shell --all-targets
 --locked -- -D warnings` and real native `scripts/check-desktop-export.py`
 acceptance on the affected OS; layout tests alone are not native execution evidence.
+
+`docs/native-player.md` defines `--backend native` and its explicit device bounds.
+Keep the selected game's factory, dependency features, locked versions and build
+profile intact. CPU content verification must not open devices. Admit complete
+candidate UI/audio/GPU state before publishing a load or world transition;
+device callbacks never change simulation state. Native changes also require
+native-feature Clippy and `scripts/check-native-player.py`; exact Wasm replay
+does not establish matching pixels, speaker output or another OS's support.
 
 ## Author through public operations
 

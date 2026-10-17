@@ -79,7 +79,7 @@ impl SceneRenderer {
         }
         serde_json::json!(missing).to_string()
     }
-    pub fn validate_streaming_meshes(&self, entities: &[RenderEntity]) -> Result<(), JsValue> {
+    pub fn validate_streaming_meshes(&self, entities: &[RenderEntity]) -> Result<(), RenderError> {
         for e in entities {
             if let Some(lod) = &e.mesh_lod {
                 lod.validate().map_err(error)?;

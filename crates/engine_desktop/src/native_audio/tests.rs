@@ -1,0 +1,418 @@
+use super::*;
+use engine_core::{Engine, EngineBuilder, InputState};
+use engine_features::{AUDIO_MIXER, AUDIO_SOURCE, FeaturesPlugin};
+use engine_model::{EntityDef, Scene};
+use serde_json::json;
+
+fn wav(samples: &[i16], channels: u16) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    bytes.extend(b"RIFF");
+    bytes.extend((36 + samples.len() as u32 * 2).to_le_bytes());
+    bytes.extend(b"WAVEfmt ");
+    bytes.extend(16_u32.to_le_bytes());
+    bytes.extend(1_u16.to_le_bytes());
+    bytes.extend(channels.to_le_bytes());
+    bytes.extend(8000_u32.to_le_bytes());
+    bytes.extend((8000_u32 * u32::from(channels) * 2).to_le_bytes());
+    bytes.extend((channels * 2).to_le_bytes());
+    bytes.extend(16_u16.to_le_bytes());
+    bytes.extend(b"data");
+    bytes.extend((samples.len() as u32 * 2).to_le_bytes());
+    for sample in samples {
+        bytes.extend(sample.to_le_bytes());
+    }
+    bytes
+}
+
+fn clip() -> Arc<Clip> {
+    Arc::new(Clip {
+        samples: vec![0., 0.25, 0.5, 0.75],
+        sample_rate: 8000,
+        channels: 1,
+        frames: 4,
+        reserved_bytes: 16,
+    })
+}
+
+fn intent(key: &str, position: f64) -> VoiceIntent {
+    VoiceIntent {
+        key: key.into(),
+        clip: clip(),
+        position,
+        end: 4.,
+        rate: 1.,
+        looped: false,
+        paused: false,
+        gain: [1.; 2],
+        spatial: false,
+    }
+}
+
+fn frame(voice: VoiceIntent) -> PreparedAudio {
+    PreparedAudio {
+        voices: vec![voice],
+    }
+}
+
+fn asset_cache() -> (String, BTreeMap<String, Arc<Clip>>) {
+    let bytes = wav(
+        &(0..8000).map(|n| (n % 4000) as i16 * 4).collect::<Vec<_>>(),
+        1,
+    );
+    let id = format!("{:x}", Sha256::digest(&bytes));
+    let mut clips = BTreeMap::new();
+    insert_clip(&mut clips, &mut 0, &id, &bytes).unwrap();
+    (id, clips)
+}
+
+fn source_engine(asset: &str, count: usize) -> Engine {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let mut scene = engine_model::sample_scene();
+    scene.entities.clear();
+    for i in 0..count {
+        scene.entities.insert(
+            format!("ca000000-0000-4000-8000-{i:012}"),
+            EntityDef {
+                label: "Audio fixture".into(),
+                parent: None,
+                components: BTreeMap::from([(
+                    AUDIO_SOURCE.into(),
+                    json!({"asset":asset,"autoplay":true,"duration_ticks":60}),
+                )]),
+            },
+        );
+    }
+    builder.build(scene, 1).unwrap()
+}
+
+#[test]
+fn wav_uses_shared_validation_and_preserves_stereo_pcm() {
+    let bytes = wav(&[-32768, 32767, 0, 16384], 2);
+    let (info, samples) = decode::decode(&bytes).unwrap();
+    assert_eq!((info.sample_rate, info.channels, info.frames), (8000, 2, 2));
+    assert_eq!(samples, [-1., 32767. / 32768., 0., 0.5]);
+    assert!(decode::decode(&bytes[..bytes.len() - 1]).is_err());
+}
+
+#[test]
+fn immutable_asset_and_capacity_failures_do_not_publish_cache_entries() {
+    let bytes = wav(&[0, 4000], 1);
+    let id = format!("{:x}", Sha256::digest(&bytes));
+    let mut clips = BTreeMap::new();
+    let mut reservation = 0;
+    assert!(insert_clip(&mut clips, &mut reservation, &"0".repeat(64), &bytes).is_err());
+    assert_eq!(reservation, 0);
+    reservation = MAX_NATIVE_AUDIO_BYTES;
+    assert!(insert_clip(&mut clips, &mut reservation, &id, &bytes).is_err());
+    assert!(clips.is_empty());
+    reservation = 0;
+    insert_clip(&mut clips, &mut reservation, &id, &bytes).unwrap();
+    let first = reservation;
+    insert_clip(&mut clips, &mut reservation, &id, &bytes).unwrap();
+    assert_eq!(reservation, first);
+    assert_eq!(clips.len(), 1);
+}
+
+#[test]
+fn segmented_streams_are_explicitly_rejected() {
+    let bytes = br#"{"format":"engine-audio-stream","version":1}"#;
+    let id = format!("{:x}", Sha256::digest(bytes));
+    let error = insert_clip(&mut BTreeMap::new(), &mut 0, &id, bytes).unwrap_err();
+    assert!(error.contains("segmented stream"));
+}
+
+#[test]
+fn device_errors_keep_bounded_diagnostics_and_notify_the_host_once() {
+    let counters = Counters::default();
+    let mut reported = false;
+    assert!(counters.take_error_notice(&mut reported).is_none());
+    counters.report_device_error(format_args!("Disconnected: {}", "é".repeat(1000)));
+    let notice = counters.take_error_notice(&mut reported).unwrap();
+    assert!(notice.starts_with("Disconnected: "));
+    assert!(notice.len() <= MAX_DEVICE_ERROR_BYTES);
+    assert!(notice.ends_with('é'));
+    counters.report_device_error("Second device error");
+    assert!(counters.take_error_notice(&mut reported).is_none());
+    assert_eq!(counters.device_errors.load(Ordering::Relaxed), 2);
+    assert_eq!(
+        counters.last_device_error.lock().unwrap().as_deref(),
+        Some("Second device error")
+    );
+    assert_eq!(counters.output_frames.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn pcm_gain_pitch_and_linear_device_resampling_share_one_mixer() {
+    let mut mixer = Mixer::default();
+    let mut voice = intent("first", 0.);
+    voice.rate = 2.;
+    voice.gain = [0.5, 1.];
+    mixer.apply(frame(voice));
+    assert_eq!(mixer.next_frame(16000), [0., 0.]);
+    assert_eq!(mixer.next_frame(16000), [0.125, 0.25]);
+    mixer.clear();
+    mixer.apply(frame(intent("second", 0.5)));
+    assert_eq!(mixer.next_frame(8000), [0.125; 2]);
+}
+
+#[test]
+fn pause_is_silent_and_resume_restarts_at_logical_source_phase() {
+    let mut mixer = Mixer::default();
+    mixer.apply(frame(intent("one", 1.)));
+    assert_eq!(mixer.next_frame(8000), [0.25; 2]);
+    let mut paused = intent("one", 1.);
+    paused.paused = true;
+    mixer.apply(frame(paused));
+    assert_eq!(mixer.next_frame(8000), [0.; 2]);
+    assert_eq!(mixer.next_frame(8000), [0.; 2]);
+    mixer.apply(frame(intent("one", 1.)));
+    assert_eq!(mixer.next_frame(8000), [0.25; 2]);
+}
+
+#[test]
+fn stop_retires_stale_voices_and_completed_frozen_intent_does_not_replay() {
+    let mut mixer = Mixer::default();
+    mixer.apply(frame(intent("one", 3.)));
+    assert_eq!(mixer.next_frame(8000), [0.75; 2]);
+    assert_eq!(mixer.next_frame(8000), [0.; 2]);
+    mixer.apply(frame(intent("one", 3.)));
+    assert_eq!(mixer.next_frame(8000), [0.; 2]);
+    mixer.apply(PreparedAudio { voices: Vec::new() });
+    assert_eq!(mixer.len(), 0);
+    assert_eq!(mixer.next_frame(8000), [0.; 2]);
+}
+
+#[test]
+fn explicit_reset_discards_output_history_before_load_or_seek() {
+    let mut running = Mixer::default();
+    running.apply(frame(intent("one", 3.)));
+    running.next_frame(8000);
+    running.next_frame(8000);
+    running.clear();
+    running.apply(frame(intent("one", 1.5)));
+    let mut restored = Mixer::default();
+    restored.apply(frame(intent("one", 1.5)));
+    for _ in 0..4 {
+        assert_eq!(running.next_frame(8000), restored.next_frame(8000));
+    }
+}
+
+#[test]
+fn same_uuid_recreation_does_not_inherit_finished_device_voice() {
+    let (id, clips) = asset_cache();
+    let engine = source_engine(&id, 1);
+    let mut device = Mixer::default();
+    device.apply(prepare(&clips, engine.world(), 1. / 60., false).unwrap());
+    for _ in 0..8001 {
+        device.next_frame(8000);
+    }
+    let recreated = engine
+        .edited_candidate(|world| {
+            let id = world.query::<AudioSource>().remove(0);
+            let definition = world.scene()?.entities[&id].clone();
+            world.despawn(&id)?;
+            world.spawn(&id, definition)
+        })
+        .unwrap();
+    device.apply(prepare(&clips, recreated.world(), 1. / 60., false).unwrap());
+    assert_eq!(device.next_frame(8000), [0.; 2]);
+    assert!(device.next_frame(8000)[0] > 0.);
+}
+
+#[test]
+fn authored_loop_period_trims_clip_and_summed_output_is_bounded() {
+    let mut mixer = Mixer::default();
+    let mut voice = intent("one", 1.);
+    voice.end = 2.;
+    voice.looped = true;
+    mixer.apply(frame(voice));
+    assert_eq!(mixer.next_frame(8000), [0.25; 2]);
+    assert_eq!(mixer.next_frame(8000), [0.; 2]);
+    let mut a = intent("a", 3.);
+    a.gain = [4.; 2];
+    mixer.apply(PreparedAudio {
+        voices: vec![a, intent("b", 3.)],
+    });
+    assert_eq!(mixer.next_frame(8000), [1.; 2]);
+}
+
+#[test]
+fn spatial_pan_uses_explicit_listener_and_shared_attenuation() {
+    let spatial = AudioSpatial {
+        min_distance: 1.,
+        max_distance: 5.,
+        rolloff: AudioRolloff::Linear,
+        room_mask: 0,
+        physics: None,
+        occlusion_mask: 0,
+    };
+    let listener = AudioListenerFrame {
+        eye: [0.; 3],
+        forward: [0., 0., -1.],
+        up: [0., 1., 0.],
+    };
+    let right = spatial_gains(1., Some(&spatial), [3., 0., 0.], &listener);
+    assert!(right[0].abs() < 0.000001);
+    assert_eq!(right[1], 0.5);
+    assert_eq!(
+        spatial_gains(1., Some(&spatial), [5., 0., 0.], &listener),
+        [0.; 2]
+    );
+}
+
+#[test]
+fn checkpoint_load_reconstructs_exact_logical_phase_without_device_feedback() {
+    let (id, clips) = asset_cache();
+    let mut engine = source_engine(&id, 1);
+    engine.advance(7, InputState::default()).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    let prepared = prepare(&clips, engine.world(), 1. / 60., false).unwrap();
+    let mut device = Mixer::default();
+    device.apply(prepared);
+    let expected = device.next_frame(8000);
+    for _ in 0..300 {
+        device.next_frame(8000);
+    }
+    assert_eq!(engine.checkpoint().unwrap(), checkpoint);
+    engine.advance(11, InputState::default()).unwrap();
+    engine.restore(checkpoint).unwrap();
+    device.clear();
+    device.apply(prepare(&clips, engine.world(), 1. / 60., false).unwrap());
+    assert_eq!(device.next_frame(8000), expected);
+}
+
+#[test]
+fn late_source_remains_silent_through_restore_until_audio_initializes_transport() {
+    const SOURCE: &str = "ca000000-0000-4000-8000-000000000001";
+    let (asset, clips) = asset_cache();
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder
+        .register_resource("fixture.late_audio_asset@1", asset, |_| Ok(()))
+        .unwrap();
+    builder
+        .add_system(
+            engine_core::SystemDescriptor::new("fixture.spawn_audio_late")
+                .after("features.audio")
+                .reads("fixture.late_audio_asset@1")
+                .writes(AUDIO_SOURCE),
+            |world, _| {
+                if world.get::<AudioSource>(SOURCE).is_none() {
+                    let asset = world.resource::<String>().unwrap().clone();
+                    world.spawn(
+                        SOURCE,
+                        EntityDef {
+                            label: "Late audio source".into(),
+                            parent: None,
+                            components: BTreeMap::from([(
+                                AUDIO_SOURCE.into(),
+                                json!({"asset":asset,"autoplay":true,"duration_ticks":60}),
+                            )]),
+                        },
+                    )?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut scene = engine_model::sample_scene();
+    scene.entities.clear();
+    let mut engine = builder.build(scene, 1).unwrap();
+    engine.step(InputState::default()).unwrap();
+    assert!(engine.world().get::<AudioState>(SOURCE).is_none());
+    let saved = engine.checkpoint().unwrap();
+    assert!(
+        prepare(&clips, engine.world(), 1. / 60., false)
+            .unwrap()
+            .voices
+            .is_empty()
+    );
+    assert_eq!(engine.checkpoint().unwrap(), saved);
+
+    let mut restored = engine.restored_candidate(saved).unwrap();
+    assert!(restored.world().get::<AudioState>(SOURCE).is_none());
+    assert!(
+        prepare(&clips, restored.world(), 1. / 60., false)
+            .unwrap()
+            .voices
+            .is_empty()
+    );
+    engine.step(InputState::default()).unwrap();
+    restored.step(InputState::default()).unwrap();
+    assert_eq!(engine.checkpoint().unwrap(), restored.checkpoint().unwrap());
+    let frame = prepare(&clips, restored.world(), 1. / 60., false).unwrap();
+    assert_eq!(frame.voices.len(), 1);
+    let mut device = Mixer::default();
+    device.apply(frame);
+    assert!(device.next_frame(8000)[0] > 0.);
+}
+
+#[test]
+fn complete_voice_pool_failure_preserves_current_graph() {
+    let (id, clips) = asset_cache();
+    let engine = source_engine(&id, 65);
+    let mut device = Mixer::default();
+    device.apply(frame(intent("existing", 1.)));
+    assert!(prepare(&clips, engine.world(), 1. / 60., false).is_err());
+    assert_eq!(device.len(), 1);
+    assert_eq!(device.next_frame(8000), [0.25; 2]);
+}
+
+#[test]
+fn dormant_unsupported_cues_fail_candidate_admission() {
+    let (id, clips) = asset_cache();
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let scene: Scene = serde_json::from_value(json!({
+        "schema_version": 1, "id":"ca000000-0000-4000-8000-000000000000", "label":"Admission fixture",
+        "entities": {"ca000000-0000-4000-8000-000000000001": {
+            "label":"Mixer", "parent":null, "components":{(AUDIO_MIXER): {
+                "buses":{"master":{}}, "cues":{"unused": {
+                    "bus":"master", "variants":[{"asset":id,"duration_ticks":60}],
+                    "dsp":{"low_pass_hz":1000}
+                }}
+            }}
+        }}
+    })).unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    let error = validate_world(&clips, engine.world(), 1. / 60.).unwrap_err();
+    assert!(error.contains("unsupported"));
+}
+
+#[test]
+fn music_group_projects_shared_resolved_gains_and_source_phase_together() {
+    let (id, clips) = asset_cache();
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let scene: Scene = serde_json::from_value(json!({
+        "schema_version":1, "id":"ca000000-0000-4000-8000-000000000000", "label":"Music fixture",
+        "entities":{"ca000000-0000-4000-8000-000000000001":{
+            "label":"Mixer", "parent":null, "components":{(AUDIO_MIXER):{
+                "buses":{"master":{"gain":0.5}},
+                "cues":{
+                    "bed":{"bus":"master","looped":true,"variants":[{"asset":id,"duration_ticks":60}]},
+                    "drums":{"bus":"master","looped":true,"variants":[{"asset":id,"duration_ticks":60}]}
+                },
+                "music":{"layers":{"bed":{"cue":"bed"},"drums":{"cue":"drums"}},
+                    "states":{"calm":{"bed":1,"drums":0.25}},"initial_state":"calm"}
+            }}
+        }}
+    })).unwrap();
+    let mut engine = builder.build(scene, 1).unwrap();
+    engine.advance(7, InputState::default()).unwrap();
+    let snapshot = engine.checkpoint().unwrap();
+    let resolved = extract_audio_mix(engine.world()).unwrap().unwrap();
+    let prepared = prepare(&clips, engine.world(), 1. / 60., false).unwrap();
+    assert_eq!(prepared.voices.len(), 2);
+    for (native, shared) in prepared.voices.iter().zip(&resolved.voices) {
+        assert_eq!(native.gain, [shared.gain; 2]);
+        assert_eq!(native.rate, f64::from(shared.pitch_q8) / 256.);
+        assert_eq!(
+            native.position,
+            f64::from(shared.position_ticks) / 60. * 8000.
+        );
+    }
+    assert_eq!(prepared.voices[0].position, prepared.voices[1].position);
+    assert_eq!(engine.checkpoint().unwrap(), snapshot);
+}

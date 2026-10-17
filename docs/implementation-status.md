@@ -197,18 +197,34 @@ Exports contain a dedicated standalone player and an explicit runtime allowlist,
 
 Separate [durable progress saves](progress-saves.md) let games migrate domain state across compiled releases and seed typed resources before fresh startup. Signal Run and Lumen Tactics each pass an explicit compiled v1-to-v2 fixture upgrade with exact native/Wasm receipts and resumed state. Studio and standalone player save/inspect/load flows passed real browser checks. [Progress acceptance](progress-saves-acceptance.json) records the evidence, including the 12-idle-tick continuation bound and unchanged strict full-checkpoint rules.
 
-Optional [Windows/macOS exports](desktop-exports.md) package the same complete
+Optional [Windows/macOS exports](desktop-exports.md) default to the complete
 standalone player inside a Rust system-WebView window. Shared CLI/MCP/HTTP and
 Studio options expose native target availability, explicit application identity
 and launch receipts. Verified payloads and app-scoped native save slots survive
 relocation and relaunch. Host-only builds produce an unsigned macOS `.app` or
-Windows portable executable folder; signing, notarization, installers,
-auto-updates and a native GPU/simulation backend remain outside this scope.
+Windows portable executable folder; signing, notarization, installers and
+auto-updates remain outside this scope.
 [Acceptance](desktop-export-acceptance.json) records local macOS package/integrity
 and a real arm64 Mac WKWebView render/save/relaunch with identical snapshots and
 saved JSON across distinct loopback origins. Windows shell/CLI cross-target checks
-pass; actual Windows runtime, native physical input and audible output remain
-open. GitHub native jobs remain blocked by account billing limits.
+pass; that WebView acceptance does not establish actual Windows execution,
+OS input or audible output. GitHub native jobs remain blocked by account billing
+limits.
+
+The [native desktop player](native-player.md), selected with `--backend native`,
+links the same Rust game factory and `engine_runtime` to the shared wgpu renderer.
+It adds keyboard/mouse mapping, bounded shared-layout UI painting, CPAL clip
+output and native quick-save/load. Native packages contain game content without
+the browser runtime, although export currently stages through the common web
+exporter first. Gamepads, typed form widgets, authored-font shaping, streaming
+audio, independent audio speed and audio DSP/rooms/occlusion are explicitly
+unsupported. The [macOS acceptance](native-player-acceptance.json) records real
+Metal window execution, audio callbacks, disk-save relaunch and 26 exact Wasm
+simulation states. A separate OS keyboard/mouse check covers movement, UI,
+save/load, camera preservation and pause/resume. Public native exports and the
+existing WebView route have separate package/relaunch checks. These results do
+not claim Windows execution, pixel/audio-sample parity or a speedup. See the
+contract for commands and per-build evidence limits.
 
 [Focused application discovery](discovery.md) exposes bounded catalog search and
 exact descriptor/JSON-pointer lookup through CLI, MCP and HTTP. It uses the

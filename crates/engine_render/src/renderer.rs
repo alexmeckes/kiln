@@ -1,5 +1,5 @@
-//! WebGPU/WebGL2 scene presentation, deliberately independent of game rules.
-use crate::error;
+//! Shared native/WebGPU/WebGL2 scene presentation, independent of game rules.
+use crate::{Admission, RenderError, error, platform};
 use bytemuck::{Pod, Zeroable};
 use engine_core::RenderEntity;
 use glam::{Mat4, Vec2, Vec3};
@@ -9,7 +9,6 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
 };
-use wasm_bindgen::prelude::*;
 use wgpu::util::DeviceExt;
 #[path = "renderer_camera.rs"]
 mod camera;
@@ -65,6 +64,9 @@ mod transform;
 use transform::entity_matrix;
 #[path = "renderer_skin.rs"]
 mod skin;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "renderer_ui_overlay.rs"]
+mod ui_overlay;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -262,7 +264,12 @@ struct ScenePipelines {
 }
 
 pub struct SceneRenderer {
+    #[cfg(target_arch = "wasm32")]
     canvas: web_sys::HtmlCanvasElement,
+    #[cfg(not(target_arch = "wasm32"))]
+    logical_size: [f32; 2],
+    #[cfg(not(target_arch = "wasm32"))]
+    ui_overlay: ui_overlay::Overlay,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -357,10 +364,11 @@ pub struct SceneRenderer {
 }
 
 impl SceneRenderer {
+    #[cfg(target_arch = "wasm32")]
     pub async fn create(
         canvas: web_sys::HtmlCanvasElement,
         backend: &str,
-    ) -> Result<SceneRenderer, JsValue> {
+    ) -> Result<SceneRenderer, RenderError> {
         let requested = match backend {
             "auto" => wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL,
             "webgpu" => {
@@ -387,6 +395,28 @@ impl SceneRenderer {
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
             .map_err(error)?;
+        let size = [canvas.width(), canvas.height()];
+        Self::create_for_surface(instance, surface, size, backend, canvas).await
+    }
+
+    /// Create the same scene renderer on a host-owned native window surface.
+    /// The surface must retain its window owner (for example an `Arc<Window>`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn create_native(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        size: [u32; 2],
+    ) -> Result<Self, RenderError> {
+        Self::create_for_surface(instance, surface, size, "native").await
+    }
+
+    async fn create_for_surface(
+        instance: wgpu::Instance,
+        surface: wgpu::Surface<'static>,
+        size: [u32; 2],
+        backend: &str,
+        #[cfg(target_arch = "wasm32")] canvas: web_sys::HtmlCanvasElement,
+    ) -> Result<Self, RenderError> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::LowPower,
@@ -418,7 +448,7 @@ impl SceneRenderer {
         let validation_fault = fault.clone();
         device.on_uncaptured_error(Arc::new(move |gpu_error| {
             let message = format!("GPU validation error: {gpu_error}");
-            web_sys::console::error_1(&JsValue::from_str(&message));
+            platform::log_error(&message);
             if let Ok(mut slot) = validation_fault.lock() {
                 *slot = Some(message);
             }
@@ -431,8 +461,8 @@ impl SceneRenderer {
                 ));
             }
         });
-        let width = canvas.width().clamp(1, max_dimension);
-        let height = canvas.height().clamp(1, max_dimension);
+        let width = size[0].clamp(1, max_dimension);
+        let height = size[1].clamp(1, max_dimension);
         let mut config = surface
             .get_default_config(&adapter, width, height)
             .ok_or_else(|| error("No supported surface format"))?;
@@ -852,8 +882,15 @@ impl SceneRenderer {
                 ..Default::default()
             },
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        let ui_overlay = ui_overlay::Overlay::new(&device, config.format);
         let mut result = Self {
+            #[cfg(target_arch = "wasm32")]
             canvas,
+            #[cfg(not(target_arch = "wasm32"))]
+            logical_size: [width as f32, height as f32],
+            #[cfg(not(target_arch = "wasm32"))]
+            ui_overlay,
             surface,
             device,
             queue,
@@ -949,6 +986,49 @@ impl SceneRenderer {
         result.update_camera();
         Ok(result)
     }
+    fn logical_viewport(&self) -> [f32; 2] {
+        #[cfg(target_arch = "wasm32")]
+        {
+            [
+                self.canvas.client_width().max(1) as f32,
+                self.canvas.client_height().max(1) as f32,
+            ]
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.logical_size
+        }
+    }
+
+    /// Set logical UI units separately from physical surface pixels (HiDPI).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_logical_size(&mut self, size: [f32; 2]) -> Result<(), RenderError> {
+        if size.iter().any(|value| !value.is_finite() || *value <= 0.) {
+            return Err(error(
+                "Logical viewport dimensions must be finite and positive",
+            ));
+        }
+        self.logical_size = size;
+        Ok(())
+    }
+
+    /// Upload straight-alpha, sRGB RGBA8 UI pixels. UI remains host-owned presentation.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_ui_overlay(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<(), RenderError> {
+        self.ui_overlay
+            .upload(&self.device, &self.queue, [width, height], rgba)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn clear_ui_overlay(&mut self) {
+        self.ui_overlay.clear();
+    }
+
     pub fn capabilities_json(&self) -> String {
         let mut value = self.capabilities.clone();
         value["skinning"] = serde_json::json!({"gpu":true,"influences":4,"joints_per_skin":64,
@@ -1120,17 +1200,17 @@ impl SceneRenderer {
     /// Bounded world-to-canvas debug projection. Returned X/Y are normalized
     /// top-left coordinates; Z is clip depth. Null means behind or depth-clipped.
     /// This observes the render camera only and never reads or writes gameplay.
-    pub fn project_world_points(&self, json: &str) -> Result<String, JsValue> {
+    pub fn project_world_points(&self, json: &str) -> Result<String, RenderError> {
         self.camera
             .project_points_json(self.aspect(), json)
             .map_err(error)
     }
-    pub fn set_camera(&mut self, json: &str) -> Result<(), JsValue> {
+    pub fn set_camera(&mut self, json: &str) -> Result<(), RenderError> {
         self.camera = Camera::parse(json).map_err(error)?;
         self.update_camera();
         Ok(())
     }
-    pub fn set_projection(&mut self, projection: &str) -> Result<(), JsValue> {
+    pub fn set_projection(&mut self, projection: &str) -> Result<(), RenderError> {
         self.camera.perspective = match projection {
             "perspective" => true,
             "orthographic" => false,
@@ -1145,7 +1225,7 @@ impl SceneRenderer {
         self.update_camera();
         Ok(())
     }
-    pub fn orbit(&mut self, dx: f32, dy: f32) -> Result<(), JsValue> {
+    pub fn orbit(&mut self, dx: f32, dy: f32) -> Result<(), RenderError> {
         finite_pair(dx, dy)?;
         if self.camera.flat_2d {
             return Ok(());
@@ -1161,7 +1241,7 @@ impl SceneRenderer {
         center_x: f32,
         center_y: f32,
         height: f32,
-    ) -> Result<(), JsValue> {
+    ) -> Result<(), RenderError> {
         finite_pair(center_x, center_y)?;
         if center_x.abs() > 100_000.
             || center_y.abs() > 100_000.
@@ -1185,7 +1265,7 @@ impl SceneRenderer {
         Ok(())
     }
     /// Normalized canvas coordinates have top-left origin. Intersect the world XY plane at Z.
-    pub fn screen_to_world_2d(&self, nx: f32, ny: f32, z: f32) -> Result<String, JsValue> {
+    pub fn screen_to_world_2d(&self, nx: f32, ny: f32, z: f32) -> Result<String, RenderError> {
         finite_pair(nx, ny)?;
         if !z.is_finite() || z.abs() > 100_000. {
             return Err(error("2D plane Z must be finite and bounded"));
@@ -1200,7 +1280,7 @@ impl SceneRenderer {
         }
         Ok(serde_json::json!((origin + direction * distance).to_array()).to_string())
     }
-    pub fn pan(&mut self, dx: f32, dy: f32) -> Result<(), JsValue> {
+    pub fn pan(&mut self, dx: f32, dy: f32) -> Result<(), RenderError> {
         finite_pair(dx, dy)?;
         self.camera
             .pan(dx.clamp(-2., 2.), dy.clamp(-2., 2.), self.aspect());
@@ -1211,7 +1291,7 @@ impl SceneRenderer {
         self.update_camera();
         Ok(())
     }
-    pub fn zoom(&mut self, delta: f32) -> Result<(), JsValue> {
+    pub fn zoom(&mut self, delta: f32) -> Result<(), RenderError> {
         if !delta.is_finite() {
             return Err(error("Zoom delta must be finite"));
         }
@@ -1221,7 +1301,7 @@ impl SceneRenderer {
         self.update_camera();
         Ok(())
     }
-    pub fn frame_bounds(&mut self, min_json: &str, max_json: &str) -> Result<(), JsValue> {
+    pub fn frame_bounds(&mut self, min_json: &str, max_json: &str) -> Result<(), RenderError> {
         let min = parse_vector(min_json)?;
         let max = parse_vector(max_json)?;
         if min.cmpgt(max).any() {
@@ -1288,7 +1368,7 @@ impl SceneRenderer {
         &self,
         entities: &[RenderEntity],
         id: &str,
-    ) -> Result<String, JsValue> {
+    ) -> Result<String, RenderError> {
         let entity = entities
             .iter()
             .find(|e| e.id == id)
@@ -1305,7 +1385,7 @@ impl SceneRenderer {
         };
         Ok(skin::bounds(points).map(|(min,max)| serde_json::json!({"min":min.to_array(),"max":max.to_array(),"space":"world","deformed":entity.skin.is_some() || entity.sprite_skin.is_some() || entity.morph_weights.is_some()})).unwrap_or(serde_json::Value::Null).to_string())
     }
-    pub fn ground_point(&self, nx: f32, ny: f32, plane_y: f32) -> Result<String, JsValue> {
+    pub fn ground_point(&self, nx: f32, ny: f32, plane_y: f32) -> Result<String, RenderError> {
         finite_pair(nx, ny)?;
         if !plane_y.is_finite() {
             return Err(error("Ground plane must be finite"));
@@ -1320,7 +1400,7 @@ impl SceneRenderer {
         }
         Ok(serde_json::json!((origin + direction * distance).to_array()).to_string())
     }
-    pub fn set_environment(&mut self, json: &str) -> Result<(), JsValue> {
+    pub fn set_environment(&mut self, json: &str) -> Result<(), RenderError> {
         let value: serde_json::Value = serde_json::from_str(json).map_err(error)?;
         let direction = if value.get("light_direction").is_some() {
             camera::vector(&value["light_direction"]).map_err(error)?
@@ -1373,7 +1453,7 @@ impl SceneRenderer {
         self.shadows = shadows;
         Ok(())
     }
-    pub fn import_glb(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, JsValue> {
+    pub fn import_glb(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, RenderError> {
         if asset_id.len() != 64
             || !asset_id
                 .bytes()
@@ -1552,7 +1632,7 @@ impl SceneRenderer {
         Ok(metadata)
     }
     /// Device-cache observation only. No simulation, decoding or allocation.
-    pub fn has_render_asset(&self, kind: &str, id: &str) -> Result<bool, JsValue> {
+    pub fn has_render_asset(&self, kind: &str, id: &str) -> Result<bool, RenderError> {
         match kind {
             "mesh" => Ok(self.assets.contains_key(id)),
             "texture" => Ok(self.textures.contains_key(id)),
@@ -1561,7 +1641,7 @@ impl SceneRenderer {
         }
     }
     /// Import one PNG/JPEG image in color and data representations. Replacement is atomic.
-    pub fn import_texture(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, JsValue> {
+    pub fn import_texture(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, RenderError> {
         if asset_id.len() != 64
             || !asset_id
                 .bytes()
@@ -1682,7 +1762,7 @@ impl SceneRenderer {
         serde_json::json!({"meshes":meshes,"textures":textures,"programs":programs}).to_string()
     }
 
-    pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), JsValue> {
+    pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), RenderError> {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct References {
@@ -1798,7 +1878,7 @@ impl SceneRenderer {
         self.assets.remove(asset_id);
     }
     /// Validate dormant authored mesh effects too, before a future burst can reveal an unsupported asset.
-    pub fn validate_particle_mesh_assets(&self, ids: &[String]) -> Result<(), JsValue> {
+    pub fn validate_particle_mesh_assets(&self, ids: &[String]) -> Result<(), RenderError> {
         for id in ids {
             let asset = self
                 .assets
@@ -1835,7 +1915,7 @@ impl SceneRenderer {
             .collect();
         serde_json::json!(missing).to_string()
     }
-    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), JsValue> {
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
         if width == 0 || height == 0 {
             return Ok(());
         }
@@ -2040,7 +2120,7 @@ impl SceneRenderer {
         start_y: f32,
         end_x: f32,
         end_y: f32,
-    ) -> Result<String, JsValue> {
+    ) -> Result<String, RenderError> {
         finite_pair(start_x, start_y)?;
         finite_pair(end_x, end_y)?;
         let axis = match axis {
@@ -2075,7 +2155,7 @@ impl SceneRenderer {
     /// A dedicated renderer/canvas keeps its camera and GPU cache independent.
     /// This method has no simulation reference and cannot advance effect clocks.
     /// Detached projection only: this method has no simulation or source authority.
-    pub fn draw_trails_preview_json(&mut self, json: &str) -> Result<(), JsValue> {
+    pub fn draw_trails_preview_json(&mut self, json: &str) -> Result<(), RenderError> {
         if json.len() > 2_000_000 {
             return Err(error("Trail preview JSON exceeds 2 MB"));
         }
@@ -2083,7 +2163,7 @@ impl SceneRenderer {
             serde_json::from_str(json).map_err(error)?;
         self.draw_entities_with_trails(&[], &[], &strips)
     }
-    pub fn draw_particles_preview_json(&mut self, json: &str) -> Result<(), JsValue> {
+    pub fn draw_particles_preview_json(&mut self, json: &str) -> Result<(), RenderError> {
         if json.len() > 2 * 1024 * 1024 {
             return Err(error("Particle preview exceeds 2 MiB"));
         }
@@ -2178,7 +2258,7 @@ impl SceneRenderer {
         pass.draw_indexed(0..mesh.count, 0, batch.start..batch.end);
     }
 
-    fn check_texture_budget(&self, additional: usize, bindings: usize) -> Result<(), JsValue> {
+    fn check_texture_budget(&self, additional: usize, bindings: usize) -> Result<(), RenderError> {
         // Include replaced entries: old resources stay alive until the new import is complete.
         let current: usize = self.textures.values().map(|a| a.bytes).sum::<usize>()
             + self.assets.values().map(|a| a.texture_bytes).sum::<usize>();
@@ -2200,7 +2280,7 @@ impl SceneRenderer {
         }
         Ok(())
     }
-    fn external_texture(&self, id: Option<&str>) -> Result<TextureKey, JsValue> {
+    fn external_texture(&self, id: Option<&str>) -> Result<TextureKey, RenderError> {
         match id {
             Some(id) if self.textures.contains_key(id) => Ok(TextureKey::External(id.into())),
             Some(id) => Err(error(format!(
@@ -2216,7 +2296,7 @@ impl SceneRenderer {
             TextureKey::Embedded(id, index) => &self.assets[id].textures[index],
         }
     }
-    fn admit_materials(&mut self, used: BTreeSet<MaterialKey>) -> Result<(), JsValue> {
+    fn admit_materials(&mut self, used: BTreeSet<MaterialKey>) -> Result<(), RenderError> {
         if used.len() > 2048 {
             return Err(error("Draw exceeds 2,048 distinct material bindings"));
         }
@@ -2280,7 +2360,7 @@ impl SceneRenderer {
         }
         Ok(())
     }
-    fn validate_environment(&self, entities: &[RenderEntity]) -> Result<(), JsValue> {
+    fn validate_environment(&self, entities: &[RenderEntity]) -> Result<(), RenderError> {
         environment::frame(entities).map_err(error)?;
         for e in entities {
             for texture in [
@@ -2311,7 +2391,7 @@ impl SceneRenderer {
         mut key: MaterialKey,
         entity: &RenderEntity,
         selected: Option<environment::Selection<'_>>,
-    ) -> Result<MaterialKey, JsValue> {
+    ) -> Result<MaterialKey, RenderError> {
         let mut values = [0.; 52];
         if let Some(selected) = selected {
             key.environment_texture = self.external_texture(Some(selected.texture))?;
@@ -2350,7 +2430,7 @@ impl SceneRenderer {
         &self,
         mut key: MaterialKey,
         surface: Option<&engine_model::SurfaceDefinition>,
-    ) -> Result<MaterialKey, JsValue> {
+    ) -> Result<MaterialKey, RenderError> {
         let Some(surface) = surface else {
             return Ok(key);
         };
@@ -2384,7 +2464,7 @@ impl SceneRenderer {
         &self,
         surface: Option<&engine_model::SurfaceDefinition>,
         normal_texture: Option<&str>,
-    ) -> Result<MaterialKey, JsValue> {
+    ) -> Result<MaterialKey, RenderError> {
         let mut textures = std::array::from_fn(|_| TextureKey::White);
         textures[1] = self.external_texture(normal_texture)?;
         self.attach_surface(
@@ -2396,7 +2476,7 @@ impl SceneRenderer {
         &mut self,
         id: &str,
         bytes: &[u8],
-    ) -> Result<js_sys::Promise, JsValue> {
+    ) -> Result<Admission, RenderError> {
         use sha2::{Digest, Sha256};
         if id.len() != 64 || format!("{:x}", Sha256::digest(bytes)) != id {
             return Err(error(
@@ -2411,20 +2491,24 @@ impl SceneRenderer {
         })?;
         let mut cache = self.programs.borrow_mut();
         if let Some(program) = cache.programs.get(id) {
-            return Ok(js_sys::Promise::resolve(&JsValue::from_str(
-                &program.metadata,
-            )));
+            return Ok(platform::ready(Some(program.metadata.clone())));
         }
         if let Some(pending) = cache
             .tickets
             .values()
             .find(|pending| pending.id == id && pending.epoch == cache.epoch)
         {
+            #[cfg(target_arch = "wasm32")]
             return Ok(pending
                 .promise
                 .as_ref()
                 .expect("staged promise is installed synchronously")
                 .clone());
+            #[cfg(not(target_arch = "wasm32"))]
+            return Err(error(format!(
+                "Material program {} already has pending admission; await its future",
+                pending.id
+            )));
         }
         if cache.programs.len() + cache.tickets.len() >= program_gpu::MAX_PROGRAMS
             || cache
@@ -2453,6 +2537,7 @@ impl SceneRenderer {
                 id: id.into(),
                 epoch,
                 bytes: bytes.len(),
+                #[cfg(target_arch = "wasm32")]
                 promise: None,
             },
         );
@@ -2479,11 +2564,16 @@ impl SceneRenderer {
         let allocated = allocation.pop();
         let state = self.programs.clone();
         let id = id.to_owned();
-        let promise = wasm_bindgen_futures::future_to_promise(async move {
+        let cancelled = state.clone();
+        let mut reservation = platform::Reservation::new(move || {
+            cancelled.borrow_mut().tickets.remove(&generation);
+        });
+        let promise = platform::admission(async move {
             let failure = checked.await;
             let allocation_failure = allocated.await;
             let mut cache = state.borrow_mut();
             let owns_ticket = cache.tickets.remove(&generation).is_some();
+            reservation.disarm();
             if let Some(failure) = failure.or(allocation_failure) {
                 return Err(error(format!(
                     "Material program failed real mesh/shadow/sprite GPU validation: {failure}"
@@ -2492,16 +2582,19 @@ impl SceneRenderer {
             if cache.epoch != epoch || !owns_ticket {
                 return Err(error("Material program admission was superseded"));
             }
-            let result = JsValue::from_str(&candidate.metadata);
+            let result = Some(candidate.metadata.clone());
             cache.programs.insert(id, candidate);
             Ok(result)
         });
-        self.programs
-            .borrow_mut()
-            .tickets
-            .get_mut(&generation)
-            .expect("reserved admission exists")
-            .promise = Some(promise.clone());
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.programs
+                .borrow_mut()
+                .tickets
+                .get_mut(&generation)
+                .expect("reserved admission exists")
+                .promise = Some(promise.clone());
+        }
         Ok(promise)
     }
     pub fn missing_material_programs(&self, entities: &[RenderEntity]) -> String {
@@ -2517,7 +2610,7 @@ impl SceneRenderer {
     fn authored_material(
         &self,
         e: &RenderEntity,
-    ) -> Result<(material::Values, MaterialKey), JsValue> {
+    ) -> Result<(material::Values, MaterialKey), RenderError> {
         let features = e.material_features.as_ref();
         let values = features.map(material::Values::authored).unwrap_or_default();
         let textures = [
@@ -2570,7 +2663,7 @@ impl SceneRenderer {
             &self.scene_ldr
         }
     }
-    pub fn set_presentation_time(&mut self, seconds: f32) -> Result<(), JsValue> {
+    pub fn set_presentation_time(&mut self, seconds: f32) -> Result<(), RenderError> {
         if !seconds.is_finite() || !(0. ..=1_000_000.).contains(&seconds) {
             return Err(error(
                 "Presentation time must be finite within 0..1000000 seconds",
@@ -2582,7 +2675,7 @@ impl SceneRenderer {
     fn selected_render_config(
         &self,
         entities: &[RenderEntity],
-    ) -> Result<engine_model::RenderPipeline, JsValue> {
+    ) -> Result<engine_model::RenderPipeline, RenderError> {
         let mut authored = entities
             .iter()
             .filter(|entity| entity.active)
@@ -2609,7 +2702,7 @@ impl SceneRenderer {
     pub fn prepare_scene_render_pipeline(
         &mut self,
         entities: &[RenderEntity],
-    ) -> Result<js_sys::Promise, JsValue> {
+    ) -> Result<Admission, RenderError> {
         // Reject malformed raw presentation before touching the prepared target cache.
         lighting2d::extract(entities).map_err(error)?;
         sprites::validate(entities).map_err(error)?;
@@ -2617,7 +2710,7 @@ impl SceneRenderer {
         self.validate_environment(entities)?;
         self.stage_render_pipeline(self.selected_render_config(entities)?, false)
     }
-    pub fn configure_render_pipeline(&mut self, json: &str) -> Result<js_sys::Promise, JsValue> {
+    pub fn configure_render_pipeline(&mut self, json: &str) -> Result<Admission, RenderError> {
         if json.len() > 64 * 1024 {
             return Err(error("Render configuration exceeds 64 KiB"));
         }
@@ -2627,7 +2720,7 @@ impl SceneRenderer {
         self.stage_render_pipeline(config, true)
     }
     /// Prepare speculative targets without selecting the manual or active view.
-    pub fn prepare_render_pipeline_hint(&mut self, json: &str) -> Result<js_sys::Promise, JsValue> {
+    pub fn prepare_render_pipeline_hint(&mut self, json: &str) -> Result<Admission, RenderError> {
         if json.len() > 64 * 1024 {
             return Err(error("Render configuration exceeds 64 KiB"));
         }
@@ -2665,7 +2758,7 @@ impl SceneRenderer {
         &mut self,
         config: engine_model::RenderPipeline,
         manual: bool,
-    ) -> Result<js_sys::Promise, JsValue> {
+    ) -> Result<Admission, RenderError> {
         config.validate().map_err(error)?;
         let hdr = post::hdr_enabled(&config, self.hdr_supported).map_err(error)?;
         let size = [self.config.width, self.config.height];
@@ -2677,7 +2770,7 @@ impl SceneRenderer {
             if manual {
                 cache.manual = config;
             }
-            return Ok(js_sys::Promise::resolve(&JsValue::UNDEFINED));
+            return Ok(platform::ready(None));
         }
         let bytes =
             post::validate_allocation(&config, size, hdr, self.max_dimension).map_err(error)?;
@@ -2694,11 +2787,16 @@ impl SceneRenderer {
         let checked = scope.pop();
         let allocated = allocation.pop();
         let state = self.render_cache.clone();
-        Ok(wasm_bindgen_futures::future_to_promise(async move {
+        let cancelled = state.clone();
+        let mut reservation = platform::Reservation::new(move || {
+            cancelled.borrow_mut().pending_bytes -= bytes;
+        });
+        Ok(platform::admission(async move {
             let failure = checked.await;
             let allocation_failure = allocated.await;
             let mut cache = state.borrow_mut();
             cache.pending_bytes -= bytes;
+            reservation.disarm();
             if let Some(failure) = failure.or(allocation_failure) {
                 return Err(error(format!(
                     "Render configuration GPU admission failed: {failure}"
@@ -2711,14 +2809,14 @@ impl SceneRenderer {
                 cache.manual = config;
             }
             cache.commit(candidate);
-            Ok(JsValue::UNDEFINED)
+            Ok(None)
         }))
     }
     pub fn draw_entities(
         &mut self,
         entities: &[RenderEntity],
         particles: &[engine_features::ParticleRenderInstance],
-    ) -> Result<(), JsValue> {
+    ) -> Result<(), RenderError> {
         self.draw_entities_with_trails(entities, particles, &[])
     }
     pub fn draw_entities_with_trails(
@@ -2726,7 +2824,7 @@ impl SceneRenderer {
         entities: &[RenderEntity],
         particles: &[engine_features::ParticleRenderInstance],
         trails: &[engine_features::TrailRenderStrip],
-    ) -> Result<(), JsValue> {
+    ) -> Result<(), RenderError> {
         self.validate_environment(entities)?;
         for e in entities {
             if let Some(lod) = &e.mesh_lod {
@@ -2751,7 +2849,7 @@ impl SceneRenderer {
         self.active_hdr = prepared.hdr;
         self.post_pass_count = 0;
         self.view_receipts.clear();
-        let result: Result<(), JsValue> = (|| {
+        let result: Result<(), RenderError> = (|| {
             // draw_view submits before the next view writes shared camera,
             // light and instance buffers. Encoding all views and submitting
             // only once would let earlier views observe the final camera.
@@ -2825,6 +2923,8 @@ impl SceneRenderer {
             &view,
             [self.config.width, self.config.height],
         );
+        #[cfg(not(target_arch = "wasm32"))]
+        self.ui_overlay.draw(&mut encoder, &view);
         self.queue.submit([encoder.finish()]);
         self.queue.present(frame);
         self.render_cache.borrow_mut().active_key = key;
@@ -2855,7 +2955,7 @@ impl SceneRenderer {
             self.camera.ortho_height * 0.14
         }
     }
-    fn prepare_terrain(&mut self, entities: &[RenderEntity]) -> Result<(), JsValue> {
+    fn prepare_terrain(&mut self, entities: &[RenderEntity]) -> Result<(), RenderError> {
         let sources = terrain::sources(entities).map_err(error)?;
         // Prepare every CPU candidate before touching GPU/cache state. Preserve the
         // last admitted scene plus at most one bounded speculative candidate.
@@ -2986,10 +3086,7 @@ impl SceneRenderer {
             settings.height,
             settings.minimum_width,
             settings.viewport_insets,
-            [
-                self.canvas.client_width().max(1) as f32,
-                self.canvas.client_height().max(1) as f32,
-            ],
+            self.logical_viewport(),
             self.aspect(),
         );
         self.update_camera();
@@ -3151,7 +3248,7 @@ impl SceneRenderer {
         trail_strips: &[engine_features::TrailRenderStrip],
         target: &post::Target,
         settings: &engine_model::PostProcessSettings,
-    ) -> Result<(), JsValue> {
+    ) -> Result<(), RenderError> {
         let hidden: BTreeSet<_> = entities
             .iter()
             .filter(|e| !e.active)
@@ -3271,7 +3368,7 @@ impl SceneRenderer {
                 continue;
             }
             let mut source = Vec::new();
-            let mut append = |mesh: &Mesh, model: Mat4| -> Result<(), JsValue> {
+            let mut append = |mesh: &Mesh, model: Mat4| -> Result<(), RenderError> {
                 decal_input += mesh.triangles.len() / 3;
                 if decal_input > decals::MAX_INPUT {
                     return Err(error("Decal view exceeds 131072 receiver triangles"));
@@ -4299,14 +4396,14 @@ impl SceneRenderer {
     }
 }
 
-fn finite_pair(x: f32, y: f32) -> Result<(), JsValue> {
+fn finite_pair(x: f32, y: f32) -> Result<(), RenderError> {
     if !x.is_finite() || !y.is_finite() || x.abs() > 100_000. || y.abs() > 100_000. {
         Err(error("Coordinates must be finite and bounded"))
     } else {
         Ok(())
     }
 }
-fn parse_vector(json: &str) -> Result<Vec3, JsValue> {
+fn parse_vector(json: &str) -> Result<Vec3, RenderError> {
     let value = serde_json::from_str(json).map_err(error)?;
     camera::vector(&value).map_err(error)
 }
@@ -4680,3 +4777,7 @@ fn line_pipeline_fn(
         cache: None,
     })
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "renderer_tests.rs"]
+mod tests;

@@ -76,6 +76,9 @@ fn run() -> Result<()> {
     #[cfg(not(target_os = "macos"))]
     let resources = directory.to_owned();
     let package = verify_package(&resources.join("desktop.json"), &resources.join("player"))?;
+    if package.config.backend == engine_desktop::RendererBackend::Native {
+        return Err("Native packages require the native player executable".into());
+    }
     if options.verify {
         println!(
             "{}",

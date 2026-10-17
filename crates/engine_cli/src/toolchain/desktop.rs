@@ -9,7 +9,12 @@ use crate::{
     store::{digest, read_bounded},
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::Path, process::Command};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError> {
     let sdk = fs::canonicalize(sdk).map_err(|error| CliError::io(sdk, error))?;
@@ -153,7 +158,12 @@ fn fingerprint(sdk: &Path, host: &str) -> Result<String, CliError> {
         false,
     )?;
     cargo_config_inputs(sdk, &mut files)?;
-    let environment: BTreeMap<String, String> = std::env::vars()
+    let environment = compiler_environment();
+    Ok(digest(&serde_json::to_vec(&json!({"files":files,"environment":environment,"toolchain":"1.98.1","target_os":std::env::consts::OS,"target_triple":host,"profile":"release","features":["shell"]})).map_err(crate::serialization_error)?))
+}
+
+fn compiler_environment() -> BTreeMap<String, String> {
+    std::env::vars()
         .filter(|(name, _)| {
             name.starts_with("CARGO_PROFILE_")
                 || name.starts_with("CARGO_BUILD_")
@@ -168,8 +178,522 @@ fn fingerprint(sdk: &Path, host: &str) -> Result<String, CliError> {
                 ]
                 .contains(&name.as_str())
         })
-        .collect();
-    Ok(digest(&serde_json::to_vec(&json!({"files":files,"environment":environment,"toolchain":"1.98.1","target_os":std::env::consts::OS,"target_triple":host,"profile":"release","features":["shell"]})).map_err(crate::serialization_error)?))
+        .collect()
+}
+
+fn native_contract(message: impl Into<String>) -> CliError {
+    CliError::new("native_build_contract", message, json!({}))
+}
+
+fn manifest_value(path: &Path) -> Result<toml::Value, CliError> {
+    let bytes = read_bounded(path, 4 * 1024 * 1024)?;
+    toml::from_str(std::str::from_utf8(&bytes).map_err(|e| native_contract(e.to_string()))?)
+        .map_err(|e| native_contract(format!("{}: {e}", path.display())))
+}
+
+/// Cargo resolves dependency and patch paths relative to their declaring manifest.
+/// A generated workspace must preserve that origin, including inherited entries.
+fn rebase_dependencies(value: &mut toml::Value, base: &Path) -> Result<(), CliError> {
+    if let Some(entries) = value.as_table_mut() {
+        for dependency in entries
+            .iter_mut()
+            .filter_map(|(_, value)| value.as_table_mut())
+        {
+            if let Some(path) = dependency.get("path").and_then(toml::Value::as_str) {
+                let path = fs::canonicalize(base.join(path))
+                    .map_err(|e| CliError::io(&base.join(path), e))?;
+                dependency.insert(
+                    "path".into(),
+                    toml::Value::String(path.to_string_lossy().into()),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rebase_dependency_sections(value: &mut toml::Value, base: &Path) -> Result<(), CliError> {
+    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(dependencies) = value.get_mut(section) {
+            rebase_dependencies(dependencies, base)?;
+        }
+    }
+    if let Some(targets) = value.get_mut("target").and_then(toml::Value::as_table_mut) {
+        for target in targets.iter_mut().map(|(_, value)| value) {
+            rebase_dependency_sections(target, base)?;
+        }
+    }
+    Ok(())
+}
+
+fn native_application_manifest(project: &Path) -> Result<PathBuf, CliError> {
+    let usual = project.join("app_native/Cargo.toml");
+    if usual.is_file()
+        && manifest_value(&usual)?
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(toml::Value::as_str)
+            == Some("engine_project_native")
+    {
+        return Ok(usual);
+    }
+    let mut sources = BTreeMap::new();
+    source_files(project, project, &mut sources, "project", false)?;
+    let mut selected = None;
+    for key in sources.keys().filter(|key| key.ends_with("/Cargo.toml")) {
+        let path = project.join(key.strip_prefix("project/").expect("project source prefix"));
+        if manifest_value(&path)?
+            .get("package")
+            .and_then(|p| p.get("name"))
+            .and_then(toml::Value::as_str)
+            == Some("engine_project_native")
+            && selected.replace(path).is_some()
+        {
+            return Err(native_contract(
+                "Multiple engine_project_native package manifests",
+            ));
+        }
+    }
+    selected.ok_or_else(|| {
+        native_contract("Native export requires the project's engine_project_native package")
+    })
+}
+
+fn native_wrapper_manifest(project: &Path, sdk: &Path) -> Result<String, CliError> {
+    let root = manifest_value(&project.join("Cargo.toml"))?;
+    let original = native_application_manifest(project)?;
+    let base = original.parent().expect("manifest has parent");
+    let mut application = manifest_value(&original)?;
+    let build = application.get("package").and_then(|p| p.get("build"));
+    if build.is_some_and(|value| value != &toml::Value::Boolean(false))
+        || (build.is_none() && base.join("build.rs").exists())
+    {
+        return Err(native_contract(
+            "Native export does not replay application-wrapper build scripts; keep application registration in game::application",
+        ));
+    }
+    let workspace = root
+        .get("workspace")
+        .ok_or_else(|| native_contract("Native export requires the project Cargo workspace"))?;
+    let resolver = workspace
+        .get("resolver")
+        .and_then(toml::Value::as_str)
+        .ok_or_else(|| native_contract("Native export requires an explicit workspace resolver"))?;
+    rebase_dependency_sections(&mut application, base)?;
+    let dependencies = application
+        .get("dependencies")
+        .and_then(toml::Value::as_table)
+        .ok_or_else(|| {
+            native_contract("Native application requires an explicit game dependency")
+        })?;
+    if !dependencies.contains_key("game") || dependencies.contains_key("engine_desktop") {
+        return Err(native_contract(
+            "Native application requires game and must not replace the engine_desktop host dependency",
+        ));
+    }
+    let mut wrapper = toml::map::Map::new();
+    let mut package = toml::Value::try_from(BTreeMap::from([
+        ("name", "engine_native_application"),
+        ("version", "0.1.0"),
+        ("edition", "2024"),
+    ]))
+    .map_err(|e| native_contract(e.to_string()))?;
+    let package_table = package.as_table_mut().expect("package table");
+    package_table.insert("build".into(), toml::Value::Boolean(false));
+    package_table.insert("autobins".into(), toml::Value::Boolean(false));
+    package_table.insert("autolib".into(), toml::Value::Boolean(false));
+    wrapper.insert("package".into(), package);
+    wrapper.insert(
+        "bin".into(),
+        toml::Value::Array(vec![
+            toml::Value::try_from(BTreeMap::from([
+                ("name", "engine-native"),
+                ("path", "src/main.rs"),
+            ]))
+            .map_err(|e| native_contract(e.to_string()))?,
+        ]),
+    );
+    let mut generated_workspace = toml::map::Map::new();
+    generated_workspace.insert("resolver".into(), toml::Value::String(resolver.into()));
+    for key in ["dependencies", "package", "lints"] {
+        if let Some(value) = workspace.get(key) {
+            let mut value = value.clone();
+            if key == "dependencies" {
+                rebase_dependencies(&mut value, project)?;
+            }
+            generated_workspace.insert(key.into(), value);
+        }
+    }
+    wrapper.insert("workspace".into(), toml::Value::Table(generated_workspace));
+    for key in ["dependencies", "target", "features"] {
+        if let Some(value) = application.get(key) {
+            wrapper.insert(key.into(), value.clone());
+        }
+    }
+    // Retain the native application's entire dependency feature union, not only
+    // its direct game dependency. For example another dependency may enable a
+    // feature used by a gameplay library without changing its catalog schema.
+    let host_dependency = toml::Value::try_from(BTreeMap::from([
+        (
+            "path",
+            toml::Value::String(sdk.join("crates/engine_desktop").to_string_lossy().into()),
+        ),
+        (
+            "features",
+            toml::Value::Array(vec![toml::Value::String("native".into())]),
+        ),
+        ("default-features", toml::Value::Boolean(false)),
+    ]))
+    .map_err(|e| native_contract(e.to_string()))?;
+    wrapper
+        .get_mut("dependencies")
+        .and_then(toml::Value::as_table_mut)
+        .expect("native app dependency table")
+        .insert("engine_desktop".into(), host_dependency);
+    for key in ["profile", "patch", "replace"] {
+        if let Some(value) = root.get(key) {
+            let mut value = value.clone();
+            if key == "replace" {
+                rebase_dependencies(&mut value, project)?;
+            }
+            if key == "patch" {
+                for registry in value
+                    .as_table_mut()
+                    .ok_or_else(|| native_contract("Invalid Cargo patch table"))?
+                    .iter_mut()
+                    .map(|(_, value)| value)
+                {
+                    rebase_dependencies(registry, project)?;
+                }
+            }
+            wrapper.insert(key.into(), value);
+        }
+    }
+    toml::to_string(&wrapper).map_err(|e| native_contract(e.to_string()))
+}
+
+// Name, version, registry/git source and checksum identify one resolved package.
+type NativeLockedPackage = (String, String, String, String);
+type NativeLockGraph = BTreeMap<NativeLockedPackage, BTreeSet<NativeLockedPackage>>;
+
+fn native_lock_graph(bytes: &[u8]) -> Result<NativeLockGraph, CliError> {
+    let document: toml::Value =
+        toml::from_str(std::str::from_utf8(bytes).map_err(|e| native_contract(e.to_string()))?)
+            .map_err(|e| native_contract(e.to_string()))?;
+    let mut declarations = BTreeMap::new();
+    for package in document
+        .get("package")
+        .and_then(toml::Value::as_array)
+        .ok_or_else(|| native_contract("Cargo lock has no packages"))?
+    {
+        let field = |name: &str| {
+            package
+                .get(name)
+                .and_then(toml::Value::as_str)
+                .unwrap_or("")
+                .to_owned()
+        };
+        let identity = (
+            field("name"),
+            field("version"),
+            field("source"),
+            field("checksum"),
+        );
+        if identity.0.is_empty() || identity.1.is_empty() {
+            return Err(native_contract(
+                "Cargo lock package requires name and version",
+            ));
+        }
+        let dependencies = package
+            .get("dependencies")
+            .map(|value| {
+                value
+                    .as_array()
+                    .ok_or_else(|| native_contract("Invalid Cargo lock dependency list"))?
+                    .iter()
+                    .map(|value| {
+                        value
+                            .as_str()
+                            .ok_or_else(|| native_contract("Invalid Cargo lock dependency"))
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        if declarations.insert(identity, dependencies).is_some() {
+            return Err(native_contract("Duplicate Cargo lock package"));
+        }
+    }
+    declarations
+        .iter()
+        .map(|(identity, dependencies)| {
+            let dependencies = dependencies
+                .iter()
+                .map(|dependency| {
+                    // Cargo adds version/source qualifiers when a new host
+                    // dependency makes a previously bare name ambiguous.
+                    let fields = dependency.split_whitespace().collect::<Vec<_>>();
+                    if fields.is_empty() || fields.len() > 3 {
+                        return Err(native_contract("Invalid Cargo lock dependency identity"));
+                    }
+                    let source = fields
+                        .get(2)
+                        .map(|source| {
+                            source
+                                .strip_prefix('(')
+                                .and_then(|source| source.strip_suffix(')'))
+                                .ok_or_else(|| {
+                                    native_contract("Invalid Cargo lock dependency source")
+                                })
+                        })
+                        .transpose()?;
+                    let mut matches = declarations.keys().filter(|candidate| {
+                        candidate.0 == fields[0]
+                            && fields.get(1).is_none_or(|version| candidate.1 == *version)
+                            && source.is_none_or(|source| candidate.2 == source)
+                    });
+                    let resolved = matches.next().cloned().ok_or_else(|| {
+                        native_contract(format!("Unresolved Cargo lock dependency: {dependency}"))
+                    })?;
+                    if matches.next().is_some() {
+                        return Err(native_contract(format!(
+                            "Ambiguous Cargo lock dependency: {dependency}"
+                        )));
+                    }
+                    Ok(resolved)
+                })
+                .collect::<Result<_, CliError>>()?;
+            Ok((identity.clone(), dependencies))
+        })
+        .collect()
+}
+
+/// Host-only packages and additional versions may be added. Shared packages
+/// retain their old identities and dependency resolutions, even when Cargo must
+/// qualify names that were unambiguous in the original project's lock.
+fn validate_native_lock(original: &[u8], resolved: &[u8]) -> Result<(), CliError> {
+    let before = native_lock_graph(original)?;
+    let after = native_lock_graph(resolved)?;
+    for (package, dependencies) in &before {
+        // Removing the unused Wasm wrapper can prune entire package names.
+        if !after.keys().any(|candidate| candidate.0 == package.0) {
+            continue;
+        }
+        let Some(current_dependencies) = after.get(package) else {
+            return Err(CliError::new(
+                "native_dependency_changed",
+                "Native host resolution changed an existing locked package; update and rebuild the project before exporting",
+                json!({"package":package}),
+            ));
+        };
+        for dependency in dependencies {
+            // Browser-only optional edges may disappear. An edge retained by
+            // name cannot silently resolve to an added host version instead.
+            if current_dependencies
+                .iter()
+                .any(|current| current.0 == dependency.0)
+                && !current_dependencies.contains(dependency)
+            {
+                return Err(CliError::new(
+                    "native_dependency_changed",
+                    "Native host resolution changed an existing dependency edge",
+                    json!({"package":package,"dependency":dependency,"resolved":current_dependencies}),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn native_sdk_inputs(sdk: &Path) -> Result<BTreeMap<String, String>, CliError> {
+    let mut files = BTreeMap::new();
+    source_files(sdk, &sdk.join("crates"), &mut files, "sdk", false)?;
+    for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
+        files.insert(
+            format!("sdk/{name}"),
+            digest(&read_bounded(&sdk.join(name), 4 * 1024 * 1024)?),
+        );
+    }
+    cargo_config_inputs(sdk, &mut files)?;
+    let environment = compiler_environment();
+    files.insert(
+        "compiler_environment".into(),
+        digest(&serde_json::to_vec(&environment).map_err(crate::serialization_error)?),
+    );
+    Ok(files)
+}
+
+fn generated_inputs(directory: &Path) -> Result<BTreeMap<String, String>, CliError> {
+    let mut files = BTreeMap::new();
+    for name in ["Cargo.toml", "Cargo.lock", "src/main.rs"] {
+        files.insert(
+            name.into(),
+            digest(&read_bounded(&directory.join(name), 4 * 1024 * 1024)?),
+        );
+    }
+    cargo_config_inputs(directory, &mut files)?;
+    Ok(files)
+}
+
+fn confined_executable(executable: &Path, target: &Path) -> Result<PathBuf, CliError> {
+    let executable = fs::canonicalize(executable).map_err(|e| CliError::io(executable, e))?;
+    let target = fs::canonicalize(target).map_err(|e| CliError::io(target, e))?;
+    if !executable.starts_with(&target) || !executable.is_file() {
+        return Err(CliError::new(
+            "native_artifact_invalid",
+            "Cargo native artifact is outside its target directory",
+            json!({"path":executable,"target":target}),
+        ));
+    }
+    Ok(executable)
+}
+
+/// Compile one native player against the selected project's same application
+/// factory. The generated wrapper is build input, never authored game content.
+pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, CliError> {
+    let sdk_directory = fs::canonicalize(sdk).map_err(|e| CliError::io(sdk, e))?;
+    let project_directory = fs::canonicalize(project).map_err(|e| CliError::io(project, e))?;
+    let sdk = sdk_directory.as_path();
+    let project = project_directory.as_path();
+    let host = compiler_host()?;
+    let independent = super::has_manifest(project);
+    let target = if independent {
+        project.join(".engine/desktop-target")
+    } else {
+        sdk.join("target")
+    };
+    fs::create_dir_all(project.join(".engine")).map_err(|e| CliError::io(project, e))?;
+    let lock_path = project.join(".engine/desktop-build.lock");
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .map_err(|e| CliError::io(&lock_path, e))?;
+    fs2::FileExt::lock_exclusive(&lock).map_err(|e| CliError::io(&lock_path, e))?;
+    let observation = if independent {
+        super::status(project)?
+    } else {
+        Value::Null
+    };
+    let release = &observation["retained_profiles"]["release"];
+    let identity = release["identities"]["simulation"].as_str().unwrap_or("");
+    let authoring_identity = release["identities"]["authoring"].as_str().unwrap_or("");
+    if independent
+        && (identity.is_empty() || release["status"] != "ready" || release["stale"] != false)
+    {
+        return Err(CliError::new(
+            "native_identity_missing",
+            "Build the project's release application before native export",
+            json!({}),
+        ));
+    }
+    let files = native_sdk_inputs(sdk)?;
+    let directory = if independent {
+        let manifest = native_wrapper_manifest(project, sdk)?;
+        let directory = project.join(".engine/native-player");
+        fs::create_dir_all(directory.join("src")).map_err(|e| CliError::io(&directory, e))?;
+        crate::store::atomic_write(&directory.join("Cargo.toml"), manifest.as_bytes())?;
+        crate::store::atomic_write(
+            &directory.join("src/main.rs"),
+            b"fn main() { engine_desktop::native::main_entry(Some(game::application)); }\n",
+        )?;
+        // Seed resolution from the game's lock and validate shared resolutions
+        // below. Follow Cargo's network/offline policy so a first native export
+        // can fetch host dependencies without requiring a separate warmup build.
+        let source_lock = read_bounded(&project.join("Cargo.lock"), 4 * 1024 * 1024)?;
+        crate::store::atomic_write(&directory.join("Cargo.lock"), &source_lock)?;
+        let mut command = Command::new("cargo");
+        command
+            .args(["+1.98.1", "metadata", "--format-version=1"])
+            .arg("--filter-platform")
+            .arg(&host)
+            .current_dir(&directory);
+        // Full metadata resolves the seeded lock; --no-deps skips resolution.
+        // Filtering to the actual host avoids fetching unused platform archives
+        // (for example ALSA/GTK on macOS) merely to describe their metadata.
+        // We do not consume its JSON. The shared Cargo supervisor bounds and
+        // drains both pipes, including an oversized dependency graph line.
+        run_command(command, &mut Vec::new(), CargoPhase::DesktopBuild).map_err(|error| {
+            CliError::new(
+                "native_dependencies_missing",
+                "Native wrapper dependency resolution failed",
+                json!({"cause":error}),
+            )
+        })?;
+        validate_native_lock(
+            &source_lock,
+            &read_bounded(&directory.join("Cargo.lock"), 4 * 1024 * 1024)?,
+        )?;
+        directory
+    } else {
+        sdk.to_owned()
+    };
+    let wrapper_inputs = independent
+        .then(|| generated_inputs(&directory))
+        .transpose()?;
+    let before = digest(&serde_json::to_vec(&json!({"sdk":files,"wrapper":wrapper_inputs,"simulation_identity":identity,"authoring_identity":authoring_identity,"project_source_hash":release["source_hash"],"target":host,"profile":"release","features":["native"]})).map_err(crate::serialization_error)?);
+    let mut command = Command::new("cargo");
+    command.args([
+        "+1.98.1",
+        "build",
+        "--locked",
+        "--release",
+        "--bin",
+        "engine-native",
+        "--message-format=json",
+    ]);
+    if !independent {
+        command.args(["-p", "engine_desktop", "--features", "native"]);
+    }
+    command
+        .arg("--target")
+        .arg(&host)
+        .current_dir(&directory)
+        .env("CARGO_TARGET_DIR", &target)
+        .env("ENGINE_PROJECT_BUILD_ID", identity)
+        .env("ENGINE_PROJECT_AUTHORING_ID", authoring_identity);
+    let mut diagnostics = Vec::new();
+    let artifacts = run_command(command, &mut diagnostics, CargoPhase::DesktopBuild)?;
+    let executable = artifacts.desktop.ok_or_else(|| {
+        CliError::new(
+            "native_artifact_missing",
+            "Cargo did not report the native player",
+            json!({}),
+        )
+    })?;
+    let executable = confined_executable(&executable, &target)?;
+    let after_files = native_sdk_inputs(sdk)?;
+    if files != after_files
+        || (independent && Some(generated_inputs(&directory)?) != wrapper_inputs)
+        || (independent
+            && super::status(project)?["retained_profiles"]["release"]["current_source_hash"]
+                != release["current_source_hash"])
+    {
+        return Err(CliError::new(
+            "build_inputs_changed",
+            "Native application inputs changed during compilation",
+            json!({}),
+        ));
+    }
+    let bytes = read_bounded(&executable, 128 * 1024 * 1024)?;
+    let sha256 = digest(&bytes);
+    let frozen = project.join(".engine/desktop-builds").join(&sha256);
+    fs::create_dir_all(&frozen).map_err(|e| CliError::io(&frozen, e))?;
+    let path = frozen.join(super::executable_name("engine-native"));
+    if !path.exists() {
+        crate::store::atomic_write_new(&path, &bytes)?;
+    } else if read_bounded(&path, 128 * 1024 * 1024)? != bytes {
+        return Err(CliError::new(
+            "native_snapshot_corrupt",
+            "Native artifact snapshot differs",
+            json!({}),
+        ));
+    }
+    Ok(
+        json!({"format_version":1,"executable":path,"sha256":sha256,"bytes":bytes.len(),"source_hash":before,"simulation_identity":identity,"target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"target_triple":host,"toolchain":"1.98.1","profile":"release","features":["native"],"runtime":"native","cargo_target_scope":if independent{"project_private_desktop"}else{"shared_sdk"},"lock_sha256":digest(&read_bounded(&directory.join("Cargo.lock"),4*1024*1024)?),"wrapper_inputs":wrapper_inputs,"cargo_output":artifacts.report.summary(),"diagnostics":diagnostics}),
+    )
 }
 
 #[cfg(test)]
@@ -207,5 +731,249 @@ mod tests {
         let edited = fingerprint(sdk, "test-host-triple").unwrap();
         fs::write(sdk.join("Cargo.lock"), "changed dependencies").unwrap();
         assert_ne!(edited, fingerprint(sdk, "test-host-triple").unwrap());
+    }
+
+    fn native_project() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for directory in ["app_native/src", "game", "patch", "helper"] {
+            fs::create_dir_all(root.path().join(directory)).unwrap();
+        }
+        fs::write(
+            root.path().join("Cargo.toml"),
+            r#"
+[workspace]
+members = ["game", "app_native"]
+resolver = "3"
+[workspace.dependencies]
+game = { path = "game", default-features = false, features = ["shared"] }
+[profile.release]
+opt-level = 2
+panic = "abort"
+[profile.release.package.helper]
+opt-level = 1
+[patch.crates-io]
+patched = { path = "patch" }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("app_native/Cargo.toml"),
+            r#"
+[package]
+name = "engine_project_native"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+game = { workspace = true, features = ["local"] }
+helper = { path = "../helper", features = ["simulation_mode"] }
+[features]
+default = ["game/extra"]
+[target.'cfg(windows)'.dependencies]
+other = { path = "../helper", package = "helper" }
+"#,
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn native_wrapper_preserves_dependency_features_profiles_and_patches() {
+        let root = native_project();
+        let root = fs::canonicalize(root.path()).unwrap();
+        let value: toml::Value =
+            toml::from_str(&native_wrapper_manifest(&root, &root).unwrap()).unwrap();
+        assert_eq!(value["workspace"]["resolver"].as_str(), Some("3"));
+        assert_eq!(
+            value["workspace"]["dependencies"]["game"]["path"].as_str(),
+            root.join("game").to_str()
+        );
+        assert_eq!(
+            value["workspace"]["dependencies"]["game"]["default-features"].as_bool(),
+            Some(false)
+        );
+        assert_eq!(
+            value["dependencies"]["game"]["workspace"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            value["dependencies"]["game"]["features"][0].as_str(),
+            Some("local")
+        );
+        assert_eq!(
+            value["dependencies"]["helper"]["path"].as_str(),
+            root.join("helper").to_str()
+        );
+        assert_eq!(value["features"]["default"][0].as_str(), Some("game/extra"));
+        assert_eq!(
+            value["profile"]["release"]["opt-level"].as_integer(),
+            Some(2)
+        );
+        assert_eq!(value["profile"]["release"]["panic"].as_str(), Some("abort"));
+        assert_eq!(
+            value["patch"]["crates-io"]["patched"]["path"].as_str(),
+            root.join("patch").to_str()
+        );
+        assert_eq!(
+            value["target"]["cfg(windows)"]["dependencies"]["other"]["path"].as_str(),
+            root.join("helper").to_str()
+        );
+        assert_eq!(value["package"]["build"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn native_wrapper_rejects_unreplayed_build_scripts_and_implicit_resolvers() {
+        let root = native_project();
+        fs::write(root.path().join("app_native/build.rs"), "fn main() {}").unwrap();
+        assert!(
+            native_wrapper_manifest(root.path(), root.path())
+                .unwrap_err()
+                .message
+                .contains("build scripts")
+        );
+        fs::remove_file(root.path().join("app_native/build.rs")).unwrap();
+        let path = root.path().join("Cargo.toml");
+        let text = fs::read_to_string(&path)
+            .unwrap()
+            .replace("resolver = \"3\"", "");
+        fs::write(path, text).unwrap();
+        assert!(
+            native_wrapper_manifest(root.path(), root.path())
+                .unwrap_err()
+                .message
+                .contains("resolver")
+        );
+    }
+
+    #[test]
+    fn native_lock_allows_new_host_packages_but_rejects_changed_existing_packages() {
+        let original = b"version = 4\n[[package]]\nname = 'shared'\nversion = '1.0.0'\nsource = 'registry+example'\nchecksum = 'original'\n";
+        let original_text = std::str::from_utf8(original).unwrap();
+        let added =
+            format!("{original_text}\n[[package]]\nname = 'host_only'\nversion = '2.0.0'\n");
+        validate_native_lock(original, added.as_bytes()).unwrap();
+        for changed in [
+            original_text.replace("1.0.0", "1.0.1"),
+            original_text.replace("registry+example", "registry+other"),
+            original_text.replace("original", "changed"),
+        ] {
+            assert_eq!(
+                validate_native_lock(original, changed.as_bytes())
+                    .unwrap_err()
+                    .code,
+                "native_dependency_changed"
+            );
+        }
+    }
+
+    #[test]
+    fn native_lock_allows_host_versions_without_rebinding_existing_dependency_edges() {
+        let original = r#"
+version = 4
+[[package]]
+name = "game"
+version = "0.1.0"
+dependencies = ["shared"]
+[[package]]
+name = "shared"
+version = "2.0.0"
+source = "registry+example"
+checksum = "original"
+"#;
+        let host = r#"
+[[package]]
+name = "host"
+version = "0.1.0"
+dependencies = ["shared 1.0.0"]
+[[package]]
+name = "shared"
+version = "1.0.0"
+source = "registry+example"
+checksum = "host-version"
+"#;
+        let resolved = format!(
+            "{}{host}",
+            original.replace(
+                "dependencies = [\"shared\"]",
+                "dependencies = [\"shared 2.0.0\"]"
+            )
+        );
+        validate_native_lock(original.as_bytes(), resolved.as_bytes()).unwrap();
+        let rebound = resolved.replacen("shared 2.0.0", "shared 1.0.0", 1);
+        let error = validate_native_lock(original.as_bytes(), rebound.as_bytes()).unwrap_err();
+        assert_eq!(error.code, "native_dependency_changed");
+        assert_eq!(error.details["package"][0], "game");
+        assert_eq!(error.details["dependency"][1], "2.0.0");
+
+        // Source qualifiers are significant even for equal names/versions.
+        let alternate = host
+            .replace("1.0.0", "2.0.0")
+            .replace("registry+example", "registry+other")
+            .replace("[\"shared 2.0.0\"]", "[\"shared 2.0.0 (registry+other)\"]");
+        let qualified = format!(
+            "{}{alternate}",
+            original.replace("[\"shared\"]", "[\"shared 2.0.0 (registry+example)\"]")
+        );
+        validate_native_lock(original.as_bytes(), qualified.as_bytes()).unwrap();
+        let wrong_source = qualified.replacen(
+            "shared 2.0.0 (registry+example)",
+            "shared 2.0.0 (registry+other)",
+            1,
+        );
+        assert_eq!(
+            validate_native_lock(original.as_bytes(), wrong_source.as_bytes())
+                .unwrap_err()
+                .code,
+            "native_dependency_changed"
+        );
+    }
+
+    #[test]
+    fn native_lock_allows_pruning_unused_browser_packages_and_optional_edges() {
+        let original = b"version = 4\n[[package]]\nname = 'shared'\nversion = '1.0.0'\ndependencies = ['browser']\n[[package]]\nname = 'browser'\nversion = '1.0.0'\n";
+        let native = b"version = 4\n[[package]]\nname = 'shared'\nversion = '1.0.0'\n";
+        validate_native_lock(original, native).unwrap();
+    }
+
+    #[test]
+    fn native_artifacts_and_generated_guards_are_bounded_to_the_original_build() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        fs::create_dir(&target).unwrap();
+        let inside = target.join("engine-native");
+        let outside = root.path().join("other-binary");
+        fs::write(&inside, "inside").unwrap();
+        fs::write(&outside, "outside").unwrap();
+        assert_eq!(
+            confined_executable(&inside, &target).unwrap(),
+            fs::canonicalize(&inside).unwrap()
+        );
+        assert_eq!(
+            confined_executable(&outside, &target).unwrap_err().code,
+            "native_artifact_invalid"
+        );
+        #[cfg(unix)]
+        {
+            let link = target.join("link");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert_eq!(
+                confined_executable(&link, &target).unwrap_err().code,
+                "native_artifact_invalid"
+            );
+        }
+        fs::create_dir_all(root.path().join("src")).unwrap();
+        for path in ["Cargo.toml", "Cargo.lock", "src/main.rs"] {
+            fs::write(root.path().join(path), path).unwrap();
+        }
+        let before = generated_inputs(root.path()).unwrap();
+        fs::write(root.path().join("src/main.rs"), "changed factory").unwrap();
+        assert_ne!(before, generated_inputs(root.path()).unwrap());
+        let before = generated_inputs(root.path()).unwrap();
+        fs::create_dir(root.path().join(".cargo")).unwrap();
+        fs::write(
+            root.path().join(".cargo/config.toml"),
+            "[build]\nrustflags=['--cfg','changed']",
+        )
+        .unwrap();
+        assert_ne!(before, generated_inputs(root.path()).unwrap());
     }
 }

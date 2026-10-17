@@ -661,11 +661,13 @@ Queries select fields; evidence bundles retain full state. Trace attributes emit
             >Version<input id="export-app-version" value="0.1.0" maxlength="32" required
           /></label>
           <label
-            >Graphics backend<select id="export-backend">
-              <option value="webgl">WebGL2</option>
-              <option value="webgpu">WebGPU</option>
+            >Player backend<select id="export-backend">
+              <option value="webgl">WebView (WebGL2)</option>
+              <option value="webgpu">WebView (WebGPU)</option>
+              <option value="native">Native</option>
             </select></label
           >
+          <p>Native currently supports keyboard/mouse, basic UI controls, and clip audio.</p>
         </fieldset>
         <p>
           Exports the saved scene, referenced assets, and game runtime. The destination must not

@@ -1,4 +1,4 @@
-# Rust Web Game Engine
+# Rust Game Engine
 
 A Rust game engine built around a complete game-development loop: a coding agent
 can understand a project, implement gameplay, inspect the running game, reproduce
@@ -6,8 +6,8 @@ failures, and ship a playable build. A human supplies creative direction, edits
 the same project in a browser Studio, and judges how the game feels.
 
 Build independent 2D and 3D games with a fixed-tick simulation, typed gameplay
-plugins and WebGPU/WebGL2 rendering. Export to the web or an optional
-Windows/macOS player shell.
+plugins and shared GPU rendering. Export to the web, a Windows/macOS WebView
+player, or the [native Rust desktop player](docs/native-player.md).
 
 Agents author through structured CLI, MCP and HTTP operations: discover a
 contract, prepare an edit, test it, and publish with the original revision guards.
@@ -41,8 +41,8 @@ reference for shipped contracts and their verification scope.
   authoring contracts. Each game owns its rules in a separate Rust crate, compiled
   from the same application factory for native tests and browser play.
 - **Self-contained delivery.** Exported games run without Studio, an engine
-  service, an agent or model credentials. The web is the primary runtime;
-  optional desktop shells wrap the same player.
+  service, an agent or model credentials. Web and native desktop players use the
+  same Rust game factory; native device support has explicit bounds.
 
 The [agent-first architecture](docs/agent-first-architecture.md) explains the tooling
 and evaluation approach. The reference games exercise these contracts; full
@@ -313,11 +313,15 @@ needs no engine service or Studio. Serve it over HTTPS or localhost with Wasm
 MIME support. Browser Save/Load uses IndexedDB. Optional project `CREDITS.md`
 attribution ships in the package.
 
-[Desktop export](docs/desktop-exports.md) wraps the same player:
+[Desktop export](docs/desktop-exports.md) offers two runtime paths:
 `--target macos` produces an `.app`; `--target windows` produces a portable
 executable folder. Supply a stable `--app-id com.example.game` and build on the
-matching OS. Saves are app-scoped. Packages use the host architecture and are
-unsigned; installers, signing and notarization are separate distribution steps.
+matching OS. The default wraps the standalone Wasm player in a system WebView.
+Add `--backend native` for Rust simulation, the shared GPU renderer and native
+input/audio/UI/save adapters; see the [supported native surface and fixture
+check](docs/native-player.md). Saves are app-scoped. Packages use the host
+architecture and are unsigned; installers, signing and notarization are separate
+distribution steps.
 
 ## Extend the engine in Rust
 
@@ -343,7 +347,7 @@ in Rust. Rust plugins are trusted code.
 | `crates/engine_core`, `engine_features` | ECS/plugin contracts, actions, hierarchy, saves and reusable gameplay features |
 | `crates/engine_physics`, `engine_physics2d` | Separate 3D/XY Rapier integrations and complete solver checkpoints |
 | `crates/engine_runtime`, `engine_cli` | Application/session composition and shared project/agent operations |
-| `crates/engine_render`, `engine_web`, `engine_desktop` | Read-only renderer, Wasm adapter and optional native player shell |
+| `crates/engine_render`, `engine_web`, `engine_desktop` | Read-only shared renderer, Wasm adapter, native desktop player and WebView shell |
 | `crates/game_arena`, `examples/` | Bundled compatibility game and independent example projects |
 | `web/` | Studio and standalone player source; `web/pkg/` is generated |
 | `docs/`, `scripts/` | Domain contracts, recorded evidence and reusable build/verification tools |

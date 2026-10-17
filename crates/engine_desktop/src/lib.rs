@@ -2,6 +2,14 @@
 //!
 //! Platform window dependencies belong to the binary. These contracts remain
 //! testable on SDK hosts without WebKit, WebView2 or a display server.
+#[cfg(all(feature = "native", any(target_os = "macos", target_os = "windows")))]
+pub mod native;
+#[cfg(all(feature = "native", any(target_os = "macos", target_os = "windows")))]
+pub mod native_audio;
+#[cfg(all(feature = "native", any(target_os = "macos", target_os = "windows")))]
+pub mod native_input;
+#[cfg(all(feature = "native", any(target_os = "macos", target_os = "windows")))]
+pub mod native_ui;
 mod package;
 mod server;
 mod storage;

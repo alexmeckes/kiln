@@ -8,6 +8,7 @@ publish.workspace = true
 default = ["webgpu"]
 webgpu = ["wgpu/webgpu"]
 webgl = ["wgpu/webgl"]
+native = ["wgpu/metal", "wgpu/dx12", "wgpu/vulkan"]
 
 [dependencies]
 engine_assets.workspace = true
@@ -18,16 +19,16 @@ serde.workspace = true
 glam.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+wgpu = { workspace = true, features = ["wgsl"] }
+bytemuck = { workspace = true, features = ["derive"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-wgpu = { workspace = true, features = ["wgsl"] }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = ["HtmlCanvasElement", "console"] }
-bytemuck = { workspace = true, features = ["derive"] }
-gltf = { version = "1.4", default-features = false, features = ["utils", "names"] }
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }

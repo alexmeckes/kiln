@@ -17,7 +17,10 @@ const MAX_MITER_MULTIPLE: f64 = 2.;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "native"),
+    derive(bytemuck::Pod, bytemuck::Zeroable)
+)]
 pub(super) struct Vertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],

@@ -113,7 +113,7 @@ impl CargoArtifacts {
                     self.native = Some(path.into());
                 }
             }
-            Some("engine-game") => {
+            Some("engine-game" | "engine-native") => {
                 if let Some(path) = message["executable"].as_str() {
                     self.desktop = Some(path.into());
                 }

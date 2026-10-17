@@ -20,6 +20,9 @@ exports, saves, selected builds and authored files were retained.
   completion. At 8 GiB, stop Cargo/services and clean unused profiles. For a full
   dev/test reset, use `cargo clean --profile dev`, then `cargo build -p engine_cli
   --locked` when the CLI is needed. Cleaning removes the dev CLI too.
+  Adding `--target wasm32-unknown-unknown` does not isolate all cleanup to Wasm:
+  Cargo may also remove host dev dependencies and executables. Check the cleanup
+  receipt and rebuild only the targets still needed for the task.
 - SDK dev/test builds now use line-table debug information with unsplit symbols.
   Backtrace locations remain available; variable/type debugger inspection needs
   an explicit `CARGO_PROFILE_DEV_DEBUG=2` or `CARGO_PROFILE_TEST_DEBUG=2` rebuild.

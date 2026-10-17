@@ -23,7 +23,7 @@ still include the vendored code.
    A multi-scene `WorldSession` owns one active engine and a prepared replacement. Its scoped resources enter before startup; its save restores an admitted checkpoint without rerunning startup. See [world lifecycle](worlds.md).
 5. `engine_web::WasmSimulation` exposes that runtime. Its `ArenaRenderer` adapter passes sampled entities, camera, particles and trails into `engine_render::SceneRenderer`; the renderer has no dependency on the runtime or browser bindings. The historical `ArenaRenderer` name does not imply arena-specific simulation behavior.
 6. `web/game-host.js` adapts keyboard/mouse/gamepad samples, DOM UI and IndexedDB to serialized engine contracts; its `AudioDevice` base in `web/game-host-audio.js` renders audio intent. `web/app.js` coordinates Studio and the project service.
-7. Optional `engine_desktop` hosts the exact exported player in an OS WebView. `web/desktop-storage.js` adapts its bounded native save store; gameplay and save validation remain in Wasm. See [desktop exports](desktop-exports.md).
+7. Optional `engine_desktop` offers a WebView shell and a [native Rust player](native-player.md). The shell runs the standalone Wasm player with `web/desktop-storage.js`; `--backend native` links the same game factory into Rust, uses the shared renderer, and adapts OS input/audio, shared UI reports and native save storage. See [desktop exports](desktop-exports.md).
 
 ## Where to make a change
 
@@ -87,6 +87,7 @@ and fresh output directories; a named scenario needs that project's current buil
 | Change world graph discovery or packaging | `crates/engine_cli/src/{world,project,scenario}.rs` | `crates/engine_cli/tests/worlds.rs`, world export and browser transitions |
 | Change compilation, compatibility boundaries or code reload | `crates/engine_cli/src/toolchain.rs`, `crates/engine_cli/src/toolchain/{identity,publication}.rs`, `web/app.js` | Toolchain unit tests and `scripts/check-studio-progress.mjs`; then `scripts/check-build-domains.py` with a fresh private SDK/game and `scripts/check-project-workflow.py` for watch recovery. See [build identities](build-identities.md). |
 | Package or host desktop games | `crates/engine_cli/src/export.rs`, `crates/engine_cli/src/toolchain/desktop.rs`, `crates/engine_desktop/src`, `web/desktop-storage.js` | Desktop/CLI unit tests, host tests, `scripts/check-desktop-export.py` on each native OS; `scripts/check-desktop-performance.py --output NEW_DIRECTORY` for macOS timing |
+| Change the native Rust player or its device adapters | `crates/engine_desktop/src/native/`, `native_input.rs`, `native_ui.rs`, `native_audio.rs`, shared `crates/engine_render/src` | Desktop tests with `--features native`, Clippy with `--features native,shell`, `scripts/check-native-player.py --output NEW_DIRECTORY` for real window/audio/save and exact Wasm replay; shared renderer changes also require browser checks. See [native contract and bounds](native-player.md). |
 
 ### Perception
 

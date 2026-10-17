@@ -28,6 +28,7 @@ pub(super) struct Pending {
     pub id: String,
     pub epoch: u64,
     pub bytes: usize,
+    #[cfg(target_arch = "wasm32")]
     pub promise: Option<js_sys::Promise>,
 }
 #[derive(Default)]

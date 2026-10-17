@@ -1,0 +1,235 @@
+//! CPU-only package capability admission shared by verification and real launch.
+//! GPU pipeline/surface and OS audio-device admission remain explicit later steps.
+use super::PlayerRuntime;
+use crate::{Result, VerifiedPackage, native_audio::NativeAudioAssets};
+use engine_model::Scene;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+#[derive(Deserialize)]
+struct AssetEntry {
+    asset_id: String,
+    kind: String,
+    path: String,
+    bytes: usize,
+}
+
+pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime) -> Result<()> {
+    let manifest = json(package.file("export-manifest.json")?, 8 * 1024 * 1024)?;
+    if manifest["format_version"] != 1 || manifest["package_kind"] != "native_content" {
+        return Err("Expected native_content export manifest version 1".into());
+    }
+    let scenes = match manifest["entry_kind"].as_str() {
+        Some("scene") => vec![
+            serde_json::from_value::<Scene>(json(package.file("scene.json")?, 8 * 1024 * 1024)?)
+                .map_err(|e| e.to_string())?,
+        ],
+        Some("world") => {
+            let bundle = engine_runtime::session::WorldBundle::from_json(
+                std::str::from_utf8(package.file("world.json")?).map_err(|e| e.to_string())?,
+            )?;
+            bundle.scenes.into_values().collect()
+        }
+        _ => return Err("Native export manifest requires scene or world entry_kind".into()),
+    };
+    let entries: Vec<AssetEntry> =
+        serde_json::from_value(json(package.file("assets.index.json")?, 8 * 1024 * 1024)?)
+            .map_err(|e| e.to_string())?;
+    if entries.len() > 4096 {
+        return Err("Native asset index exceeds 4096 entries".into());
+    }
+    let mut kinds = BTreeMap::new();
+    let mut audio = NativeAudioAssets::default();
+    let mut programs = Vec::new();
+    for entry in entries {
+        if kinds
+            .insert(entry.asset_id.clone(), entry.kind.clone())
+            .is_some()
+        {
+            return Err(format!(
+                "Duplicate native asset index ID: {}",
+                entry.asset_id
+            ));
+        }
+        if !entry.path.starts_with("assets/") {
+            return Err("Native asset index path must name an admitted asset payload".into());
+        }
+        let bytes = package.file(&entry.path)?;
+        if entry.bytes != bytes.len() || crate::digest(bytes) != entry.asset_id {
+            return Err(format!(
+                "Native asset index hash/size mismatch: {}",
+                entry.asset_id
+            ));
+        }
+        match entry.kind.as_str() {
+            "mesh" => {
+                engine_assets::CharacterAsset::parse(bytes).map_err(diagnostics)?;
+            }
+            "texture" => {
+                engine_assets::inspect_texture(bytes).map_err(diagnostics)?;
+            }
+            "audio" => audio.insert_asset(&entry.asset_id, bytes)?,
+            "material_program" => {
+                let program = engine_assets::MaterialProgram::parse(bytes).map_err(diagnostics)?;
+                programs.push(program);
+            }
+            kind => return Err(format!("Unsupported native asset kind: {kind}")),
+        }
+    }
+    for program in programs {
+        for texture in program.texture_dependencies() {
+            if kinds.get(&texture).map(String::as_str) != Some("texture") {
+                return Err(format!(
+                    "Native material program texture is missing: {texture}"
+                ));
+            }
+        }
+    }
+    let registry = engine_runtime::application_registry()?;
+    for scene in &scenes {
+        for entity in scene.entities.values() {
+            for reference in registry
+                .entity_asset_references(entity)
+                .map_err(diagnostics)?
+            {
+                if kinds.get(&reference.asset_id).map(String::as_str)
+                    != Some(reference.kind.as_str())
+                {
+                    return Err(format!(
+                        "Missing or wrongly typed native asset {} at {}{}",
+                        reference.asset_id, reference.component, reference.field
+                    ));
+                }
+            }
+        }
+        // Preview binds the same registered types but runs no gameplay startup.
+        // Check dormant destination content without activating it or requiring
+        // runtime-only session resources from a future world transition.
+        let preview = engine_runtime::Simulation::preview(scene.clone(), 1)?;
+        crate::native_ui::NativeUi::validate(preview.engine().world())?;
+        crate::native_input::NativeInput::validate(preview.engine().world())?;
+        audio.validate_scene(scene, 1. / 60.)?;
+    }
+    audio.validate_world(runtime.engine().world(), 1. / 60.)?;
+    Ok(())
+}
+
+fn json(bytes: &[u8], maximum: usize) -> Result<serde_json::Value> {
+    engine_model::parse_unique_json(
+        std::str::from_utf8(bytes).map_err(|e| e.to_string())?,
+        maximum,
+    )
+}
+
+fn diagnostics(value: impl serde::Serialize) -> String {
+    serde_json::to_string(&value).unwrap_or_else(|_| "Native content validation failed".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn fixture() -> (VerifiedPackage, PlayerRuntime) {
+        let (_directory, _, mut package) = crate::package::test_package();
+        let mut scene = engine_model::sample_scene();
+        scene.entities.clear();
+        package.files.clear();
+        package.files.insert(
+            "scene.json".into(),
+            Arc::from(serde_json::to_vec(&scene).unwrap()),
+        );
+        package
+            .files
+            .insert("assets.index.json".into(), Arc::from(b"[]".as_slice()));
+        package.files.insert(
+            "export-manifest.json".into(),
+            Arc::from(
+                serde_json::to_vec(&json!({
+                    "format_version":1,"package_kind":"native_content","entry_kind":"scene"
+                }))
+                .unwrap(),
+            ),
+        );
+        let simulation =
+            engine_runtime::Simulation::from_builder(engine_core::EngineBuilder::new(), scene, 1)
+                .unwrap();
+        (package, PlayerRuntime::Scene(Box::new(simulation)))
+    }
+
+    fn indexed(package: &mut VerifiedPackage, kind: &str, bytes: &[u8], copies: usize) {
+        let id = crate::digest(bytes);
+        let path = format!("assets/{id}");
+        package.files.insert(path.clone(), Arc::from(bytes));
+        package.files.insert(
+            "assets.index.json".into(),
+            Arc::from(
+                serde_json::to_vec(&vec![
+                    json!({"asset_id":id,"kind":kind,"path":path,"bytes":bytes.len()});
+                    copies
+                ])
+                .unwrap(),
+            ),
+        );
+    }
+
+    #[test]
+    fn complete_cpu_admission_needs_no_window_or_output_device() {
+        let (package, runtime) = fixture();
+        verify_content(&package, &runtime).unwrap();
+    }
+
+    #[test]
+    fn unsupported_assets_and_corrupt_pixels_fail_before_device_startup() {
+        let (mut package, runtime) = fixture();
+        indexed(&mut package, "terrain_page", b"{}", 1);
+        assert!(
+            verify_content(&package, &runtime)
+                .unwrap_err()
+                .contains("Unsupported native asset kind")
+        );
+        indexed(&mut package, "texture", b"corrupt image", 1);
+        assert!(verify_content(&package, &runtime).is_err());
+    }
+
+    #[test]
+    fn declared_asset_dependencies_cannot_be_omitted_from_native_index() {
+        let (mut package, runtime) = fixture();
+        let mut scene: Scene = serde_json::from_slice(package.file("scene.json").unwrap()).unwrap();
+        scene.entities.insert(
+            "ca000000-0000-4000-8000-000000000001".into(),
+            serde_json::from_value(json!({
+                "label":"Missing audio", "parent":null, "components":{
+                    "engine.audio_source@1":{"asset":"a".repeat(64)}
+                }
+            }))
+            .unwrap(),
+        );
+        package.files.insert(
+            "scene.json".into(),
+            Arc::from(serde_json::to_vec(&scene).unwrap()),
+        );
+        assert!(
+            verify_content(&package, &runtime)
+                .unwrap_err()
+                .contains("Missing or wrongly typed")
+        );
+    }
+
+    #[test]
+    fn audio_stream_manifest_is_rejected_without_an_audio_device() {
+        let (mut package, runtime) = fixture();
+        indexed(
+            &mut package,
+            "audio",
+            br#"{"format":"engine-audio-stream","version":1}"#,
+            1,
+        );
+        assert!(
+            verify_content(&package, &runtime)
+                .unwrap_err()
+                .contains("segmented stream")
+        );
+    }
+}

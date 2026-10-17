@@ -3,7 +3,7 @@ mod cargo;
 mod desktop;
 mod identity;
 mod publication;
-pub(crate) use desktop::build_shell;
+pub(crate) use desktop::{build_native_player, build_shell};
 mod output;
 mod progress;
 mod service_process;

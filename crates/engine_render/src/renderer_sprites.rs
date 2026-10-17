@@ -4,7 +4,10 @@ use glam::{Mat4, Vec3};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "native"),
+    derive(bytemuck::Pod, bytemuck::Zeroable)
+)]
 pub(super) struct Instance {
     pub model: [[f32; 4]; 4],
     pub uv_rect: [f32; 4],

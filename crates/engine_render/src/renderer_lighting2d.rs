@@ -5,7 +5,10 @@ use glam::Vec3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "native"),
+    derive(bytemuck::Pod, bytemuck::Zeroable)
+)]
 pub(super) struct LightUniform {
     pub position_radius: [f32; 4],
     pub color_intensity: [f32; 4],
@@ -14,14 +17,20 @@ pub(super) struct LightUniform {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "native"),
+    derive(bytemuck::Pod, bytemuck::Zeroable)
+)]
 pub(super) struct EdgeUniform {
     pub endpoints: [f32; 4],
     pub mask: [u32; 4],
 }
 #[repr(C)]
 #[derive(Clone, Copy)]
-#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "native"),
+    derive(bytemuck::Pod, bytemuck::Zeroable)
+)]
 pub(super) struct Uniforms {
     pub ambient_count: [f32; 4],
     pub counts: [u32; 4],

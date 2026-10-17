@@ -1,7 +1,8 @@
-//! Optional desktop packaging around the exact standalone player export.
+//! Desktop packaging around shared, admitted standalone content.
 //!
 //! Native shells own a window and local content transport. They never reimplement
-//! gameplay, select a different application build or admit authoring routes.
+//! gameplay, select a different application build or admit authoring routes. The
+//! native backend links the project's Rust factory and the shared renderer.
 
 use crate::{
     CliError,
@@ -16,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+mod native_check;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -60,6 +62,7 @@ pub enum DesktopBackend {
     #[default]
     Webgl,
     Webgpu,
+    Native,
 }
 
 /// Transport-independent export settings. Omitted settings preserve web exports.
@@ -89,10 +92,10 @@ pub fn targets() -> Value {
         "default":"web", "host":{"os":host,"arch":std::env::consts::ARCH},
         "targets":[
             {"target":"web","label":"Web","available":true,"reason":null,"runtime_requirement":"Browser with WebGL2 or WebGPU"},
-            {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; system WKWebView"},
-            {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later with WebView2 Runtime"}
+            {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; native GPU/audio or system WKWebView"},
+            {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later; native GPU/audio or WebView2 Runtime"}
         ],
-        "desktop":{"signing":"unsigned","backend_default":"webgl","app_id_required":true,"cross_compilation":false,"architecture":"host"}
+        "desktop":{"signing":"unsigned","backend_default":"webgl","app_id_required":true,"cross_compilation":false,"architecture":"host","backends":["webgl","webgpu","auto","native"],"native_runtime":"Rust simulation and wgpu; bounded native device capabilities"}
     })
 }
 
@@ -102,7 +105,7 @@ pub fn options_schema() -> Value {
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional desktop display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
         "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for desktop: stable lowercase reverse-DNS identity. Changing it changes local save storage."},
         "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
-        "backend":{"type":"string","enum":["auto","webgl","webgpu"],"default":"webgl"},
+        "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"default":"webgl"},
         "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
         "height":{"type":"integer","minimum":240,"maximum":8192,"default":720}
     }})
@@ -168,7 +171,13 @@ impl Project {
             output,
             options.target,
             config,
-            |project| crate::toolchain::build_shell(project.root(), &sdk),
+            |project| {
+                if options.backend == DesktopBackend::Native {
+                    crate::toolchain::build_native_player(project.root(), &sdk)
+                } else {
+                    crate::toolchain::build_shell(project.root(), &sdk)
+                }
+            },
         )
     }
 }
@@ -210,6 +219,7 @@ fn desktop_config(
             DesktopBackend::Auto => engine_desktop::RendererBackend::Auto,
             DesktopBackend::Webgl => engine_desktop::RendererBackend::Webgl,
             DesktopBackend::Webgpu => engine_desktop::RendererBackend::Webgpu,
+            DesktopBackend::Native => engine_desktop::RendererBackend::Native,
         },
         width: options.width.unwrap_or(1280),
         height: options.height.unwrap_or(720),
@@ -314,6 +324,50 @@ fn package_desktop(
         // export_web_payload has returned and dropped its authored guard. Cargo
         // runs against this private immutable snapshot, never under scene locks.
         let mut shell = build_shell(project)?;
+        if config.backend == engine_desktop::RendererBackend::Native {
+            // The common exporter has already admitted the complete content and
+            // application. Native delivery retains content, not a browser runtime.
+            for entry in fs::read_dir(&player).map_err(|e| CliError::io(&player, e))? {
+                let entry = entry.map_err(|e| CliError::io(&player, e))?;
+                if ![
+                    "assets",
+                    "assets.index.json",
+                    "scene.json",
+                    "world.json",
+                    "export-manifest.json",
+                    "CREDITS.md",
+                ]
+                .contains(&entry.file_name().to_string_lossy().as_ref())
+                {
+                    let path = entry.path();
+                    if entry
+                        .file_type()
+                        .map_err(|e| CliError::io(&path, e))?
+                        .is_dir()
+                    {
+                        fs::remove_dir_all(&path)
+                    } else {
+                        fs::remove_file(&path)
+                    }
+                    .map_err(|e| CliError::io(&path, e))?;
+                }
+            }
+            let mut content = web_export["manifest"].clone();
+            content["package_kind"] = json!("native_content");
+            content.as_object_mut().unwrap().remove("entrypoint");
+            content["payloads"] = serde_json::to_value(
+                payload_index(&player)?
+                    .into_iter()
+                    .filter(|p| p.path != "export-manifest.json")
+                    .collect::<Vec<_>>(),
+            )
+            .map_err(crate::serialization_error)?;
+            crate::store::atomic_write(
+                &player.join("export-manifest.json"),
+                &serde_json::to_vec_pretty(&content).map_err(crate::serialization_error)?,
+            )?;
+        }
+
         let source = PathBuf::from(shell["executable"].as_str().ok_or_else(|| {
             CliError::new(
                 "desktop_build_missing",
@@ -355,6 +409,9 @@ fn package_desktop(
                 plist.as_bytes(),
             )?;
         }
+        if config.backend == engine_desktop::RendererBackend::Native {
+            native_check::verify(&executable_path, &resources_path)?;
+        }
         if let Some(expected) = web_export["manifest"]["application_build"]["source_hash"].as_str()
         {
             let status = crate::toolchain::status(project.root())?;
@@ -380,15 +437,16 @@ fn package_desktop(
             "app_id":config.app_id,"app_version":config.app_version,"backend":config.backend,
             "launch_path":portable_path(&launch_path),"executable":portable_path(&executable),
             "web_manifest":portable_path(&resources.join("player/export-manifest.json")),
+            "content_manifest":portable_path(&resources.join("player/export-manifest.json")),
             "desktop_config":portable_path(&resources.join("desktop.json")),
             "scene_revision":web_export["manifest"]["scene_revision"],
             "application_build":web_export["manifest"]["application_build"],
             "shell_build":shell,"payloads":payloads,
             "signing":{"status":"unsigned","notarized":false},
-            "runtime_requirement": if target == ExportTarget::Windows {"Windows 10 or later with WebView2 Runtime"} else {"macOS 13 or later; system WKWebView"},
+            "runtime_requirement": if config.backend == engine_desktop::RendererBackend::Native {"Native OS GPU and audio devices; no WebView"} else if target == ExportTarget::Windows {"Windows 10 or later with WebView2 Runtime"} else {"macOS 13 or later; system WKWebView"},
             "development_service_required":false,"studio_included":false,"service_routes":[],
             "storage":{"scope":"per_user_app_id","app_id":config.app_id,"survives_relaunch":true},
-            "build_scope":"native shell for the host OS and architecture; unchanged Wasm simulation"
+            "build_scope":if config.backend == engine_desktop::RendererBackend::Native {"native Rust application factory and shared wgpu renderer for host OS and architecture"} else {"native shell for the host OS and architecture; unchanged Wasm simulation"}
         });
         atomic_write_new(
             &staging.join("export-manifest.json"),
@@ -615,6 +673,7 @@ mod tests {
             json!({"target":"macos","app_id":"com.example.game","app_name":"CON.exe"}),
             json!({"target":"macos","app_id":"com.example.game","app_version":"1.2"}),
             json!({"target":"macos","app_id":"com.example.game","width":0}),
+            json!({"target":"macos","app_id":"com.example.game","backend":"native","width":4096,"height":4096}),
         ] {
             let options = serde_json::from_value(value).unwrap();
             assert!(desktop_config(&project, &options).is_err());
