@@ -27,6 +27,7 @@ export class GameHost extends AudioDevice {
     this.assetUrl = assetUrl;
     this.pointerWorld = pointerWorld;
     this.pointer = null;
+    this.captureResetPending = false;
     this.pointerButtons = new Set();
     this.keys = new Set();
     this.keysPressed = new Set();
@@ -63,6 +64,9 @@ export class GameHost extends AudioDevice {
         this.keysPressed.delete(event.code);
         return;
       }
+      // A repeat arriving after capture loss must not resurrect a cleared key.
+      // Only a fresh keydown can establish ownership of a held gameplay key.
+      if (event.repeat && !this.keys.has(event.code)) return;
       this.keys.add(event.code);
       if (!event.repeat) this.keysPressed.add(event.code);
       if (!event.repeat) this.unlockAudio().catch(audioError);
@@ -181,6 +185,7 @@ export class GameHost extends AudioDevice {
     }
   }
   clearInput() {
+    this.captureResetPending = true;
     this.ui.clearInput();
     this.keys.clear();
     this.keysPressed.clear();
@@ -252,7 +257,16 @@ export class GameHost extends AudioDevice {
     for (const [action, value] of Object.entries(this.pulses))
       result.actions[action] = clamp((result.actions[action] || 0) + value, -1, 1);
     this.pulses = {};
-    const messages = this.ui.widgets.messages();
+    const resetCapture = this.captureResetPending && simulation.has_input_contexts?.();
+    const messages = this.ui.widgets.messages(resetCapture ? 31 : 32);
+    if (resetCapture) {
+      messages.unshift({
+        channel: 'engine.input_capture_reset@1',
+        entity: '00000000-0000-0000-0000-000000000000',
+        payload: {},
+      });
+    }
+    this.captureResetPending = false;
     if (messages.length) result.messages = messages;
     return result;
   }

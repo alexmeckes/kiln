@@ -619,6 +619,10 @@ impl WasmSimulation {
         serde_json::to_string(&self.simulation().engine().player_controls()).map_err(error)
     }
 
+    pub fn has_input_contexts(&self) -> bool {
+        self.simulation().engine().world().has_input_contexts()
+    }
+
     /// Opt-in independent domains request neutral samples during gameplay pause.
     pub fn needs_paused_steps(&self) -> bool {
         self.require_local_authority().is_ok() && self.simulation().engine().needs_paused_steps()

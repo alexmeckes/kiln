@@ -34,6 +34,7 @@ impl Engine {
     }
 }
 pub(crate) fn validate_system(w: &EngineWorld, s: &SystemDescriptor) -> Result<(), String> {
+    input_contexts::validate_system(w, s)?;
     if let Some(p) = &s.processing
         && w.domain_clock(&p.domain).is_none()
     {
@@ -63,7 +64,17 @@ pub(crate) fn sample<'a>(
     let Some(p) = &s.processing else {
         // Ordinary schedules share one input frame; do not clone a potentially
         // large UI message batch once per system.
-        return admitted.then_some(std::borrow::Cow::Borrowed(gameplay_context));
+        return admitted.then(|| {
+            input_contexts::routed_input(w, s.input_context.as_deref(), &gameplay_context.input)
+                .map(|input| {
+                    std::borrow::Cow::Owned(TickContext {
+                        tick: gameplay_context.tick,
+                        dt: gameplay_context.dt,
+                        input,
+                    })
+                })
+                .unwrap_or(std::borrow::Cow::Borrowed(gameplay_context))
+        });
     };
     if (p.mode == ProcessMode::Gameplay && !admitted)
         || (p.mode == ProcessMode::WhenPaused && admitted)
@@ -81,7 +92,8 @@ pub(crate) fn sample<'a>(
         tick: w.tick(),
         dt: delta as f32 / (time::SUBTICKS_PER_TICK as f32 * TICK_HZ as f32),
         input: if admitted {
-            gameplay_context.input.clone()
+            input_contexts::routed_input(w, s.input_context.as_deref(), &gameplay_context.input)
+                .unwrap_or_else(|| gameplay_context.input.clone())
         } else {
             InputState::default()
         },

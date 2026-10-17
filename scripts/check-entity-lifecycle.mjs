@@ -10,14 +10,17 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 assert(
   process.argv.length === 3 ||
     (process.argv.length === 4 &&
-      ['--deferred', '--time-domains', '--core-primitives'].includes(process.argv[3])),
-  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives]',
+      ['--deferred', '--time-domains', '--core-primitives', '--input-contexts'].includes(
+        process.argv[3],
+      )),
+  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts]',
 );
 const fixture =
   {
     '--deferred': 'deferred_commands',
     '--time-domains': 'time_domains',
     '--core-primitives': 'core_primitives',
+    '--input-contexts': 'input_contexts',
   }[process.argv[3]] || 'entity_lifecycle';
 const output = resolve(process.argv[2]);
 mkdirSync(output, { recursive: false });

@@ -96,7 +96,9 @@ revision or apply a device draft.
 
 The browser coalesces one latest completed value per entity per fixed tick and
 bounds its queue to 32 entities/48 KiB, reserving transport space for actions.
-Overflow is reported without growing the queue. IME composition submits only its
+When [input contexts](input-contexts.md) request a capture reset, the host sends
+at most 31 widget edits alongside it and retains the remaining edit for the next
+sample. Overflow is reported without growing the queue. IME composition submits only its
 completed value; duplicate `input`/`change` notifications coalesce. Ordinary blur preserves completed edits until the next tick and cancels active
 composition. Explicit cancel, hidden/disabled/read-only changes, host disable and scene replacement discard
 unsubmitted drafts. Detached nodes cannot submit to a replacement control.

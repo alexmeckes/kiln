@@ -126,6 +126,12 @@ assert.deepEqual(host.sample().keys, ['KeyE']);
 assert.deepEqual(host.sample().keys, ['KeyE'], 'Held keys remain active across ticks');
 window.emit('blur');
 assert.deepEqual(host.sample().keys, [], 'Focus loss clears held and pending keys');
+window.emit('keydown', { code: 'KeyE', repeat: true });
+assert.deepEqual(
+  host.sample().keys,
+  [],
+  'A stale repeat cannot resurrect a key after capture loss',
+);
 // Registered transport input remains available with gameplay input disabled.
 host.enabled = false;
 let controlSamples = 0;
@@ -366,3 +372,20 @@ assert.deepEqual(isolatedAudioErrors, ['Web Audio is unavailable in this browser
 assert.equal(isolatedDevice.enabled, true);
 assert.equal(isolatedDevice.audioDeviceState().audio_diagnostics[0].code, 'context_failed');
 console.log('Device failures use the separate audio warning callback and preserve gameplay input');
+
+// Reserve one message slot for capture reset, retaining unsent widget edits.
+host.clearInput();
+for (let index = 0; index < 32; index++) {
+  const entity = `00000000-0000-0000-0000-${String(index + 1).padStart(12, '0')}`;
+  host.ui.widgets.pending.set(entity, { channel: 'test.widget', entity, payload: {} });
+}
+const contextSimulation = { has_input_contexts: () => true, map_input: () => '{"actions":{}}' };
+const resetFrame = host.input(contextSimulation);
+assert.equal(resetFrame.messages.length, 32);
+assert.equal(resetFrame.messages[0].channel, 'engine.input_capture_reset@1');
+assert.equal(host.ui.widgets.pending.size, 1);
+const followingFrame = host.input(contextSimulation);
+assert.equal(followingFrame.messages.length, 1);
+assert.equal(followingFrame.messages[0].channel, 'test.widget');
+assert.equal(host.ui.widgets.pending.size, 0);
+console.log('Capture reset is delivered once without overflowing or dropping queued UI edits');

@@ -25,6 +25,12 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 
 ## Domain contracts
 
+`docs/input-contexts.md` defines scene-local stack routing, shared action edges,
+release barriers and bounded buffered presses. Sample routes once before systems;
+stack changes apply on the next boundary. Keep raw/routed history and buffers in
+saves, cancel expired owners by incarnation, and record browser capture resets as
+input messages. Contexts do not change global pause or route DOM widget edits.
+
 `docs/core-primitives.md` defines typed next-boundary messages, domain-aware
 processing, inherited activation, world-preserving reparenting and runtime query
 observations. Keep subscriber cursors and incarnation owners in saves; never use

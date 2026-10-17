@@ -25,6 +25,7 @@ pub const MAX_ADVANCE_TICKS: u32 = 100_000;
 pub mod activation;
 pub mod deferred_commands;
 mod entity_lifecycle;
+pub mod input_contexts;
 pub mod messages;
 pub mod processing;
 pub mod queries;
@@ -305,6 +306,8 @@ pub struct TickContext {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processing: Option<processing::SystemProcessing>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
@@ -318,6 +321,7 @@ impl SystemDescriptor {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            input_context: None,
             processing: None,
             owner: None,
             before: vec![],
@@ -1806,6 +1810,8 @@ impl Engine {
             })
             .inspect_err(|error| self.fault = Some(error.clone()))?;
         }
+        input_contexts::advance(&mut self.world, &mut input, gameplay_admitted)
+            .inspect_err(|error| self.fault = Some(error.clone()))?;
         let gameplay_context = TickContext {
             tick: self.world.tick(),
             dt: 1. / TICK_HZ as f32,

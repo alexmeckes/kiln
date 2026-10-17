@@ -20,6 +20,10 @@ Standalone player and Studio send those samples during visible paused playback
 when `needs_paused_steps()` requests them. Ordinary gameplay remains frozen;
 hidden pages and operation/asset holds do not advance clocks.
 
+[Input contexts](input-contexts.md) retain buffered presses while globally paused
+and require held controls to release on resumption. A modal input context alone
+does not pause physics or enable input for paused domain callbacks.
+
 ## Adopt the contract in an existing game
 
 If the game already owns a pause flag, register an adapter after its resource and

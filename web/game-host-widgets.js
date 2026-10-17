@@ -166,10 +166,12 @@ export class WidgetDevices {
     }
     this.pending.set(id, message);
   }
-  messages() {
-    const messages = [...this.pending.values()];
-    for (const message of messages) this.submitted.set(message.entity, message);
-    this.pending.clear();
+  messages(limit = 32) {
+    const messages = [...this.pending.values()].slice(0, limit);
+    for (const message of messages) {
+      this.submitted.set(message.entity, message);
+      this.pending.delete(message.entity);
+    }
     return messages;
   }
   render(id, node, widget, state, label, interactive) {

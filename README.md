@@ -195,6 +195,8 @@ pause policies, owned cancellation and saved repeating/one-shot results.
 [Core primitives](docs/core-primitives.md) add typed message channels, domain-aware
 processing during pause, inherited activation, world-preserving reparenting and
 composable runtime queries with saved change observations.
+[Input contexts](docs/input-contexts.md) provide modal/selective routing, shared
+action edges, bounded buffered presses and saved release barriers.
 
 Use the [isolated debugger](docs/debugger.md) for step/assert/trace, replay and
 checkpoint experiments, and [profiling operations](docs/performance-api.md) for
