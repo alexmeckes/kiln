@@ -979,6 +979,7 @@ export class FixedStepAccounting {
   constructor() {
     this.accepted = 0;
     this.ticks = 0;
+    this.pausedSamples = 0;
     this.clamped = 0;
     this.overloaded = 0;
     this.resetDiscarded = 0;
@@ -990,8 +991,9 @@ export class FixedStepAccounting {
     this.accepted += Math.max(0, acceptedSeconds);
     this.clamped += Math.max(0, elapsedSeconds - acceptedSeconds);
   }
-  consume() {
-    this.ticks++;
+  consume(paused = false) {
+    if (paused) this.pausedSamples++;
+    else this.ticks++;
   }
   exclude(seconds) {
     this.excluded += Math.max(0, seconds);
@@ -1021,12 +1023,13 @@ export class FixedStepAccounting {
     }
   }
   report(accumulatorSeconds) {
-    const consumed = this.ticks / 60;
+    const consumed = (this.ticks + this.pausedSamples) / 60;
     const remainder = Math.max(0, accumulatorSeconds);
     return {
       scope: 'RAF fixed-step loop only; direct tool/manual steps are excluded',
       wall_accepted_seconds: this.accepted,
       simulated_ticks: this.ticks,
+      paused_domain_samples: this.pausedSamples,
       consumed_seconds: consumed,
       accumulator_seconds: remainder,
       clamp_discarded_seconds: this.clamped,
@@ -1045,7 +1048,7 @@ export class FixedStepAccounting {
 
 // Session preparation can fail after the authoritative fixed tick succeeded.
 // Account that tick even when action_step throws; validation-only failures consume none.
-export function observeFixedTick(simulation, step, consumed) {
+export function observeFixedTick(simulation, step, consumed, pausedSample = false) {
   const before = simulation.current_tick?.();
   let succeeded = false;
   try {
@@ -1055,7 +1058,9 @@ export function observeFixedTick(simulation, step, consumed) {
   } finally {
     const after = simulation.current_tick?.();
     if (
-      Number.isSafeInteger(before) && Number.isSafeInteger(after) ? after === before + 1 : succeeded
+      Number.isSafeInteger(before) && Number.isSafeInteger(after)
+        ? after === before + 1 || (pausedSample && succeeded && after === before)
+        : succeeded
     )
       consumed();
   }

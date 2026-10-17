@@ -200,7 +200,7 @@ fn move_circle(
 
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let inputs: Vec<_> = world
-        .query::<TopDownController2d>()
+        .query_active::<TopDownController2d>()
         .into_iter()
         .map(|id| {
             let config = world.get::<TopDownController2d>(&id).unwrap().clone();
@@ -287,7 +287,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
 /// Read the actual solver endpoint after physics, never assume a scheduled target
 /// was applied. The cached state is published only after these receipts complete.
 pub(crate) fn complete(world: &mut EngineWorld) -> Result<(), String> {
-    for id in world.query::<TopDownMotor2d>() {
+    for id in world.query_active::<TopDownMotor2d>() {
         let mut motor = world.get::<TopDownMotor2d>(&id).unwrap().clone();
         let receipt = motor
             .receipt

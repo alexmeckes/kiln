@@ -2609,7 +2609,11 @@ function animate(now) {
         !state.runtimeLoading
       ) {
         pollStudioPauseGamepad();
-        if (studioRunning() && state.playing) {
+        if (
+          (studioRunning() || state.game?.needs_paused_steps?.()) &&
+          state.playing &&
+          !document.hidden
+        ) {
           const simulationStarted = performance.now();
           state.game.set_profiling?.(profiler.enabled);
           frame.dropped_seconds += Math.max(0, interval - elapsed) / 1000;
@@ -2623,14 +2627,20 @@ function animate(now) {
               break;
             }
             try {
+              const pausedSample = !studioRunning();
               observeFixedTick(
                 state.game,
-                () => state.game.action_step(1, JSON.stringify(actionFrame())),
+                () =>
+                  state.game.action_step(
+                    1,
+                    JSON.stringify(pausedSample ? { actions: {}, messages: [] } : actionFrame()),
+                  ),
                 () => {
                   frame.steps++;
-                  clockAccounting.consume();
+                  clockAccounting.consume(pausedSample);
                   accumulator -= 1000 / 60;
                 },
+                pausedSample,
               );
             } catch (error) {
               const failed = sessionStatus(state.game);
@@ -2643,7 +2653,7 @@ function animate(now) {
               break;
             }
             steps++;
-            if (studioControls()?.paused) {
+            if (studioControls()?.paused && !state.game.needs_paused_steps?.()) {
               resetClock('pause', true);
               updateTransport();
               break;

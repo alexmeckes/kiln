@@ -1,0 +1,154 @@
+# Messages, processing, activation, hierarchy and queries
+
+These opt-in Rust APIs compose with [deferred commands](entity-lifecycle.md) and
+[time domains](time-domains.md). They are generic engine contracts; game rules
+stay in application plugins. The small `core_primitives` fixture exercises them
+together, including complete checkpoint restoration. No example game is required.
+
+## Typed message channels
+
+Implement `engine_core::messages::Message` on a serializable, cloneable payload:
+provide a versioned `NAME` and `validate`. Register it with
+`builder.register_message::<Notice>()`. Registration adds a discoverable resource
+descriptor with the delivery contract and bounds. Version the name when changing
+payload semantics; callbacks are trusted code and are not inferred from JSON.
+
+Create a reader with `world.subscribe_messages::<Notice>(owner)`, where `owner`
+is an optional `EntityLifetime`. Store the returned `SubscriptionId` in typed
+game state. Publish with `publish_message`; read with `read_messages(id, limit)`;
+acknowledge through a returned sequence using `acknowledge_messages`. Each reader
+has its own cursor. Reads do not consume another reader's messages.
+
+Delivery becomes visible at the **next accepted step boundary**, after admitted
+deferred structural commands and before domain clocks and scheduled systems.
+Publishers earlier in the schedule cannot expose a same-step message to later
+readers. Paused calls still advance delivery boundaries. Zero-time edits do not.
+New subscribers start at the current sequence and do not replay older messages.
+Publishing with no subscribers is an error, not a silent discard.
+
+`pause_subscription` hides deliveries while retaining the backlog;
+`unsubscribe_messages` releases that reader's retention. An expired owner is
+removed at the next boundary, before delivery. Same-UUID recreation cannot revive
+the old reader. Activation does not implicitly pause a subscription: skipped
+consumers accumulate unread messages until they return or explicitly unsubscribe.
+Payload UUIDs are provenance, not automatic live-reference bindings.
+
+Limits are 16 channels, 128 retained messages and 64 readers per channel, 4 KiB
+per payload and 512 KiB per complete channel. A slow reader can fill a channel;
+publication then fails rather than losing messages. Channels checkpoint pending
+payloads, boundaries, cursors, pauses, owners and serials. Restore rejects invalid
+payloads, future cursors and holes in retained sequences. They are scene-local,
+with no implicit transfer across worlds. The diagnostic event ring is unrelated.
+
+## Domain-aware processing
+
+After registering `TimePlugin`, use
+`SystemDescriptor::new("game.menu").in_domain("ui", ProcessMode::Always)`.
+Modes are `Gameplay`, `Always` and `WhenPaused`. All use the existing serial
+before/after ordering; they do not create a second concurrent schedule.
+
+An opted-in callback runs once for a positive domain delta and receives that
+delta in seconds as `TickContext.dt`. Zero scale or local domain pause skips it.
+An 8x scale supplies one larger delta, not eight physics substeps. Ordinary
+systems retain `1/60` dt and only run when gameplay is admitted. Built-in physics
+and animation systems do not automatically move into a custom domain.
+
+Paused callbacks receive neutral input. The simulation tick stays frozen while
+independent domains advance. Record accepted calls, including paused samples,
+when replaying: the simulation tick alone cannot identify every boundary.
+Domain declarations and processing descriptors participate in catalog identity.
+Paused callbacks must respect subsystem write authority. Queue structural work
+for the next admitted gameplay boundary; directly changing solver-owned state
+while its reconciliation system is frozen can fail validation.
+
+`Engine::needs_paused_steps()` and the matching Wasm method tell hosts when a
+registered paused game has an unfrozen independent clock. Visible standalone
+and Studio playback then send neutral samples at their normal fixed cadence,
+including when only independent timers need work. Hidden pages, asset admission
+and operations still hold stepping. This is deterministic sampled time, not a
+background wall-clock service. Browser accounting reports paused-domain samples
+separately from simulated gameplay ticks.
+
+## Inherited entity activation
+
+Install `ActivationPlugin` to register `engine.activation@1`. Set
+`world.set_entity_active(id, false)` to disable an entity and descendants.
+`is_entity_active` and `query_active::<T>` share the inherited rule: a disabled
+ancestor wins, including when a child is explicitly enabled. Missing entities
+are inactive. Missing activation components are enabled. Visibility is separate;
+inactive objects can remain visible.
+
+Use `.owned_by(entity_uuid)` on a system descriptor to skip the whole callback
+while that scene entity is inactive or missing. For systems covering many
+entities, use active queries. This owner is a stable scene UUID, not an
+incarnation ticket; a new entity at the same UUID can run the callback again.
+Trusted arbitrary writes are not intercepted by activation.
+
+Integrated adapters freeze behavior/state-machine evaluation, animation and
+sprite playback, sequences, particle and trail clocks, audio transport, character
+and navigation movement, and physics participation. Trails start a new strip on
+resume. Device audio is suppressed while authoritative transport is retained.
+Physics bodies/colliders are disabled in place and excluded from queries; their
+handles, velocities and solver history survive checkpoints. Zero-time edits
+reconcile enabled state and collider mass participation without stepping physics.
+
+This is not universal plugin suspension. Custom gameplay and other specialized
+systems must adopt active queries or owner gates. Timers and message channels
+retain their explicit domain/subscription policies. Authored data, source
+validation, presentation and reference integrity still apply to inactive entities.
+Use `Engine::edited_candidate` for activation edits that require reconciliation.
+
+## World-preserving reparenting
+
+`world.reparent(id, new_parent, ReparentMode::KeepLocal)` preserves the existing
+local transform. `KeepWorld` computes a new local TRS from the previous world
+matrix and the destination parent's inverse, then applies an atomic entity batch.
+Entity generation and descendant local transforms remain unchanged.
+
+Cycles, singular parents and transforms requiring shear are rejected. The
+recomposition check uses per-element tolerance `1e-5 * (1 + abs(element))`;
+floating-point roundoff is not a promise of bitwise matrix identity for every
+rotation/scale combination. Physical hierarchy restrictions still apply. Use
+`Engine::edited_candidate` to stage physical attachments and run zero-time
+reconciliation; rejection preserves the live world.
+
+## Runtime queries and explicit change observations
+
+`RuntimeQuery` combines `all`, `any` and `without` registered component names,
+an optional subtree root, and `active_only`. `world.query_runtime` returns UUIDs
+in deterministic order. At most 16 component filters and 512 results are allowed;
+overflow is an error requesting a narrower query, not silent truncation.
+
+`observe_query` returns a serializable `QueryObservation`.
+`query_changes(&previous)` returns added, changed and removed UUIDs plus the next
+observation. Store that baseline in game state if it must survive saves. Hashes
+cover each complete serialized entity and its incarnation, so same-UUID
+recreation is a change. An entity's own parent/component edits count; changes to
+resources or an ancestor's derived world transform do not change a descendant's
+hash. Active-only membership changes still produce added/removed entries.
+
+These are explicit snapshot comparisons, not an incremental dirty-index or
+performance optimization. Observations are scene-scoped runtime data, not
+publication guards for [project queries](project-query.md).
+
+## Verification
+
+```sh
+cargo test -p engine_core --test core_primitives --test time_domains --test deferred_commands --test player_controls --test profiling --locked
+node scripts/check-entity-lifecycle.mjs test-results/NEW-CORE-PROOF --core-primitives
+node scripts/check-core-primitives-browser.mjs test-results/NEW-CORE-BROWSER test-results/NEW-CORE-PROOF/native.json
+```
+
+The first helper builds the native and release Wasm versions of the same fixture
+and compares complete outputs: six core observations with four-step restoration
+continuations, 2D/3D disable/restore/re-enable and query exclusion, particle freeze,
+physical reparenting, and a paused save continuation. The browser helper uses that
+Wasm, real DOM clicks and local storage to compare pause/save/load/resume against
+the native result, sharing shipped host accounting. It does not claim GPU output
+or exercise the standalone IndexedDB envelope. Shipped player RAF behavior also
+has a host regression check in `check-player.mjs`.
+
+Both helpers reuse the SDK build, require fresh evidence directories, and create
+no disposable game project or copied Cargo cache. The build helper requires
+12 GiB free. See [recorded acceptance](core-primitives-acceptance.json) and
+[storage discipline](build-storage.md).

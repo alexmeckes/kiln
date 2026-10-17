@@ -22,8 +22,13 @@ use std::{
 pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
+pub mod activation;
 pub mod deferred_commands;
 mod entity_lifecycle;
+pub mod messages;
+pub mod processing;
+pub mod queries;
+pub mod reparent;
 pub mod time;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
@@ -299,6 +304,10 @@ pub struct TickContext {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemDescriptor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processing: Option<processing::SystemProcessing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub name: String,
     pub before: Vec<String>,
     pub after: Vec<String>,
@@ -309,6 +318,8 @@ impl SystemDescriptor {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            processing: None,
+            owner: None,
             before: vec![],
             after: vec![],
             reads: vec![],
@@ -337,6 +348,7 @@ pub type WorldValidator = fn(&EngineWorld) -> Result<(), String>;
 /// Read-only projection of typed feature state into ordinary render entities.
 pub type PresentationModifier = fn(&EngineWorld, &mut [RenderEntity]) -> Result<(), String>;
 type ResourceValidator = Arc<dyn Fn(&dyn Any) -> Result<(), String> + Send + Sync>;
+type MessageBoundary = fn(&mut EngineWorld) -> Result<(), String>;
 pub trait Plugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String>;
 }
@@ -370,6 +382,7 @@ struct ResourceBinding {
 }
 #[derive(Clone)]
 struct Registry {
+    message_boundaries: Vec<MessageBoundary>,
     application_identity: Option<String>,
     model: ComponentRegistry,
     components: BTreeMap<String, ComponentBinding>,
@@ -407,6 +420,7 @@ impl EngineBuilder {
     pub fn new() -> Self {
         let mut out = Self {
             registry: Registry {
+                message_boundaries: vec![],
                 application_identity: None,
                 model: engine_model::builtin_registry(),
                 components: BTreeMap::new(),
@@ -885,6 +899,9 @@ impl EngineBuilder {
         let fingerprint = hash(&catalog)?;
         let registry = Arc::new(self.registry);
         let world = EngineWorld::from_scene(scene.clone(), seed, registry.clone())?;
+        for system in &systems {
+            processing::validate_system(&world, &system.descriptor)?;
+        }
         let engine = Engine {
             world,
             registry,
@@ -1768,6 +1785,7 @@ impl Engine {
             Ok(())
         })?;
         let gameplay_admitted = self.admit_player_input(&mut input)?;
+        let domain_before = time::clock_samples(&self.world);
         if gameplay_admitted
             && self
                 .world
@@ -1779,33 +1797,32 @@ impl Engine {
             })
             .inspect_err(|error| self.fault = Some(error.clone()))?;
         }
+        for boundary in &self.registry.message_boundaries {
+            boundary(&mut self.world).inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
         if self.world.resource::<time::TimeState>().is_some() {
             profiling::observe_phase(&mut profiler, "time_domains", || {
                 time::advance(&mut self.world, !gameplay_admitted)
             })
             .inspect_err(|error| self.fault = Some(error.clone()))?;
-            if !gameplay_admitted {
-                // Independent timer clocks mutate authoritative state even when
-                // the schedule is frozen. Keep cross-plugin invariants enforced.
-                profiling::observe_phase(&mut profiler, "paused_time_validation", || {
-                    self.world.validate()?;
-                    for validate in &self.restore_validators {
-                        validate(&self.world)?;
-                    }
-                    Ok(())
-                })
-                .inspect_err(|error| self.fault = Some(error.clone()))?;
-            }
         }
-        if !gameplay_admitted {
-            return Ok(());
-        }
-        let context = TickContext {
-            tick: self.world.tick,
+        let gameplay_context = TickContext {
+            tick: self.world.tick(),
             dt: 1. / TICK_HZ as f32,
             input,
         };
         for system in &self.systems {
+            processing::validate_system(&self.world, &system.descriptor)
+                .inspect_err(|error| self.fault = Some(error.clone()))?;
+            let Some(context) = processing::sample(
+                &system.descriptor,
+                &self.world,
+                gameplay_admitted,
+                &domain_before,
+                &gameplay_context,
+            ) else {
+                continue;
+            };
             if trace.is_some() {
                 self.world.trace_events = Some(Vec::new());
                 self.world.trace_events_dropped = 0;
@@ -1835,7 +1852,9 @@ impl Engine {
             self.fault = Some(error.clone());
             return Err(error);
         }
-        self.world.tick += 1;
+        if gameplay_admitted {
+            self.world.tick += 1;
+        }
         let restored = profiling::observe_phase(&mut profiler, "restore_validation", || {
             for validate in &self.restore_validators {
                 validate(&self.world)?;
@@ -1930,6 +1949,9 @@ impl Engine {
         candidate.validate()?;
         for validate in &self.restore_validators {
             validate(&candidate)?;
+        }
+        for system in &self.systems {
+            processing::validate_system(&candidate, &system.descriptor)?;
         }
         let presentation = candidate.presentation()?;
         candidate.presentation_epoch = self.world.presentation_epoch.wrapping_add(1);

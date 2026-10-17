@@ -169,7 +169,7 @@ pub(super) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
         .ok_or("Missing physics settings")?
         .gravity;
     let mut samples = Vec::new();
-    for id in w.query::<RagdollBalance>() {
+    for id in w.query_active::<RagdollBalance>() {
         let source = w.get::<RagdollBalance>(&id).unwrap().clone();
         let ragdoll = w.get::<Ragdoll>(&id).ok_or("Missing ragdoll")?;
         bindings(&source, ragdoll)?;

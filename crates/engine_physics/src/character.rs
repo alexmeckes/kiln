@@ -256,9 +256,12 @@ pub(super) fn step(
     world: &mut EngineWorld,
     context: &TickContext,
 ) -> Result<Vec<character_motion::PendingMotion>, String> {
-    let platforms: BTreeSet<_> = world.query::<CharacterPlatform>().into_iter().collect();
+    let platforms: BTreeSet<_> = world
+        .query_active::<CharacterPlatform>()
+        .into_iter()
+        .collect();
     let mut inputs = Vec::new();
-    for id in world.query::<CharacterController>() {
+    for id in world.query_active::<CharacterController>() {
         inputs.push((
             id.clone(),
             world.get::<CharacterController>(&id).unwrap().clone(),
@@ -299,13 +302,17 @@ pub(super) fn step(
         }
         let mut query_bvh = Bvh::from_iter(
             BvhBuildStrategy::Binned,
-            physics.links.values().map(|link| {
-                let collider = &query_colliders[link.collider];
-                (
-                    link.collider.into_raw_parts().0 as usize,
-                    collider.compute_aabb(),
-                )
-            }),
+            physics
+                .links
+                .values()
+                .filter(|link| link.enabled)
+                .map(|link| {
+                    let collider = &query_colliders[link.collider];
+                    (
+                        link.collider.into_raw_parts().0 as usize,
+                        collider.compute_aabb(),
+                    )
+                }),
         );
         let mut end_colliders = query_colliders.clone();
         for id in &platforms {
@@ -321,12 +328,16 @@ pub(super) fn step(
         }
         let mut end_bvh = Bvh::from_iter(
             BvhBuildStrategy::Binned,
-            physics.links.values().map(|link| {
-                (
-                    link.collider.into_raw_parts().0 as usize,
-                    end_colliders[link.collider].compute_aabb(),
-                )
-            }),
+            physics
+                .links
+                .values()
+                .filter(|link| link.enabled)
+                .map(|link| {
+                    (
+                        link.collider.into_raw_parts().0 as usize,
+                        end_colliders[link.collider].compute_aabb(),
+                    )
+                }),
         );
         for (id, config, mut motor, motion, frame, push) in inputs {
             let link = &physics.links[&id];

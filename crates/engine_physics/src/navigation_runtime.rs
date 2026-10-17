@@ -159,7 +159,7 @@ fn plan(
 pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let bakes = mesh_bakes(world)?;
     let neighbors = world
-        .query::<NavigationAgent>()
+        .query_active::<NavigationAgent>()
         .into_iter()
         .map(|id| {
             let agent = world.get::<NavigationAgent>(&id).unwrap();
@@ -185,7 +185,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             ))
         })
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    for id in world.query::<NavigationAgent>() {
+    for id in world.query_active::<NavigationAgent>() {
         let agent = world.get::<NavigationAgent>(&id).unwrap().clone();
         let profile = profile(world, &id, &agent)?;
         let foot = navigation_agent_foot(world, &id)?;
@@ -511,7 +511,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
     Ok(())
 }
 pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    for id in world.query::<NavigationAgent>() {
+    for id in world.query_active::<NavigationAgent>() {
         let receipt = world
             .get::<CharacterMotion>(&id)
             .and_then(|m| m.receipt.as_ref())

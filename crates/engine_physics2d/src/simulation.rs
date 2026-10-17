@@ -211,6 +211,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             state.links.insert(
                 id,
                 BodyLink {
+                    enabled: true,
                     generation,
                     body,
                     collider: handle,
@@ -258,6 +259,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             link.world_template = transform;
         }
     }
+    apply_activation(world);
     Ok(())
 }
 fn publish(world: &mut EngineWorld) -> Result<(), String> {
@@ -490,4 +492,33 @@ pub fn apply_impulse_at_point(
         *velocity += impulse / body.mass;
     }
     world.insert(id, body)
+}
+
+fn apply_activation(world: &mut EngineWorld) {
+    let activity: Vec<_> = world
+        .resource::<PhysicsState>()
+        .unwrap()
+        .links
+        .keys()
+        .map(|id| (id.clone(), world.is_entity_active(id)))
+        .collect();
+    let state = world.resource_mut::<PhysicsState>().unwrap();
+    for (id, enabled) in activity {
+        let link = state.links.get_mut(&id).unwrap();
+        let changed = state.world.bodies[link.body].is_enabled() != enabled
+            || state.world.colliders[link.collider].is_enabled() != enabled;
+        if state.world.bodies[link.body].is_enabled() != enabled {
+            state.world.bodies[link.body].set_enabled(enabled);
+        }
+        if state.world.colliders[link.collider].is_enabled() != enabled {
+            state.world.colliders[link.collider].set_enabled(enabled);
+        }
+        if changed {
+            // Collider activation changes solver mass participation. Complete
+            // this update at zero delta too, so saves have one canonical state.
+            state.world.bodies[link.body]
+                .recompute_mass_properties_from_colliders(&state.world.colliders);
+        }
+        link.enabled = enabled;
+    }
 }

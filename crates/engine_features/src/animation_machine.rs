@@ -271,7 +271,7 @@ pub(crate) fn initialize(world: &mut EngineWorld) -> Result<(), String> {
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    for id in world.query::<AnimationMachine>() {
+    for id in world.query_active::<AnimationMachine>() {
         ensure_initialized(world, &id)?;
         let machine = world.get::<AnimationMachine>(&id).unwrap();
         let parameters = world

@@ -169,7 +169,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if state.source_hash != particle_source_hash(&source)? {
             return Err("Particle source changed without restart_particles".into());
         }
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             continue;
         }
         state.elapsed_ticks = state

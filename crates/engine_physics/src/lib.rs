@@ -119,7 +119,8 @@ pub const COLLIDER: &str = "engine.collider@1";
 pub const PHYSICS_STATE: &str = "engine.physics.state@1";
 pub const PHYSICS_SETTINGS: &str = "engine.physics.settings@1";
 const MAX_BODIES: usize = 2048;
-const BACKEND: &str = "rapier3d-0.36.0-f32-enhanced-determinism-postcard13-heightfields-lifecycle";
+const BACKEND: &str =
+    "rapier3d-0.36.0-f32-enhanced-determinism-postcard14-heightfields-lifecycle-activation";
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -161,9 +162,17 @@ impl Default for PhysicsSettings {
         }
     }
 }
+fn default_enabled() -> bool {
+    true
+}
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BodyLink {
+    #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
+    enabled: bool,
     generation: u64,
     body: RigidBodyHandle,
     collider: ColliderHandle,
@@ -318,7 +327,9 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             .colliders
             .get(link.collider)
             .ok_or("Missing physics collider handle")?;
-        if collider.parent() != Some(link.body)
+        if body.is_enabled() != link.enabled
+            || collider.is_enabled() != link.enabled
+            || collider.parent() != Some(link.body)
             // Every authored body owns one centered collider. Rapier serializes the
             // collider's local and world poses independently: validating only the body
             // would allow a re-signed checkpoint to move invisible collision geometry.
@@ -623,7 +634,8 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
             .get::<Collider>(&id)
             .ok_or("Physics collider component missing")?;
         let parent = physical_parent(world, &id)?;
-        if world.entity_generation(&id) != Some(link.generation)
+        if world.is_entity_active(&id) != link.enabled
+            || world.entity_generation(&id) != Some(link.generation)
             || transform != &link.last_local
             || parent != link.parent_matrix
             || !pose_near(
@@ -925,6 +937,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             physics.links.insert(
                 id,
                 BodyLink {
+                    enabled: true,
                     generation,
                     body,
                     collider: collider_handle,
@@ -977,6 +990,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             link.parent_matrix = parent;
         }
     }
+    apply_activation(world);
     joints_backend::reconcile(world)
 }
 /// Synchronize an atomic scene-layer edit without running startup or a physics
@@ -1514,5 +1528,34 @@ mod tests {
             assert_eq!(run.snapshot().unwrap(), from_raw.snapshot().unwrap());
             assert_eq!(run.snapshot().unwrap(), from_value.snapshot().unwrap());
         }
+    }
+}
+
+fn apply_activation(world: &mut EngineWorld) {
+    let activity: Vec<_> = world
+        .resource::<PhysicsState>()
+        .unwrap()
+        .links
+        .keys()
+        .map(|id| (id.clone(), world.is_entity_active(id)))
+        .collect();
+    let state = world.resource_mut::<PhysicsState>().unwrap();
+    for (id, enabled) in activity {
+        let link = state.links.get_mut(&id).unwrap();
+        let changed = state.world.bodies[link.body].is_enabled() != enabled
+            || state.world.colliders[link.collider].is_enabled() != enabled;
+        if state.world.bodies[link.body].is_enabled() != enabled {
+            state.world.bodies[link.body].set_enabled(enabled);
+        }
+        if state.world.colliders[link.collider].is_enabled() != enabled {
+            state.world.colliders[link.collider].set_enabled(enabled);
+        }
+        if changed {
+            // Collider activation changes solver mass participation. Complete
+            // this update at zero delta too, so saves have one canonical state.
+            state.world.bodies[link.body]
+                .recompute_mass_properties_from_colliders(&state.world.colliders);
+        }
+        link.enabled = enabled;
     }
 }

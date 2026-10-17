@@ -619,6 +619,11 @@ impl WasmSimulation {
         serde_json::to_string(&self.simulation().engine().player_controls()).map_err(error)
     }
 
+    /// Opt-in independent domains request neutral samples during gameplay pause.
+    pub fn needs_paused_steps(&self) -> bool {
+        self.require_local_authority().is_ok() && self.simulation().engine().needs_paused_steps()
+    }
+
     pub fn set_player_paused(&mut self, paused: bool) -> Result<(), JsValue> {
         self.require_local_authority()?;
         match &mut self.runtime {

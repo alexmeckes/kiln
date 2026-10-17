@@ -59,9 +59,11 @@ The kernel processes each valid `Engine::step` in this order:
 
 1. Validate input and admit the registered player pause edge.
 2. If gameplay is admitted, flush deferred structural commands.
-3. Advance eligible time domains and resolve due or expired-owner timers.
-4. If gameplay is admitted, run the ordinary fixed-60-Hz systems and advance the
-   simulation tick. Otherwise return without running any system.
+3. Advance registered typed message delivery boundaries.
+4. Advance eligible time domains and resolve due or expired-owner timers.
+5. Run eligible systems in their existing serial order. Ordinary systems require
+   admitted gameplay; domain-aware systems use their explicit processing mode.
+6. Advance the simulation tick only if gameplay was admitted.
 
 `FollowPlayer` clocks freeze while registered player controls are paused.
 `Independent` clocks advance even on paused **step calls**. A domain's own pause
@@ -71,14 +73,18 @@ following sample; zero-time edits, saves and restores never sample a clock.
 Deferred owner destruction is visible before timer delivery in the same step.
 
 These are deterministic step clocks, not wall-clock timers. If the host sends no
-steps, every domain freezes. The current standalone player and Studio playback
-hold ordinary frame stepping while paused; installing this plugin alone does
-not make menus, animation or audio run during that hold. Native scenarios and
-explicit Wasm stepping can send paused frames. A host using independent clocks
-must retain/replay that call sequence, including paused calls: simulation tick
-alone does not identify those samples. No browser/device pause-animation claim is
-made by the headless fixture. Domains do not rescale physics, change `TickContext`
-or install an independently running system schedule.
+steps, every domain freezes. Standalone player and Studio visible playback send
+neutral paused samples when `needs_paused_steps()` reports an unfrozen independent
+domain. Hidden pages and operation/asset holds still freeze sampling. Hosts must
+retain/replay that call sequence, including paused calls: simulation tick alone
+does not identify those samples.
+
+Use `SystemDescriptor::in_domain` to run a callback against a domain's sampled dt,
+with `Gameplay`, `Always` or `WhenPaused` processing. Ordinary systems retain their
+fixed dt. Domains never automatically rescale physics or existing subsystem clocks.
+See [processing and browser verification](core-primitives.md#domain-aware-processing)
+for the full contract. The older headless time fixture remains a timer proof;
+real browser paused processing is covered by the combined core fixture.
 
 ## Delivery, cancellation and ownership
 

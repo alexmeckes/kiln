@@ -140,7 +140,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
     cache::refresh(world)?;
     ownership::invalidate_changed_routes(world)?;
     let neighbors = crowd::capture(world)?;
-    for id in world.query::<NavigationAgent2d>() {
+    for id in world.query_active::<NavigationAgent2d>() {
         let agent = world.get::<NavigationAgent2d>(&id).unwrap().clone();
         let (start, profile, controller) = geometry(world, &id, &agent)?;
         let prepared = cache::observed_preparation(world, &agent, profile)?;
@@ -253,7 +253,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
 }
 
 pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    let ids = world.query::<NavigationAgent2d>();
+    let ids = world.query_active::<NavigationAgent2d>();
     if ids.iter().cloned().collect::<BTreeSet<_>>()
         != world
             .resource::<ownership::Navigation2dOwnership>()

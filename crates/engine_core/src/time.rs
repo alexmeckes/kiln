@@ -370,3 +370,25 @@ pub(crate) fn advance(world: &mut EngineWorld, player_paused: bool) -> Result<()
     *world.resource_mut::<TimeState>().unwrap() = next;
     Ok(())
 }
+
+pub(crate) fn clock_samples(world: &EngineWorld) -> BTreeMap<String, u64> {
+    world
+        .resource::<TimeState>()
+        .map(|s| {
+            s.clocks
+                .iter()
+                .map(|(n, c)| (n.clone(), c.elapsed_subticks))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+pub(crate) fn has_independent_clock(world: &EngineWorld) -> bool {
+    let Some(definitions) = world.extension::<TimeDefinitions>() else {
+        return false;
+    };
+    world.resource::<TimeState>().is_some_and(|s| {
+        s.clocks.iter().any(|(n, c)| {
+            !c.paused && c.scale > 0 && definitions.0[n].pause_policy == PausePolicy::Independent
+        })
+    })
+}

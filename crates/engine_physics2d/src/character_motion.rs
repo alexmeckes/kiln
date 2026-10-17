@@ -368,7 +368,7 @@ fn move_character(
 
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let inputs: Vec<_> = world
-        .query::<CharacterController2d>()
+        .query_active::<CharacterController2d>()
         .into_iter()
         .map(|id| {
             let config = world.get::<CharacterController2d>(&id).unwrap().clone();

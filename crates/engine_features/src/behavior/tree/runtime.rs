@@ -436,6 +436,7 @@ pub(crate) fn update(
             s.previous_input.insert(a.clone(), context.input.action(&a));
         }
         if !s.paused
+            && w.is_entity_active(&id)
             && !s.cancelled
             && !matches!(
                 s.memory[&source.root].status,

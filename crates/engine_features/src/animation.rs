@@ -320,7 +320,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             .get::<AnimationState>(&id)
             .ok_or("Missing animation playback state")?
             .clone();
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             continue;
         }
         let old = state.position_ticks;

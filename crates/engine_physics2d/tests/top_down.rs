@@ -445,3 +445,28 @@ fn pause_save_and_single_resume_preserve_a_moving_solver() {
     assert_eq!(run.tick(), tick + 10);
     assert_eq!(run.checkpoint().unwrap(), restored.checkpoint().unwrap());
 }
+
+#[test]
+fn inactive_motor_keeps_pose_and_restores_before_resuming() {
+    let mut app = builder().unwrap();
+    app.add_plugin(engine_core::activation::ActivationPlugin)
+        .unwrap();
+    let mut run = app.build(scene(), 1).unwrap();
+    run.step(input([3., 0.])).unwrap();
+    run = run
+        .edited_candidate(|w| w.set_entity_active(PLAYER, false))
+        .unwrap();
+    let pose = run.world().get::<Transform>(PLAYER).unwrap().clone();
+    let saved = run.checkpoint().unwrap();
+    run.advance(4, input([3., 0.])).unwrap();
+    assert_eq!(&pose, run.world().get::<Transform>(PLAYER).unwrap());
+    let expected = run.checkpoint().unwrap();
+    run.restore(saved).unwrap();
+    run.advance(4, input([3., 0.])).unwrap();
+    assert_eq!(expected, run.checkpoint().unwrap());
+    run = run
+        .edited_candidate(|w| w.set_entity_active(PLAYER, true))
+        .unwrap();
+    run.step(input([3., 0.])).unwrap();
+    assert_ne!(&pose, run.world().get::<Transform>(PLAYER).unwrap());
+}

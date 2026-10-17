@@ -96,6 +96,7 @@ pub fn extract_audio_mix(world: &EngineWorld) -> Result<Option<AudioMixFrame>, S
         id,
         world.get::<crate::PersistentEntity>(id).is_some(),
     );
+    frame.paused |= !world.is_entity_active(id);
     super::environment::project(world, &mut frame)?;
     super::rooms::project(world, &mut frame)?;
     Ok(Some(frame))

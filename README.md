@@ -192,6 +192,9 @@ with incarnation-owned cancellation and saved results, prefab spawning, atomic
 reference repair, subtree destruction and save continuation across respawns.
 [Time domains and timers](docs/time-domains.md) add opt-in scaled clocks, explicit
 pause policies, owned cancellation and saved repeating/one-shot results.
+[Core primitives](docs/core-primitives.md) add typed message channels, domain-aware
+processing during pause, inherited activation, world-preserving reparenting and
+composable runtime queries with saved change observations.
 
 Use the [isolated debugger](docs/debugger.md) for step/assert/trace, replay and
 checkpoint experiments, and [profiling operations](docs/performance-api.md) for

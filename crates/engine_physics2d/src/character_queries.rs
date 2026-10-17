@@ -40,6 +40,9 @@ impl QueryScene {
         let mut colliders = physics.world.colliders.clone();
         let mut surfaces = Vec::new();
         for (id, link) in &physics.links {
+            if !link.enabled {
+                continue;
+            }
             // Explicit carry is the sole source of platform displacement. A
             // scratch kinematic body must not contribute implicit friction too.
             if bodies[link.body].is_kinematic() {

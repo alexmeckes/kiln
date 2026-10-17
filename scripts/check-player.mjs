@@ -535,3 +535,24 @@ assert.equal(
 );
 vm.runInContext('loadingAssets=false; updateControls()', context);
 assert.equal(element('pause').disabled, false);
+
+vm.runInContext(
+  `
+  host.sampleGamepads=()=>[];
+  simulation.controls={pause_action:'pause',paused:true};
+  simulation.current_tick=()=>7;
+  simulation.needs_paused_steps=()=>simulation.controls.paused;
+  simulation.action_step=(_ticks,input)=>{
+    const frame=JSON.parse(input);
+    if(Object.keys(frame.actions).length || frame.messages.length) throw Error('Paused input leaked');
+    simulation.pausedCalls=(simulation.pausedCalls||0)+1;
+  };
+  running=false; loadingAssets=false; operationBusy=false; previous=1000;
+  resetClock('runtime'); draw(1050);
+`,
+  context,
+);
+assert.equal(vm.runInContext('simulation.pausedCalls', context), 3);
+assert.equal(context.window.enginePlayer.progress().clock.paused_domain_samples, 3);
+assert(Math.abs(context.window.enginePlayer.progress().clock.reconciliation_error_seconds) < 1e-12);
+console.log('Player RAF pumps bounded neutral domain samples while gameplay stays paused');

@@ -386,7 +386,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         ensure(world, &id)?;
         behavior_animation::begin_frame(world, &id, AnimationProducer::Controller)?;
         let mut blend = world.get::<AnimationBlendState>(&id).unwrap().clone();
-        if !blend.playing {
+        if !blend.playing || !world.is_entity_active(&id) {
             crate::root_motion::clear_output(world, &id)?;
             continue;
         }

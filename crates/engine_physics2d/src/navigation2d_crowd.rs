@@ -47,7 +47,7 @@ pub(super) fn capture(
     w: &EngineWorld,
 ) -> Result<BTreeMap<String, (String, NavigationNeighbor2d)>, String> {
     let mut frame = BTreeMap::new();
-    for id in w.query::<NavigationAgent2d>() {
+    for id in w.query_active::<NavigationAgent2d>() {
         let a = w.get::<NavigationAgent2d>(&id).unwrap();
         let (position, profile, _) = runtime::geometry(w, &id, a)?;
         let velocity = w

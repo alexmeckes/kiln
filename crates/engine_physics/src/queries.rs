@@ -167,6 +167,9 @@ pub fn filtered_ray_cast(
     );
     let mut nearest: Option<RayHit3d> = None;
     for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
         let collider = &state.world.colliders[link.collider];
         if (!query.include_sensors && collider.is_sensor())
             || query.excluded_entities.contains(id)
@@ -280,6 +283,9 @@ pub(crate) fn shape_cast_geometry(
         .merged(&shape.compute_aabb(&end_pose));
     let mut nearest: Option<ShapeHit3d> = None;
     for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
         let collider = &state.world.colliders[link.collider];
         if !allows(&query.query.filter, groups, id, collider)
             || !swept_bounds.intersects(&collider.compute_aabb())
@@ -371,6 +377,9 @@ pub fn overlap(world: &EngineWorld, query: &OverlapQuery3d) -> Result<OverlapRes
     let mut entity_ids = Vec::with_capacity(query.limit.min(state.links.len()));
     let mut total_matches = 0;
     for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
         let collider = &state.world.colliders[link.collider];
         if !allows(&query.query.filter, groups, id, collider)
             || !query_bounds.intersects(&collider.compute_aabb())

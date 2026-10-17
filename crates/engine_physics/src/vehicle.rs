@@ -319,7 +319,7 @@ pub(crate) fn apply(w: &mut EngineWorld, ctx: &TickContext) -> Result<(), String
             .bodies
             .propagate_modified_body_positions_to_colliders(&mut p.world.colliders);
     }
-    for id in w.query::<Vehicle>() {
+    for id in w.query_active::<Vehicle>() {
         let v = w.get::<Vehicle>(&id).unwrap().clone();
         let c = w.get::<VehicleControl>(&id).cloned().unwrap_or_default();
         let old = w.get::<VehicleState>(&id).unwrap().clone();

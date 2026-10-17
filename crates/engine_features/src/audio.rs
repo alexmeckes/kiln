@@ -136,7 +136,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             .get::<AudioState>(&id)
             .ok_or("Missing audio transport")?
             .clone();
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             continue;
         }
         state.position_ticks = state

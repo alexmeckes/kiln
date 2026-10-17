@@ -25,6 +25,15 @@ This is a Rust browser game engine whose authoring tools serve coding agents and
 
 ## Domain contracts
 
+`docs/core-primitives.md` defines typed next-boundary messages, domain-aware
+processing, inherited activation, world-preserving reparenting and runtime query
+observations. Keep subscriber cursors and incarnation owners in saves; never use
+the diagnostic event ring for delivery. Paused domain callbacks receive neutral
+input and do not rescale physics. Custom systems explicitly adopt activation;
+visibility remains separate. Reparent through atomic candidate reconciliation,
+reject unrepresentable shear, and keep query baselines distinct from publication
+guards. `docs/time-domains.md` defines the independent clocks and owned timers.
+
 `docs/prefab-composition.md` defines nested sources, single-parent variants and typed
 instance parameters. Source semantic revisions pin dependency content; exact file
 revisions guard observations. Never silently repin a changed dependency. Preserve

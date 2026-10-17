@@ -614,7 +614,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         // including while paused; do not accidentally heal invalid fade state.
         validate_rig_state(&state)?;
         validate_rig(world.get::<Rig>(&id).ok_or("Rig state requires Rig")?)?;
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             continue;
         }
         let rig = world.get::<Rig>(&id).unwrap();
@@ -686,7 +686,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             )?;
             world.emit("rig.looped", &id, None, state.clip.as_deref().unwrap());
         }
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             behavior_animation::record(
                 world,
                 &id,

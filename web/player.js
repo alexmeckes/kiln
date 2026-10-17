@@ -443,7 +443,12 @@ function draw(now) {
   };
   try {
     pollPauseGamepad();
-    if (playing() && !document.hidden && !loadingAssets && !operationBusy) {
+    if (
+      (playing() || simulation?.needs_paused_steps?.()) &&
+      !document.hidden &&
+      !loadingAssets &&
+      !operationBusy
+    ) {
       frame.dropped_seconds = Math.max(0, elapsed - 0.1);
       droppedSeconds += frame.dropped_seconds;
       clockAccounting.admit(elapsed, Math.min(elapsed, 0.1));
@@ -456,19 +461,21 @@ function draw(now) {
         }
         try {
           simulation.set_profiling?.(profiler.enabled);
+          const pausedSample = !playing();
           observeFixedTick(
             simulation,
             () => {
-              const input = host.input(simulation);
+              const input = pausedSample ? { actions: {}, messages: [] } : host.input(simulation);
               const controls = playerControls();
               if (controls) delete input.actions[controls.pause_action];
               simulation.action_step(1, JSON.stringify(input));
             },
             () => {
               frame.steps++;
-              clockAccounting.consume();
+              clockAccounting.consume(pausedSample);
               accumulator -= 1 / 60;
             },
+            pausedSample,
           );
         } catch (error) {
           const failed = sessionStatus(simulation);
@@ -477,7 +484,7 @@ function draw(now) {
           resetClock('transition');
           break;
         }
-        if (!playing()) {
+        if (!playing() && !simulation.needs_paused_steps?.()) {
           resetClock('pause', true);
           updateControls();
           break;

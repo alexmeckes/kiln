@@ -177,7 +177,7 @@ pub(super) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 .previous_input
                 .insert(action.clone(), context.input.action(&action));
         }
-        if state.paused {
+        if state.paused || !world.is_entity_active(&id) {
             world.insert(&id, state)?;
             continue;
         }

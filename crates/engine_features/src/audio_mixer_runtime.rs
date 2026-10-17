@@ -456,7 +456,7 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    for id in world.query::<AudioMixer>() {
+    for id in world.query_active::<AudioMixer>() {
         let (source, mut state) = load_validated_mixer(world, &id)?;
         let finished = update_state(&source, &mut state)?;
         publish_validated_state(world, &id, &source, state)?;

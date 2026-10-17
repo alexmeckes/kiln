@@ -695,7 +695,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     for id in world.query::<AnimationBlendGraph>() {
         ensure_state(world, &id)?;
         let mut state = world.get::<AnimationBlendState>(&id).unwrap().clone();
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             crate::root_motion::clear_output(world, &id)?;
             continue;
         }

@@ -6,17 +6,19 @@ gamepad and UI pause actions all use the same registered pause authority. One
 resume action is enough, including after loading a paused save.
 
 The kernel consumes the pause action before running systems. While paused, the
-entire schedule and simulation clock stop: physics, hazards, animation and audio
-intent cannot advance independently. Headless scenarios still admit input frames
+ordinary gameplay schedule and simulation clock stop. Default physics, hazards,
+animation and audio intent remain frozen. Headless scenarios still admit input frames
 so a released and re-pressed pause action can resume. The rising-edge latch is
 checkpoint state. A resume input frame runs one normal simulation tick. Explicit
 `Engine::set_player_paused` and `WorldSession::set_player_paused` commands change
 pause state without advancing time.
 
-Opt-in [time domains](time-domains.md) may advance independent timer clocks on
-paused step calls. They do not run the paused gameplay schedule or change its
-fixed timestep. Ordinary paused browser playback withholds those calls, so the
-plugin alone does not provide menu animation during a playback hold.
+Opt-in [time domains](time-domains.md) advance independent clocks on paused step
+calls. [Domain-aware callbacks](core-primitives.md#domain-aware-processing) may
+explicitly run while paused with neutral input and their sampled domain dt.
+Standalone player and Studio send those samples during visible paused playback
+when `needs_paused_steps()` requests them. Ordinary gameplay remains frozen;
+hidden pages and operation/asset holds do not advance clocks.
 
 ## Adopt the contract in an existing game
 

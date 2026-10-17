@@ -510,7 +510,7 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
 }
 
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    let ids = world.query::<Sequence>();
+    let ids = world.query_active::<Sequence>();
     // Check the complete normal batch before any owner samples or dispatches;
     // controls earlier in this tick may already have consumed stream capacity.
     let mut pending = Vec::new();
