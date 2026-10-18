@@ -130,6 +130,13 @@ impl Report {
             self.truncated = true;
             return;
         }
+        if [code, pointer, message]
+            .iter()
+            .any(|text| text.chars().count() > 1024)
+            || serde_json::to_vec(&details).is_ok_and(|bytes| bytes.len() > 4096)
+        {
+            self.truncated = true;
+        }
         let segments: Vec<_> = pointer
             .split('/')
             .skip(1)

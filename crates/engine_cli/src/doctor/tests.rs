@@ -28,6 +28,31 @@ fn omitted_or_blocked_evidence_never_passes() {
         false
     );
     let mut report = Report::new(&DoctorRequest::default());
+    report.finding("scenes", None, "invalid", "", &"é".repeat(1025), json!({}));
+    let result = report.finish(std::path::Path::new("/fixture")).unwrap();
+    assert_eq!(result["truncated"], true);
+    assert_eq!(result["passed"], false);
+    assert_eq!(
+        result["findings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .chars()
+            .count(),
+        1024
+    );
+    let mut report = Report::new(&DoctorRequest::default());
+    report.finding(
+        "scenes",
+        None,
+        "invalid",
+        "",
+        "invalid",
+        json!({"actual":"x".repeat(5000)}),
+    );
+    let result = report.finish(std::path::Path::new("/fixture")).unwrap();
+    assert_eq!(result["truncated"], true);
+    assert!(result["findings"][0]["details"]["omitted"].is_string());
+    let mut report = Report::new(&DoctorRequest::default());
     for _ in 0..=report::MAX_FINDINGS {
         report.finding("scenes", None, "invalid", "", "invalid", json!({}));
     }
