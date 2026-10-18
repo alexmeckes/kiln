@@ -234,8 +234,8 @@ impl Scene {
                                 .expect("Only typed components can opt in");
                             diagnostics.extend((typed.validate)(
                                 &context,
-                                id,
                                 kind,
+                                value,
                                 &component_path,
                             ));
                         } else {
@@ -596,7 +596,14 @@ type SceneValidator = std::sync::Arc<dyn Fn(&Scene) -> Vec<Diagnostic> + Send + 
 type ContextSceneValidator =
     std::sync::Arc<dyn Fn(&ValidationContext<'_>) -> Vec<Diagnostic> + Send + Sync>;
 type ContextComponentValidator = std::sync::Arc<
-    dyn Fn(&ValidationContext<'_>, &str, &str, &str) -> Vec<Diagnostic> + Send + Sync,
+    dyn for<'scene> Fn(
+            &ValidationContext<'scene>,
+            &'scene str,
+            &'scene Value,
+            &str,
+        ) -> Vec<Diagnostic>
+        + Send
+        + Sync,
 >;
 
 #[derive(Clone)]
@@ -686,13 +693,12 @@ impl ComponentRegistry {
         })?;
         self.components.get_mut(name).unwrap().typed = Some(TypedComponentValidation {
             type_id: std::any::TypeId::of::<T>(),
-            validate: std::sync::Arc::new(move |context, entity, name, path| {
-                match context.decode::<T>(entity, name) {
-                    Ok(Some(component)) => validate(&component)
+            validate: std::sync::Arc::new(move |context, name, value, path| {
+                match context.decode_value::<T>(name, value) {
+                    Ok(component) => validate(&component)
                         .err()
                         .map(|error| vec![Diagnostic::new("invalid_component", path, error)])
                         .unwrap_or_default(),
-                    Ok(None) => unreachable!("Component validation visits existing values"),
                     Err(error) => vec![Diagnostic::new("invalid_component", path, error)],
                 }
             }),

@@ -88,6 +88,17 @@ impl<'scene> ValidationContext<'scene> {
         let Some((component_name, value)) = definition.components.get_key_value(component) else {
             return Ok(None);
         };
+        self.decode_value(component_name, value).map(Some)
+    }
+
+    // The component validation loop already holds these source borrows. Reuse
+    // them without resolving the entity/component again; both entry points must
+    // use the same cache so scene validators observe the original typed decode.
+    pub(crate) fn decode_value<T: DeserializeOwned + 'static>(
+        &self,
+        component_name: &'scene str,
+        value: &'scene Value,
+    ) -> Result<Rc<T>, String> {
         let key = (std::ptr::from_ref(value), TypeId::of::<T>());
         let cached = {
             let mut decoded = self.decoded.borrow_mut();
@@ -95,7 +106,7 @@ impl<'scene> ValidationContext<'scene> {
                 .entry(key)
                 .or_insert_with(|| {
                     let mut shared = self.shared.borrow_mut();
-                    let memo = shared.get_mut(&(component_name.as_str(), TypeId::of::<T>()));
+                    let memo = shared.get_mut(&(component_name, TypeId::of::<T>()));
                     if let Some(Some((previous, decoded))) = memo.as_ref()
                         && exact_json_eq(previous, value)
                     {
@@ -112,11 +123,9 @@ impl<'scene> ValidationContext<'scene> {
                 .clone()
         };
         cached.map(|value| {
-            Some(
-                value
-                    .downcast::<T>()
-                    .unwrap_or_else(|_| unreachable!("Decode cache keys include the exact TypeId")),
-            )
+            value
+                .downcast::<T>()
+                .unwrap_or_else(|_| unreachable!("Decode cache keys include the exact TypeId"))
         })
     }
 }

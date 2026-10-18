@@ -4,6 +4,34 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Direct typed validation — 2026-10-18
+
+The component validation loop already borrows each component's name and JSON
+value. Typed callbacks now decode that value directly through the existing
+per-validation cache, avoiding a component-presence search and redundant entity
+and component lookups. Public scene-validator lookups keep their missing-value
+behavior and use the same cache. Every semantic callback still runs in its
+original order; malformed-value errors, identical-value sharing and typed cache
+isolation are unchanged. No state persists across validation calls.
+
+Five alternating release-Wasm pairs against the preserved `8c124d4` export
+improve on the same 165-entity stress fixture: the median within-pair reduction
+is **2.1% in world validation** and **1.5% in complete tick time**. Whole-tick
+reductions range from 1.0% to 2.4%. Both sides warm 240 ticks and measure 240 in
+alternating 12-tick batches. This small improvement is specific to the measured
+workload; it does not establish native CPU or browser frame-rate gains.
+
+All complete final snapshots match. Current native saves restore and continue
+exactly in baseline and candidate Wasm. The 43 focused model/animation tests,
+model all-target Clippy, formatting and 13-frame sprite conformance pass.
+Three current headless Chromium runs per backend pass with zero dropped
+simulation time. These candidate-only checks establish no browser speedup.
+SDK cache reuse kept `target` at 4.6 GiB (3.9 GiB before the checks), below the
+8 GiB maintenance trigger; the offline fixture cleanup plan has no removals.
+The [evidence record](validation-direct-decode-performance.json) binds the source,
+artifacts, individual timing pairs, browser checks and storage scope. No new
+game, public API, catalog identity or checkpoint format was introduced.
+
 ## Validation decode lookup — 2026-10-18
 
 An exploratory Wasm CPU sample identified repeated UUID/component-name

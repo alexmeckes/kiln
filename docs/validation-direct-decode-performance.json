@@ -1,0 +1,310 @@
+{
+  "date": "2026-10-18",
+  "baseline_commit": "8c124d4",
+  "change": "Typed component validators decode the scene value already held by the validation loop through the existing cache, without repeating presence/entity/component lookups. All semantic callbacks remain in order.",
+  "source_sha256": {
+    "crates/engine_model/src/lib.rs": "17d40833a3ca8085ebea36219a9ae97a22312cfa651bcce9f088db8e98a027d1",
+    "crates/engine_model/src/validation.rs": "5290f26dee410ed24df2dcbdd565febe70a292d71ad3c1ee91ab5dc50a3475bb"
+  },
+  "benchmark": {
+    "report": "test-results/validation-direct-decode/paired.json",
+    "sha256": "3b0c62b04be28ce29a3c5392a0c7d3f242d674f4107a31ae640d5159f1170feb",
+    "passed": true,
+    "wasm_sha256": {
+      "baseline": "b7f5fa1ee1f2c030b6df007a81e7e245bfebcd1b0a7e8dfceb9b4c56fff5d76c",
+      "candidate": "23ca81a9a79d5e0db80921439f5849db268837832ef3b5164fa4df798a6dbd2d"
+    },
+    "node": "v24.15.0",
+    "method": "Twenty alternating short batches per side per pair, with identical warmup; wall time excludes construction, snapshots and profile reads",
+    "warmup_ticks": 240,
+    "measured_ticks": 240,
+    "pairs": [
+      {
+        "pair": 0,
+        "baseline_tick_ms": 6.950267358333339,
+        "candidate_tick_ms": 6.808004862499993,
+        "tick_reduction_percent": 2.046863645652053,
+        "baseline_validation_ms": 4.4930982249999545,
+        "candidate_validation_ms": 4.363430191666646,
+        "validation_reduction_percent": 2.8859380952729885,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a",
+        "complete_states_equal": true
+      },
+      {
+        "pair": 1,
+        "baseline_tick_ms": 6.969908504166657,
+        "candidate_tick_ms": 6.800520841666677,
+        "tick_reduction_percent": 2.430270962649206,
+        "baseline_validation_ms": 4.498735429166686,
+        "candidate_validation_ms": 4.358596679166673,
+        "validation_reduction_percent": 3.1150698280999367,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a",
+        "complete_states_equal": true
+      },
+      {
+        "pair": 2,
+        "baseline_tick_ms": 6.9298597250000205,
+        "candidate_tick_ms": 6.86260955000001,
+        "tick_reduction_percent": 0.9704406390420917,
+        "baseline_validation_ms": 4.47959565000004,
+        "candidate_validation_ms": 4.412488537499909,
+        "validation_reduction_percent": 1.4980618284181624,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a",
+        "complete_states_equal": true
+      },
+      {
+        "pair": 3,
+        "baseline_tick_ms": 6.893009712500013,
+        "candidate_tick_ms": 6.798368570833357,
+        "tick_reduction_percent": 1.373001716434985,
+        "baseline_validation_ms": 4.455362287499975,
+        "candidate_validation_ms": 4.3781463333333095,
+        "validation_reduction_percent": 1.7331015792655835,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a",
+        "complete_states_equal": true
+      },
+      {
+        "pair": 4,
+        "baseline_tick_ms": 6.9741414958332975,
+        "candidate_tick_ms": 6.8668690958332865,
+        "tick_reduction_percent": 1.5381448750946713,
+        "baseline_validation_ms": 4.5099425333333025,
+        "candidate_validation_ms": 4.413856429166769,
+        "validation_reduction_percent": 2.1305394349563134,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a",
+        "complete_states_equal": true
+      }
+    ],
+    "median_tick_reduction_percent": 1.5381448750946713,
+    "median_validation_reduction_percent": 2.1305394349563134
+  },
+  "checks": {
+    "focused_model_tests": 22,
+    "active_animation_tests": 21,
+    "model_all_targets_clippy": "passed",
+    "format": "passed",
+    "matching_cli_and_release_wasm_builds": "passed",
+    "native_and_both_wasm_saves": {
+      "passed": true,
+      "scope": "Exact native/packaged-Wasm state and save continuation; no timing",
+      "players": [
+        {
+          "passed": true,
+          "checkpoint_at": 120,
+          "continued_input_frames": 120,
+          "exact_native_wasm": true,
+          "native_save_continuation": true,
+          "wasm_save_continuation": true,
+          "native_save_loaded_in_wasm": true,
+          "snapshot_sha256": "c6add8590ab6f69d4dc1b41ad4881c62addb64d30d374fb705f0629ca0d9dcc7",
+          "wasm_sha256": "b7f5fa1ee1f2c030b6df007a81e7e245bfebcd1b0a7e8dfceb9b4c56fff5d76c"
+        },
+        {
+          "passed": true,
+          "checkpoint_at": 120,
+          "continued_input_frames": 120,
+          "exact_native_wasm": true,
+          "native_save_continuation": true,
+          "wasm_save_continuation": true,
+          "native_save_loaded_in_wasm": true,
+          "snapshot_sha256": "c6add8590ab6f69d4dc1b41ad4881c62addb64d30d374fb705f0629ca0d9dcc7",
+          "wasm_sha256": "23ca81a9a79d5e0db80921439f5849db268837832ef3b5164fa4df798a6dbd2d"
+        }
+      ]
+    },
+    "sprite_conformance": {
+      "ok": true,
+      "comparison": "entire native/Wasm result including catalog, complete snapshots and checkpoints, named frame sampling, hierarchy, pivots, flips, control commands, markers, completion and isolated preview",
+      "checkpoint_roundtrip": true,
+      "observation_read_only": true,
+      "frames": 13,
+      "preview_frame": "idle"
+    },
+    "logs": "test-results/validation-direct-decode"
+  },
+  "browser": {
+    "webgl": {
+      "report": "test-results/validation-direct-decode/webgl.json",
+      "sha256": "0eea4e660c230235665f744df4b3672bc62b699724e28a5033ec67acfd80a243",
+      "method": {
+        "runs": 3,
+        "warmup_frames": 120,
+        "measured_frames_per_run": 240,
+        "viewport": {
+          "width": 960,
+          "height": 640
+        },
+        "device_pixel_ratio": 1,
+        "requested_backend": "webgl",
+        "software_forced": false,
+        "browser_mode": "headless",
+        "network": "loopback static server; Brotli quality5 precompressed before browser launch; no-store; new browser process/context per run; shared OS/GPU driver caches are not evicted",
+        "inputs": "idle named workload; no synthetic actions",
+        "frame_timing": "CPU instrumentation and RAF intervals; render_submit_ms excludes GPU execution",
+        "startup": "milliseconds from browser navigation time origin; first_frame_submitted ends at draw submission, not display scanout",
+        "memory": "Wasm linear-memory pages plus Chromium JS/CDP metrics; not physical browser process or GPU residency",
+        "package_sizes": "raw/gzip9/Brotli5 file sizes, including duplicate asset aliases; actual requested transfer is separate",
+        "claims": "Local machine only. No mobile, network latency, battery, or physical-device claim."
+      },
+      "machine": {
+        "platform": "darwin",
+        "release": "25.6.0",
+        "cpu_model": "Apple M5 Pro",
+        "logical_cpus": 18,
+        "physical_memory_bytes": 51539607552
+      },
+      "runs": [
+        {
+          "cpu_frame": {
+            "count": 240,
+            "min": 9.899999976158142,
+            "median": 10.299999952316284,
+            "p95": 10.900000095367432,
+            "p99": 11.200000047683716,
+            "max": 11.700000047683716
+          },
+          "dropped_seconds": 0,
+          "wasm_linear_memory_bytes": 17104896
+        },
+        {
+          "cpu_frame": {
+            "count": 240,
+            "min": 9.799999952316284,
+            "median": 10.299999952316284,
+            "p95": 10.700000047683716,
+            "p99": 11,
+            "max": 11.100000023841858
+          },
+          "dropped_seconds": 0,
+          "wasm_linear_memory_bytes": 17104896
+        },
+        {
+          "cpu_frame": {
+            "count": 240,
+            "min": 10.099999904632568,
+            "median": 10.600000023841858,
+            "p95": 11,
+            "p99": 11.299999952316284,
+            "max": 11.299999952316284
+          },
+          "dropped_seconds": 0,
+          "wasm_linear_memory_bytes": 17104896
+        }
+      ]
+    },
+    "webgpu": {
+      "report": "test-results/validation-direct-decode/webgpu.json",
+      "sha256": "0445ed3a49988a1fe17fb549677593a4664e4615c85aee6c1b70e79431d38714",
+      "method": {
+        "runs": 3,
+        "warmup_frames": 120,
+        "measured_frames_per_run": 240,
+        "viewport": {
+          "width": 960,
+          "height": 640
+        },
+        "device_pixel_ratio": 1,
+        "requested_backend": "webgpu",
+        "software_forced": false,
+        "browser_mode": "headless",
+        "network": "loopback static server; Brotli quality5 precompressed before browser launch; no-store; new browser process/context per run; shared OS/GPU driver caches are not evicted",
+        "inputs": "idle named workload; no synthetic actions",
+        "frame_timing": "CPU instrumentation and RAF intervals; render_submit_ms excludes GPU execution",
+        "startup": "milliseconds from browser navigation time origin; first_frame_submitted ends at draw submission, not display scanout",
+        "memory": "Wasm linear-memory pages plus Chromium JS/CDP metrics; not physical browser process or GPU residency",
+        "package_sizes": "raw/gzip9/Brotli5 file sizes, including duplicate asset aliases; actual requested transfer is separate",
+        "claims": "Local machine only. No mobile, network latency, battery, or physical-device claim."
+      },
+      "machine": {
+        "platform": "darwin",
+        "release": "25.6.0",
+        "cpu_model": "Apple M5 Pro",
+        "logical_cpus": 18,
+        "physical_memory_bytes": 51539607552
+      },
+      "runs": [
+        {
+          "cpu_frame": {
+            "count": 240,
+            "min": 10.099999904632568,
+            "median": 10.5,
+            "p95": 11.100000023841858,
+            "p99": 11.399999976158142,
+            "max": 11.5
+          },
+          "dropped_seconds": 0,
+          "wasm_linear_memory_bytes": 12779520
+        },
+        {
+          "cpu_frame": {
+            "count": 240,
+            "min": 10.200000047683716,
+            "median": 10.600000023841858,
+            "p95": 10.900000095367432,
+            "p99": 11.199999928474426,
+            "max": 11.399999976158142
+          },
+          "dropped_seconds": 0,
+          "wasm_linear_memory_bytes": 12779520
+        },
+        {
+          "cpu_frame": {
+            "count": 240,
+            "min": 10.299999952316284,
+            "median": 10.700000047683716,
+            "p95": 11.300000071525574,
+            "p99": 11.699999928474426,
+            "max": 11.700000047683716
+          },
+          "dropped_seconds": 0,
+          "wasm_linear_memory_bytes": 12779520
+        }
+      ]
+    }
+  },
+  "measured_artifacts": {
+    "target/debug/engine": "84066601fe854d3be4d90b8bf23d63279e0c1d7557896cb322cfb8166ac23f16",
+    "web/pkg/engine_web_bg.wasm": "23ca81a9a79d5e0db80921439f5849db268837832ef3b5164fa4df798a6dbd2d"
+  },
+  "limits": [
+    "Five paired Node/V8 release-Wasm runs measure simulation, not native CPU or GPU completion.",
+    "Same 165-entity repeated-animation fixture with mostly settled physics; no diverse game, streaming or active input performance claim.",
+    "Interpret within-pair reductions; absolute timings depend on scheduling and thermal state.",
+    "Candidate-only headless Chromium checks establish no paired browser frame-rate speedup.",
+    "Native OS window acceptance remains pending an unlocked Mac."
+  ],
+  "storage": {
+    "sdk_start_gib": 3.9,
+    "sdk_final_gib": 4.615650177001953,
+    "test_results_gib": 5.176074981689453,
+    "free_space_before_gib": 491,
+    "independent_game_or_target_created": false,
+    "maintenance": "Reused SDK cache; remained below 8 GiB maintenance trigger. No dev/release profile teardown required. Retained reports, saves, exports and authored fixture.",
+    "proof_cleanup": {
+      "skipped": "Project was not created"
+    },
+    "browser_cleanup": {
+      "skipped": "Project was not created"
+    },
+    "offline_fixture_cleanup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/desktop-perf-baseline-2/project",
+      "apply": false,
+      "remove": [],
+      "retained_builds": [],
+      "warnings": [],
+      "estimated_reclaim_bytes": 0
+    }
+  },
+  "commands": [
+    "cargo test -p engine_model --test validation_context --test validation_diagnostics --test asset_references --locked",
+    "./scripts/build-web.sh",
+    "cargo build -p engine_cli --locked",
+    "cargo test -p engine_features --test sprite_animation --test behavior_animation --locked",
+    "cargo clippy -p engine_model --all-targets --locked -- -D warnings",
+    "cargo fmt --all -- --check",
+    "node crates/engine_features/examples/verify_sprite_animation.mjs",
+    "node scripts/check-desktop-performance-state.mjs NEW_OUTPUT BASELINE_EXPORT CANDIDATE_EXPORT",
+    "node --expose-gc scripts/benchmark-packaged-simulation.mjs BASELINE_EXPORT CANDIDATE_EXPORT NEW_REPORT.json",
+    "node scripts/performance-player.mjs --export CANDIDATE_EXPORT --name stress --backend BACKEND --runs 3 --warmup 120 --frames 240 --width 960 --height 640 --output NEW_BACKEND_REPORT.json"
+  ]
+}
