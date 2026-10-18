@@ -41,9 +41,9 @@ are specific to each host:
 | --- | --- | --- |
 | Browser | Default web export | WebGPU/WebGL2, browser input, UI, audio and IndexedDB saves |
 | Desktop WebView | `--target macos` or `--target windows` | The standalone browser player inside an OS window, with native save storage; GPU support depends on the system WebView |
-| Native desktop | Add `--backend native` | Rust/wgpu rendering, keyboard/mouse, bounded UI and clip audio, native saves and terrain/tile page loading |
+| Native desktop | `--target macos` or `--target windows`, plus `--backend native` | Rust/wgpu rendering, keyboard/mouse, bounded UI and clip audio, native saves and terrain/tile page loading |
 | Android development APK | `--target android --backend native` | arm64/Vulkan, captured touch controls, single-scene playback, suspension saves and native UI/audio; [scope and evidence](docs/mobile-exports.md) |
-| iOS native app | `--target ios --backend native` | arm64/Metal Simulator app or unsigned device app; shared touch, suspension and saves; [scope and evidence](docs/ios-exports.md) |
+| iOS native app | `--target ios --backend native`; optional `--ios-platform device` | arm64/Metal, single-scene playback, captured touch, suspension and saves; ad-hoc Simulator app or unsigned device app; [scope and evidence](docs/ios-exports.md) |
 
 Native desktop does not yet support gamepads/touch, typed form widgets,
 authored-font shaping, streamed audio and audio DSP/rooms/occlusion. See the
@@ -51,10 +51,13 @@ authored-font shaping, streamed audio and audio DSP/rooms/occlusion. See the
 that export. Required page loads hold simulation ticks until admission; background
 I/O does not imply seamless movement through unloaded geometry.
 
-Recent native resource-loading, staged-upload and page-streaming changes have
-passing headless/browser evidence, but their final native window acceptance is
-still pending. [Recorded checks and limits](docs/native-pages-acceptance.json)
-distinguish source support from verified device behavior.
+[Recorded macOS checks](docs/mobile-acceptance.json) cover native Metal playback,
+audio callback output, saves/relaunch and exact Wasm state replay. The
+[mobile fixture](docs/ios-acceptance.json) covers real touch input, OS
+suspension/resume and saves on Android Emulator and iOS Simulator. Physical-phone
+execution and store distribution remain unverified. Native terrain/tile page
+loading has separate passing headless/browser checks; its [native window
+acceptance](docs/native-pages-acceptance.json) remains pending.
 
 ## What we are building
 
@@ -233,21 +236,26 @@ named system timings. Keep drafts in `.engine/scratch/`, project reports in
 
 ## Capabilities
 
-The table groups the main systems. Follow a domain guide for supported operations,
-bounds and verification; [implementation status](docs/implementation-status.md)
-contains the detailed inventory.
+The table lists implemented shared engine systems. Host adapters expose different
+subsets: use [Choose a runtime](#choose-a-runtime) and its device contracts before
+choosing an export. Domain guides describe operations, bounds and verification;
+[implementation status](docs/implementation-status.md) contains the detailed inventory.
 
 | Area | Systems | Entry guides |
 | --- | --- | --- |
-| Gameplay | Typed Rust plugins, hierarchical state machines, behavior trees, vision/hearing memory, signals and checkpoints | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Plugin example](#extend-the-engine-in-rust) |
-| 2D | Sprites/clips, animated tilemaps, streamed chunks, swept motors, weighted navigation, platforms, joints and lighting | [Sprites](docs/sprites.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation2d.md) · [Lighting](docs/lighting2d.md) |
-| 3D | Rigid bodies, capsule movement, collision queries, navigation, terrain, ragdolls and vehicles | [Geometry](docs/physics3d-geometry.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
-| Animation | Rigs/clips, controllers, blending/layers, root motion, retargeting, IK, motion warping, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
-| Rendering | PBR materials, image lighting, probes/lightmaps, shadows, decals, mesh LOD, camera targets, post-processing and fragment programs | [Capabilities](docs/render-capabilities.md) · [Materials](docs/materials-lighting.md) · [Environment](docs/environment-lighting.md) · [Extensions](docs/renderer-extensibility.md) |
-| UI and input | Responsive layout, measured text, focus, virtual controls, typed form values, font shaping and localization | [UI](docs/ui.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
-| Effects and audio | Particles with visual collision responses, sub-emitters, trails, decals, audio mixing, synchronized music and spatial audio | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) · [Audio](docs/audio.md) |
-| Content and worlds | Asset import/reimport, atlas packing, rig mapping, nested prefabs, additive layers, region streaming, preloading and campaign saves | [Assets](docs/asset-pipeline.md) · [Prefabs](docs/prefab-composition.md) · [Worlds](docs/worlds.md) · [Offscreen models](docs/background-regions.md) |
-| Multiplayer | Authoritative sessions for up to eight peers, ownership, replication, prediction/reconciliation, private views and world travel | [Multiplayer](docs/multiplayer.md) |
+| Core primitives | Entity generations, deferred spawn/destruction and cancellation, typed messages, activation, reparenting, runtime queries, time domains and owned timers | [Lifecycle](docs/entity-lifecycle.md) · [Core](docs/core-primitives.md) · [Time](docs/time-domains.md) |
+| Gameplay | Typed Rust plugins, hierarchical state machines, behavior trees, sight/hearing memory and reusable character/interaction/objective recipes | [Behaviors](docs/behaviors.md) · [Perception](docs/perception.md) · [Recipes](#build-games-through-the-agent-interface) |
+| 2D | Sprites/clips, skeletal sprite meshes, animated tilemaps, swept motors, joints, moving platforms, weighted navigation, platformer routes and lighting | [Skeletal sprites](docs/skeletal2d.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation-expansion.md) · [Lighting](docs/lighting2d.md) |
+| 3D | Rigid bodies, hull/compound colliders, capsule movement, joints/ropes, navigation/carriers, terrain, ragdolls and suspension vehicles | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
+| Animation | Rigs/clips, controllers, blend spaces/layers, root motion, retargeting, IK, motion warping, foot planting, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
+| Rendering | PBR, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, camera targets, HDR/post-processing and fragment programs | [Capabilities](docs/render-capabilities.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) |
+| UI and input | Context stacks, shared action edges/buffering, responsive layout, measured text, focus, virtual controls, form widgets, font shaping and localization | [Input contexts](docs/input-contexts.md) · [UI](docs/ui.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
+| Effects | Pooled particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, trails and clipped decals | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) |
+| Audio | Clip/stream playback, mixing/buses, fades/ducking, synchronized music, spatial audio, room/reverb and occlusion contracts | [Audio and device bounds](docs/audio.md) |
+| Assets and prefabs | Guarded import/reimport, declared asset dependencies, atlas packing, rig mapping, nested prefabs, variants and typed instance parameters | [Assets](docs/asset-pipeline.md) · [Dependencies](docs/asset-dependencies.md) · [Atlases](docs/atlas-packing.md) · [Prefabs](docs/prefab-composition.md) |
+| Worlds and resources | Additive scenes, persistent groups, region/page streaming, reduced offscreen models, background loading, shared ownership, byte budgets and cancellation | [Worlds](docs/worlds.md) · [Offscreen models](docs/background-regions.md) · [Resource lifetime](docs/resource-loading.md) |
+| Saves and progress | Exact checkpoints/solver continuation, campaign saves, explicit durable-progress migrations and authenticated cloud progress with reviewed upload/download | [Save compatibility](docs/build-identities.md) · [Durable progress](docs/progress-saves.md) · [Cloud progress](docs/cloud-progress.md) |
+| Multiplayer | Authoritative sessions for up to eight peers, ownership, delta replication, prediction/reconciliation, private views and world travel | [Multiplayer](docs/multiplayer.md) |
 
 Current boundaries include no dynamic binary plugin loading, arbitrary checkpoint
 migration, multithreaded behavior execution or automatic anatomical inference.
@@ -313,7 +321,10 @@ npm run test:host
 Runtime changes also require matching native/Wasm builds and the affected exact
 conformance helper. Renderer changes require shader/Wasm checks and real browser
 checks on both backends. Desktop changes require native execution on the affected
-OS. Native unit tests and DOM mocks alone do not verify those device paths.
+OS. Shared mobile-host changes require the affected cross-builds, real touch and
+lifecycle/save checks, and exact replay; see the [Android](docs/mobile-exports.md)
+and [iOS](docs/ios-exports.md) fixture commands. Native unit tests and DOM mocks
+alone do not verify those device paths.
 
 [Acceptance records](docs/implementation-status.md) describe their recorded build
 and scope, not a guarantee for later source. The historical
@@ -350,6 +361,29 @@ input/audio/UI/save adapters; see the [supported native surface and fixture
 check](docs/native-player.md). Saves are app-scoped. Packages use the host
 architecture and are unsigned; installers, signing and notarization are separate
 distribution steps.
+
+Mobile exports use the same Rust runtime and renderer. Both currently support
+single scenes. Supply a stable app ID and a new output directory:
+
+```sh
+# Requires Android SDK/NDK, Java and the Rust Android target.
+target/debug/engine export --project ../my-game \
+  --scene scenes/main.scene.json --web web --target android --backend native \
+  --app-id com.example.game --output ../my-game/exports/android-1
+
+# Requires macOS, Xcode and the Rust iOS Simulator target.
+target/debug/engine export --project ../my-game \
+  --scene scenes/main.scene.json --web web --target ios --backend native \
+  --ios-platform simulator --app-id com.example.game \
+  --output ../my-game/exports/ios-simulator-1
+```
+
+The [Android guide](docs/mobile-exports.md) specifies toolchain versions and
+installation of the development-signed `game.apk`. The [iOS guide](docs/ios-exports.md)
+covers the ad-hoc signed `Game.app` and `--ios-platform device` for an unsigned
+phone build. Device signing/provisioning, production store packages and submission
+remain separate. Native apps contain no Wasm; matching web build artifacts are
+still required by the shared content-staging operation during export.
 
 To measure an existing web export with the installed browser tooling:
 
@@ -390,7 +424,9 @@ in Rust. Rust plugins are trusted code.
 | `crates/engine_core`, `engine_features` | ECS/plugin contracts, actions, hierarchy, saves and reusable gameplay features |
 | `crates/engine_physics`, `engine_physics2d` | Separate 3D/XY Rapier integrations and complete solver checkpoints |
 | `crates/engine_runtime`, `engine_cli` | Application/session composition and shared project/agent operations |
-| `crates/engine_render`, `engine_web`, `engine_desktop` | Read-only shared renderer, Wasm adapter, native desktop player and WebView shell |
+| `crates/engine_render`, `engine_web` | Read-only shared GPU renderer and Wasm runtime/presentation adapter |
+| `crates/engine_desktop` | Native desktop/WebView hosts and shared native/mobile input, UI, audio, resources and saves |
+| `crates/engine_android`, `engine_ios` | Android activity and iOS main-thread entry points for the shared mobile host |
 | `crates/game_arena`, `examples/` | Bundled compatibility game and independent example projects |
 | `web/` | Studio and standalone player source; `web/pkg/` is generated |
 | `docs/`, `scripts/` | Domain contracts, recorded evidence and reusable build/verification tools |
