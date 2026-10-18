@@ -90,9 +90,98 @@
     "format": true
   },
   "desktop_regression": {
-    "passed": false,
-    "reason": "macOS session locked; native Metal fixture timed out with zero presented frames",
-    "repeat": "python3 scripts/check-native-player.py --output test-results/mobile-desktop-regression-unlocked"
+    "passed": true,
+    "date": "2026-10-18",
+    "tested_commit": "611da5aac2668697eb9cf63a649a695e38f19253",
+    "scope": "Native Rust/wgpu window, shared UI/input mapping, OS audio callback output, disk save/relaunch and exact Wasm replay",
+    "host": "macOS-26.6.2-arm64-arm-64bit",
+    "build_freshness": "Built fixture executables and release Wasm during this proof",
+    "renderer": {
+      "adapter": "Apple M5 Pro",
+      "backend": "Metal"
+    },
+    "presented_frames": {
+      "initial": 118,
+      "relaunch": 73
+    },
+    "audio": {
+      "cached_assets": 1,
+      "callback_contentions": 0,
+      "callbacks": 101,
+      "channels": 2,
+      "device": "coreaudio:BuiltInSpeakerDevice",
+      "device_errors": 0,
+      "last_device_error": null,
+      "nonzero_samples": 92004,
+      "output_frames": 51712,
+      "reserved_bytes": 768000,
+      "sample_rate": 48000,
+      "voices": 1
+    },
+    "storage_relaunch": true,
+    "corrupt_package_rejected": true,
+    "complete_traces": true,
+    "parity": {
+      "passed": true,
+      "reports": [
+        {
+          "file": "native.json",
+          "states": 18
+        },
+        {
+          "file": "relaunch.json",
+          "states": 8
+        }
+      ]
+    },
+    "limitations": [
+      "Scripted devices are not physical input evidence",
+      "Audio callback samples do not establish audible speaker output",
+      "State parity does not imply pixel or device-sample identity",
+      "Does not establish the separate native world/page-streaming, packaged-export or performance acceptance routes"
+    ],
+    "artifacts": {
+      "native_player": {
+        "bytes": 134070368,
+        "sha256": "d1c6ad931defbdf60bd1e85484b356b5d4f323cee181f7e7cf27f87eee002930"
+      },
+      "native_replay": {
+        "bytes": 78334608,
+        "sha256": "a901fc340b1e7c6356dc2e5264a0acbad5346b210c7bfa27936be7a7ea55689c"
+      },
+      "wasm_source": {
+        "bytes": 18058018,
+        "sha256": "d510ed529a03f13cad64cdee1c0adec57a365341c902a84bd940373012e7fa76"
+      },
+      "wasm_bound": {
+        "bytes": 18560217,
+        "sha256": "4e5ba06e8e1202c2622d9e7dcdf00b956e960b4051b6416024765a8b2216820f"
+      }
+    },
+    "source_sha256": {
+      "crates/engine_runtime/examples/support/native_player.rs": "c646f957e082be462f30c5c2d9dc3637f605f2873a4471fed6b1609a91427b95",
+      "crates/engine_runtime/examples/native_player.rs": "89c485ac99eb38b390be2e46f3d89de6140e23390696d3f8296a62d279df0f93",
+      "crates/engine_desktop/examples/native_fixture.rs": "2bf19bd9d1693b187ab0e268c7f2eeb777b614708a352d475f85e39e2bee72ee",
+      "scripts/check-native-player.py": "7c91bf304a109508d7258119b543e17a0a9247ecdb65c7a5e7fc8f23d49a49c8",
+      "Cargo.lock": "f7ff14063446dcaa2b1dc5d5d384e90447e336cee79e3ff1dc521a7ef10e74f4"
+    },
+    "evidence_directory": "test-results/mobile-desktop-regression-unlocked",
+    "repeat": "python3 scripts/check-native-player.py --output test-results/mobile-desktop-regression-unlocked",
+    "prior_attempt": {
+      "passed": false,
+      "reason": "macOS session locked; native Metal fixture timed out with zero presented frames",
+      "evidence_directory": "test-results/mobile-desktop-regression"
+    },
+    "storage": {
+      "sdk_target_before": "5.6 GiB",
+      "sdk_target_after": "7.9 GiB; below the 8 GiB maintenance trigger",
+      "retained_evidence": "20 MiB",
+      "proof_cleanup": {
+        "skipped": "Project was not created"
+      },
+      "owned_processes_stopped": true,
+      "independent_build_cache_created": false
+    }
   },
   "limitations": [
     "No physical Android GPU, thermal, battery or audible speaker acceptance",

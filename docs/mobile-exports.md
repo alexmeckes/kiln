@@ -105,6 +105,9 @@ battery/thermal behavior nor audible speaker output. See the
 For changes to this host, run focused desktop input/UI/storage tests, export and
 wrapper tests, desktop native/shell Clippy, Android-target Clippy and this device
 check. Shared desktop changes also require the native desktop acceptance route. The
-recorded Android fixture passes, including exact Wasm replay. The macOS regression
-was attempted but remains pending: the session was locked and Metal presented
-zero frames. Do not treat the Android result as desktop acceptance.
+recorded Android fixture passes, including exact Wasm replay. After unlocking the
+Mac, the shared desktop regression also passed: Metal presented frames, audio
+callbacks produced nonzero samples, disk saves survived relaunch, and all 26
+captured states matched Wasm. The earlier locked-session failure is retained in
+the acceptance record. This check does not establish physical Android performance
+or the separate native world/page-streaming and packaged-export acceptance routes.
