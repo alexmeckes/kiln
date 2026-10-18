@@ -336,6 +336,54 @@ fn absent_types_still_run_validators_and_new_unregistered_sources_are_observed()
 }
 
 #[test]
+fn equal_values_in_distinct_slots_do_not_share_without_explicit_opt_in() {
+    let mut registry = registry();
+    registry
+        .register::<Counted>(ALIAS, json!({}), validate)
+        .unwrap();
+    registry
+        .cache_component_decode::<Counted>(COMPONENT)
+        .unwrap();
+    registry.cache_component_decode::<Counted>(ALIAS).unwrap();
+    registry
+        .register_context_scene_validator("slots@1", |context| {
+            let first = context
+                .decode::<Counted>(FIRST, COMPONENT)
+                .unwrap()
+                .unwrap();
+            let alias = context.decode::<Counted>(FIRST, ALIAS).unwrap().unwrap();
+            let second = context
+                .decode::<Counted>(SECOND, COMPONENT)
+                .unwrap()
+                .unwrap();
+            assert!(!Rc::ptr_eq(&first, &alias));
+            assert!(!Rc::ptr_eq(&first, &second));
+            assert!(Rc::ptr_eq(
+                &first,
+                &context
+                    .decode::<Counted>(FIRST, COMPONENT)
+                    .unwrap()
+                    .unwrap()
+            ));
+            Vec::new()
+        })
+        .unwrap();
+    let mut scene = scene(json!({"value":1}));
+    scene
+        .entities
+        .get_mut(FIRST)
+        .unwrap()
+        .components
+        .insert(ALIAS.into(), json!({"value":1}));
+    scene
+        .entities
+        .insert(SECOND.into(), scene.entities[FIRST].clone());
+    reset_counts();
+    assert!(scene.validate_with_registry(&registry).is_empty());
+    assert_eq!(counts(), (4, 4));
+}
+
+#[test]
 fn identical_decode_sharing_preserves_per_entity_diagnostics_and_fresh_observations() {
     let mut ordinary = registry();
     ordinary

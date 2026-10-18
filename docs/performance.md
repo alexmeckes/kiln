@@ -4,6 +4,38 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Validation decode lookup — 2026-10-18
+
+An exploratory Wasm CPU sample identified repeated UUID/component-name
+comparisons in the typed-validation decode cache. After resolving a component
+from the immutable scene, the cache now keys its decoded result by that value's
+stable address and the requested Rust type. The address is private to this one
+borrowed validation context: it is never dereferenced through the key, serialized,
+used as entity identity or used to order validator callbacks. Every validator
+still runs; explicit identical-value sharing and exact numeric comparisons retain
+their existing behavior. No cache survives into another validation call.
+
+Five alternating Node/V8 pairs compare the preserved pre-change export against
+the optimized release Wasm on the same 165-entity fixture. Each side warms 240
+ticks and measures 240 in alternating 12-tick batches. All five pairs improve:
+the median within-pair reduction is **4.6% in world validation** and **3.7% in
+complete tick time**. Whole-tick reductions range from 0.6% to 4.4%; this is a
+modest workload-specific gain, not a universal engine or native frame-rate claim.
+The exploratory CPU-profile run is excluded from these timings.
+
+Complete final snapshots match in every pair. Current native state and saves
+also restore and continue exactly in both baseline and candidate Wasm. Focused
+model and active animation tests cover diagnostic order, malformed values,
+per-entity/type isolation, explicit sharing, signed zero and changed sources.
+All 43 focused tests and the 13-frame sprite conformance check pass. Three current
+browser runs per backend report zero dropped simulation time; these candidate-only
+checks do not establish a paired browser frame-rate gain. SDK cache maintenance
+removed the unused host release and accumulated dev profiles, then rebuilt only
+the CLI: final `target` is 3.9 GiB, down from 7.5 GiB at the start.
+The [evidence record](validation-decode-lookup-performance.json) retains individual
+pairs, conformance results, current browser checks and storage cleanup. No game,
+checkpoint format, catalog identity or validation rule was changed.
+
 ## Current stress check — 2026-10-18
 
 The existing 165-entity fixture was exported again with the current CLI and

@@ -11,7 +11,11 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-type DecodeKey<'scene> = (&'scene str, &'scene str, TypeId);
+// Each component Value has a distinct, stable address while this immutable
+// scene is borrowed. Use that address only for local cache lookup, never as
+// authored identity, iteration order for callbacks, or serialized state.
+// Including TypeId keeps alternate typed views of the same value independent.
+type DecodeKey = (*const Value, TypeId);
 type Decoded = Result<Rc<dyn Any>, String>;
 type SharedDecode<'scene> = Option<(&'scene Value, Decoded)>;
 
@@ -23,7 +27,7 @@ type SharedDecode<'scene> = Option<(&'scene Value, Decoded)>;
 /// interior mutability. Raw validators retain their independent decoding behavior.
 pub struct ValidationContext<'scene> {
     scene: &'scene Scene,
-    decoded: RefCell<BTreeMap<DecodeKey<'scene>, Decoded>>,
+    decoded: RefCell<BTreeMap<DecodeKey, Decoded>>,
     component_names: BTreeSet<&'scene str>,
     shared: RefCell<BTreeMap<(&'scene str, TypeId), SharedDecode<'scene>>>,
 }
@@ -78,17 +82,13 @@ impl<'scene> ValidationContext<'scene> {
         if !self.component_names.contains(component) {
             return Ok(None);
         }
-        let Some((entity_id, definition)) = self.scene.entities.get_key_value(entity) else {
+        let Some(definition) = self.scene.entities.get(entity) else {
             return Ok(None);
         };
         let Some((component_name, value)) = definition.components.get_key_value(component) else {
             return Ok(None);
         };
-        let key = (
-            entity_id.as_str(),
-            component_name.as_str(),
-            TypeId::of::<T>(),
-        );
+        let key = (std::ptr::from_ref(value), TypeId::of::<T>());
         let cached = {
             let mut decoded = self.decoded.borrow_mut();
             decoded
