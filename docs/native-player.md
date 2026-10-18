@@ -75,11 +75,17 @@ between updates. Pause is silent; resume, load and explicit reset reconstruct
 logical phase. Callback counts, nonzero samples, contention and device errors are
 diagnostic observations, not checkpoint fields or proof of audible speakers.
 
+Shared [resource loading and lifetime](resource-loading.md) now retains only owned
+scene resources on devices. Native workers read and decode in the background;
+active/candidate pins protect travel and save loading. Package verification and
+initial device admission remain synchronous, and GPU uploads remain on the
+device thread. Reports distinguish reserved bytes from retained bytes.
+
 ## Player controls and saves
 
 - **F5** writes the `quick` slot without changing the running/paused state.
 - **F9** validates and loads that slot, then leaves the game paused.
-- **Escape** releases UI focus first; otherwise it toggles global pause.
+- **Escape** cancels pending travel/save loading; otherwise it releases UI focus first, then toggles global pause.
 
 The window title shows the paused state and the resume control. Missing,
 corrupted or incompatible saves leave the current game intact and display an

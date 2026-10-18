@@ -1,4 +1,9 @@
-import init, { initialize, WasmSimulation, ArenaRenderer } from '/pkg/engine_web.js';
+import init, {
+  initialize,
+  WasmSimulation,
+  WasmResourceLedger,
+  ArenaRenderer,
+} from '/pkg/engine_web.js';
 import {
   WorldAssetPreloader,
   RuntimeGeneration,
@@ -26,6 +31,8 @@ window.ready = (async () => {
   configureGameCamera(renderer, simulation);
   renderer.draw(simulation);
   const cache = new WorldAssetPreloader({
+    createResourceLedger: (encoded, decoded, concurrent) =>
+      new WasmResourceLedger(encoded, decoded, concurrent),
     programDependencies: (bytes) => JSON.parse(WasmSimulation.material_program_dependencies(bytes)),
     renderContext: staging ? () => ({ renderer }) : null,
   });

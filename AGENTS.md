@@ -136,6 +136,8 @@ displacement authority. Bound rigs follow their capsule ancestor; never consume
 their motion a second time by directly moving the rig. Inspect requested and actual
 motion in the physics receipt, and preserve the recorded pre-turn frame on restore.
 
+`docs/resource-loading.md` defines host-only immutable resource owners, byte reservations and worker tickets. Cancelled producers retain reservations until settlement; stale completions cannot publish. Preserve active/candidate pins, reconstruct owners from restored runtime state, and never checkpoint I/O jobs. GPU publication remains on the device thread; native teardown joins workers.
+
 `docs/worlds.md` defines additive layer namespaces, persistent closed entity groups and
 region hysteresis. Composed worlds retain a continuous simulation clock across travel.
 Prepare candidates against the observed epoch; reconcile plugin membership at zero delta

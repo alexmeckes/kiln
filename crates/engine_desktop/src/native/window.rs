@@ -1,4 +1,4 @@
-use super::{Options, PlayerRuntime, data_dir};
+use super::{Options, PlayerRuntime, data_dir, resources::Resources};
 use crate::{
     Result, SaveStore, VerifiedPackage,
     native_audio::{NativeAudio, PreparedAudio},
@@ -44,6 +44,11 @@ enum Operation {
         down: bool,
     },
     Step,
+    Travel {
+        transition: String,
+        #[serde(default)]
+        cancel: bool,
+    },
     Pause {
         paused: bool,
     },
@@ -122,7 +127,16 @@ fn prepare_devices(
     })
 }
 
+enum PendingAdmission {
+    World(Box<engine_runtime::session::PreparedScene>),
+    Load(PlayerRuntime, bool),
+    Active,
+}
+
 struct Player {
+    resources: Resources,
+    pending: Option<PendingAdmission>,
+    pending_record: Option<Value>,
     runtime: PlayerRuntime,
     renderer: SceneRenderer,
     audio: NativeAudio,
@@ -161,7 +175,7 @@ impl Player {
     }
 
     fn audio_paused(&self) -> bool {
-        self.paused() || !self.focused || !self.visible
+        self.paused() || !self.focused || !self.visible || self.pending.is_some()
     }
 
     fn sync_audio(&mut self) -> Result<()> {
@@ -180,7 +194,7 @@ impl Player {
         if !self.capture_trace || self.trace_truncated {
             return Ok(());
         }
-        let entry = json!({"operation":operation,"state":self.runtime.observation()?});
+        let entry = json!({"operation":operation,"state":self.runtime.observation()?,"resources":self.resources.ledger.status()});
         let remaining = MAX_TRACE_BYTES.saturating_sub(self.trace_bytes);
         let size = measured_json_size(&entry, remaining);
         if self.trace.len() >= 4096 || size.is_err() {
@@ -248,40 +262,180 @@ impl Player {
             self.runtime.step(mapped.clone())?;
             self.activate_pending_world()?;
         }
-        self.sync_audio()?;
+        if self.pending.is_none() {
+            self.resources
+                .own_engine("active", self.runtime.engine(), &self.renderer)?;
+            self.resources.start(&mut self.renderer, &mut self.audio)?;
+            if !self.resources.ready("active")? {
+                self.pending = Some(PendingAdmission::Active);
+            }
+        }
         if record {
             let mut operation = json!({"op":"step","input":mapped});
             if skipped {
                 operation["host_paused"] = json!(true);
             }
-            self.record(operation)?;
+            self.pending_record = Some(operation);
+        }
+        if self.pending.is_none() {
+            self.sync_audio()?;
+            if let Some(operation) = self.pending_record.take() {
+                self.record(operation)?;
+            }
         }
         Ok(())
     }
 
     fn activate_pending_world(&mut self) -> Result<()> {
-        let muted = !self.focused || !self.visible;
         let PlayerRuntime::World(world) = &mut self.runtime else {
             return Ok(());
         };
         let Some(ticket) = world.status().pending else {
             return Ok(());
         };
-        // take_prepared/activate retain the original epoch and frozen source;
-        // device admission never prepares a replacement simulation of its own.
         let candidate = world
             .take_prepared(ticket.epoch)
             .map_err(|error| error.to_string())?;
-        let engine = candidate.simulation().engine();
-        let paused = muted
-            || engine
-                .player_controls()
-                .is_some_and(|control| control.paused);
-        let devices = prepare_devices(&mut self.renderer, &self.audio, engine, self.size, paused)?;
-        world
-            .activate(candidate)
-            .map_err(|error| error.to_string())?;
-        self.accept_devices(devices, CameraPlacement::FrameScene)
+        self.resources.release("warm");
+        if let Err(error) =
+            self.resources
+                .own_engine("candidate", candidate.simulation().engine(), &self.renderer)
+        {
+            world
+                .cancel(ticket.epoch)
+                .map_err(|error| error.to_string())?;
+            if self.strict_trace {
+                return Err(error);
+            }
+            return self.reject_save_control(&error);
+        }
+        self.pending = Some(PendingAdmission::World(Box::new(candidate)));
+        self.sync_audio()
+    }
+
+    fn cancel_admission(&mut self) -> Result<()> {
+        if matches!(self.pending, Some(PendingAdmission::Active)) {
+            return Ok(());
+        }
+        if let Some(PendingAdmission::World(candidate)) = self.pending.take() {
+            let PlayerRuntime::World(world) = &mut self.runtime else {
+                unreachable!()
+            };
+            world
+                .cancel(candidate.ticket().epoch)
+                .map_err(|error| error.to_string())?;
+        }
+        self.resources.release("candidate");
+        self.resources.ledger.trim();
+        self.resources
+            .reconcile(&mut self.renderer, &mut self.audio, false)?;
+        self.reset_capture();
+        if let Some(operation) = self.pending_record.take() {
+            self.record(operation)?;
+        }
+        Ok(())
+    }
+
+    fn warm_resources(&mut self) -> Result<()> {
+        if let PlayerRuntime::World(world) = &self.runtime {
+            let plan = world.preload_plan().map_err(|error| error.to_string())?;
+            self.resources.own_ids(
+                "warm",
+                plan.assets.into_iter().map(|asset| asset.id).collect(),
+                2,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn poll_resources(&mut self) -> Result<()> {
+        self.resources.poll(&mut self.renderer, &mut self.audio)?;
+        let Some(pending) = self.pending.as_ref() else {
+            return Ok(());
+        };
+        let owner = if matches!(pending, PendingAdmission::Active) {
+            "active"
+        } else {
+            "candidate"
+        };
+        let admission = self.resources.ready(owner);
+        if matches!(admission, Ok(false)) {
+            return Ok(());
+        }
+        let pending = self.pending.take().unwrap();
+        let result = admission.and_then(|_| match &pending {
+            PendingAdmission::World(candidate) => prepare_devices(
+                &mut self.renderer,
+                &self.audio,
+                candidate.simulation().engine(),
+                self.size,
+                !self.focused
+                    || !self.visible
+                    || candidate
+                        .simulation()
+                        .engine()
+                        .player_controls()
+                        .is_some_and(|c| c.paused),
+            )
+            .map(Some),
+            PendingAdmission::Load(candidate, _) => prepare_devices(
+                &mut self.renderer,
+                &self.audio,
+                candidate.engine(),
+                self.size,
+                true,
+            )
+            .map(Some),
+            PendingAdmission::Active => Ok(None),
+        });
+        match result {
+            Ok(devices) => {
+                match pending {
+                    PendingAdmission::World(candidate) => {
+                        let PlayerRuntime::World(world) = &mut self.runtime else {
+                            unreachable!()
+                        };
+                        world
+                            .activate(*candidate)
+                            .map_err(|error| error.to_string())?;
+                        self.accept_devices(devices.unwrap(), CameraPlacement::FrameScene)?;
+                        self.resources.promote()?;
+                    }
+                    PendingAdmission::Load(candidate, record) => {
+                        self.publish_load(candidate, devices.unwrap(), record)?;
+                        self.resources.promote()?;
+                    }
+                    PendingAdmission::Active => {
+                        self.sync_audio()?;
+                    }
+                }
+                self.resources
+                    .reconcile(&mut self.renderer, &mut self.audio, false)?;
+                self.warm_resources()?;
+            }
+            Err(error) => {
+                if let PendingAdmission::World(candidate) = &pending {
+                    let PlayerRuntime::World(world) = &mut self.runtime else {
+                        unreachable!()
+                    };
+                    world
+                        .cancel(candidate.ticket().epoch)
+                        .map_err(|error| error.to_string())?;
+                }
+                self.resources.release("candidate");
+                self.resources.ledger.trim();
+                self.resources
+                    .reconcile(&mut self.renderer, &mut self.audio, false)?;
+                if self.strict_trace || matches!(pending, PendingAdmission::Active) {
+                    return Err(error);
+                }
+                self.reject_save_control(&error)?;
+            }
+        }
+        if let Some(operation) = self.pending_record.take() {
+            self.record(operation)?;
+        }
+        Ok(())
     }
 
     fn accept_devices(&mut self, devices: PreparedDevices, camera: CameraPlacement) -> Result<()> {
@@ -299,7 +453,31 @@ impl Player {
     }
 
     fn control(&mut self, op: &Operation, record: bool) -> Result<()> {
+        if self.pending.is_some() {
+            return Err("Resource admission is still pending".into());
+        }
         match op {
+            Operation::Travel { transition, cancel } => {
+                let PlayerRuntime::World(world) = &mut self.runtime else {
+                    return Err("Travel requires a world".into());
+                };
+                world
+                    .prepare_transition(transition, world.status().epoch)
+                    .map_err(|error| error.to_string())?;
+                self.activate_pending_world()?;
+                self.resources.start(&mut self.renderer, &mut self.audio)?;
+                if *cancel {
+                    self.cancel_admission()?;
+                }
+                if record {
+                    let operation = json!({"op":"travel","transition":transition,"cancel":cancel});
+                    if *cancel {
+                        self.record(operation)?;
+                    } else {
+                        self.pending_record = Some(operation);
+                    }
+                }
+            }
             Operation::Pause { paused } => {
                 self.runtime.pause(*paused)?;
                 if self.runtime.engine().player_controls().is_none() {
@@ -320,25 +498,24 @@ impl Player {
                 }
             }
             Operation::Load => {
-                let (candidate, devices) = self.prepare_load()?;
-                self.publish_load(candidate, devices, record)?;
+                self.prepare_load(record)?;
             }
             _ => return Err("Not a host control".into()),
         }
         Ok(())
     }
 
-    fn prepare_load(&mut self) -> Result<(PlayerRuntime, PreparedDevices)> {
+    fn prepare_load(&mut self, record: bool) -> Result<()> {
+        if self.pending.is_some() {
+            return Err("Resource admission is still pending".into());
+        }
         let mut candidate = self.runtime.read_slot(&self.store, &self.app_id)?;
         candidate.pause(true)?;
-        let devices = prepare_devices(
-            &mut self.renderer,
-            &self.audio,
-            candidate.engine(),
-            self.size,
-            true,
-        )?;
-        Ok((candidate, devices))
+        self.resources.release("warm");
+        self.resources
+            .own_engine("candidate", candidate.engine(), &self.renderer)?;
+        self.pending = Some(PendingAdmission::Load(candidate, record));
+        self.sync_audio()
     }
 
     fn publish_load(
@@ -366,6 +543,9 @@ impl Player {
     }
 
     fn key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
+        if code == "Escape" && down && !repeat && self.pending.is_some() {
+            return self.cancel_admission();
+        }
         if code == "ShiftLeft" {
             self.shift[0] = down;
         }
@@ -405,18 +585,6 @@ impl Player {
 
     fn manual_key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
         let storage_control = down && !repeat && matches!(code, "F5" | "F9");
-        if storage_control && code == "F9" {
-            match self.prepare_load() {
-                Ok((candidate, devices)) => {
-                    // Device publication failures after successful admission are
-                    // fatal; they must not masquerade as a rejected save load.
-                    self.publish_load(candidate, devices, true)?;
-                    self.last_save_error = None;
-                    return Ok(());
-                }
-                Err(error) => return self.reject_save_control(&error),
-            }
-        }
         match self.key(code, down, repeat) {
             Ok(()) => {
                 if storage_control {
@@ -432,8 +600,10 @@ impl Player {
     fn reject_save_control(&mut self, error: &str) -> Result<()> {
         // Invalid/missing saves and filesystem conflicts are user-facing
         // rejections. Keep the active runtime/window and redraw its UI.
-        self.draw()?;
-        self.sync_audio()?;
+        if !matches!(self.pending, Some(PendingAdmission::Active)) {
+            self.draw()?;
+            self.sync_audio()?;
+        }
         let message: String = error
             .chars()
             .filter(|c| !c.is_control())
@@ -676,6 +846,19 @@ impl HostLoop {
     fn advance(&mut self, window: &Window) -> Result<bool> {
         let now = Instant::now();
         self.update_visibility(window, now)?;
+        self.player.poll_resources()?;
+        if self.player.pending.is_some() {
+            self.reset_clock(now);
+            if self.start.elapsed() > Duration::from_secs(60) && self.script.is_some() {
+                return Err("Native resource admission timed out".into());
+            }
+            if self.player.visible && !matches!(self.player.pending, Some(PendingAdmission::Active))
+            {
+                self.player.draw()?;
+                self.frames += 1;
+            }
+            return Ok(false);
+        }
         let mut finished = false;
         if self.script.is_some() {
             let operation = self
@@ -683,7 +866,11 @@ impl HostLoop {
                 .as_ref()
                 .and_then(|script| script.get(self.script_index))
                 .cloned();
+            // The OS may initially report an occluded/not-yet-drawable surface.
+            // Evidence must wait for an actual presentation before running a
+            // fast tape, rather than exiting successfully without any GPU frames.
             if now >= self.next_script
+                && self.player.renderer.frame_count() > 0
                 && let Some(operation) = operation
             {
                 self.next_script = now + Duration::from_millis(20);
@@ -714,10 +901,14 @@ impl HostLoop {
                 }
                 self.player.step(false)?;
                 self.accumulator -= dt;
+                if self.player.pending.is_some() {
+                    self.reset_clock(now);
+                    break;
+                }
             }
         }
         self.last = now;
-        if self.player.visible {
+        if self.player.visible && !matches!(self.player.pending, Some(PendingAdmission::Active)) {
             self.player.draw()?;
             self.frames += 1;
         }
@@ -744,6 +935,9 @@ impl HostLoop {
                 "physical_key_events":self.player.physical_keys, "physical_mouse_events":self.player.physical_clicks,
                 "rejected_save_controls":self.player.rejected_save_controls, "last_save_error":self.player.last_save_error,
                 "max_backlog_seconds":self.max_backlog_seconds,
+                "resources":self.player.resources.ledger.status(),
+                "resource_loads":self.player.resources.loads,
+                "max_resource_upload_ms":self.player.resources.max_upload_ms,
                 "elapsed_seconds":self.start.elapsed().as_secs_f64(), "final":self.player.runtime.observation().ok(),
             });
             if let Err(error) = write_report(path, &report) {
@@ -865,29 +1059,14 @@ pub(super) fn run(
     renderer.set_gizmos(false);
     renderer.set_logical_size([size[0] as f32, size[1] as f32])?;
     let mut audio = NativeAudio::open()?;
-    let assets: Vec<Value> = serde_json::from_slice(package.file("assets.index.json")?)
-        .map_err(|error| error.to_string())?;
-    for asset in &assets {
-        let id = asset["asset_id"].as_str().ok_or("Invalid asset ID")?;
-        let bytes = package.file(asset["path"].as_str().ok_or("Invalid asset path")?)?;
-        if crate::digest(bytes) != id {
-            return Err(format!("Asset content hash mismatch: {id}"));
+    let mut resources = Resources::new(package)?;
+    resources.own_engine("active", runtime.engine(), &renderer)?;
+    loop {
+        resources.poll(&mut renderer, &mut audio)?;
+        if resources.ready("active")? {
+            break;
         }
-        match asset["kind"].as_str() {
-            Some("mesh") => {
-                renderer.import_glb(id, bytes)?;
-            }
-            Some("texture") => {
-                renderer.import_texture(id, bytes)?;
-            }
-            Some("audio") => {
-                audio.insert_asset(id, bytes)?;
-            }
-            Some("material_program") => {
-                pollster::block_on(renderer.import_material_program(id, bytes)?)?;
-            }
-            _ => return Err(format!("Unsupported native asset kind: {}", asset["kind"])),
-        }
+        std::thread::sleep(Duration::from_millis(1));
     }
     renderer.frame_scene(
         runtime.engine().presentation_ref(),
@@ -903,6 +1082,9 @@ pub(super) fn run(
     let capture_trace = script.is_some() || options.report.is_some();
     let strict_trace = script.is_some();
     let mut player = Player {
+        resources,
+        pending: None,
+        pending_record: None,
         runtime,
         renderer,
         audio,
@@ -931,6 +1113,7 @@ pub(super) fn run(
     };
     player.accept_devices(devices, CameraPlacement::Preserve)?;
     player.draw()?;
+    player.warm_resources()?;
     let now = Instant::now();
     let mut host = HostLoop {
         player,

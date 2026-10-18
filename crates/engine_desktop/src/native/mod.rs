@@ -1,8 +1,9 @@
 //! Native desktop entrypoint: Rust simulation, shared wgpu renderer and OS devices.
 mod admission;
+mod resources;
 mod runtime;
 mod window;
-use crate::{RendererBackend, Result, VerifiedPackage, verify_package};
+use crate::{RendererBackend, Result, VerifiedPackage};
 pub use runtime::PlayerRuntime;
 use serde_json::json;
 use std::path::PathBuf;
@@ -59,7 +60,10 @@ fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
             directory.to_path_buf()
         }
     };
-    let package = verify_package(&resources.join("desktop.json"), &resources.join("player"))?;
+    let package = crate::package::verify_native_package(
+        &resources.join("desktop.json"),
+        &resources.join("player"),
+    )?;
     if package.config.backend != RendererBackend::Native {
         return Err("Native player requires a native package".into());
     }

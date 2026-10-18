@@ -22,6 +22,7 @@ the engine.
 | Change engine code | [AGENTS.md](AGENTS.md) · [Task-based code map](docs/code-map.md#where-to-make-a-change) |
 | Check what exists | [Capabilities below](#capabilities) · [Implementation status and limits](docs/implementation-status.md) |
 | Test or ship a game | [Verify and export](#verify-and-export) · [Verification modes](docs/game-verification.md) |
+| Load resources across scenes | [Shared resource loading and budgets](docs/resource-loading.md) · [World transitions](docs/worlds.md) |
 | Investigate runtime cost | [Profiling API](docs/performance-api.md) · [Measured performance](docs/performance.md) |
 
 This is an actively developed engine. The [design](docs/design.md) describes the

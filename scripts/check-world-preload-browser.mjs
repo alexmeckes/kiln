@@ -59,11 +59,12 @@ try {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     const delayed = '812dfab1c066f89f1c9b72f3324504e56d74f93e732364429113fef91046a018';
+    const delayedRoute = (url) => new URL(url).pathname === `/assets/${delayed}`;
     let release;
     const gate = new Promise((resolve) => {
       release = resolve;
     });
-    await page.route(`**/assets/${delayed}`, async (route) => {
+    await page.route(delayedRoute, async (route) => {
       await gate;
       await route.continue().catch(() => {});
     });
@@ -98,17 +99,17 @@ try {
       const invalidation = staging
         ? await page.evaluate(() => fixture.invalidateStagedTargets())
         : null;
-      await page.route(`**/assets/${delayed}`, (route) =>
+      await page.route(delayedRoute, (route) =>
         route.fulfill({ status: 503, body: 'injected failure' }),
       );
       const failure = await page.evaluate(() => fixture.rejectTransition());
-      await page.unroute(`**/assets/${delayed}`);
-      await page.route('**/assets/*', async (route) => {
+      await page.unroute(delayedRoute);
+      await page.route(/\/assets\/[0-9a-f]{64}$/, async (route) => {
         await new Promise((resolve) => setTimeout(resolve, 150));
         await route.continue().catch(() => {});
       });
       const cancellation = await page.evaluate(() => fixture.cancelPrefetch());
-      await page.unroute('**/assets/*');
+      await page.unroute(/\/assets\/[0-9a-f]{64}$/);
       assert.deepEqual(errors, []);
       report.runs.push({ backend, ...result, invalidation, failure, cancellation });
       await page.evaluate(() => fixture.dispose());
@@ -124,7 +125,8 @@ try {
     release = resolve;
   });
   const delayed = '812dfab1c066f89f1c9b72f3324504e56d74f93e732364429113fef91046a018';
-  await page.route(`**/assets/${delayed}`, async (route) => {
+  const delayedRoute = (url) => new URL(url).pathname === `/assets/${delayed}`;
+  await page.route(delayedRoute, async (route) => {
     await gate;
     await route.continue().catch(() => {});
   });

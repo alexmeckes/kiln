@@ -22,6 +22,8 @@ import {
 } from './player-runtime.js';
 
 const worldPreloader = new WorldAssetPreloader({
+  createResourceLedger: (encoded, decoded, concurrent) =>
+    new WasmResourceLedger(encoded, decoded, concurrent),
   programDependencies: (bytes) => JSON.parse(WasmSimulation.material_program_dependencies(bytes)),
   renderContext: () => ({ renderer }),
 });
@@ -50,7 +52,7 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
   },
 });
 host.audioEnabled = false;
-let simulation, renderer, wasm, scene, manifest, WasmSimulation;
+let simulation, renderer, wasm, scene, manifest, WasmSimulation, WasmResourceLedger;
 const runtimeGeneration = new RuntimeGeneration();
 const presentationClock = new PresentationClock();
 const profiler = new BrowserProfiler();
@@ -715,6 +717,7 @@ new ResizeObserver(() => {
 async function boot() {
   const imported = await import('./pkg/engine_web.js');
   WasmSimulation = imported.WasmSimulation;
+  WasmResourceLedger = imported.WasmResourceLedger;
   marks.glue_ready = performance.now();
   const manifestPromise = fetch('./export-manifest.json').then(async (response) => {
     if (!response.ok) throw new Error('Exported manifest is missing');

@@ -16,6 +16,8 @@ mod particles;
 mod presentation;
 mod profile;
 mod progress;
+mod resource_loading;
+pub use resource_loading::WasmResourceLedger;
 
 #[cfg(target_arch = "wasm32")]
 mod renderer;

@@ -68,6 +68,30 @@ mod skin;
 #[path = "renderer_ui_overlay.rs"]
 mod ui_overlay;
 
+/// CPU-only decoded data. Hosts may create these on background workers; GPU
+/// upload and cache publication remain on the renderer's owning thread.
+pub struct PreparedMesh {
+    source_bytes: usize,
+    parsed: glb::ImportedAsset,
+}
+impl PreparedMesh {
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() > engine_assets::MAX_GLB_BYTES {
+            return Err("Mesh source exceeds limit".into());
+        }
+        Ok(Self {
+            source_bytes: bytes.len(),
+            parsed: glb::parse(bytes)?,
+        })
+    }
+}
+pub struct PreparedTexture(texture::Image);
+impl PreparedTexture {
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        texture::decode(bytes).map(Self)
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Vertex {
@@ -1454,6 +1478,13 @@ impl SceneRenderer {
         Ok(())
     }
     pub fn import_glb(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, RenderError> {
+        self.import_prepared_mesh(asset_id, PreparedMesh::decode(bytes).map_err(error)?)
+    }
+    pub fn import_prepared_mesh(
+        &mut self,
+        asset_id: &str,
+        prepared: PreparedMesh,
+    ) -> Result<String, RenderError> {
         if asset_id.len() != 64
             || !asset_id
                 .bytes()
@@ -1469,12 +1500,15 @@ impl SceneRenderer {
             .filter(|(id, _)| id.as_str() != asset_id)
             .map(|(_, a)| a.bytes)
             .sum();
-        if total + bytes.len() > 128 * 1024 * 1024 {
+        if total + prepared.source_bytes > 128 * 1024 * 1024 {
             return Err(error(
                 "Renderer asset cache exceeds 128 MiB of source GLB data; remove unused meshes first",
             ));
         }
-        let parsed = glb::parse(bytes).map_err(error)?;
+        let PreparedMesh {
+            source_bytes,
+            parsed,
+        } = prepared;
         let texture_bytes: usize = parsed.images.values().map(|image| image.bytes() * 2).sum();
         self.check_texture_budget(texture_bytes, parsed.textures.len())?;
         if parsed.images.values().any(|image| {
@@ -1622,7 +1656,7 @@ impl SceneRenderer {
                 parts,
                 min: parsed.min,
                 max: parsed.max,
-                bytes: bytes.len(),
+                bytes: source_bytes,
                 resident_bytes,
                 textures,
                 texture_bytes,
@@ -1642,6 +1676,13 @@ impl SceneRenderer {
     }
     /// Import one PNG/JPEG image in color and data representations. Replacement is atomic.
     pub fn import_texture(&mut self, asset_id: &str, bytes: &[u8]) -> Result<String, RenderError> {
+        self.import_prepared_texture(asset_id, PreparedTexture::decode(bytes).map_err(error)?)
+    }
+    pub fn import_prepared_texture(
+        &mut self,
+        asset_id: &str,
+        prepared: PreparedTexture,
+    ) -> Result<String, RenderError> {
         if asset_id.len() != 64
             || !asset_id
                 .bytes()
@@ -1651,7 +1692,7 @@ impl SceneRenderer {
                 "Texture asset ID must be a 64-character lowercase SHA-256 identifier",
             ));
         }
-        let image = texture::decode(bytes).map_err(error)?;
+        let PreparedTexture(image) = prepared;
         self.check_texture_budget(image.bytes() * 2, 3)?;
         let first = &image.levels[0];
         if first.width > self.max_dimension || first.height > self.max_dimension {
@@ -1760,6 +1801,24 @@ impl SceneRenderer {
                 .map(|t| t.asset.clone()),
         );
         serde_json::json!({"meshes":meshes,"textures":textures,"programs":programs}).to_string()
+    }
+
+    /// Retained CPU/GPU payload charge, excluding allocator/driver overhead.
+    pub fn resource_bytes(&self, kind: &str, id: &str) -> usize {
+        match kind {
+            "mesh" => self
+                .assets
+                .get(id)
+                .map_or(0, |a| a.resident_bytes + a.texture_bytes),
+            "texture" => self.textures.get(id).map_or(0, |a| a.bytes),
+            "material_program" => self
+                .programs
+                .borrow()
+                .programs
+                .get(id)
+                .map_or(0, |p| p.bytes),
+            _ => 0,
+        }
     }
 
     pub fn retain_render_assets(&mut self, references_json: &str) -> Result<(), RenderError> {

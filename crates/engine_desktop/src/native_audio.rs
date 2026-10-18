@@ -44,6 +44,17 @@ impl NativeAudioAssets {
         insert_clip(&mut self.clips, &mut self.reserved_bytes, id, bytes)
     }
 
+    /// Complete codec validation without retaining dormant PCM after export
+    /// admission. Device workers later decode only owned scene resources.
+    pub fn insert_metadata_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
+        let prepared = PreparedClip::decode(id, bytes)?;
+        let mut clip = Arc::try_unwrap(prepared.clip).map_err(|_| "Unexpected shared clip")?;
+        clip.samples = Vec::new();
+        clip.reserved_bytes = 0;
+        self.clips.insert(id.into(), Arc::new(clip));
+        Ok(())
+    }
+
     pub fn validate_scene(&self, scene: &engine_model::Scene, fixed_dt: f64) -> Result<(), String> {
         validate_tick_duration(fixed_dt)?;
         for entity in scene.entities.values() {
@@ -63,6 +74,26 @@ impl NativeAudioAssets {
 
     pub fn validate_world(&self, world: &EngineWorld, fixed_dt: f64) -> Result<(), String> {
         prepare(&self.clips, world, fixed_dt, false).map(|_| ())
+    }
+}
+
+/// CPU-only immutable PCM prepared on a resource worker.
+pub struct PreparedClip {
+    id: String,
+    clip: Arc<Clip>,
+}
+impl PreparedClip {
+    pub fn decode(id: &str, bytes: &[u8]) -> Result<Self, String> {
+        let mut clips = BTreeMap::new();
+        let mut reserved = 0;
+        insert_clip(&mut clips, &mut reserved, id, bytes)?;
+        Ok(Self {
+            id: id.into(),
+            clip: clips.remove(id).ok_or("Missing decoded clip")?,
+        })
+    }
+    pub fn bytes(&self) -> usize {
+        self.clip.reserved_bytes
     }
 }
 
@@ -196,6 +227,27 @@ impl NativeAudio {
     /// validator run before decoding or publishing into the bounded cache.
     pub fn insert_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
         insert_clip(&mut self.clips, &mut self.reserved_bytes, id, bytes)
+    }
+
+    pub fn insert_prepared(&mut self, clip: PreparedClip) -> Result<(), String> {
+        if self.clips.contains_key(&clip.id) {
+            return Ok(());
+        }
+        if self.clips.len() >= MAX_NATIVE_AUDIO_ASSETS
+            || self.reserved_bytes + clip.bytes() > MAX_NATIVE_AUDIO_BYTES
+        {
+            return Err("Native audio resident budget exceeded".into());
+        }
+        self.reserved_bytes += clip.bytes();
+        self.clips.insert(clip.id, clip.clip);
+        Ok(())
+    }
+    pub fn retain_assets(&mut self, ids: &std::collections::BTreeSet<String>) {
+        self.clips.retain(|id, _| ids.contains(id));
+        self.reserved_bytes = self.clips.values().map(|c| c.reserved_bytes).sum();
+    }
+    pub fn resource_bytes(&self, id: &str) -> usize {
+        self.clips.get(id).map_or(0, |c| c.reserved_bytes)
     }
 
     /// Check dormant variants as well as currently playing sources. Unsupported

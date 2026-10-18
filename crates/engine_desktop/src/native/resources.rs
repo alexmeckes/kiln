@@ -1,0 +1,331 @@
+//! Host-only immutable resource residency. Workers never touch simulation or GPU
+//! state. Tickets retain their reservations until joined, even after cancellation.
+use crate::{
+    Result, VerifiedPackage,
+    native_audio::{NativeAudio, PreparedClip},
+};
+use engine_assets::resource_loading::{Budget, Request, ResourceLedger, Ticket};
+use engine_core::Engine;
+use engine_render::{PreparedMesh, PreparedTexture, SceneRenderer};
+use serde::Deserialize;
+use serde_json::json;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+};
+
+#[derive(Clone, Deserialize)]
+struct Asset {
+    asset_id: String,
+    kind: String,
+    path: String,
+    bytes: u64,
+}
+enum Payload {
+    Mesh(PreparedMesh),
+    Texture(PreparedTexture),
+    Audio(PreparedClip),
+    Program(Arc<[u8]>),
+}
+struct Job {
+    ticket: Ticket,
+    cancel: Arc<AtomicBool>,
+    worker: JoinHandle<Result<Payload>>,
+}
+
+pub(super) struct Resources {
+    package: Arc<VerifiedPackage>,
+    registry: engine_model::ComponentRegistry,
+    assets: BTreeMap<String, Asset>,
+    dependencies: BTreeMap<String, BTreeSet<String>>,
+    pub ledger: ResourceLedger,
+    jobs: Vec<Job>,
+    retained: BTreeSet<String>,
+    pub max_upload_ms: f64,
+    pub loads: BTreeMap<String, u64>,
+}
+impl Resources {
+    pub fn new(package: VerifiedPackage) -> Result<Self> {
+        let entries: Vec<Asset> = serde_json::from_slice(package.file("assets.index.json")?)
+            .map_err(|e| e.to_string())?;
+        if entries.len() > 4096 {
+            return Err("Native asset index exceeds 4096 entries".into());
+        }
+        let mut assets = BTreeMap::new();
+        let mut dependencies = BTreeMap::new();
+        for asset in entries {
+            if asset.kind == "material_program" {
+                let bytes = package.read_payload(&asset.path)?;
+                let program =
+                    engine_assets::MaterialProgram::parse(&bytes).map_err(|e| format!("{e:?}"))?;
+                dependencies.insert(
+                    asset.asset_id.clone(),
+                    program.texture_dependencies().into_iter().collect(),
+                );
+            }
+            if assets.insert(asset.asset_id.clone(), asset).is_some() {
+                return Err("Duplicate resource ID".into());
+            }
+        }
+        Ok(Self {
+            package: Arc::new(package),
+            registry: engine_runtime::application_registry()?,
+            assets,
+            dependencies,
+            ledger: ResourceLedger::new(Budget {
+                encoded: 64 * 1024 * 1024,
+                decoded: 512 * 1024 * 1024,
+                concurrent: 2,
+            })?,
+            jobs: Vec::new(),
+            retained: BTreeSet::new(),
+            max_upload_ms: 0.,
+            loads: BTreeMap::new(),
+        })
+    }
+    fn request(&self, id: &str) -> Result<Request> {
+        let asset = self
+            .assets
+            .get(id)
+            .ok_or_else(|| format!("Resource missing from package: {id}"))?;
+        // Decoder limits bound retained output. Reserve worst-case expansion
+        // before reading; settlement charges only retained CPU/GPU/PCM bytes.
+        let decoded = match asset.kind.as_str() {
+            "mesh" => 256 * 1024 * 1024,
+            "texture" => 64 * 1024 * 1024,
+            "audio" => 128 * 1024 * 1024,
+            "material_program" => 1024 * 1024,
+            _ => return Err("Unsupported native resource kind".into()),
+        };
+        Ok(Request {
+            id: id.into(),
+            encoded: asset.bytes,
+            decoded,
+        })
+    }
+    pub fn own_ids(&mut self, owner: &str, mut ids: BTreeSet<String>, priority: u8) -> Result<()> {
+        for id in ids.clone() {
+            if let Some(textures) = self.dependencies.get(&id) {
+                ids.extend(textures.iter().cloned());
+            }
+        }
+        let requests = ids
+            .iter()
+            .map(|id| self.request(id))
+            .collect::<Result<Vec<_>>>()?;
+        self.ledger.own(owner, requests, priority)
+    }
+    pub fn own_engine(
+        &mut self,
+        owner: &str,
+        engine: &Engine,
+        renderer: &SceneRenderer,
+    ) -> Result<()> {
+        let mut ids = BTreeSet::new();
+        for entity in engine.world().scene()?.entities.values() {
+            for reference in self
+                .registry
+                .entity_asset_references(entity)
+                .map_err(|e| format!("{e:?}"))?
+            {
+                ids.insert(reference.asset_id);
+            }
+        }
+        let mut textures = engine_features::particle_texture_ids(engine.world());
+        textures.extend(engine_features::trail_texture_ids(engine.world()));
+        let references: BTreeMap<String, Vec<String>> =
+            serde_json::from_str(&renderer.render_asset_ids(engine.presentation_ref(), textures))
+                .map_err(|e| e.to_string())?;
+        ids.extend(references.into_values().flatten());
+        if let Some(mix) = engine_features::extract_audio_mix(engine.world())? {
+            ids.extend(mix.voices.into_iter().map(|v| v.asset));
+        }
+        self.own_ids(owner, ids, 0)?;
+        if owner == "candidate" {
+            let owned = self.ledger.ids(owner);
+            for entry in self.ledger.status().entries {
+                if owned.contains(&entry.id) && entry.phase == "failed" {
+                    self.ledger.retry(&entry.id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    pub fn promote(&mut self) -> Result<()> {
+        self.own_ids("active", self.ledger.ids("candidate"), 0)?;
+        self.ledger.release("candidate");
+        self.ledger.trim();
+        Ok(())
+    }
+    pub fn release(&mut self, owner: &str) {
+        self.ledger.release(owner);
+        self.cancel_unowned();
+    }
+    fn cancel_unowned(&self) {
+        for job in &self.jobs {
+            if self.ledger.cancelled(&job.ticket) {
+                job.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+    pub fn ready(&self, owner: &str) -> Result<bool> {
+        let ids = self.ledger.ids(owner);
+        for entry in self.ledger.status().entries {
+            if ids.contains(&entry.id)
+                && let Some(error) = entry.error
+            {
+                return Err(error);
+            }
+        }
+        if self.ledger.ready(owner) {
+            return Ok(true);
+        }
+        if self.jobs.is_empty() {
+            return Err("Resource budget cannot admit the complete active/candidate set".into());
+        }
+        Ok(false)
+    }
+    /// At most one device publication per host turn. File reads and CPU decodes
+    /// run on at most two workers; a single GPU upload/compile is nonpreemptible.
+    pub fn poll(&mut self, renderer: &mut SceneRenderer, audio: &mut NativeAudio) -> Result<()> {
+        self.cancel_unowned();
+        if let Some(index) = self.jobs.iter().position(|job| job.worker.is_finished()) {
+            let job = self.jobs.swap_remove(index);
+            let result = job
+                .worker
+                .join()
+                .unwrap_or_else(|_| Err("Resource worker panicked".into()));
+            if self.ledger.cancelled(&job.ticket) {
+                drop(result);
+                self.ledger.settle(&job.ticket, Err("Cancelled".into()))?;
+            } else {
+                let start = std::time::Instant::now();
+                let id = &job.ticket.request.id;
+                let result = result.and_then(|payload| {
+                    match payload {
+                        Payload::Mesh(mesh) => {
+                            renderer.import_prepared_mesh(id, mesh)?;
+                        }
+                        Payload::Texture(texture) => {
+                            renderer.import_prepared_texture(id, texture)?;
+                        }
+                        Payload::Audio(clip) => {
+                            audio.insert_prepared(clip)?;
+                        }
+                        Payload::Program(bytes) => {
+                            pollster::block_on(renderer.import_material_program(id, &bytes)?)?;
+                        }
+                    }
+                    let kind = &self.assets[id].kind;
+                    let decoded = if kind == "audio" {
+                        audio.resource_bytes(id)
+                    } else {
+                        renderer.resource_bytes(kind, id)
+                    };
+                    Ok((0, decoded as u64))
+                });
+                self.max_upload_ms = self
+                    .max_upload_ms
+                    .max(start.elapsed().as_secs_f64() * 1000.);
+                self.ledger.settle(&job.ticket, result)?;
+                // Failed admission may have populated a partial device cache.
+                // Force reconciliation even if the successful ID set is unchanged.
+                self.reconcile(renderer, audio, true)?;
+            }
+        }
+        self.start(renderer, audio)
+    }
+    /// Reserve/start workers without publishing a second completed payload in
+    /// the same host turn (a turn may execute several fixed simulation ticks).
+    pub fn start(&mut self, renderer: &mut SceneRenderer, audio: &mut NativeAudio) -> Result<()> {
+        self.cancel_unowned();
+        while let Some(ticket) = self.ledger.reserve_next()? {
+            self.reconcile(renderer, audio, false)?;
+            *self.loads.entry(ticket.request.id.clone()).or_default() += 1;
+            let asset = self.assets[&ticket.request.id].clone();
+            let package = self.package.clone();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let flag = cancel.clone();
+            let worker = std::thread::Builder::new()
+                .name("engine-resource".into())
+                .spawn(move || {
+                    let check = || {
+                        if flag.load(Ordering::Relaxed) {
+                            Err("Cancelled".to_string())
+                        } else {
+                            Ok(())
+                        }
+                    };
+                    check()?;
+                    let bytes = package.read_payload(&asset.path)?;
+                    if bytes.len() as u64 != asset.bytes || crate::digest(&bytes) != asset.asset_id
+                    {
+                        return Err("Resource content changed".into());
+                    }
+                    check()?;
+                    let payload = match asset.kind.as_str() {
+                        "mesh" => Payload::Mesh(PreparedMesh::decode(&bytes)?),
+                        "texture" => Payload::Texture(PreparedTexture::decode(&bytes)?),
+                        "audio" => Payload::Audio(PreparedClip::decode(&asset.asset_id, &bytes)?),
+                        "material_program" => {
+                            engine_assets::MaterialProgram::parse(&bytes)
+                                .map_err(|e| format!("{e:?}"))?;
+                            Payload::Program(bytes)
+                        }
+                        _ => return Err("Unsupported resource kind".into()),
+                    };
+                    check()?;
+                    Ok(payload)
+                });
+            match worker {
+                Ok(worker) => self.jobs.push(Job {
+                    ticket,
+                    cancel,
+                    worker,
+                }),
+                Err(error) => {
+                    self.ledger.settle(&ticket, Err(error.to_string()))?;
+                }
+            }
+        }
+        self.reconcile(renderer, audio, false)
+    }
+    pub fn reconcile(
+        &mut self,
+        renderer: &mut SceneRenderer,
+        audio: &mut NativeAudio,
+        force: bool,
+    ) -> Result<()> {
+        let retained = self.ledger.retained();
+        if !force && retained == self.retained {
+            return Ok(());
+        }
+        let ids = |kind: &str| {
+            retained
+                .iter()
+                .filter(|id| self.assets[*id].kind == kind)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        renderer.retain_render_assets(&json!({"meshes":ids("mesh"),"textures":ids("texture"),"programs":ids("material_program")}).to_string())?;
+        audio.retain_assets(&ids("audio").into_iter().collect());
+        self.retained = retained;
+        Ok(())
+    }
+}
+impl Drop for Resources {
+    fn drop(&mut self) {
+        // Never detach decode workers when a window/proof exits. Cancellation
+        // is cooperative between bounded operations, not an unsafe thread kill.
+        for job in &self.jobs {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+        for job in self.jobs.drain(..) {
+            let _ = job.worker.join();
+        }
+    }
+}

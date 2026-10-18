@@ -7,6 +7,7 @@
 mod animation;
 pub mod audio;
 pub mod material_program;
+pub mod resource_loading;
 pub use material_program::*;
 mod morph;
 pub use morph::morph_vertices;

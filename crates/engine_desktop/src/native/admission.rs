@@ -54,8 +54,8 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
         if !entry.path.starts_with("assets/") {
             return Err("Native asset index path must name an admitted asset payload".into());
         }
-        let bytes = package.file(&entry.path)?;
-        if entry.bytes != bytes.len() || crate::digest(bytes) != entry.asset_id {
+        let bytes = package.read_payload(&entry.path)?;
+        if entry.bytes != bytes.len() || crate::digest(&bytes) != entry.asset_id {
             return Err(format!(
                 "Native asset index hash/size mismatch: {}",
                 entry.asset_id
@@ -63,14 +63,14 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
         }
         match entry.kind.as_str() {
             "mesh" => {
-                engine_assets::CharacterAsset::parse(bytes).map_err(diagnostics)?;
+                engine_assets::CharacterAsset::parse(&bytes).map_err(diagnostics)?;
             }
             "texture" => {
-                engine_assets::inspect_texture(bytes).map_err(diagnostics)?;
+                engine_assets::inspect_texture(&bytes).map_err(diagnostics)?;
             }
-            "audio" => audio.insert_asset(&entry.asset_id, bytes)?,
+            "audio" => audio.insert_metadata_asset(&entry.asset_id, &bytes)?,
             "material_program" => {
-                let program = engine_assets::MaterialProgram::parse(bytes).map_err(diagnostics)?;
+                let program = engine_assets::MaterialProgram::parse(&bytes).map_err(diagnostics)?;
                 programs.push(program);
             }
             kind => return Err(format!("Unsupported native asset kind: {kind}")),

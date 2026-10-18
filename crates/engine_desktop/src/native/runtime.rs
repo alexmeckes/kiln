@@ -97,11 +97,20 @@ impl PlayerRuntime {
         }
     }
     pub fn observation(&self) -> Result<Value> {
-        Ok(
-            json!({"checkpoint":self.engine().checkpoint()?,"snapshot":self.engine().snapshot()?,
-            "session": match self {Self::Scene(_)=>Value::Null,Self::World(w)=>serde_json::to_value(w.snapshot()?).map_err(|e|e.to_string())?}}),
-        )
+        // Match the browser's typed JSON serialization. to_value/json! widens
+        // f32 presentation fields first (0.65 becomes 0.6499999761581421), which
+        // falsely reports native/Wasm divergence despite identical float bits.
+        fn transport(value: &impl serde::Serialize) -> Result<Value> {
+            serde_json::from_str(&serde_json::to_string(value).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())
+        }
+        Ok(json!({
+            "checkpoint":transport(&self.engine().checkpoint()?)?,
+            "snapshot":transport(&self.engine().snapshot()?)?,
+            "session":match self {Self::Scene(_)=>Value::Null,Self::World(world)=>transport(&world.snapshot()?)?}
+        }))
     }
+
     pub fn write_slot(&self, store: &SaveStore, app_id: &str) -> Result<()> {
         let save = self.save()?;
         let mut item = json!({

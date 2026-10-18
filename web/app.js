@@ -2,6 +2,7 @@ import { prepareMeasuredUiFonts } from './game-host-ui.js';
 import init, {
   initialize,
   WasmSimulation,
+  WasmResourceLedger,
   ArenaRenderer,
   default_scene_json,
 } from './pkg/engine_web.js';
@@ -41,6 +42,8 @@ const playMode = query.get('play') === '1';
 if (playMode) document.body.classList.add('play-mode');
 const runtimeGeneration = new RuntimeGeneration();
 const worldPreloader = new WorldAssetPreloader({
+  createResourceLedger: (encoded, decoded, concurrent) =>
+    new WasmResourceLedger(encoded, decoded, concurrent),
   assetUrl: (id) => runtimeAssetUrl(id),
   programDependencies: (bytes) => JSON.parse(WasmSimulation.material_program_dependencies(bytes)),
   renderContext: () => ({ renderer: state.renderer, retained: [state.editor] }),

@@ -94,6 +94,7 @@ export class WorldAssetPreloader {
     maxAssetBytes = 32 * 1024 * 1024,
     concurrency = 2,
     renderContext = null,
+    createResourceLedger = null,
   } = {}) {
     if (
       !Number.isSafeInteger(maxBytes) ||
@@ -108,6 +109,8 @@ export class WorldAssetPreloader {
       concurrency > 2
     )
       throw new Error('Invalid world preload budget');
+    this.createResourceLedger = createResourceLedger;
+    this.shared = null;
     this.assetUrl = assetUrl;
     this.programDependencies = programDependencies;
     this.maxBytes = maxBytes;
@@ -127,6 +130,7 @@ export class WorldAssetPreloader {
     this.hits = 0;
   }
   status() {
+    const resources = this.shared?.status();
     return {
       ...this.report,
       errors: [...this.report.errors],
@@ -137,15 +141,24 @@ export class WorldAssetPreloader {
       cache_entries: this.cache.size,
       cache_hits: this.hits,
       render_staging: this.stager.status(),
+      ...(resources
+        ? {
+            resources,
+            resident_bytes: resources.resident_encoded,
+            reserved_bytes: resources.reserved_encoded,
+            in_flight: resources.in_flight,
+          }
+        : {}),
     };
   }
   cancel({ clear = false } = {}) {
     this.stager.cancel({ clear });
     this.generation++;
+    this.shared?.cancel(clear);
     this.controller?.abort();
     this.controller = null;
     this.report = { phase: 'cancelled', total: 0, ready: 0, deferred: 0, errors: [] };
-    if (clear) {
+    if (clear && !this.shared) {
       this.cache.clear();
       this.bytes = 0;
     }
@@ -179,6 +192,10 @@ export class WorldAssetPreloader {
     }
   }
   start(plan) {
+    if (this.createResourceLedger) {
+      this.shared ||= new SharedResourceLoader(this);
+      return this.shared.start(plan);
+    }
     this.cancel();
     if (!plan) {
       this.stager.cancel({ clear: true });
@@ -311,6 +328,10 @@ export class WorldAssetPreloader {
     return this.task;
   }
   async read(id, url, signal) {
+    if (this.createResourceLedger) {
+      this.shared ||= new SharedResourceLoader(this);
+      return this.shared.read(id, url, signal);
+    }
     signal?.throwIfAborted();
     const pending = this.pending.get(id);
     let bytes = this.cache.get(id);
@@ -340,6 +361,201 @@ export class WorldAssetPreloader {
       return bytes;
     }
     return loadAssetBytes(id, url, signal);
+  }
+}
+
+// Fetches are device work. Rust owns pins, tickets, reservations and eviction;
+// no browser promise or in-flight reader is serialized into game saves.
+class SharedResourceLoader {
+  constructor(host) {
+    this.host = host;
+    this.ledger = host.createResourceLedger(host.maxBytes, 0, host.concurrency);
+    this.jobs = new Map();
+    this.urls = new Map();
+    this.readSerial = 0;
+  }
+  status() {
+    return JSON.parse(this.ledger.status_json());
+  }
+  request(id) {
+    return { id, encoded: this.host.maxAssetBytes, decoded: 0 };
+  }
+  reconcile() {
+    const retained = new Set(JSON.parse(this.ledger.retained_json()));
+    for (const id of this.host.cache.keys()) if (!retained.has(id)) this.host.cache.delete(id);
+    const status = this.status();
+    this.host.bytes = status.resident_encoded;
+    const entries = new Set(status.entries.map((entry) => entry.id));
+    for (const id of this.urls.keys()) {
+      if (!this.jobs.has(id) && !entries.has(id)) this.urls.delete(id);
+    }
+  }
+  cancel(clear) {
+    this.ledger.release('warm');
+    // Foreground readers have separate owners. A cancelled speculative plan
+    // cannot abort a fetch that an admitted foreground reader still needs.
+    if (clear) this.ledger.trim();
+    this.abortUnowned();
+    this.reconcile();
+  }
+  abortUnowned() {
+    for (const job of this.jobs.values())
+      if (this.ledger.cancelled(job.ticket)) job.controller.abort();
+  }
+  pump() {
+    for (;;) {
+      const text = this.ledger.next_json();
+      this.reconcile();
+      if (!text) break;
+      const ticket = JSON.parse(text);
+      const id = ticket.request.id;
+      const controller = new AbortController();
+      const job = { ticket: text, controller, promise: null };
+      job.promise = (async () => {
+        let bytes, failure;
+        try {
+          bytes = await loadAssetBytes(
+            id,
+            this.urls.get(id) || this.host.assetUrl(id),
+            controller.signal,
+            this.host.maxAssetBytes,
+          );
+        } catch (error) {
+          failure = String(error).slice(0, 600);
+        }
+        const accepted = this.ledger.settle(text, bytes?.byteLength || 0, 0, failure);
+        if (accepted) this.host.cache.set(id, bytes);
+        this.jobs.delete(id);
+        this.host.pending.delete(id);
+        this.reconcile();
+      })();
+      this.jobs.set(id, job);
+      this.host.pending.set(id, job.promise);
+    }
+  }
+  async progress(signal) {
+    signal?.throwIfAborted();
+    this.pump();
+    if (!this.jobs.size) return false;
+    let abort;
+    try {
+      await Promise.race([
+        ...[...this.jobs.values()].map((job) => job.promise),
+        new Promise((_, reject) => {
+          abort = () => reject(new DOMException('Superseded admission', 'AbortError'));
+          signal?.addEventListener('abort', abort, { once: true });
+          if (signal?.aborted) abort();
+        }),
+      ]);
+    } finally {
+      if (abort) signal?.removeEventListener('abort', abort);
+    }
+    return true;
+  }
+  start(plan) {
+    this.host.cancel();
+    const generation = this.host.generation;
+    const current = () => this.host.generation === generation;
+    const ready = (this.host.readyAssets = new Map());
+    const report = (this.host.report = {
+      phase: plan ? 'loading' : 'idle',
+      total: 0,
+      ready: 0,
+      deferred: 0,
+      errors: [],
+    });
+    if (!plan) return this.host.task;
+    if (!Array.isArray(plan.assets) || plan.assets.length > 4096)
+      throw new Error('Invalid world preload plan');
+    const assets = new Map();
+    const add = (asset) => {
+      if (
+        typeof asset.id !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(asset.id) ||
+        !['mesh', 'texture', 'material_program'].includes(asset.kind)
+      )
+        throw new Error('Invalid preload asset');
+      assets.set(`${asset.kind}:${asset.id}`, asset);
+      if (assets.size > 4096) throw new Error('Preload dependency capacity exceeded');
+    };
+    plan.assets.forEach(add);
+    report.world_revision = plan.world_revision;
+    report.active_scene = plan.active_scene;
+    this.host.task = (async () => {
+      try {
+        while (current()) {
+          const requested = new Set([...assets.values()].map((a) => a.id));
+          this.ledger.own('warm', JSON.stringify([...requested].map((id) => this.request(id))), 2);
+          for (const [key, asset] of assets) {
+            if (ready.has(key) || !this.host.cache.has(asset.id)) continue;
+            if (asset.kind === 'material_program') {
+              if (!this.host.programDependencies)
+                throw new Error('Material program dependency inspector is unavailable');
+              for (const id of this.host.programDependencies(
+                new Uint8Array(this.host.cache.get(asset.id)),
+              ))
+                add({ id, kind: 'texture' });
+            }
+            ready.set(key, asset);
+          }
+          report.total = assets.size;
+          report.ready = ready.size;
+          // Newly discovered program textures acquire ownership on the next pass.
+          if ([...assets.values()].some((a) => !requested.has(a.id))) continue;
+          if (ready.size === assets.size) {
+            report.phase = 'ready';
+            break;
+          }
+          if (!(await this.progress())) {
+            report.deferred = assets.size - ready.size;
+            report.errors = this.status()
+              .entries.filter(
+                (entry) => entry.error && [...assets.values()].some((a) => a.id === entry.id),
+              )
+              .slice(0, 16)
+              .map((entry) => entry.error);
+            report.phase = 'partial';
+            break;
+          }
+        }
+      } catch (error) {
+        if (current()) {
+          report.phase = 'failed';
+          report.errors = [String(error).slice(0, 600)];
+        }
+      }
+    })();
+    return this.host.task;
+  }
+  async read(id, url, signal) {
+    signal?.throwIfAborted();
+    if (this.readSerial === Number.MAX_SAFE_INTEGER)
+      throw new Error('Resource reader identity exhausted');
+    const shared = this.host.cache.has(id) || this.jobs.has(id);
+    const owner = `read:${++this.readSerial}`;
+    this.ledger.own(owner, JSON.stringify([this.request(id)]), 0);
+    this.urls.set(id, url);
+    try {
+      // A foreground retry is explicit; speculative failures never retry per frame.
+      if (this.status().entries.find((entry) => entry.id === id)?.phase === 'failed')
+        this.ledger.retry(id);
+      while (!this.ledger.ready(owner)) {
+        const failure = this.status().entries.find((entry) => entry.id === id)?.error;
+        if (failure) throw new Error(failure);
+        if (!(await this.progress(signal))) {
+          this.ledger.release('warm');
+          this.abortUnowned();
+          if (!(await this.progress(signal)))
+            throw new Error('Resource budget is pinned by other owners');
+        }
+      }
+      signal?.throwIfAborted();
+      if (shared) this.host.hits++;
+      return this.host.cache.get(id);
+    } finally {
+      this.ledger.release(owner);
+      this.abortUnowned();
+    }
   }
 }
 

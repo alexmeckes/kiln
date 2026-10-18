@@ -103,7 +103,7 @@ pub fn replay_with_save(
             }
             _ => return Err("Unsupported fixture trace operation".into()),
         }
-        results.push(json!({"checkpoint":sim.engine().checkpoint()?,"snapshot":sim.engine().snapshot()?,"session":null}));
+        results.push(json!({"checkpoint":sim.engine().checkpoint()?,"snapshot":serde_json::from_str::<Value>(&serde_json::to_string(&sim.engine().snapshot()?).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?,"session":null}));
     }
     Ok(json!({"passed":true,"states":results}))
 }

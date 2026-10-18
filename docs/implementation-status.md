@@ -226,6 +226,15 @@ existing WebView route have separate package/relaunch checks. These results do
 not claim Windows execution, pixel/audio-sample parity or a speedup. See the
 contract for commands and per-build evidence limits.
 
+[Shared resource loading](resource-loading.md) adds a host-only Rust ownership
+ledger used by browser byte loading and native worker decoding. Active/candidate
+pins, encoded/decoded reservations, bounded concurrency, cancellation settlement
+and explicit retries preserve source scenes during admission. Native packages
+retain documents instead of every asset/PCM payload; GPU uploads remain on the
+device thread. Browser GPU/audio budgets remain separate. The three-scene helper
+checks native/Wasm continuation and resource lifetimes; it does not establish
+process RSS, seamless streaming or Windows execution. The [acceptance record](resource-loading-acceptance.json) marks final native window/relaunch validation pending a Mac unlock; earlier native GPU evidence is scoped separately.
+
 [Focused application discovery](discovery.md) exposes bounded catalog search and
 exact descriptor/JSON-pointer lookup through CLI, MCP and HTTP. It uses the
 selected game's registered components, resources, actions and scheduled systems,
