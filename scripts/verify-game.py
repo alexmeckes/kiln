@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sequential build/test/export/browser acceptance for a trusted manifest project.
+"""Sequential target-aware build/test/export/player acceptance for a trusted manifest project.
 
 Requires Python 3.9+, the engine CLI and Node; full mode also needs Playwright/Chromium. Never repairs
 source or retries a changed input. Each invocation requires a new evidence directory.
@@ -8,6 +8,8 @@ import argparse
 import hashlib
 import json
 import os
+import platform
+import uuid
 from pathlib import Path
 import signal
 import subprocess
@@ -104,19 +106,35 @@ class Runner:
         coverage = {name: "not_completed" for name in (
             "development_build", "declared_tests", "authored_ui", "simulation_parity_and_saves",
             "release_export", "browser", "final_freshness")}
+        coverage["project_diagnostics"] = "not_completed"
+        if args.target == "macos":
+            coverage.pop("browser")
+            coverage.update(package_integrity="not_completed", native_runtime_and_saves="not_completed")
         if args.mode == "iteration":
-            coverage.update(release_export="skipped", browser="skipped")
+            coverage["release_export"] = "skipped"
+            for name in ("browser", "package_integrity", "native_runtime_and_saves"):
+                if name in coverage:
+                    coverage[name] = "skipped"
         self.report = {"passed": False, "mode": args.mode, "full_acceptance": False,
+                       "target": args.target, "backend": args.backend, "findings": [],
                        "project": str(args.project), "stages": [], "coverage": coverage,
-                       "browser_backend": args.backend if args.mode == "full" else None,
+                       "browser_backend": args.backend if args.mode == "full" and args.target == "web" else None,
                        "scope": "Declared Rust/scenario tests, authored UI diagnostics across configured viewports, exact declared-scenario native/Wasm final-state parity and native/Wasm JSON save continuation. " + (
                            "Iteration mode skips release export, live UI and browser checks; it does not establish full acceptance."
                            if args.mode == "iteration" else
                            "Release export, live UI and exported-player browser smoke on the requested backend(s); gameplay browser coverage requires a project hook. No physical audio claim.")}
+        if args.target == "macos":
+            self.report["scope"] = (
+                "Declared tests, authored UI, exact native/Wasm scenario parity and JSON save continuation. "
+                "Full mode adds native macOS export, package integrity, real GPU presentation and scripted "
+                "pause/save/relaunch/load/resume. Iteration skips packaging and device execution.")
+        self.report["not_checked"] = ["physical input", "audible speaker output", "game completeness", "signing/notarization"]
+        if args.target == "macos" and args.browser_check:
+            self.report["not_checked"].append("configured browser hook (web target only)")
 
     def summary(self):
         return {key: self.report[key] for key in (
-            "passed", "mode", "full_acceptance", "coverage", "browser_backend")} | {
+            "passed", "mode", "target", "backend", "full_acceptance", "coverage", "browser_backend", "findings")} | {
                 "report": str(self.args.output / "report.json"),
                 "export": self.report.get("export"), "error": self.report.get("error")}
 
@@ -178,7 +196,8 @@ class Runner:
         if not isinstance(value, dict):
             raise Failure("invalid_response", "Command JSON is not an envelope", stage=name)
         if row["exit_code"] or value.get("ok") is not True:
-            raise Failure("command_failed", "Engine command failed", causes=error_summary(value.get("error", {})))
+            raise Failure("command_failed", "Engine command failed", causes=error_summary(value.get("error", {})),
+                          diagnostic_report=value.get("result") if name == "doctor" else None)
         row["transport_ok"] = True
         return value["result"]
 
@@ -198,8 +217,25 @@ class Runner:
             if release.get("build_id") != release_id or release.get("stale") is not False:
                 raise Failure("release_changed", "Exported release is no longer the current retained release")
 
+    def record_failure(self, evidence):
+        self.report["error"] = {"stage": self.stage, **evidence}
+        doctor = evidence.get("diagnostic_report")
+        if isinstance(doctor, dict):
+            self.report["findings"] = doctor.get("findings", [])[:256]
+            self.report["coverage"]["project_diagnostics"] = "failed"
+        self.report["findings"].append({
+            "code": evidence["code"], "severity": "error", "stage": self.stage,
+            "scene": None, "entity": None, "component": None, "pointer": "",
+            "message": evidence["message"], "expected": "Completed passing evidence for the selected target",
+            "actual": "Verification stopped; later stages remain unverified",
+            "details": {"report": str(self.args.output / "report.json"), "causes": evidence.get("causes", [])},
+            "remediation": {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."},
+        })
+
     def run(self):
         args = self.args
+        if args.target == "macos" and platform.system() != "Darwin":
+            raise Failure("verification_target_unavailable", "Native macOS verification must run on macOS; no build was started")
         status = self.engine("preflight", "build-status")  # Source-only, no compilation.
         development = status.get("retained_profiles", {}).get("dev", status)
         self.report["development_plan"] = development.get("rebuild_plan")
@@ -225,6 +261,12 @@ class Runner:
             current_config = hashlib.sha256(config_path.read_bytes()).hexdigest() if config_path.exists() else None
             if current_config != expected_config:
                 raise Failure("config_changed", "Verification config changed during build; reconsider policy and rerun")
+        doctor = self.engine("doctor", "doctor", "--target", args.target,
+                             "--backend", "native" if args.target == "macos" else "webgl")
+        self.report["findings"] = doctor.get("findings", [])
+        if doctor.get("passed") is not True:
+            raise Failure("project_diagnostics_failed", "Target-aware project diagnostics failed", diagnostic_report=doctor)
+        self.report["coverage"]["project_diagnostics"] = "passed"
         discovery = self.engine("discovery", "project")
         manifest = discovery["manifest"]
         if self.engine("suite-after-build", "test-suite")["suite_id"] != suite["suite_id"]:
@@ -284,12 +326,21 @@ class Runner:
             return
         self.stable("before-export", build, sources)
         package = args.output / "player"
-        self.engine("export", "export", "--scene", manifest["entry_scene"], "--output", package)
+        export_args = ["export", "--scene", manifest["entry_scene"], "--output", package]
+        if args.target == "macos":
+            export_args.extend(["--target", "macos", "--backend", "native",
+                                "--app-id", "org.engine.verify.a" + uuid.uuid4().hex,
+                                "--app-name", "Verification Player", "--app-version", "1.0.0"])
+        self.engine("export", *export_args)
         self.stable("after-export", build, sources)
         exported = json.loads((package / "export-manifest.json").read_text())
         self.report["release_build_id"] = exported["application_build"]["build_id"]
         package_guard = inventory(package, package=True)
         self.report["coverage"]["release_export"] = "passed"
+        self.report["export"] = str(package)
+        if args.target == "macos":
+            self.native(package, build, sources, package_guard)
+            return
         browser_output = args.output / "browser"
         command = [args.node, ROOT / "scripts/verify-player.mjs", "--export", package,
                    "--output", browser_output, "--backend", args.backend, "--timeout-ms", str(args.browser_timeout * 1000),
@@ -309,20 +360,54 @@ class Runner:
                            export=str(package), browser_report=str(browser_output / "report.json"))
 
 
+    def native(self, package, build, sources, package_guard):
+        output = self.args.output / "native"
+        self.report["native_report"] = str(output / "report.json")
+        try:
+            self.command("native", [sys.executable, ROOT / "scripts/verify-native.py",
+                                   "--export", package, "--output", output], envelope=False)
+        finally:
+            # Preserve a completed integrity stage even when device launch fails.
+            if (output / "report.json").is_file():
+                evidence = json.loads((output / "report.json").read_text())
+                if (evidence.get("build_id") == self.report["release_build_id"]
+                        and evidence.get("target") == "macos" and evidence.get("backend") == "native"):
+                    for key in ("package_integrity", "native_runtime_and_saves"):
+                        status = evidence.get("coverage", {}).get(key)
+                        if status in ("passed", "failed", "not_completed"):
+                            self.report["coverage"][key] = status
+        self.stage = "verify-native-evidence"
+        evidence = json.loads((output / "report.json").read_text())
+        if (evidence.get("passed") is not True or evidence.get("build_id") != self.report["release_build_id"]
+                or evidence.get("target") != "macos" or evidence.get("backend") != "native"
+                or any(evidence.get("coverage", {}).get(key) != "passed"
+                       for key in ("package_integrity", "native_runtime_and_saves"))):
+            raise Failure("native_evidence_invalid", "Native report did not pass every required check for this exported build")
+        require_same(package_guard, inventory(package, package=True))
+        self.stable("final-status", build, sources)
+        self.report["coverage"]["final_freshness"] = "passed"
+        self.report.update(passed=True, full_acceptance=True, export=str(package))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path, help="New directory outside project or under PROJECT/.engine/evidence")
     parser.add_argument("--mode", choices=["full", "iteration"], default="full",
-                        help="Iteration checks dev build/tests/UI/parity/saves; full also exports and checks browsers")
+                        help="Iteration checks dev build/tests/UI/parity/saves; full also exports and checks the selected player")
+    parser.add_argument("--target", choices=["web", "macos"], default="web")
     parser.add_argument("--engine", type=Path, default=ROOT / "target/debug/engine")
     parser.add_argument("--node", default="node")
-    parser.add_argument("--backend", choices=["both", "webgl", "webgl2", "webgpu", "auto"], default="both")
+    parser.add_argument("--backend", choices=["both", "webgl", "webgl2", "webgpu", "auto", "native"])
     parser.add_argument("--browser-check", type=Path, help="Trusted ESM file exporting async check({page, backend, output})")
     parser.add_argument("--config", type=Path, help="Authored project config; defaults to PROJECT/verification.json if present")
     parser.add_argument("--timeout", type=int, default=1800, help="Seconds per child command")
     parser.add_argument("--browser-timeout", type=int, default=120, help="Seconds for each browser readiness/check phase")
     args = parser.parse_args()
+    args.backend = args.backend or ("native" if args.target == "macos" else "both")
+    if ((args.target == "web" and args.backend == "native")
+            or (args.target == "macos" and (args.backend != "native" or args.browser_check))):
+        parser.error("web requires a browser backend; macOS requires native and does not accept --browser-check")
     args.project, args.output, args.engine = args.project.resolve(), args.output.resolve(), args.engine.resolve()
     config_path = args.config.resolve() if args.config else (args.project / "verification.json").resolve()
     config = {}
@@ -361,12 +446,15 @@ def main():
     except OSError as error:
         parser.error(f"Cannot create fresh output directory: {error}")
     runner = Runner(args)
+    def interrupted(_signum, _frame):
+        raise KeyboardInterrupt("Verification cancelled")
+    signal.signal(signal.SIGTERM, interrupted)
     try:
         runner.run()
     except Failure as error:
-        runner.report["error"] = {"stage": runner.stage, **error.evidence}
-    except (OSError, ValueError, KeyError) as error:
-        runner.report["error"] = {"stage": runner.stage, "code": "workflow_error", "message": str(error)[:2000]}
+        runner.record_failure(error.evidence)
+    except (OSError, ValueError, KeyError, KeyboardInterrupt) as error:
+        runner.record_failure({"code": "workflow_error", "message": str(error)[:2000]})
     (args.output / "report.json").write_text(json.dumps(runner.report, indent=2) + "\n")
     print(json.dumps(runner.summary()))
     return 0 if runner.report["passed"] else 1

@@ -11,6 +11,9 @@ operations. Scripts are callers of those operations, not alternate engine APIs.
 | --- | --- | --- |
 | Build, test, export and browser-check a game | `engine verify --project GAME --output NEW_EVIDENCE_DIRECTORY` | SDK `verify-game.py` orchestrates public CLI calls, source/build guards, authored/live UI gates, complete declared-suite discovery (independent of change-plan limits), exact native/Wasm scenario parity and save continuation with per-case progress, fresh release export and real WebGL/WebGPU checks; retains logs and compact results. Optional authored browser hook. See [workflow and limits](../docs/game-verification.md). |
 | Verify a development iteration | `engine verify --mode iteration --project GAME --output NEW_EVIDENCE_DIRECTORY` | Dev native/Wasm build, Rust/scenario tests, authored UI, exact parity/save continuation and final freshness guards. Skips release export and all browser checks; no Chromium needed. Reports `full_acceptance:false`. |
+| Verify a native macOS project | `engine verify --target macos --project GAME --output NEW_DIRECTORY` | Shared dev tests/UI/parity/doctor, native release export, payload/CPU integrity and three real GPU processes checking pause/save/exact restoration/resume. Requires an interactive Mac and audio device. No physical-input or audible-output claim. |
+| Check an existing native macOS export | `python3 scripts/verify-native.py --export PACKAGE --output NEW_DIRECTORY` | Reuses desktop integrity/save checks; no build, writes only logs/scripts/saves in fresh evidence. Does not establish project freshness by itself. |
+| Exercise target-aware verification | `python3 scripts/check-target-verify.py --output NEW_DIRECTORY` | Minimal existing counter scaffold, iteration then full web and macOS runs, followed by a deliberate scenario failure. Requires both target prerequisites. Cleans fixture caches in `finally`; no new game. |
 | Check an existing standalone export | `node scripts/verify-player.mjs --export PLAYER --output NEW_DIRECTORY` | No build or project service; explicit first-frame readiness, build identity, rendering/ticks, browser errors, screenshots and static asset integrity on both backends. |
 | Rebuild the bundled browser runtime | `./scripts/build-web.sh` | Uses the pinned Rust/bindgen versions; generates `web/pkg`. Pair with a fresh native CLI after runtime changes. |
 | Inspect or clean completed project builds | `python3 scripts/clean-build-artifacts.py --project PROJECT [--apply]` | Dry-run by default. Offline POSIX cleanup with locks and `lsof`: removes compiler caches, retains selected builds plus two recent publications per profile. Historical debugger/change pins preserve all publications. Sources, reports, saves and exports remain. See [storage policy](../docs/build-storage.md). |
@@ -214,7 +217,7 @@ and declared suite before export. The helper retains native save envelopes, Wasm
 round trips, continued snapshots and the first exact mismatch. See
 [scope and checkpoint selection](../docs/game-verification.md). Regression commands:
 `node scripts/check-verify-simulation.mjs`, `node scripts/check-player.mjs`, and
-`python3 scripts/check-verify-game.py`.
+`python3 scripts/check-verify-game.py` and `python3 scripts/check-verify-native.py`.
 
 Verification streams stage elapsed times and bounded child build phases to stderr,
 including native/Wasm rebuild reasons and artifact reuse. Its retained report

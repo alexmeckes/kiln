@@ -1,4 +1,4 @@
-# Verify a game from source to browser
+# Verify a game from source to its target player
 
 Run the supported command after finishing source edits:
 
@@ -10,7 +10,7 @@ cargo build -p engine_cli --locked
 ```
 
 Requires Python 3.9+, Node 22+, the pinned Rust/Wasm/bindgen tools, and this SDK's
-`npm ci` dependencies. The command resolves the verifier from the project’s declared SDK. Install Chromium with `npx playwright install chromium` if
+`npm ci` dependencies. The command resolves the verifier from the project’s declared SDK. For full web checks, install Chromium with `npx playwright install chromium` if
 neither Playwright Chromium nor local Google Chrome is available. `--python` and `--node` select interpreter executables. The underlying
 `python3 scripts/verify-game.py` entry point remains supported, with `--engine`
 for selecting its CLI. `engine verify` returns the usual JSON envelope and exits
@@ -26,12 +26,14 @@ For the development loop, use an explicit iteration run:
 | Check | `iteration` | `full` (default) |
 | --- | --- | --- |
 | Matching development native/Wasm build | Required | Required |
+| Target-aware doctor diagnostics | Required | Required |
 | Rust tests and declared scenarios | Required | Required |
 | Authored UI at configured viewports | Required | Required |
 | Exact native/Wasm parity and JSON save continuation | Required | Required |
 | Final authored-source and selected-build freshness | Required | Required |
 | Release export | Skipped | Required |
-| Live UI, rendering and project browser hook | Skipped | Required |
+| Web: live UI, rendering and project browser hook | Skipped | Required |
+| macOS: native integrity, GPU frames and save/relaunch/resume | Skipped | Required |
 
 Iteration requires Python, Node and the Rust/Wasm/bindgen tools, but does not launch
 a browser or require Chromium. It validates the same authored configuration and
@@ -39,16 +41,17 @@ hook path, while leaving the hook unexecuted. A stale retained release does not
 block iteration. Run full verification before accepting an exported game.
 
 Both the compact command result and `report.json` include `mode`, `coverage`,
-`browser_backend` and `full_acceptance`. Coverage entries are `passed`, `skipped`
+`browser_backend` and `full_acceptance`. Coverage entries are `passed`, `failed`, `skipped`
 or `not_completed`; logs explain an incomplete stage. `passed:true` means the
 requested mode passed. **`full_acceptance:true` requires a successful full run
-with `--backend both`**. Iteration and explicitly narrowed browser runs always
+with `--backend both`, or full native macOS verification**. Iteration and explicitly narrowed browser runs always
 report `full_acceptance:false`. This remains bounded acceptance of the declared
 checks, not proof of game completeness.
 
 The output directory must be new, outside the project or beneath its
 `.engine/evidence/`. Successful full runs leave a standalone package in `OUTPUT/player`,
-screenshots and browser reports in `OUTPUT/browser`, and a compact `report.json`
+web screenshots/reports in `OUTPUT/browser` or native reports/saves in
+`OUTPUT/native`, and a compact `report.json`
 linking every stage's full JSON response and stderr log. Stdout is one compact
 JSON result; progress goes to stderr. Iteration retains the same development
 evidence and report without a player package or browser directory. Nonzero exit
@@ -77,6 +80,50 @@ artifact counts alongside wall time; machine load, cache temperature and profile
 changes can dominate a single sample. Compare runs using the same mode. Scene
 edits still run validation, scenarios and parity even when compiled artifacts are
 reused; full mode also runs export and browser checks.
+
+## Target selection
+
+Web remains the default (`--target web`), with `--backend both` by default. Native
+macOS uses `--target macos`; its default and only backend is `native`. Run that
+target on macOS with an unlocked interactive desktop, GPU and audio output device.
+Windows, Android and iOS are not yet targets of this coordinator; their existing
+acceptance helpers remain separate.
+
+```sh
+engine verify --project /absolute/my-game --target macos --mode iteration \
+  --output /absolute/iteration-evidence
+engine verify --project /absolute/my-game --target macos \
+  --output /absolute/native-evidence
+```
+
+Both targets reuse the development build, declared tests, authored UI, exact
+native/Wasm scenario/save checks and source/build freshness guards. After the
+explicit development build, they run `engine doctor` for the selected target;
+its structured findings and repair guidance are retained. No implicit fallback
+registry is used. Iteration mode does not export or open either target's devices.
+
+Full macOS verification exports the project's entry scene with its own native
+application factory, then `scripts/verify-native.py` reuses the desktop acceptance
+payload and save/relaunch checks. It verifies package hashes and CPU admission,
+presents real GPU frames, pauses and saves, restores the exact complete state in
+a second process, and resumes exactly one tick in a third process. Saves live
+inside the evidence directory under a unique verification app ID. This does not
+exercise physical keyboard/mouse input, audible speakers, game-specific playability,
+relocation, corruption rejection or signing/notarization. The broader desktop
+export fixture still checks relocation and deliberate corruption separately.
+
+Reports include `target`, resolved `backend`, structured `findings`, and separate
+`package_integrity` and `native_runtime_and_saves` coverage. A package can pass
+integrity while device execution fails. Such a run fails overall, leaves subsequent
+checks unverified, and retains logs and saves; it never earns `full_acceptance`.
+Native full acceptance means this declared scope passed on the current Mac, not
+browser equivalence or other platform support. An authored `browser_check` config
+is used only by the web target and is listed as untested on macOS; an explicit
+`--browser-check` argument on macOS is rejected.
+
+Verification reuses the project's warm caches and does not clean an actively
+developed project. Disposable fixture owners must perform the normal
+[build-storage teardown](build-storage.md) after their children stop.
 
 ## Complete declared suite
 

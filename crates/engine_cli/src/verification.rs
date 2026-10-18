@@ -56,6 +56,21 @@ impl VerifyMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum VerifyTarget {
+    Web,
+    Macos,
+}
+
+impl VerifyTarget {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Macos => "macos",
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 pub struct VerifyArgs {
     #[arg(long, default_value = ".")]
@@ -63,17 +78,21 @@ pub struct VerifyArgs {
     /// Fresh directory outside the project or inside .engine/evidence.
     #[arg(long)]
     pub output: PathBuf,
-    /// Iteration checks dev builds/tests/UI/parity/saves; full also exports and checks browsers.
+    /// Iteration checks dev builds/tests/UI/parity/saves; full also exports and runs the target player.
     #[arg(long, value_enum, default_value = "full")]
     pub mode: VerifyMode,
+    /// Web browsers or the native macOS player (requires macOS).
+    #[arg(long, value_enum, default_value = "web")]
+    pub target: VerifyTarget,
     /// Authored project config (defaults to PROJECT/verification.json if present).
     #[arg(long)]
     pub config: Option<PathBuf>,
     /// Trusted project .mjs exporting check({page, backend, output}).
     #[arg(long)]
     pub browser_check: Option<PathBuf>,
-    #[arg(long, default_value = "both", value_parser = ["both", "webgl", "webgl2", "webgpu", "auto"])]
-    pub backend: String,
+    /// Defaults to both browser backends for web, native for macOS.
+    #[arg(long, value_parser = ["both", "webgl", "webgl2", "webgpu", "auto", "native"])]
+    pub backend: Option<String>,
     #[arg(long, default_value = "python3")]
     pub python: String,
     #[arg(long, default_value = "node")]
@@ -85,7 +104,53 @@ pub struct VerifyArgs {
     pub browser_timeout: u32,
 }
 
+/// Discovery metadata for the same target/mode contract as the CLI coordinator.
+pub fn capabilities() -> Value {
+    json!({
+        "command":"engine verify --project ROOT --target TARGET --output ROOT/.engine/evidence/NEW",
+        "config":"verification.json",
+        "default_mode":"full",
+        "default_target":"web",
+        "targets":{
+            "web":{
+                "default_backend":"both",
+                "backends":["both","webgl","webgl2","webgpu","auto"],
+                "full_requires":["Playwright/Chromium"]
+            },
+            "macos":{
+                "default_backend":"native",
+                "backends":["native"],
+                "host":"macos",
+                "full_requires":["interactive macOS desktop","GPU","audio output device","Xcode Command Line Tools"]
+            }
+        },
+        "modes":{
+            "iteration":"dev build, target doctor, declared tests, authored UI, native/Wasm parity and saves, final freshness; skips export and devices",
+            "full":"iteration checks plus release export and selected-target player checks"
+        },
+        "requires":["Python 3.9+","Node 22+","Rust/Wasm/bindgen"],
+        "full_requires":["Target-specific player prerequisites listed in targets"],
+        "full_acceptance":"Requires mode full and passed true; web requires both backends, macos requires package integrity and native GPU/save/relaunch/resume",
+        "scope":"declared tests and target-player acceptance; not proof of complete gameplay, physical input or audible output",
+        "guide":"docs/game-verification.md"
+    })
+}
+
 pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
+    let backend = args.backend.as_deref().unwrap_or(match args.target {
+        VerifyTarget::Web => "both",
+        VerifyTarget::Macos => "native",
+    });
+    if (args.target == VerifyTarget::Web && backend == "native")
+        || (args.target == VerifyTarget::Macos
+            && (backend != "native" || args.browser_check.is_some()))
+    {
+        return Err(CliError::new(
+            "invalid_verification_options",
+            "Web verification requires a browser backend; macOS requires native and does not accept --browser-check",
+            json!({"target":args.target.as_str(),"backend":backend}),
+        ));
+    }
     let (root, manifest) = toolchain::manifest(&args.project)?;
     let script = manifest.engine_path.join("scripts/verify-game.py");
     if !script.is_file() {
@@ -107,10 +172,12 @@ pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
         .arg(&args.output)
         .arg("--mode")
         .arg(args.mode.as_str())
+        .arg("--target")
+        .arg(args.target.as_str())
         .arg("--node")
         .arg(args.node)
         .arg("--backend")
-        .arg(args.backend)
+        .arg(backend)
         .arg("--timeout")
         .arg(args.timeout.to_string())
         .arg("--browser-timeout")
@@ -239,13 +306,61 @@ mod tests {
     }
 
     #[test]
+    fn public_capabilities_expose_target_defaults_and_evidence_requirements() {
+        let value = crate::execute(crate::Cli::try_parse_from(["engine", "capabilities"]).unwrap())
+            .unwrap();
+        let verify = &value["verification"];
+        assert_eq!(verify["default_target"], "web");
+        assert_eq!(verify["targets"]["web"]["default_backend"], "both");
+        assert_eq!(verify["targets"]["macos"]["backends"], json!(["native"]));
+        assert_eq!(verify["targets"]["macos"]["host"], "macos");
+        assert!(
+            verify["full_acceptance"]
+                .as_str()
+                .unwrap()
+                .contains("native GPU/save/relaunch/resume")
+        );
+    }
+
+    #[test]
+    fn targets_reject_incompatible_options_before_project_access() {
+        for extra in [
+            vec!["--target", "web", "--backend", "native"],
+            vec!["--target", "macos", "--backend", "both"],
+            vec!["--target", "macos", "--browser-check", "hook.mjs"],
+        ] {
+            let mut argv = vec![
+                "engine",
+                "verify",
+                "--output",
+                "unused",
+                "--project",
+                "missing",
+            ];
+            argv.extend(extra);
+            let crate::Command::Verify(args) = crate::Cli::try_parse_from(argv).unwrap().command
+            else {
+                panic!("Wrong command")
+            };
+            assert_eq!(run(args).unwrap_err().code, "invalid_verification_options");
+        }
+        assert!(
+            crate::Cli::try_parse_from([
+                "engine", "verify", "--output", "unused", "--target", "ios"
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn public_command_validates_deadlines_and_backend() {
         let cli =
             crate::Cli::try_parse_from(["engine", "verify", "--output", "new-evidence"]).unwrap();
         let crate::Command::Verify(args) = cli.command else {
             panic!("Wrong command")
         };
-        assert_eq!(args.backend, "both");
+        assert_eq!(args.backend, None);
+        assert_eq!(args.target, VerifyTarget::Web);
         assert_eq!(args.mode, VerifyMode::Full);
         assert_eq!(args.project, PathBuf::from("."));
         for extra in [

@@ -78,7 +78,7 @@ pub enum Command {
         #[arg(long, default_value = ".")]
         project: PathBuf,
     },
-    /// Verify development checks; full mode also exports and checks the browser.
+    /// Verify a web or native macOS project; full mode exports and checks its player.
     Verify(verification::VerifyArgs),
     /// Observe every declared regression scenario without building or running gameplay.
     TestSuite {
@@ -523,7 +523,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             let mut value = json!({
             "protocol_version": "1.0",
             "doctor":{"command":"engine doctor --project ROOT --target web","scope":"read-only static authored-scene and target prerequisite checks; no builds/startup/devices","success":"Inspect result.passed and coverage; not game acceptance"},
-            "verification": {"command":"engine verify --project ROOT --output ROOT/.engine/evidence/NEW", "config":"verification.json", "default_mode":"full", "modes":{"iteration":"dev build, declared tests, authored UI, native/Wasm parity and saves, final freshness; skips export/browser", "full":"iteration checks plus release export and browser checks"}, "requires":["Python 3.9+", "Node 22+", "Rust/Wasm/bindgen"], "full_requires":["Playwright/Chromium"], "full_acceptance":"Requires mode full, backend both, and passed true", "scope":"build, declared tests, UI diagnostics, native/Wasm parity and saves, export, browser"},
+            "verification": verification::capabilities(),
             "asset_import": {"command":"engine asset-import --project ROOT --path sources/asset.png", "receipt_reference":"result.asset_id", "list_command":"engine assets --project ROOT"},
             "scope": "local_project",
             "transaction_scope": "guarded_project_scene_groups; legacy_apply_is_single_scene",

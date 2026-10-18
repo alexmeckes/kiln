@@ -1,5 +1,12 @@
 # Implementation status
 
+Target-aware `engine verify` now supports web and native macOS, sharing development
+tests/UI/native-Wasm parity and doctor diagnostics. Native full verification reuses
+package integrity and actual GPU/save/relaunch/resume checks; unavailable devices
+fail rather than being counted as verified. Mobile and Windows coordinator routes,
+physical input and audible-output claims remain outside this slice. See
+[verification scope](game-verification.md#target-selection).
+
 [Target-aware project doctor](project-doctor.md) aggregates existing static scene,
 asset and native capability validators with local prerequisite presence checks.
 It exposes bounded structured diagnostics through CLI/MCP/HTTP, refuses stale

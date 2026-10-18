@@ -121,6 +121,13 @@ UI. See [storage and envelopes](desktop-exports.md#saves-and-runtime-boundaries)
 
 ## Verification
 
+For an independent manifest project, use
+`engine verify --project ROOT --target macos --output NEW_DIRECTORY`. It combines
+the shared build/tests/UI/native-Wasm checks with a native export, package
+integrity, real GPU presentation and exact save/relaunch/resume. Start with
+`--mode iteration` to skip exports and devices. See
+[target selection and limits](game-verification.md#target-selection).
+
 Use an interactive desktop with a working GPU and audio output device. These
 checks use a small engine fixture, not a new game:
 

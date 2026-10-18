@@ -27,6 +27,8 @@ class FakeRunner(workflow.Runner):
         self.stage = stage
         status = {"build_id": "dev", "status": "ready", "stale": False,
                   "retained_profiles": {"release": {"build_id": "release", "stale": False}}}
+        if stage == "doctor":
+            return {"passed": self.fault != "doctor", "findings": []}
         if stage in ["suite", "suite-after-build"]:
             assert command == ("test-suite",)
             return {"suite_id": "changed" if self.fault == "suite_edit" and stage == "suite-after-build" else "suite", "case_count": 0 if self.fault == "empty_suite" else len(self.paths)}
@@ -67,6 +69,18 @@ class FakeRunner(workflow.Runner):
             if self.fault == "final_source_edit":
                 (self.args.project / "test.json").write_text('{"changed":true}')
             return
+        if name == "native":
+            output = self.args.output / "native"
+            output.mkdir()
+            (output / "report.json").write_text(json.dumps({
+                "passed": self.fault != "native", "target": "macos", "backend": "native",
+                "build_id": "wrong" if self.fault == "native_build" else "release",
+                "coverage": {"package_integrity": "passed", "native_runtime_and_saves": "failed" if self.fault == "native" else "passed"}}))
+            if self.fault == "package_edit":
+                (self.args.output / "player/pkg/game.wasm").write_bytes(b"changed")
+            if self.fault == "native":
+                raise workflow.Failure("native_check_failed", "Device did not present")
+            return
         output = self.args.output / "browser"
         output.mkdir()
         (output / "report.json").write_text(json.dumps({"passed": self.fault != "browser", "build_id": "wrong" if self.fault == "browser_build" else "release"}))
@@ -84,7 +98,7 @@ class WorkflowTests(unittest.TestCase):
         self.output.mkdir()
         (self.project / "test.json").write_text('{}')
         self.args = SimpleNamespace(project=self.project, output=self.output, engine=Path('/unused'),
-                                    mode='full', ui_policy={}, config_guard=None, node='node', backend='both', browser_timeout=1, browser_check=None, timeout=1)
+                                    mode='full', target='web', ui_policy={}, config_guard=None, node='node', backend='both', browser_timeout=1, browser_check=None, timeout=1)
 
     def test_success_orders_commands_and_preserves_dev_selection(self):
         runner = FakeRunner(self.args)
@@ -92,7 +106,47 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(runner.report['passed'])
         self.assertTrue(runner.summary()['full_acceptance'])
         self.assertEqual(set(runner.summary()['coverage'].values()), {'passed'})
-        self.assertEqual(runner.calls, ['preflight', 'ui-policy', 'suite', 'build', 'discovery', 'suite-after-build', 'test', 'before-ui', 'ui', 'before-simulation', 'simulation', 'before-export', 'export', 'after-export', 'browser', 'final-status'])
+        self.assertEqual(runner.calls, ['preflight', 'ui-policy', 'suite', 'build', 'doctor', 'discovery', 'suite-after-build', 'test', 'before-ui', 'ui', 'before-simulation', 'simulation', 'before-export', 'export', 'after-export', 'browser', 'final-status'])
+
+    def test_native_routes_existing_checks_and_rejects_failed_or_mismatched_evidence(self):
+        import shutil
+        self.args.target, self.args.backend = 'macos', 'native'
+        for fault in [None, 'native', 'native_build', 'package_edit', 'release_edit', 'doctor']:
+            with self.subTest(fault=fault), patch.object(workflow.platform, 'system', return_value='Darwin'):
+                runner = FakeRunner(self.args, fault)
+                if fault:
+                    with self.assertRaises(workflow.Failure) as error:
+                        runner.run()
+                    runner.record_failure(error.exception.evidence)
+                    self.assertFalse(runner.summary()['full_acceptance'])
+                    self.assertTrue(runner.summary()['findings'])
+                    if fault == 'native':
+                        self.assertEqual(runner.report['coverage']['package_integrity'], 'passed')
+                        self.assertEqual(runner.report['coverage']['native_runtime_and_saves'], 'failed')
+                else:
+                    runner.run()
+                    self.assertTrue(runner.summary()['full_acceptance'])
+                    self.assertEqual(set(runner.report['coverage'].values()), {'passed'})
+                    self.assertIsNone(runner.summary()['browser_backend'])
+                self.assertNotIn('browser', runner.calls)
+                for directory in ['player', 'native']:
+                    shutil.rmtree(self.output / directory, ignore_errors=True)
+
+    def test_native_iteration_and_unavailable_host_do_not_launch_devices(self):
+        self.args.target, self.args.backend, self.args.mode = 'macos', 'native', 'iteration'
+        runner = FakeRunner(self.args)
+        with patch.object(workflow.platform, 'system', return_value='Linux'):
+            with self.assertRaises(workflow.Failure) as error:
+                runner.run()
+        self.assertEqual(error.exception.evidence['code'], 'verification_target_unavailable')
+        self.assertEqual(runner.calls, [])
+        with patch.object(workflow.platform, 'system', return_value='Darwin'):
+            runner.run()
+        self.assertTrue(runner.report['passed'])
+        self.assertFalse(runner.report['full_acceptance'])
+        self.assertEqual(runner.report['coverage']['native_runtime_and_saves'], 'skipped')
+        self.assertNotIn('export', runner.calls)
+        self.assertNotIn('native', runner.calls)
 
     def test_all_thirteen_declared_cases_are_required(self):
         self.args.mode = 'iteration'
@@ -121,14 +175,14 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(result['full_acceptance'])
         self.assertEqual(result['mode'], 'iteration')
         self.assertEqual(result['coverage'], {
-            'development_build': 'passed', 'declared_tests': 'passed',
+            'development_build': 'passed', 'project_diagnostics': 'passed', 'declared_tests': 'passed',
             'authored_ui': 'passed', 'simulation_parity_and_saves': 'passed',
             'release_export': 'skipped', 'browser': 'skipped', 'final_freshness': 'passed'})
         self.assertIsNone(result['browser_backend'])
         self.assertIsNone(result['export'])
         self.assertFalse((self.output / 'player').exists())
         self.assertFalse((self.output / 'browser').exists())
-        self.assertEqual(runner.calls, ['preflight', 'ui-policy', 'suite', 'build', 'discovery', 'suite-after-build', 'test', 'before-ui', 'ui', 'before-simulation', 'simulation', 'final-status'])
+        self.assertEqual(runner.calls, ['preflight', 'ui-policy', 'suite', 'build', 'doctor', 'discovery', 'suite-after-build', 'test', 'before-ui', 'ui', 'before-simulation', 'simulation', 'final-status'])
 
     def test_iteration_rejects_failures_including_edits_during_simulation(self):
         self.args.mode = 'iteration'
@@ -172,6 +226,22 @@ class WorkflowTests(unittest.TestCase):
                     self.assertEqual(value['full_acceptance'], mode == 'full')
                     self.assertEqual(value['coverage']['browser'], 'passed' if mode == 'full' else 'skipped')
 
+    def test_native_entry_point_defaults_backend_and_keeps_configured_browser_hook_unexecuted(self):
+        hook = self.project / 'check.mjs'
+        hook.write_text('throw new Error("must not run in native verification")')
+        (self.project / 'verification.json').write_text(json.dumps({'browser_check': 'check.mjs'}))
+        output = self.output / 'native-entry'
+        argv = ['verify-game.py', '--project', str(self.project), '--output', str(output), '--target', 'macos']
+        captured = io.StringIO()
+        with patch.object(sys, 'argv', argv), patch.object(workflow, 'Runner', FakeRunner), patch.object(workflow.platform, 'system', return_value='Darwin'), contextlib.redirect_stdout(captured):
+            self.assertEqual(workflow.main(), 0)
+        result = json.loads(captured.getvalue())
+        self.assertEqual(result['backend'], 'native')
+        self.assertTrue(result['full_acceptance'])
+        report = json.loads((output / 'report.json').read_text())
+        self.assertIn('configured browser hook (web target only)', report['not_checked'])
+        self.assertFalse((output / 'browser').exists())
+
     def test_entry_point_failure_retains_mode_and_never_claims_acceptance(self):
         for mode in ['full', 'iteration']:
             with self.subTest(mode=mode):
@@ -208,6 +278,20 @@ class WorkflowTests(unittest.TestCase):
                 self.assertFalse(runner.report['passed'])
                 shutil.rmtree(self.output / 'player')
                 shutil.rmtree(self.output / 'browser')
+
+    def test_doctor_failure_preserves_source_diagnostics_even_on_nonzero_exit(self):
+        finding = {'code': 'native_ui_unsupported', 'severity': 'error', 'stage': 'target',
+                   'scene': 'scene.json', 'entity': 'actor', 'component': 'engine.ui@1',
+                   'pointer': '/entities/actor', 'message': 'Unsupported widget',
+                   'remediation': {'summary': 'Choose a supported widget'}}
+        envelope = {'ok': True, 'result': {'passed': False, 'findings': [finding]}}
+        runner = workflow.Runner(self.args)
+        with self.assertRaises(workflow.Failure) as error:
+            runner.command('doctor', [sys.executable, '-c', 'print(' + repr(json.dumps(envelope)) + '); raise SystemExit(1)'])
+        runner.record_failure(error.exception.evidence)
+        self.assertEqual(runner.report['findings'][0], finding)
+        self.assertEqual(runner.report['coverage']['project_diagnostics'], 'failed')
+        self.assertFalse(runner.report['full_acceptance'])
 
     def test_nonzero_false_envelope_and_non_json_are_failures(self):
         runner = workflow.Runner(self.args)

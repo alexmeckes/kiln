@@ -402,3 +402,13 @@ their old action toggle. One Resume or mapped key then resumes a loaded paused
 save. The [game verifier](game-verification.md) requires native/Wasm final-state
 parity and save continuation for every declared scenario. Use `checkpoint_at`
 (input-frame index) to choose a meaningful save boundary instead of the midpoint.
+
+## Verify the intended player
+
+Use `engine verify --project ROOT --target web|macos --output NEW_DIRECTORY`.
+Web defaults to both browser backends; macOS uses the native Rust player and must
+run on a Mac. Start with `--mode iteration` for development checks without
+packaging or devices. Inspect `passed`, `coverage`, `findings` and
+`full_acceptance`; a successful build/export alone is not device evidence.
+[Target-aware verification](game-verification.md#target-selection) defines the
+remaining physical-input, audio and platform limits.

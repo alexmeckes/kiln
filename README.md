@@ -135,6 +135,12 @@ the previous working application and report structured compiler diagnostics.
 compiling. Development and release builds remain separate; export packages a
 release build while preserving the selected development preview.
 
+`engine verify --target web` (the default) checks browser exports;
+`engine verify --target macos` checks a native package on the current Mac, including
+GPU presentation and exact pause/save/relaunch/resume. Both reuse declared tests,
+UI checks and native/Wasm save parity. `--mode iteration` skips exports and devices.
+See [target selection and coverage](docs/game-verification.md#target-selection).
+
 Before building or exporting, run a read-only [target-aware project check](docs/project-doctor.md):
 
 ```sh
@@ -167,7 +173,8 @@ gameplay hooks and the limits of smoke checks.
 During development, add `--mode iteration` to run the dev build, tests, authored
 UI and native/Wasm parity/save checks without release export or browser checks.
 Reports mark those stages skipped and return `full_acceptance:false`. Full mode
-remains the default; full acceptance requires both browser backends.
+remains the default; web acceptance requires both browser backends, while native
+macOS acceptance requires its package and device checks.
 
 For completed proof projects, inspect generated storage with
 `python3 scripts/clean-build-artifacts.py --project PROJECT`; add `--apply` after

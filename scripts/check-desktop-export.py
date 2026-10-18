@@ -77,29 +77,29 @@ def run(command, log, timeout=900):
 
 def local_payload(package, relative):
     """Treat all manifest locations as bounded relative package paths."""
-    assert isinstance(relative, str) and relative, relative
+    require(isinstance(relative, str) and bool(relative), f"Invalid package path: {relative}")
     path = Path(relative)
-    assert not path.is_absolute() and ".." not in path.parts and "\\" not in relative, relative
+    require(not path.is_absolute() and ".." not in path.parts and "\\" not in relative, f"Invalid package path: {relative}")
     result = (package / path).resolve(strict=True)
-    assert result.is_relative_to(package.resolve()), relative
+    require(result.is_relative_to(package.resolve()), f"Package path escapes root: {relative}")
     return result
 
 
 def verify_manifest_files(package, manifest):
     """The root receipt indexes the executable/config and exact nested player."""
     payloads = manifest.get("payloads")
-    assert isinstance(payloads, list) and payloads, manifest
+    require(isinstance(payloads, list) and bool(payloads), "Package has no payload inventory")
     seen = set()
     for payload in payloads:
         path = local_payload(package, payload["path"])
-        assert path.is_file() and payload["path"] not in seen, payload
+        require(path.is_file() and payload["path"] not in seen, f"Invalid or repeated payload: {payload}")
         seen.add(payload["path"])
         content = path.read_bytes()
-        assert len(content) == payload["bytes"], payload
-        assert hashlib.sha256(content).hexdigest() == payload["sha256"], payload
+        require(len(content) == payload["bytes"], f"Payload size mismatch: {payload}")
+        require(hashlib.sha256(content).hexdigest() == payload["sha256"], f"Payload hash mismatch: {payload}")
     actual = {str(path.relative_to(package)).replace(os.sep, "/")
               for path in package.rglob("*") if path.is_file()}
-    assert actual == seen | {"export-manifest.json"}, (actual - seen, seen - actual)
+    require(actual == seen | {"export-manifest.json"}, f"Package inventory mismatch: {actual - seen}, {seen - actual}")
 
 
 def native_report(result, phase, app_id):
