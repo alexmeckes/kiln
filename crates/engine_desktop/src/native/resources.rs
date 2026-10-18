@@ -144,7 +144,9 @@ impl Resources {
                 .entity_asset_references(entity)
                 .map_err(|e| format!("{e:?}"))?
             {
-                ids.insert(reference.asset_id);
+                if !matches!(reference.kind.as_str(), "terrain_page" | "tile_chunk") {
+                    ids.insert(reference.asset_id);
+                }
             }
         }
         let mut textures = engine_features::particle_texture_ids(engine.world());

@@ -115,6 +115,12 @@ their owner's checkpoint state so eviction and return preserve the change.
 
 ## Immutable page streaming
 
+The native desktop player supports the same guarded page admission through
+bounded background workers; see [native delivery and cancellation](resource-loading.md#native-terrain-and-tile-pages).
+Rendering and collision publish from the same admitted candidate, and saved
+terrain edits survive eviction and return. Required missing pages hold ticks;
+the host does not synthesize boundary colliders or navigation meshes.
+
 `engine.terrain_stream@1` owns an explicit map of signed `"x,z"` page coordinates
 to immutable `terrain_page` hashes. It declares common samples, tile size, layers,
 LOD settings, origin, optional focus entity, initial center, load/keep radii,

@@ -57,9 +57,25 @@ impl PlayerRuntime {
         }
     }
     pub fn step(&mut self, input: InputState) -> Result<()> {
+        if engine_features::needs_chunk_pages(self.engine().world())? {
+            return Err("Native runtime requires page admission before stepping".into());
+        }
         match self {
             Self::Scene(s) => s.engine_mut().step(input),
             Self::World(w) => w.step(input).map_err(|e| e.to_string()),
+        }
+    }
+    pub fn chunk_page_candidate(
+        &self,
+        plan: &engine_features::ChunkPagePlan,
+        pages: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self> {
+        match self {
+            Self::Scene(s) => Ok(Self::Scene(Box::new(s.chunk_page_candidate(plan, pages)?))),
+            Self::World(w) => Ok(Self::World(Box::new(
+                w.chunk_page_candidate(plan, pages)
+                    .map_err(|e| e.to_string())?,
+            ))),
         }
     }
     pub fn paused(&self) -> bool {

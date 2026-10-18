@@ -566,6 +566,25 @@ binaries once Cargo is idle. Match CLI and Wasm builds before the next public pr
 
 `node scripts/check-progress-cloud-browser.mjs OUTPUT SAVES_JSON` uses the current CLI, explicit input from the SDK `cloud_progress_fixture` example, installed Playwright Chromium/WebKit and OpenSSL. It starts a local HTTPS proxy and cloud server, verifies two independent IndexedDB clients/conflicts/retries, then stops children and removes temporary credentials/keys in `finally`. Keeps evidence/store data, creates no game or target cache.
 
+### Native terrain and tile page delivery
+
+`python3 scripts/check-native-pages.py --output test-results/NEW-NATIVE-PAGES`
+builds the SDK native player/fixture and current Wasm, then exercises a small
+mixed terrain/tile package: background delivery, cancellation, eviction, saved
+terrain edits, return, native window presentation and disk-save continuation.
+It compares six complete native/Wasm states and eight continuation ticks per
+state, with actual terrain/tile rendering on WebGPU and WebGL. Requires the
+pinned toolchains, installed Playwright browser, at least 12 GiB free, and an
+unlocked desktop with GPU/audio devices for the native window check.
+
+`--headless` explicitly omits native window/device acceptance while retaining
+worker/runtime and real browser checks. `--skip-build` is iteration only and does
+not establish freshness. The helper reuses SDK caches, creates no game or private
+Cargo target, stops child process groups, and calls `finish_proof` in `finally`.
+Fresh output retains the package, logs, reports, screenshots and any native saves.
+The lower-level browser helper takes `--fixture FIXTURE_DIR --output NEW_DIR` and
+requires current `web/pkg` and the native fixture's `native.json`/`resources`.
+
 ### Network page and asset integration
 
 `node scripts/check-network.mjs test-results/NEW --pages` checks exact native/Wasm

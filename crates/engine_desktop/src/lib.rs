@@ -15,7 +15,8 @@ mod server;
 mod storage;
 
 pub use package::{
-    DesktopConfig, DesktopPayload, RendererBackend, VerifiedPackage, verify_package,
+    DesktopConfig, DesktopPayload, RendererBackend, VerifiedPackage, verify_native_package,
+    verify_package,
 };
 pub use server::{DesktopServer, serve};
 pub use storage::{SaveStore, SlotRevisionGuard, StorageRequest};

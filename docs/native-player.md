@@ -83,11 +83,19 @@ are staged over host turns with a 2 MiB byte cap and 2 ms soft yield target;
 allocation, binding creation and material compilation remain nonpreemptible.
 Reports distinguish reserved/retained bytes and transfer/admission timing.
 
+Native [terrain and tile page loading](resource-loading.md#native-terrain-and-tile-pages)
+uses bounded background workers and the shared guarded runtime candidates.
+Required pages hold ticks while the current scene remains drawable; cancellation
+or failure pauses an active request until resume retries it. Saved terrain edits
+survive eviction and return. Page admission preserves input/UI ownership; travel
+and save loading retain their existing capture-reset behavior. Startup still
+verifies all packaged pages and admits initial geometry before opening the window.
+
 ## Player controls and saves
 
 - **F5** writes the `quick` slot without changing the running/paused state.
 - **F9** validates and loads that slot, then leaves the game paused.
-- **Escape** cancels pending travel/save loading; otherwise it releases UI focus first, then toggles global pause.
+- **Escape** cancels pending travel/save/page loading; otherwise it releases UI focus first, then toggles global pause.
 
 The window title shows the paused state and the resume control. Missing,
 corrupted or incompatible saves leave the current game intact and display an
@@ -121,6 +129,7 @@ cargo test -p engine_desktop --features native --lib --locked
 cargo clippy -p engine_desktop --features native,shell --all-targets --locked -- -D warnings
 python3 scripts/check-native-player.py --output test-results/native-player-new
 python3 scripts/check-desktop-export.py --backend native --output test-results/native-export-new
+python3 scripts/check-native-pages.py --output test-results/native-pages-new
 ```
 
 The helper builds the native fixture and matching release-Wasm replay, opens a
@@ -144,6 +153,12 @@ Exact parity here means authoritative simulation and saved continuation. It does
 not mean identical GPU pixels, audio samples, physical keyboard/controller
 coverage, Windows execution or a performance improvement. Retain the actual
 reports for each build and OS; source-level support is not device acceptance.
+
+The page helper checks a small mixed terrain/tile fixture, worker cancellation,
+edited residency, native saves and exact browser continuation. Its `--headless`
+mode checks workers and real browser GPUs only. The [page acceptance record](native-pages-acceptance.json)
+distinguishes those passing checks from native window acceptance still pending
+an unlocked Mac.
 
 The [recorded macOS acceptance](native-player-acceptance.json) also includes a
 separate check with real OS keyboard and pointer events: movement, UI activation,

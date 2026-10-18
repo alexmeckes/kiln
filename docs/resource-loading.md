@@ -123,7 +123,40 @@ time, overall maximum admission time and partial-upload cancellation count.
 These are device observations outside saves. Cancellation is cooperative between
 bounded operations; teardown joins every worker instead of detaching it.
 These contracts do not promise seamless streaming or zero-frame stalls.
-Native streamed terrain/tile pages remain unsupported by native content admission.
+
+## Native terrain and tile pages
+
+The native player delivers immutable `terrain_page` and `tile_chunk` assets through
+`native::PageLoader`, using the shared ownership ledger. A separate pool allows
+two workers with 8 MiB encoded and 8 MiB decoded reservations. One complete
+selection is limited to 512 pages and 8 MiB; individual tile pages remain bounded
+to 64 KiB and terrain pages to 2 MiB. These are delivery budgets, separate from
+render/audio resources and the runtime's saved page caches; they are not process
+RSS limits. Dormant page references are not decoded by the render resource pool.
+
+The host captures the shared runtime's original page plan, verifies package bytes
+on each read, and prepares the complete candidate through `chunk_page_candidate`.
+Physics, residency, saved terrain edits and generated-child lifetime stay in the
+shared runtime. Geometry and device assets must pass admission before publication.
+Prepared-world tickets and save candidates retain their original guards. Package
+startup still validates every dormant page against its owning manifest.
+
+Missing required pages hold simulation ticks while the old scene remains drawable;
+this is not seamless movement across unloaded boundaries. Ordinary admission
+preserves held input, queued UI input, focus and device voice phase. Cancellation
+discards the candidate and signals workers, retaining reservations until they
+settle. Cancelling or failing an active page request pauses it; explicit resume
+retries. Initial page admission remains synchronous before opening the window.
+The loader releases delivery bytes once the validated runtime candidate owns its
+saved cache; late worker results cannot publish an obsolete selection.
+
+`python3 scripts/check-native-pages.py --output test-results/native-pages-new`
+builds the existing SDK targets and exercises traversal, cancellation, terrain
+editing, eviction, return and native disk-save continuation in a small fixture.
+It also compares six complete native/Wasm saved states and eight continuation
+ticks per state while drawing terrain and tiles on WebGPU and WebGL.
+`--headless` explicitly omits native window/device acceptance; `--skip-build` is
+for iteration only. See the [recorded scope](native-pages-acceptance.json).
 
 ## Verification
 

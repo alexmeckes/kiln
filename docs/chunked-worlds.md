@@ -75,6 +75,13 @@ checkpoints and continuation exactly. It is not a GPU rendering test.
 
 ## On-demand source pages
 
+The native desktop player also delivers these pages through a bounded worker
+pool. It admits the original complete runtime plan before resuming ticks, retaining
+the old drawable scene until geometry and device assets are ready. See
+[native page loading](resource-loading.md#native-terrain-and-tile-pages) for
+cancellation, save handling and the mixed terrain/tile fixture. Tile page bytes
+remain immutable; runtime terrain deformation is a separate saved contract.
+
 A source can add `chunk_assets: {"0,0":"SHA256", "1,0":"SHA256"}`. Coordinates
 must be disjoint from inline `chunks`; the combined manifest has at most 128
 entries. Import each UTF-8 JSON payload as an ordinary immutable asset:

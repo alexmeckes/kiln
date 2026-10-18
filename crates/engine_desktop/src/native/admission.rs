@@ -39,6 +39,7 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
         return Err("Native asset index exceeds 4096 entries".into());
     }
     let mut kinds = BTreeMap::new();
+    let mut page_paths = BTreeMap::new();
     let mut audio = NativeAudioAssets::default();
     let mut programs = Vec::new();
     for entry in entries {
@@ -61,12 +62,21 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
                 entry.asset_id
             ));
         }
+        if matches!(entry.kind.as_str(), "terrain_page" | "tile_chunk") {
+            page_paths.insert(entry.asset_id.clone(), entry.path.clone());
+        }
         match entry.kind.as_str() {
             "mesh" => {
                 engine_assets::CharacterAsset::parse(&bytes).map_err(diagnostics)?;
             }
             "texture" => {
                 engine_assets::inspect_texture(&bytes).map_err(diagnostics)?;
+            }
+            "terrain_page" => {
+                engine_features::terrain::stream::parse_terrain_page(&bytes)?;
+            }
+            "tile_chunk" => {
+                engine_features::parse_tile_chunk_page(&bytes)?;
             }
             "audio" => audio.insert_metadata_asset(&entry.asset_id, &bytes)?,
             "material_program" => {
@@ -87,6 +97,15 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
     }
     let registry = engine_runtime::application_registry()?;
     for scene in &scenes {
+        validate_pages(scene, |id| {
+            package
+                .read_payload(
+                    page_paths
+                        .get(id)
+                        .ok_or_else(|| format!("Missing page {id}"))?,
+                )
+                .map(|bytes| bytes.to_vec())
+        })?;
         for entity in scene.entities.values() {
             for reference in registry
                 .entity_asset_references(entity)
@@ -111,6 +130,34 @@ pub(super) fn verify_content(package: &VerifiedPackage, runtime: &PlayerRuntime)
         audio.validate_scene(scene, 1. / 60.)?;
     }
     audio.validate_world(runtime.engine().world(), 1. / 60.)?;
+    Ok(())
+}
+
+fn validate_pages(scene: &Scene, read: impl Fn(&str) -> Result<Vec<u8>>) -> Result<()> {
+    use engine_features::terrain::stream::{TERRAIN_STREAM, TerrainStream, parse_terrain_page};
+    for entity in scene.entities.values() {
+        if let Some(value) = entity.components.get(TERRAIN_STREAM) {
+            let source: TerrainStream =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            for id in source.pages.values() {
+                parse_terrain_page(&read(id)?)?.resolve(&source)?;
+            }
+        }
+        if let Some(value) = entity.components.get(engine_features::CHUNKED_LEVEL_MAP) {
+            let source: engine_features::ChunkedLevelMap =
+                serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+            for (coordinate, id) in &source.chunk_assets {
+                let page = engine_features::parse_tile_chunk_page(&read(id)?)?;
+                if page.size != source.chunk_size {
+                    return Err("Page dimensions differ from source".into());
+                }
+                let mut resolved = source.clone();
+                resolved.chunk_assets.clear();
+                resolved.chunks = BTreeMap::from([(coordinate.clone(), page.cells)]);
+                engine_features::validate_chunked_level_map(&resolved)?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -183,7 +230,7 @@ mod tests {
     #[test]
     fn unsupported_assets_and_corrupt_pixels_fail_before_device_startup() {
         let (mut package, runtime) = fixture();
-        indexed(&mut package, "terrain_page", b"{}", 1);
+        indexed(&mut package, "unsupported_page", b"{}", 1);
         assert!(
             verify_content(&package, &runtime)
                 .unwrap_err()

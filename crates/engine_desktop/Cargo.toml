@@ -47,3 +47,7 @@ required-features = ["native"]
 
 [dev-dependencies]
 engine_physics.workspace = true
+
+[[example]]
+name = "native_pages"
+required-features = ["native"]

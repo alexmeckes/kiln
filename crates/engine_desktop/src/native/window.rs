@@ -1,4 +1,4 @@
-use super::{Options, PlayerRuntime, data_dir, resources::Resources};
+use super::{Options, PageLoader, PlayerRuntime, data_dir, resources::Resources};
 use crate::{
     Result, SaveStore, VerifiedPackage,
     native_audio::{NativeAudio, PreparedAudio},
@@ -27,7 +27,7 @@ const FIXED_DT: f64 = 1. / engine_core::TICK_HZ as f64;
 const MAX_LOGICAL_WINDOW_SIDE: u32 = 2896;
 const MAX_TRACE_BYTES: usize = 32 * 1024 * 1024;
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     Key {
@@ -54,6 +54,16 @@ enum Operation {
     },
     Save,
     Load,
+    PageCenters {
+        tiles: std::collections::BTreeMap<String, [i32; 2]>,
+        terrain: std::collections::BTreeMap<String, [i32; 2]>,
+        #[serde(default)]
+        cancel: bool,
+    },
+    TerrainEdit {
+        entity: String,
+        brushes: Vec<engine_model::TerrainBrush>,
+    },
     Resize {
         width: u32,
         height: u32,
@@ -131,10 +141,16 @@ enum PendingAdmission {
     World(Box<engine_runtime::session::PreparedScene>),
     Load(PlayerRuntime, bool),
     Active,
+    Pages {
+        candidate: Option<PlayerRuntime>,
+        guard: String,
+    },
 }
 
 struct Player {
     resources: Resources,
+    pages: PageLoader,
+    page_suspended: bool,
     pending: Option<PendingAdmission>,
     pending_record: Option<Value>,
     runtime: PlayerRuntime,
@@ -250,6 +266,9 @@ impl Player {
     }
 
     fn step(&mut self, record: bool) -> Result<()> {
+        if self.page_suspended {
+            return Ok(());
+        }
         self.refresh_pointer_world()?;
         let ui = self.ui.take_input(self.runtime.engine().world())?;
         let mapped = self.input.sample(
@@ -261,6 +280,11 @@ impl Player {
         if !skipped {
             self.runtime.step(mapped.clone())?;
             self.activate_pending_world()?;
+        }
+        if self.pending.is_none()
+            && engine_features::needs_chunk_pages(self.runtime.engine().world())?
+        {
+            self.begin_active_pages()?;
         }
         if self.pending.is_none() {
             self.resources
@@ -317,6 +341,7 @@ impl Player {
         if matches!(self.pending, Some(PendingAdmission::Active)) {
             return Ok(());
         }
+        let active_pages = matches!(self.pending, Some(PendingAdmission::Pages { .. }));
         if let Some(PendingAdmission::World(candidate)) = self.pending.take() {
             let PlayerRuntime::World(world) = &mut self.runtime else {
                 unreachable!()
@@ -324,6 +349,12 @@ impl Player {
             world
                 .cancel(candidate.ticket().epoch)
                 .map_err(|error| error.to_string())?;
+        }
+        self.pages.cancel();
+        if active_pages {
+            self.page_suspended = true;
+            self.host_paused = true;
+            self.runtime.pause(true)?;
         }
         self.resources.release("candidate");
         self.resources.ledger.trim();
@@ -348,8 +379,77 @@ impl Player {
         Ok(())
     }
 
+    fn begin_active_pages(&mut self) -> Result<()> {
+        self.resources.release("warm");
+        self.pending = Some(PendingAdmission::Pages {
+            candidate: None,
+            guard: engine_core::canonical_hash(&self.runtime.observation()?)?,
+        });
+        self.sync_audio()
+    }
+
+    fn advance_pages(&mut self) -> Result<bool> {
+        let engine = match self.pending.as_ref() {
+            Some(PendingAdmission::World(candidate)) => candidate.simulation().engine(),
+            Some(PendingAdmission::Load(candidate, _)) => candidate.engine(),
+            Some(PendingAdmission::Pages {
+                candidate: Some(candidate),
+                ..
+            }) => candidate.engine(),
+            _ => self.runtime.engine(),
+        };
+        if !engine_features::needs_chunk_pages(engine.world())? {
+            return Ok(true);
+        }
+        let plan = engine_features::chunk_page_plan(engine)?;
+        self.pages.select(&plan)?;
+        self.pages.poll()?;
+        let Some(pages) = self.pages.delivery(&plan)? else {
+            return Ok(false);
+        };
+        match self.pending.as_mut() {
+            Some(PendingAdmission::World(candidate)) => {
+                **candidate = candidate.chunk_page_candidate(&plan, &pages)?;
+                self.resources.own_engine(
+                    "candidate",
+                    candidate.simulation().engine(),
+                    &self.renderer,
+                )?;
+            }
+            Some(PendingAdmission::Load(candidate, _)) => {
+                *candidate = candidate.chunk_page_candidate(&plan, &pages)?;
+                self.resources
+                    .own_engine("candidate", candidate.engine(), &self.renderer)?;
+            }
+            Some(PendingAdmission::Pages { candidate, .. }) => {
+                let prepared = self.runtime.chunk_page_candidate(&plan, &pages)?;
+                self.resources
+                    .own_engine("candidate", prepared.engine(), &self.renderer)?;
+                *candidate = Some(prepared);
+            }
+            _ => return Err("Page admission has no candidate owner".into()),
+        }
+        self.pages.cancel(); // The validated candidate now owns its saved page cache.
+        self.resources.start(&mut self.renderer, &mut self.audio)?;
+        Ok(true)
+    }
+
     fn poll_resources(&mut self) -> Result<()> {
+        self.pages.poll()?;
         self.resources.poll(&mut self.renderer, &mut self.audio)?;
+        if self.pending.is_none()
+            && !self.page_suspended
+            && engine_features::needs_chunk_pages(self.runtime.engine().world())?
+        {
+            self.begin_active_pages()?;
+        }
+        if self.pending.is_none() {
+            return Ok(());
+        }
+        let page_admission = self.advance_pages();
+        if matches!(page_admission, Ok(false)) {
+            return Ok(());
+        }
         let Some(pending) = self.pending.as_ref() else {
             return Ok(());
         };
@@ -358,7 +458,7 @@ impl Player {
         } else {
             "candidate"
         };
-        let admission = self.resources.ready(owner);
+        let admission = page_admission.and_then(|_| self.resources.ready(owner));
         if matches!(admission, Ok(false)) {
             return Ok(());
         }
@@ -386,10 +486,25 @@ impl Player {
                 true,
             )
             .map(Some),
+            PendingAdmission::Pages { candidate, guard } => {
+                if *guard != engine_core::canonical_hash(&self.runtime.observation()?)? {
+                    return Err("Page candidate belongs to a stale runtime observation".into());
+                }
+                let paused = self.paused() || !self.focused || !self.visible;
+                prepare_devices(
+                    &mut self.renderer,
+                    &self.audio,
+                    candidate.as_ref().ok_or("Missing page candidate")?.engine(),
+                    self.size,
+                    paused,
+                )
+                .map(Some)
+            }
             PendingAdmission::Active => Ok(None),
         });
         match result {
             Ok(devices) => {
+                self.page_suspended = false;
                 match pending {
                     PendingAdmission::World(candidate) => {
                         let PlayerRuntime::World(world) = &mut self.runtime else {
@@ -405,6 +520,14 @@ impl Player {
                         self.publish_load(candidate, devices.unwrap(), record)?;
                         self.resources.promote()?;
                     }
+                    PendingAdmission::Pages { candidate, .. } => {
+                        self.runtime = candidate.unwrap();
+                        // A page boundary preserves the same game and input
+                        // owner. Keep held keys, queued clicks, UI focus and
+                        // device voice phase; only the admitted geometry changes.
+                        self.audio.commit(devices.unwrap().audio)?;
+                        self.resources.promote()?;
+                    }
                     PendingAdmission::Active => {
                         self.sync_audio()?;
                     }
@@ -414,6 +537,12 @@ impl Player {
                 self.warm_resources()?;
             }
             Err(error) => {
+                self.pages.cancel();
+                if matches!(pending, PendingAdmission::Pages { .. }) {
+                    self.page_suspended = true;
+                    self.host_paused = true;
+                    self.runtime.pause(true)?;
+                }
                 if let PendingAdmission::World(candidate) = &pending {
                     let PlayerRuntime::World(world) = &mut self.runtime else {
                         unreachable!()
@@ -457,6 +586,60 @@ impl Player {
             return Err("Resource admission is still pending".into());
         }
         match op {
+            Operation::PageCenters {
+                tiles,
+                terrain,
+                cancel,
+            } => {
+                if tiles.len() + terrain.len() > 8 {
+                    return Err("Script page-center batch exceeds eight owners".into());
+                }
+                let PlayerRuntime::Scene(scene) = &mut self.runtime else {
+                    return Err("Page-center script requires a scene fixture".into());
+                };
+                *scene.engine_mut() = scene.engine().edited_candidate(|world| {
+                    for (owner, center) in tiles {
+                        engine_features::request_chunk_center(world, owner, *center)?;
+                    }
+                    for (owner, center) in terrain {
+                        engine_features::terrain::stream::request_center(world, owner, *center)?;
+                    }
+                    Ok(())
+                })?;
+                if engine_features::needs_chunk_pages(self.runtime.engine().world())? {
+                    self.begin_active_pages()?;
+                }
+                if record {
+                    self.pending_record = Some(json!(op));
+                }
+                if *cancel {
+                    if self.pending.is_some() {
+                        self.advance_pages()?;
+                    }
+                    self.cancel_admission()?;
+                } else if self.pending.is_none()
+                    && let Some(operation) = self.pending_record.take()
+                {
+                    self.record(operation)?;
+                }
+            }
+            Operation::TerrainEdit { entity, brushes } => {
+                let PlayerRuntime::Scene(scene) = &mut self.runtime else {
+                    return Err("Terrain-edit script requires a scene fixture".into());
+                };
+                *scene.engine_mut() = scene.engine().edited_candidate(|world| {
+                    let revision = world
+                        .get::<engine_core::Terrain>(entity)
+                        .ok_or("Missing terrain edit target")?
+                        .0
+                        .source_hash()?;
+                    engine_features::terrain::deform(world, entity, &revision, brushes)?;
+                    Ok(())
+                })?;
+                if record {
+                    self.record(json!(op))?;
+                }
+            }
             Operation::Travel { transition, cancel } => {
                 let PlayerRuntime::World(world) = &mut self.runtime else {
                     return Err("Travel requires a world".into());
@@ -479,6 +662,9 @@ impl Player {
                 }
             }
             Operation::Pause { paused } => {
+                if !paused {
+                    self.page_suspended = false;
+                }
                 self.runtime.pause(*paused)?;
                 if self.runtime.engine().player_controls().is_none() {
                     self.host_paused = *paused;
@@ -937,6 +1123,7 @@ impl HostLoop {
                 "max_backlog_seconds":self.max_backlog_seconds,
                 "resources":self.player.resources.ledger.status(),
                 "resource_loads":self.player.resources.loads,
+                "page_loading":self.player.pages.status(),
                 "max_resource_upload_ms":self.player.resources.max_upload_ms,
                 "resource_uploads":{
                     "turns":self.player.resources.upload_turns,
@@ -1024,10 +1211,24 @@ fn read_script(path: Option<&Path>) -> Result<Option<Vec<Operation>>> {
 
 pub(super) fn run(
     package: VerifiedPackage,
-    runtime: PlayerRuntime,
+    mut runtime: PlayerRuntime,
     options: Options,
 ) -> Result<()> {
     let config = package.config.clone();
+    let mut pages = PageLoader::new(package.clone())?;
+    if engine_features::needs_chunk_pages(runtime.engine().world())? {
+        let plan = engine_features::chunk_page_plan(runtime.engine())?;
+        pages.select(&plan)?;
+        loop {
+            pages.poll()?;
+            if let Some(delivery) = pages.delivery(&plan)? {
+                runtime = runtime.chunk_page_candidate(&plan, &delivery)?;
+                pages.cancel();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
     let save_root = options
         .data_dir
         .clone()
@@ -1092,6 +1293,8 @@ pub(super) fn run(
     let strict_trace = script.is_some();
     let mut player = Player {
         resources,
+        pages,
+        page_suspended: false,
         pending: None,
         pending_record: None,
         runtime,

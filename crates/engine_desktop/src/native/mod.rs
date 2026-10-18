@@ -1,6 +1,8 @@
 //! Native desktop entrypoint: Rust simulation, shared wgpu renderer and OS devices.
 mod admission;
+mod pages;
 mod resources;
+pub use pages::PageLoader;
 mod runtime;
 mod window;
 use crate::{RendererBackend, Result, VerifiedPackage};
