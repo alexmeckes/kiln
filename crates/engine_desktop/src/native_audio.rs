@@ -338,9 +338,7 @@ fn insert_clip(
     if clips.len() >= MAX_NATIVE_AUDIO_ASSETS {
         return Err("Native audio cache exceeds 1024 assets".into());
     }
-    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
-        return Err("Native audio does not yet support segmented stream manifests".into());
-    }
+    crate::capabilities::audio_bytes(bytes)?;
     let info = engine_assets::audio::inspect_audio(bytes).map_err(|e| e.message)?;
     let reservation = usize::try_from(info.decoded_bytes).map_err(|e| e.to_string())?;
     if reservation > MAX_NATIVE_AUDIO_BYTES - *reserved_bytes {
@@ -390,16 +388,7 @@ fn validate_mixer(
     fixed_dt: f64,
 ) -> Result<(), String> {
     for (name, cue) in &source.cues {
-        if cue.speed.is_some()
-            || cue.dsp != AudioDsp::default()
-            || cue.spatial.as_ref().is_some_and(|spatial| {
-                spatial.room_mask != 0 || spatial.occlusion_mask != 0 || spatial.physics.is_some()
-            })
-        {
-            return Err(format!(
-                "Native audio cue {name:?} requires unsupported independent speed, DSP, room or occlusion processing"
-            ));
-        }
+        crate::capabilities::audio_cue(name, cue)?;
         for variant in &cue.variants {
             let clip = clip_for(clips, &variant.asset)?;
             duration_end(clip, Some(f64::from(variant.duration_ticks) * fixed_dt))?;

@@ -44,7 +44,7 @@ impl ExportTarget {
         }
     }
 
-    fn validate_host(self) -> Result<(), CliError> {
+    pub(crate) fn validate_host(self) -> Result<(), CliError> {
         let required = match self {
             Self::Web => return Ok(()),
             Self::Android if cfg!(any(target_os = "macos", target_os = "linux")) => return Ok(()),

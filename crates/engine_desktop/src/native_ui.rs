@@ -104,23 +104,14 @@ impl NativeUi {
     /// Unsupported content is rejected even when currently invisible.
     pub fn validate(world: &EngineWorld) -> Result<(), String> {
         if !world.query::<UiWidget>().is_empty() {
-            return Err("Native UI does not yet support typed form widgets".into());
+            return Err(crate::capabilities::FORM_WIDGET.into());
         }
         for id in world.query::<UiText>() {
-            if world
-                .get::<UiText>(&id)
-                .is_some_and(|text| text.shaping.is_some())
-            {
-                return Err(format!(
-                    "Native UI does not yet support authored-font shaping ({id})"
-                ));
+            if let Some(text) = world.get::<UiText>(&id) {
+                crate::capabilities::ui_text(text).map_err(|error| format!("{error} ({id})"))?;
             }
         }
-        // Both exact shared font packets must be usable; never substitute a
-        // platform font whose advances would disagree with the layout report.
-        for italic in [false, true] {
-            Face::parse(ui_font_bytes(italic), 0).map_err(|error| error.to_string())?;
-        }
+        crate::capabilities::embedded_fonts()?;
         Ok(())
     }
 

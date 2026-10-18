@@ -7,9 +7,10 @@ publish = false
 [features]
 default = []
 shell = ["dep:wry", "dep:tao"]
+capabilities = ["dep:engine_model", "dep:engine_features", "dep:ttf-parser"]
 native = ["dep:tao", "player"]
 mobile = ["player", "dep:winit"]
-player = ["dep:cpal", "dep:ttf-parser", "dep:pollster", "dep:wgpu", "dep:engine_core", "dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:engine_runtime", "dep:engine_render", "engine_render/native"]
+player = ["capabilities", "dep:cpal", "dep:ttf-parser", "dep:pollster", "dep:wgpu", "dep:engine_core", "dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:engine_runtime", "dep:engine_render", "engine_render/native"]
 
 [[bin]]
 name = "engine-game"

@@ -219,6 +219,7 @@ impl ProjectService {
                     crate::changes::MAX_REQUEST_BYTES as u64,
                 )?)?,
             )?)),
+            ("POST", "/api/doctor") => Ok(Reply::Json(self.project.doctor(read_json(request)?)?)),
             ("POST", "/api/discover") => Ok(Reply::Json(self.project.discover(
                 crate::discovery::DiscoveryRequest::from_json(&read_json_body(
                     request,

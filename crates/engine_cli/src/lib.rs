@@ -16,6 +16,7 @@ pub mod collider;
 pub mod content;
 pub mod debug;
 pub mod discovery;
+pub mod doctor;
 pub mod effects;
 pub mod export;
 pub mod material;
@@ -334,6 +335,13 @@ pub enum Command {
         #[arg(long, value_enum, default_value = "release")]
         profile: toolchain::BuildProfile,
     },
+    /// Check authored scenes and target prerequisites without building or running startup.
+    Doctor {
+        #[arg(long, default_value = ".")]
+        project: PathBuf,
+        #[command(flatten)]
+        options: doctor::DoctorRequest,
+    },
     /// Inspect source/build identities and diagnostics without compiling.
     BuildStatus {
         #[arg(long, default_value = ".")]
@@ -463,6 +471,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             Ok(json!({"assets": project::Project::open(&project)?.assets()?}))
         }
         Command::Verify(args) => verification::run(args),
+        Command::Doctor { project, options } => project::Project::open(&project)?.doctor(options),
         Command::TestSuite { project } => project::Project::open(&project)?.verification_suite(),
         Command::Change { project, request } => {
             project::Project::open(&project)?.change(changes::ChangeRequest::from_json(
@@ -513,6 +522,7 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Capabilities => {
             let mut value = json!({
             "protocol_version": "1.0",
+            "doctor":{"command":"engine doctor --project ROOT --target web","scope":"read-only static authored-scene and target prerequisite checks; no builds/startup/devices","success":"Inspect result.passed and coverage; not game acceptance"},
             "verification": {"command":"engine verify --project ROOT --output ROOT/.engine/evidence/NEW", "config":"verification.json", "default_mode":"full", "modes":{"iteration":"dev build, declared tests, authored UI, native/Wasm parity and saves, final freshness; skips export/browser", "full":"iteration checks plus release export and browser checks"}, "requires":["Python 3.9+", "Node 22+", "Rust/Wasm/bindgen"], "full_requires":["Playwright/Chromium"], "full_acceptance":"Requires mode full, backend both, and passed true", "scope":"build, declared tests, UI diagnostics, native/Wasm parity and saves, export, browser"},
             "asset_import": {"command":"engine asset-import --project ROOT --path sources/asset.png", "receipt_reference":"result.asset_id", "list_command":"engine assets --project ROOT"},
             "scope": "local_project",

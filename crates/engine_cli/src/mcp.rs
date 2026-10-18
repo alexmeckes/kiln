@@ -188,6 +188,10 @@ impl McpAdapter {
             "engine_query" => self.project.query(crate::query::QueryRequest::from_json(
                 &serde_json::to_vec(&args["request"]).map_err(crate::serialization_error)?,
             )?),
+            "engine_doctor" => self.project.doctor(
+                serde_json::from_value(args["request"].clone())
+                    .map_err(crate::serialization_error)?,
+            ),
             "engine_ui_layout" => self.project.ui_layout(
                 serde_json::from_value(args["request"].clone())
                     .map_err(crate::serialization_error)?,
@@ -555,6 +559,13 @@ pub fn tool_definitions() -> Vec<Value> {
             "engine_character",
             "Inspect character skeletons/clips/materials; prepare or retarget asset fragments, or prepare_controllable/validate_controllable, prepare_interaction/validate_interaction and prepare_game_flow/validate_game_flow for opt-in local 2D recipes. Recipe preparation requires a current application, returns original guards and complete scene operations, validates wiring without startup, and never writes a scene. Publish with guarded engine_apply.",
             json!({"request":crate::character::request_schema()}),
+            vec!["request"],
+            true,
+        ),
+        (
+            "engine_doctor",
+            "Read-only authored-scene and target prerequisite checks. Reuses the current game's validators; never builds, runs startup, exports or repairs. Inspect result.passed and coverage, not only transport ok.",
+            json!({"request":crate::doctor::request_schema()}),
             vec!["request"],
             true,
         ),

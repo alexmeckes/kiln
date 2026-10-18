@@ -135,6 +135,19 @@ the previous working application and report structured compiler diagnostics.
 compiling. Development and release builds remain separate; export packages a
 release build while preserving the selected development preview.
 
+Before building or exporting, run a read-only [target-aware project check](docs/project-doctor.md):
+
+```sh
+./target/debug/engine doctor --project ../my-game --target web
+# Native desktop: --target macos --backend native
+# Mobile: --target android, or --target ios --ios-platform simulator
+```
+
+Doctor reports structured source, asset, target and prerequisite diagnostics without
+building or starting the game. A stale build blocks application-dependent checks;
+follow its explicit build remediation, then rerun. Check `result.passed` and coverage.
+This static check does not replace runtime or export acceptance.
+
 For acceptance from source through an exported browser player, install Python
 3.9+, Node.js 22+ and the SDK's `npm ci` dependencies first. Full verification
 also needs local Google Chrome or Playwright Chromium; see the

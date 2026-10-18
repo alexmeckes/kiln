@@ -50,8 +50,10 @@ pub fn main_entry_with_application(factory: engine_runtime::ApplicationFactory) 
 
 fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory>) {
     let mut protocol_stdout = false;
+    let mut doctor = false;
     let result = match Cli::try_parse() {
         Ok(cli) => {
+            doctor = matches!(&cli.command, crate::Command::Doctor { .. });
             protocol_stdout = matches!(&cli.command, Command::Mcp { .. });
             execute_with_application(cli, factory)
         }
@@ -78,7 +80,10 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
         return;
     }
     let (value, success) = match result {
-        Ok(value) => (serde_json::json!({ "ok": true, "result": value }), true),
+        Ok(value) => {
+            let success = !doctor || value["passed"] == true;
+            (serde_json::json!({ "ok": true, "result": value }), success)
+        }
         Err(error) => (serde_json::json!({ "ok": false, "error": error }), false),
     };
     println!(

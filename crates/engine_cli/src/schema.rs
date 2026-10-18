@@ -24,6 +24,7 @@ fn contracts() -> Vec<OperationContract> {
             "request_schema",
             store::apply_request_schema as fn() -> Value,
         ),
+        ("doctor", "doctor_schema", crate::doctor::request_schema),
         ("scenario", "scenario_schema", scenario::request_schema),
         ("profile", "profile_schema", profile::request_schema),
         ("debug", "debug_schema", debug::schema::request_schema),

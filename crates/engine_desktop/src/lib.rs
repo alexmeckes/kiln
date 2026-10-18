@@ -2,6 +2,8 @@
 //!
 //! Platform window dependencies belong to the binary. These contracts remain
 //! testable on SDK hosts without WebKit, WebView2 or a display server.
+#[cfg(feature = "capabilities")]
+pub mod capabilities;
 #[cfg(feature = "player")]
 pub mod native;
 #[cfg(feature = "player")]

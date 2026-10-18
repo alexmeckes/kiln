@@ -1335,6 +1335,9 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             project.character(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
         "world" => project.world(serde_json::from_value(args).map_err(crate::serialization_error)?),
+        "doctor" => {
+            project.doctor(serde_json::from_value(args).map_err(crate::serialization_error)?)
+        }
         "ui_layout" => {
             project.ui_layout(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }

@@ -1,5 +1,11 @@
 # Implementation status
 
+[Target-aware project doctor](project-doctor.md) aggregates existing static scene,
+asset and native capability validators with local prerequisite presence checks.
+It exposes bounded structured diagnostics through CLI/MCP/HTTP, refuses stale
+application fallback and never builds or runs startup. It is not runtime, composed
+world, device or export acceptance; reports enumerate unchecked scope.
+
 [iOS native export](ios-exports.md) adds arm64 Simulator and unsigned device apps using the shared mobile runtime loop and wgpu Metal renderer. Touch uses UIKit safe areas; resign-active saves and releases devices, and become-active recreates them around the retained window. Single-scene/development bounds apply; device signing, store distribution and physical-phone acceptance remain separate. See [iOS evidence](ios-acceptance.json).
 
 [Android development export](mobile-exports.md) adds an arm64 native APK, shared Rust runtime/wgpu rendering, captured touch controls, background suspension and app-private save restoration. The initial host supports single scenes and development signing; world/page streaming, production store packaging, physical-device performance remain outside this Android slice. Consult the [mobile acceptance record](mobile-acceptance.json) for actual device evidence.

@@ -25,6 +25,11 @@ sources, prerequisites, result UI and a validated game-owned reset callback.
 
 ## Import, prepare, verify
 
+- Start with `engine doctor --project ROOT --target web` (or a native/mobile target)
+  for [structured static diagnostics](project-doctor.md). It never builds or runs
+  startup; stale selected applications block their dependent checks. Inspect
+  `result.passed`, coverage and remediation before continuing.
+
 - `engine asset-import --project ROOT --path sources/atlas.png` uses the same
   import as MCP. The source must be inside the project. Use **`result.asset_id`**
   in components, not `id`; identical imports safely return the same receipt.
@@ -58,7 +63,7 @@ supports an explicit project. Set `ENGINE` to the absolute executable path and
 
 `schema` selects the custom application only when the current directory itself contains `engine.toml`; it does not search parent directories. `inspect SCENE` without `--project` resolves the existing scene and searches its ancestors for the nearest manifest. `inspect --source-only --project ROOT SCENE` returns authored content and guards without startup or an implicit build. Outside a manifest project, these commands use the bundled runtime. MCP/HTTP operations use the project root supplied when their service starts.
 
-Discovery does not change authored scenes, but manifest project operations can compile missing or stale applications. `build-status` recomputes freshness without compiling or selecting a build; authored `query` also never builds and requires an already current selected application. See [build effects below](#independent-projects-and-builds) before using discovery as a cheap polling loop.
+General project/schema inspection can compile missing or stale manifest applications. Focused `discover`, `doctor`, source-only `inspect` and authored `query` never build; their application-dependent checks require a current selected build. `build-status` recomputes freshness without compiling or selecting a build. See [build effects below](#independent-projects-and-builds) before using project inspection as a polling loop.
 
 Prefer `engine discover --project ROOT --request REQUEST.json` for compact,
 explicit-project catalog reads. Unlike the legacy `schema` and `project` calls
@@ -80,6 +85,7 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | Tool | Purpose |
 | --- | --- |
 | `engine_discover` | Search a bounded registered catalog and fetch exact component/action/resource/system/operation details; never builds or runs game startup |
+| `engine_doctor` | Read-only target-aware source, asset and prerequisite diagnostics; see [doctor](project-doctor.md) |
 | `engine_project`, `engine_schema` | Discover scenes, limits, authoring schema and transaction schema |
 | `engine_change` | Discover the declared suite, prepare immutable scene changes, evaluate synchronously or as a background job, and publish guarded results; see [change plans](changes.md) |
 | `engine_query` | Page authored entities or declared asset consumers, then verify the original observation for a complete guarded edit; see [project queries](project-query.md) |

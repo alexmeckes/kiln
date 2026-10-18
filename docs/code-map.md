@@ -44,6 +44,7 @@ and fresh output directories; a named scenario needs that project's current buil
 
 | Intent | Start here | Evidence to run |
 | --- | --- | --- |
+| Check projects for a selected export target | `crates/engine_cli/src/doctor/`, shared `engine_desktop::capabilities` | CLI `doctor::tests` and `project_doctor` fixture; [contract](project-doctor.md); native player admission tests when shared restrictions change |
 | Compose a controllable local character | `crates/engine_runtime/src/recipes/`, `crates/engine_cli/src/character_controllable.rs` | Runtime and CLI `controllable_character` tests; `scripts/check-controllable-character.mjs NEW_DIRECTORY`; see [recipe contract](controllable-character.md) |
 | Discover registered contracts without a full schema dump | `crates/engine_cli/src/discovery/`, shared `crates/engine_cli/src/schema.rs` | CLI `discovery` module and integration tests; current custom-application read-only discovery, exact schema equality and stale-build rejection; see [focused discovery](discovery.md) |
 | Test unpublished scene changes | `crates/engine_cli/src/changes/`, shared `crates/engine_cli/src/transaction/` admission and `crates/engine_cli/src/scenario.rs` | CLI `changes_evaluation` and `change_transports` tests; `python3 scripts/check-change-plans.py --game tactics --output NEW_DIRECTORY` (also run with `--game action` for Signal Run), then `scripts/capture-change.mjs`; see [executable change plans](changes.md) |

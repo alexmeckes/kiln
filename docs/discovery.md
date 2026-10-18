@@ -11,6 +11,9 @@ the response is `build_not_fresh`. Run `engine build-status --project ROOT`, the
 build explicitly when needed. As with other catalog operations, the trusted Rust
 application factory executes to register its types and systems.
 
+For target-aware source checks, discover the `doctor` operation and run
+[`engine doctor`](project-doctor.md). Discovery itself only inspects contracts.
+
 ## Find a contract, then read only what you need
 
 List matching names and short descriptions:

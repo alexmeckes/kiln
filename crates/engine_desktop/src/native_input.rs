@@ -1,7 +1,7 @@
 //! Device observations for the native host. Logical mapping stays in features;
 //! device state is deliberately absent from checkpoints.
 use engine_core::{EngineWorld, InputState, input_contexts::capture_reset_message};
-use engine_features::{InputBinding, InputMap, InputSample, map_inputs};
+use engine_features::{InputMap, InputSample, map_inputs};
 use std::collections::BTreeSet;
 
 #[derive(Default)]
@@ -19,17 +19,7 @@ impl NativeInput {
     pub fn validate(world: &EngineWorld) -> Result<(), String> {
         for id in world.query::<InputMap>() {
             let map = world.get::<InputMap>(&id).ok_or("Input map disappeared")?;
-            engine_features::validate_input_map(map)?;
-            if map.bindings.iter().any(|binding| {
-                matches!(
-                    binding,
-                    InputBinding::GamepadButton { .. } | InputBinding::GamepadAxis { .. }
-                )
-            }) {
-                return Err(format!(
-                    "Native input does not yet support gamepad bindings ({id})"
-                ));
-            }
+            crate::capabilities::input_map(map).map_err(|error| format!("{error} ({id})"))?;
         }
         Ok(())
     }
