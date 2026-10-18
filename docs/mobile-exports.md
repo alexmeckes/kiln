@@ -3,8 +3,8 @@
 The first mobile target is an **Android development APK**, selected with
 `engine export --target android --backend native`. It runs the selected Rust
 application factory and the shared wgpu renderer through Vulkan. There is no
-Wasm, browser, WebView or authoring server in the APK. iOS export is not yet
-implemented; its Metal renderer backend is only one part of that future host.
+Wasm, browser, WebView or authoring server in the APK. The [iOS host and export](ios-exports.md)
+shares the mobile loop and uses Metal, with separate Simulator/device packages.
 
 ## Scope and prerequisites
 

@@ -1,0 +1,10 @@
+[package]
+name = "engine_ios"
+version.workspace = true
+edition.workspace = true
+publish = false
+[[bin]]
+name = "engine-ios"
+path = "src/main.rs"
+[target.'cfg(target_os = "ios")'.dependencies]
+engine_desktop = { workspace = true, features = ["mobile"] }

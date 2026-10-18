@@ -18,6 +18,7 @@ use std::{
 };
 use uuid::Uuid;
 mod android;
+mod ios;
 mod native_check;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
@@ -28,6 +29,7 @@ pub enum ExportTarget {
     Macos,
     Windows,
     Android,
+    Ios,
 }
 
 impl ExportTarget {
@@ -38,6 +40,7 @@ impl ExportTarget {
             Self::Macos => "macos",
             Self::Windows => "windows",
             Self::Android => "android",
+            Self::Ios => "ios",
         }
     }
 
@@ -52,7 +55,7 @@ impl ExportTarget {
                     json!({"target":self,"host_os":std::env::consts::OS}),
                 ));
             }
-            Self::Macos => "macos",
+            Self::Macos | Self::Ios => "macos",
             Self::Windows => "windows",
         };
         if std::env::consts::OS != required {
@@ -76,12 +79,37 @@ pub enum DesktopBackend {
     Native,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum IosPlatform {
+    #[default]
+    Simulator,
+    Device,
+}
+impl IosPlatform {
+    pub(crate) fn triple(self) -> &'static str {
+        match self {
+            Self::Simulator => "aarch64-apple-ios-sim",
+            Self::Device => "aarch64-apple-ios",
+        }
+    }
+    pub(crate) fn sdk(self) -> &'static str {
+        match self {
+            Self::Simulator => "iphonesimulator",
+            Self::Device => "iphoneos",
+        }
+    }
+}
+
 /// Transport-independent export settings. Omitted settings preserve web exports.
 #[derive(Clone, Debug, Default, Args, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ExportOptions {
     #[arg(long, value_enum, default_value = "web")]
     pub target: ExportTarget,
+    /// iOS destination: simulator (default) or unsigned arm64 device app.
+    #[arg(long, value_enum)]
+    pub ios_platform: Option<IosPlatform>,
     #[arg(long)]
     pub app_name: Option<String>,
     /// Stable reverse-DNS identity for packaged saves, for example com.example.game.
@@ -102,6 +130,7 @@ pub fn targets() -> Value {
     json!({
         "default":"web", "host":{"os":host,"arch":std::env::consts::ARCH},
         "targets":[
+            {"target":"ios","label":"iOS native app","available":host == "macos","runtime_requirement":"iOS 16+, arm64 Metal; single scene","signing":"ad-hoc Simulator app or unsigned device app; device installation requires Apple signing"},
             {"target":"android","label":"Android development APK","available":cfg!(any(target_os = "macos", target_os = "linux")),"reason":"Requires Android SDK 35, NDK 29, Java 17 and the Rust arm64 Android target","runtime_requirement":"Android API 26+, Vulkan; initial single-scene native player","signing":"local development key; not store distribution"},
             {"target":"web","label":"Web","available":true,"reason":null,"runtime_requirement":"Browser with WebGL2 or WebGPU"},
             {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; native GPU/audio or system WKWebView"},
@@ -113,9 +142,10 @@ pub fn targets() -> Value {
 
 pub fn options_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
-        "target":{"type":"string","enum":["web","macos","windows","android"],"default":"web"},
+        "target":{"type":"string","enum":["web","macos","windows","android","ios"],"default":"web"},
+        "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
         "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
-        "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for desktop/Android: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
+        "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
         "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
         "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"default":"webgl"},
         "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
@@ -141,10 +171,19 @@ impl Project {
         // Cheap rejection precedes dispatch: unsupported targets and existing
         // output never trigger an expensive application or shell build.
         options.target.validate_host()?;
-        if options.target == ExportTarget::Android && options.backend != DesktopBackend::Native {
+        if options.target != ExportTarget::Ios && options.ios_platform.is_some() {
             return Err(CliError::new(
                 "invalid_export_options",
-                "Android requires --backend native",
+                "ios_platform requires --target ios",
+                json!({}),
+            ));
+        }
+        if matches!(options.target, ExportTarget::Android | ExportTarget::Ios)
+            && options.backend != DesktopBackend::Native
+        {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "Mobile exports require --backend native",
                 json!({}),
             ));
         }
@@ -184,6 +223,17 @@ impl Project {
             fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
                 .map_err(|error| CliError::io(self.root(), error))?
         };
+        if options.target == ExportTarget::Ios {
+            return ios::package(
+                self,
+                relative,
+                web,
+                output,
+                config,
+                &sdk,
+                options.ios_platform.unwrap_or_default(),
+            );
+        }
         if options.target == ExportTarget::Android {
             android::validate_id(&config.app_id)?;
             return android::package(self, relative, web, output, config, &sdk);
@@ -338,7 +388,7 @@ fn package_desktop(
                 PathBuf::from("engine-game.exe"),
                 PathBuf::from("engine-game.exe"),
             ),
-            ExportTarget::Web | ExportTarget::Android => {
+            ExportTarget::Web | ExportTarget::Android | ExportTarget::Ios => {
                 unreachable!("desktop packaging requires a desktop target")
             }
         };
@@ -709,6 +759,64 @@ mod tests {
             let options = serde_json::from_value(value).unwrap();
             assert!(desktop_config(&project, &options).is_err());
         }
+        assert!(!project.root().join(".engine/desktop-target").exists());
+    }
+
+    #[test]
+    fn ios_options_are_discoverable_and_rejected_before_building_when_misrouted() {
+        let cli = crate::Cli::try_parse_from([
+            "engine",
+            "export",
+            "--scene",
+            "scene.json",
+            "--output",
+            "exports/ios",
+            "--target",
+            "ios",
+            "--ios-platform",
+            "device",
+            "--backend",
+            "native",
+            "--app-id",
+            "com.example.game",
+        ])
+        .unwrap();
+        let crate::Command::Export {
+            options: parsed, ..
+        } = cli.command
+        else {
+            panic!("expected export");
+        };
+        assert_eq!(parsed.target, ExportTarget::Ios);
+        assert_eq!(parsed.ios_platform, Some(IosPlatform::Device));
+        assert!(
+            options_schema()["properties"]["target"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("ios"))
+        );
+        let (_directory, project, web) = fixture();
+        let output = project.root().join("exports/ios");
+        let mut wrong_target = options(ExportTarget::Web);
+        wrong_target.ios_platform = Some(IosPlatform::Device);
+        assert_eq!(
+            project
+                .export_with_options("missing.json", &web, &output, wrong_target)
+                .unwrap_err()
+                .code,
+            "invalid_export_options"
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                project
+                    .export_with_options("missing.json", &web, &output, options(ExportTarget::Ios))
+                    .unwrap_err()
+                    .code,
+                "invalid_export_options"
+            );
+        }
+        assert!(!output.exists());
+        assert!(!project.root().join(".engine/ios-player").exists());
         assert!(!project.root().join(".engine/desktop-target").exists());
     }
 

@@ -1,26 +1,32 @@
-//! Android device host. Runtime/checkpoints, resource workers, UI mapping and
-//! audio mixing are shared with desktop; Android owns only device lifetimes.
+//! Shared mobile device loop. Platform adapters own paths, safe areas and OS
+//! lifecycle entry; runtime, input, UI, audio and saves retain one implementation.
 use super::{PlayerRuntime, admission, resources::Resources};
 use crate::{
-    DesktopConfig, Result, SaveStore, VerifiedPackage,
+    Result, SaveStore, VerifiedPackage,
     native_audio::NativeAudio,
     native_input::NativeInput,
     native_ui::{NativeUi, TouchPhase},
 };
 use engine_render::SceneRenderer;
 use std::{
-    ffi::CString,
     fs,
-    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
-use winit::platform::android::EventLoopBuilderExtAndroid;
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "android")]
+use android::Platform;
+#[cfg(target_os = "ios")]
+use ios::Platform;
+#[cfg(target_os = "android")]
 pub use winit::platform::android::activity::AndroidApp;
 use winit::{
     application::ApplicationHandler,
     event::{TouchPhase as DeviceTouch, WindowEvent},
-    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow},
     window::{Window, WindowId},
 };
 const DT: f64 = 1. / engine_core::TICK_HZ as f64;
@@ -41,7 +47,8 @@ struct Devices {
     overlay: Vec<u8>,
 }
 struct MobilePlayer {
-    app: AndroidApp,
+    platform: Platform,
+    retained_window: Option<Arc<Window>>,
     package: VerifiedPackage,
     runtime: PlayerRuntime,
     store: SaveStore,
@@ -62,22 +69,28 @@ struct MobilePlayer {
     trace_truncated: bool,
 }
 
-/// Install the selected factory before reading any authored data. No game
-/// callbacks run on Android's JVM/UI thread or in an audio/device callback.
+/// Android supplies the activity; UIKit enters from the executable's main thread.
+#[cfg(target_os = "android")]
 pub fn android_entry(app: AndroidApp, factory: Option<engine_runtime::ApplicationFactory>) {
+    entry(Platform { app }, factory);
+}
+#[cfg(target_os = "ios")]
+pub fn ios_entry(factory: Option<engine_runtime::ApplicationFactory>) {
+    entry(Platform, factory);
+}
+fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>) {
+    let diagnostic_root = platform.root().ok();
     let result = (|| {
         if let Some(factory) = factory {
             engine_runtime::install_application(factory)?;
         }
-        let root = app
-            .internal_data_path()
-            .ok_or("Android private storage unavailable")?;
+        let root = platform.root()?;
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
-        let package = unpack(&app, &root)?;
+        let package = platform.package(&root)?;
         let runtime = PlayerRuntime::from_package(&package)?;
         if !matches!(runtime, PlayerRuntime::Scene(_)) {
-            return Err("Initial Android player supports single scenes, not world sessions".into());
+            return Err("Initial mobile player supports single scenes, not world sessions".into());
         }
         admission::verify_content(&package, &runtime)?;
         let store = SaveStore::open(&root.join("saves"), &package.config.app_id)?;
@@ -88,13 +101,11 @@ pub fn android_entry(app: AndroidApp, factory: Option<engine_runtime::Applicatio
         let restored_checkpoint_hash = loaded
             .then(|| engine_core::canonical_hash(&runtime.engine().checkpoint()?))
             .transpose()?;
-        let event_loop = EventLoop::builder()
-            .with_android_app(app.clone())
-            .build()
-            .map_err(|e| e.to_string())?;
+        let event_loop = platform.event_loop()?;
         let initial_checkpoint = runtime.engine().checkpoint()?;
         let mut player = MobilePlayer {
-            app,
+            platform,
+            retained_window: None,
             package,
             runtime,
             store,
@@ -118,6 +129,13 @@ pub fn android_entry(app: AndroidApp, factory: Option<engine_runtime::Applicatio
         player.failure.map_or(Ok(()), Err)
     })();
     if let Err(error) = result {
+        if let Some(root) = diagnostic_root {
+            let _ = fs::create_dir_all(&root);
+            let _ = fs::write(
+                root.join("mobile-report.json"),
+                serde_json::json!({"error":error}).to_string(),
+            );
+        }
         eprintln!("engine-mobile: {error}");
     }
 }
@@ -126,67 +144,9 @@ fn validate(runtime: &PlayerRuntime) -> Result<()> {
     NativeUi::validate(runtime.engine().world())?;
     NativeInput::validate(runtime.engine().world())?;
     if engine_features::needs_chunk_pages(runtime.engine().world())? {
-        return Err("Initial Android player does not support streamed terrain/tile pages".into());
+        return Err("Initial mobile player does not support streamed terrain/tile pages".into());
     }
     Ok(())
-}
-
-fn unpack(app: &AndroidApp, root: &Path) -> Result<VerifiedPackage> {
-    let read = |path: &str, limit: usize| -> Result<Vec<u8>> {
-        let name = CString::new(path).map_err(|e| e.to_string())?;
-        let mut asset = app
-            .asset_manager()
-            .open(&name)
-            .ok_or_else(|| format!("Missing APK asset {path}"))?;
-        if asset.length() > limit {
-            return Err(format!("APK asset exceeds bound: {path}"));
-        }
-        Ok(asset.buffer().map_err(|e| e.to_string())?.to_vec())
-    };
-    let config_bytes = read("desktop.json", 8 * 1024 * 1024)?;
-    let config: DesktopConfig = serde_json::from_slice(&config_bytes).map_err(|e| e.to_string())?;
-    config.validate()?;
-    // Private content cache is separated from saves and keyed to complete content.
-    let directory = root.join(format!("content-{}", crate::digest(&config_bytes)));
-    crate::package::reject_symlinks(root)?;
-    if !directory.exists() {
-        let staging = tempfile::Builder::new()
-            .prefix(".engine-mobile-stage-")
-            .tempdir_in(root)
-            .map_err(|e| e.to_string())?;
-        let player = staging.path().join("player");
-        fs::create_dir(&player).map_err(|e| e.to_string())?;
-        for payload in &config.payloads {
-            let bytes = read(&format!("player/{}", payload.path), 128 * 1024 * 1024)?;
-            if bytes.len() as u64 != payload.bytes || crate::digest(&bytes) != payload.sha256 {
-                return Err(format!("APK content hash mismatch: {}", payload.path));
-            }
-            let path = player.join(&payload.path);
-            fs::create_dir_all(path.parent().ok_or("Missing payload parent")?)
-                .map_err(|e| e.to_string())?;
-            fs::write(path, bytes).map_err(|e| e.to_string())?;
-        }
-        fs::write(staging.path().join("desktop.json"), config_bytes).map_err(|e| e.to_string())?;
-        crate::verify_native_package(&staging.path().join("desktop.json"), &player)?;
-        fs::rename(staging.path(), &directory).map_err(|e| e.to_string())?;
-    }
-    let package =
-        crate::verify_native_package(&directory.join("desktop.json"), &directory.join("player"))?;
-    // Only this host's private immutable cache is retired. Saves are independent.
-    for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let old_content = name
-            .strip_prefix("content-")
-            .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
-        if entry.path() != directory && (old_content || name.starts_with(".engine-mobile-stage-")) {
-            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
-                return Err("Unexpected mobile content cache entry".into());
-            }
-            fs::remove_dir_all(entry.path()).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(package)
 }
 
 impl MobilePlayer {
@@ -203,17 +163,17 @@ impl MobilePlayer {
     fn report(&self) {
         // A bounded replaceable diagnostic, not game authority. Saves remain in
         // SaveStore, with their original factory/catalog validation on restore.
-        let report = serde_json::json!({"runtime":"android-native", "error":self.failure,
+        let report = serde_json::json!({"runtime":Platform::RUNTIME,"paused":self.runtime.paused(), "error":self.failure,
             "frames":self.frames,"presented_frames":self.devices.as_ref().map(|d|d.renderer.frame_count()),"touch_events":self.touches,"resumes":self.resumes,
             "loaded_save":self.loaded,"restored_checkpoint_hash":self.restored_checkpoint_hash,
             "checkpoint_hash":self.runtime.engine().checkpoint().and_then(|value|engine_core::canonical_hash(&value)).ok(),
             "action_samples":self.action_samples,"focused":self.focused,
-            "viewport":self.devices.as_ref().map(|d|serde_json::json!({"logical":d.size,"scale":d.scale,"content_rect":[self.app.content_rect().left,self.app.content_rect().top,self.app.content_rect().right,self.app.content_rect().bottom]})),
+            "viewport":self.devices.as_ref().map(|d|serde_json::json!({"logical":d.size,"scale":d.scale,"content_rect":self.platform.content_rect(&d.window)})),
             "renderer":self.devices.as_ref().and_then(|d|serde_json::from_str::<serde_json::Value>(&d.renderer.capabilities_json()).ok()),
             "audio":self.devices.as_ref().map(|d|d.audio.stats()),"tick":self.runtime.engine().tick(),
             "initial_checkpoint":self.initial_checkpoint,"input_frames":self.input_frames,
             "trace_truncated":self.trace_truncated,"state":self.runtime.observation().ok()});
-        if let Some(root) = self.app.internal_data_path() {
+        if let Ok(root) = self.platform.root() {
             match serde_json::to_vec(&report) {
                 Ok(bytes) if bytes.len() <= 32 * 1024 * 1024 => {
                     if let Err(error) = fs::write(root.join("mobile-report.json"), bytes) {
@@ -228,14 +188,17 @@ impl MobilePlayer {
         if self.devices.is_some() {
             return Ok(());
         }
-        let window = Arc::new(
-            event_loop
-                .create_window(
-                    Window::default_attributes().with_title(&self.package.config.app_name),
-                )
-                .map_err(|e| e.to_string())?,
-        );
-        let pixels = window.inner_size();
+        let window = match self.retained_window.take() {
+            Some(window) => window,
+            None => Arc::new(
+                event_loop
+                    .create_window(
+                        Window::default_attributes().with_title(&self.package.config.app_name),
+                    )
+                    .map_err(|e| e.to_string())?,
+            ),
+        };
+        let pixels = Platform::pixels(&window);
         if pixels.width == 0 || pixels.height == 0 {
             return Ok(());
         }
@@ -290,17 +253,14 @@ impl MobilePlayer {
         let Some(devices) = self.devices.as_mut() else {
             return Ok(());
         };
-        let pixels = devices.window.inner_size();
+        let pixels = Platform::pixels(&devices.window);
         if pixels.width == 0 || pixels.height == 0 {
             self.accumulator = 0.;
             return Ok(());
         }
-        let rect = self.app.content_rect();
-        let Some(viewport) = super::mobile_viewport::ui_viewport(
-            devices.size,
-            devices.scale,
-            [rect.left, rect.top, rect.right, rect.bottom],
-        )?
+        let rect = self.platform.content_rect(&devices.window);
+        let Some(viewport) =
+            super::mobile_viewport::ui_viewport(devices.size, devices.scale, rect)?
         else {
             self.accumulator = 0.;
             return Ok(());
@@ -411,7 +371,7 @@ impl MobilePlayer {
         )?;
         devices.admitted = true;
         self.frames += 1;
-        if self.frames == 1 || self.frames.is_multiple_of(120) {
+        if self.frames == 1 || self.frames.is_multiple_of(30) {
             self.report();
         }
         Ok(())
@@ -422,10 +382,19 @@ impl ApplicationHandler for MobilePlayer {
         if let Err(error) = self.open(event_loop) {
             self.fail(event_loop, error);
         }
+        #[cfg(target_os = "ios")]
+        {
+            self.focused = self.devices.is_some();
+        }
     }
     fn suspended(&mut self, event_loop: &ActiveEventLoop) {
         // Drop the surface before returning Android's suspension callback. No
         // background-time catch-up; native workers join before their owner dies.
+        // UIKit keeps its key window across resign-active notifications. Release
+        // GPU/audio/workers now, but reuse that window when becoming active again.
+        if Platform::RETAIN_WINDOW {
+            self.retained_window = self.devices.as_ref().map(|d| d.window.clone());
+        }
         self.devices = None;
         self.focused = false;
         self.reset_clock();
@@ -461,7 +430,7 @@ impl ApplicationHandler for MobilePlayer {
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                     self.reset_clock();
                     if let Some(devices) = &mut self.devices {
-                        let pixels = devices.window.inner_size();
+                        let pixels = Platform::pixels(&devices.window);
                         if pixels.width == 0 || pixels.height == 0 {
                             devices.admitted = false;
                             devices.ui.clear_input();

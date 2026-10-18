@@ -267,6 +267,16 @@ device callbacks never change simulation state. Native changes also require
 native-feature Clippy and `scripts/check-native-player.py`; exact Wasm replay
 does not establish matching pixels, speaker output or another OS's support.
 
+`docs/mobile-exports.md` and `docs/ios-exports.md` define the shared mobile host.
+Keep Android activity paths and UIKit window/safe-area handling in their platform
+adapters. Suspension releases device resources, freezes elapsed time and saves;
+resume admits devices before ticking. iOS retains its key window. Cross-build the
+actual platform, preserve the selected factory and distinguish unsigned device
+packages from phone execution. Shared loop changes require the affected target’s
+Clippy plus real touch/lifecycle/save checks on both mobile hosts; compare their
+complete recorded state with `scripts/check-mobile-replay.mjs`. The iOS XCTest
+check owns and removes its temporary DerivedData; never erase a user's Simulator.
+
 ## Author through public operations
 
 Discover with `engine project --project ROOT`, `engine schema`, and `engine inspect SCENE`. Use `engine world --project ROOT --request REQUEST.json` for world graph discovery; `docs/worlds.md` defines transitions, session resources and campaign saves. An MCP client can launch `target/debug/engine mcp --project ROOT --web ABSOLUTE_WEB_DIR` and discover its tools.

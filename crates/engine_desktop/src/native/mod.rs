@@ -3,9 +3,9 @@ mod admission;
 mod pages;
 mod resources;
 pub use pages::PageLoader;
-#[cfg(all(feature = "mobile", target_os = "android"))]
+#[cfg(all(feature = "mobile", any(target_os = "android", target_os = "ios")))]
 pub mod mobile;
-#[cfg(any(target_os = "android", test))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 mod mobile_viewport;
 mod runtime;
 #[cfg(feature = "native")]

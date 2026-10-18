@@ -1,4 +1,4 @@
-//! Convert Android's visible content rectangle into bounded logical UI pixels.
+//! Convert a mobile safe-area rectangle into bounded logical UI pixels.
 use crate::Result;
 #[derive(Debug, PartialEq)]
 pub(super) struct UiViewport {

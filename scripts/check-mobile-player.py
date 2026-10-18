@@ -55,7 +55,11 @@ def main():
     try:
         report['device_model'] = adb('shell', 'getprop', 'ro.product.model').strip()
         report['emulator'] = adb('shell', 'getprop', 'ro.kernel.qemu').strip() == '1'
-        adb('install', '-r', out / 'export/game.apk')
+        # Each development export has its own signing key. Reset only this
+        # dedicated fixture so reruns also work across differently signed APKs.
+        if ('package:' + app) in adb('shell', 'pm', 'list', 'packages', app).splitlines():
+            adb('uninstall', app)
+        adb('install', out / 'export/game.apk')
         # This app ID belongs to the dedicated proof fixture. Never clear saves
         # for arbitrary user applications as a side effect of verification.
         adb('shell', 'pm', 'clear', app)

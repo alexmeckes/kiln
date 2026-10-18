@@ -1,0 +1,94 @@
+//! APK assets and Android activity integration.
+use crate::{DesktopConfig, Result, VerifiedPackage};
+use std::{
+    ffi::CString,
+    fs,
+    path::{Path, PathBuf},
+};
+use winit::platform::android::{EventLoopBuilderExtAndroid, activity::AndroidApp};
+use winit::{dpi::PhysicalSize, event_loop::EventLoop, window::Window};
+pub(super) struct Platform {
+    pub app: AndroidApp,
+}
+impl Platform {
+    pub const RUNTIME: &'static str = "android-native";
+    pub const RETAIN_WINDOW: bool = false;
+    pub fn root(&self) -> Result<PathBuf> {
+        self.app
+            .internal_data_path()
+            .ok_or("Android private storage unavailable".into())
+    }
+    pub fn package(&self, root: &Path) -> Result<VerifiedPackage> {
+        unpack(&self.app, root)
+    }
+    pub fn event_loop(&self) -> Result<EventLoop<()>> {
+        EventLoop::builder()
+            .with_android_app(self.app.clone())
+            .build()
+            .map_err(|e| e.to_string())
+    }
+    pub fn pixels(window: &Window) -> PhysicalSize<u32> {
+        window.inner_size()
+    }
+    pub fn content_rect(&self, _: &Window) -> [i32; 4] {
+        let r = self.app.content_rect();
+        [r.left, r.top, r.right, r.bottom]
+    }
+}
+fn unpack(app: &AndroidApp, root: &Path) -> Result<VerifiedPackage> {
+    let read = |path: &str, limit: usize| -> Result<Vec<u8>> {
+        let name = CString::new(path).map_err(|e| e.to_string())?;
+        let mut asset = app
+            .asset_manager()
+            .open(&name)
+            .ok_or_else(|| format!("Missing APK asset {path}"))?;
+        if asset.length() > limit {
+            return Err(format!("APK asset exceeds bound: {path}"));
+        }
+        Ok(asset.buffer().map_err(|e| e.to_string())?.to_vec())
+    };
+    let config_bytes = read("desktop.json", 8 * 1024 * 1024)?;
+    let config: DesktopConfig = serde_json::from_slice(&config_bytes).map_err(|e| e.to_string())?;
+    config.validate()?;
+    // Private content cache is separated from saves and keyed to complete content.
+    let directory = root.join(format!("content-{}", crate::digest(&config_bytes)));
+    crate::package::reject_symlinks(root)?;
+    if !directory.exists() {
+        let staging = tempfile::Builder::new()
+            .prefix(".engine-mobile-stage-")
+            .tempdir_in(root)
+            .map_err(|e| e.to_string())?;
+        let player = staging.path().join("player");
+        fs::create_dir(&player).map_err(|e| e.to_string())?;
+        for payload in &config.payloads {
+            let bytes = read(&format!("player/{}", payload.path), 128 * 1024 * 1024)?;
+            if bytes.len() as u64 != payload.bytes || crate::digest(&bytes) != payload.sha256 {
+                return Err(format!("APK content hash mismatch: {}", payload.path));
+            }
+            let path = player.join(&payload.path);
+            fs::create_dir_all(path.parent().ok_or("Missing payload parent")?)
+                .map_err(|e| e.to_string())?;
+            fs::write(path, bytes).map_err(|e| e.to_string())?;
+        }
+        fs::write(staging.path().join("desktop.json"), config_bytes).map_err(|e| e.to_string())?;
+        crate::verify_native_package(&staging.path().join("desktop.json"), &player)?;
+        fs::rename(staging.path(), &directory).map_err(|e| e.to_string())?;
+    }
+    let package =
+        crate::verify_native_package(&directory.join("desktop.json"), &directory.join("player"))?;
+    // Only this host's private immutable cache is retired. Saves are independent.
+    for entry in fs::read_dir(root).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let old_content = name
+            .strip_prefix("content-")
+            .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        if entry.path() != directory && (old_content || name.starts_with(".engine-mobile-stage-")) {
+            if !entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+                return Err("Unexpected mobile content cache entry".into());
+            }
+            fs::remove_dir_all(entry.path()).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(package)
+}

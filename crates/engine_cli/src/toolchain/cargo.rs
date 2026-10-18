@@ -93,6 +93,7 @@ pub(super) struct CargoArtifacts {
     pub wasm: Option<PathBuf>,
     pub desktop: Option<PathBuf>,
     pub android: Option<PathBuf>,
+    pub ios: Option<PathBuf>,
     pub report: CargoReport,
 }
 
@@ -117,6 +118,11 @@ impl CargoArtifacts {
             Some("engine-game" | "engine-native") => {
                 if let Some(path) = message["executable"].as_str() {
                     self.desktop = Some(path.into());
+                }
+            }
+            Some("engine-ios") => {
+                if let Some(path) = message["executable"].as_str() {
+                    self.ios = Some(path.into());
                 }
             }
             Some("engine_android") => {

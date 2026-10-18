@@ -1295,6 +1295,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine_ios"
+version = "0.1.0"
+dependencies = [
+ "engine_desktop",
+]
+
+[[package]]
 name = "engine_model"
 version = "0.1.0"
 dependencies = [

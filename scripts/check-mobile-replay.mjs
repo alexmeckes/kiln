@@ -1,4 +1,4 @@
-// Replay actual Android device input through the matching bundled Wasm runtime.
+// Replay recorded mobile device input through the matching bundled Wasm runtime.
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
@@ -36,4 +36,4 @@ writeFileSync(
   join(output, 'parity.json'),
   JSON.stringify({ passed: true, reports }, null, 2) + '\n',
 );
-console.log('Complete Android/Wasm checkpoints and snapshots match');
+console.log('Complete mobile/Wasm checkpoints and snapshots match');

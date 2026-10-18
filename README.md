@@ -7,8 +7,9 @@ the same project in a browser Studio, and judges how the game feels.
 
 Build independent 2D and 3D games with a fixed-tick simulation, typed gameplay
 plugins and shared GPU rendering. Export to the web, a Windows/macOS WebView
-player, the [native Rust desktop player](docs/native-player.md), or an
-[Android development APK](docs/mobile-exports.md). iOS export is planned.
+player, the [native Rust desktop player](docs/native-player.md), an
+[Android development APK](docs/mobile-exports.md), or an
+[iOS native app](docs/ios-exports.md).
 
 Agents author through structured CLI, MCP and HTTP operations: discover a
 contract, prepare an edit, test it, and publish with the original revision guards.
@@ -42,6 +43,7 @@ are specific to each host:
 | Desktop WebView | `--target macos` or `--target windows` | The standalone browser player inside an OS window, with native save storage; GPU support depends on the system WebView |
 | Native desktop | Add `--backend native` | Rust/wgpu rendering, keyboard/mouse, bounded UI and clip audio, native saves and terrain/tile page loading |
 | Android development APK | `--target android --backend native` | arm64/Vulkan, captured touch controls, single-scene playback, suspension saves and native UI/audio; [scope and evidence](docs/mobile-exports.md) |
+| iOS native app | `--target ios --backend native` | arm64/Metal Simulator app or unsigned device app; shared touch, suspension and saves; [scope and evidence](docs/ios-exports.md) |
 
 Native desktop does not yet support gamepads/touch, typed form widgets,
 authored-font shaping, streamed audio and audio DSP/rooms/occlusion. See the
