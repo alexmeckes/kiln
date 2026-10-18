@@ -150,6 +150,20 @@ impl PlayerRuntime {
         })?;
         Ok(())
     }
+    /// A missing slot is a fresh launch; a corrupt/incompatible slot is an error.
+    /// Never overwrite an unreadable checkpoint by silently starting over.
+    pub fn restore_slot(&self, store: &SaveStore, app_id: &str) -> Result<Option<Self>> {
+        let item = store.execute(StorageRequest::Get {
+            id: self.quick_slot_id(app_id),
+        })?;
+        if item.is_null() {
+            return Ok(None);
+        }
+        let text = item["json"].as_str().ok_or("Invalid quick save record")?;
+        self.restored(serde_json::from_str(text).map_err(|e| e.to_string())?)
+            .map(Some)
+    }
+
     pub fn read_slot(&self, store: &SaveStore, app_id: &str) -> Result<Self> {
         let item = store.execute(StorageRequest::Get {
             id: self.quick_slot_id(app_id),

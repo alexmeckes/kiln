@@ -1622,6 +1622,11 @@ impl Engine {
     pub fn catalog(&self) -> Value {
         self.catalog.clone()
     }
+    /// Read-only component contracts for this exact runtime, including types
+    /// installed by runtime plugins that are absent from authoring-only builds.
+    pub fn model_registry(&self) -> &ComponentRegistry {
+        &self.registry.model
+    }
     pub fn catalog_hash(&self) -> &str {
         &self.fingerprint
     }

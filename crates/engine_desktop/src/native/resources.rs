@@ -39,7 +39,6 @@ struct Job {
 
 pub(super) struct Resources {
     package: Arc<VerifiedPackage>,
-    registry: engine_model::ComponentRegistry,
     assets: BTreeMap<String, Asset>,
     dependencies: BTreeMap<String, BTreeSet<String>>,
     pub ledger: ResourceLedger,
@@ -79,7 +78,6 @@ impl Resources {
         }
         Ok(Self {
             package: Arc::new(package),
-            registry: engine_runtime::application_registry()?,
             assets,
             dependencies,
             ledger: ResourceLedger::new(Budget {
@@ -137,18 +135,7 @@ impl Resources {
         engine: &Engine,
         renderer: &SceneRenderer,
     ) -> Result<()> {
-        let mut ids = BTreeSet::new();
-        for entity in engine.world().scene()?.entities.values() {
-            for reference in self
-                .registry
-                .entity_asset_references(entity)
-                .map_err(|e| format!("{e:?}"))?
-            {
-                if !matches!(reference.kind.as_str(), "terrain_page" | "tile_chunk") {
-                    ids.insert(reference.asset_id);
-                }
-            }
-        }
+        let mut ids = declared_assets(engine)?;
         let mut textures = engine_features::particle_texture_ids(engine.world());
         textures.extend(engine_features::trail_texture_ids(engine.world()));
         let references: BTreeMap<String, Vec<String>> =
@@ -169,12 +156,14 @@ impl Resources {
         }
         Ok(())
     }
+    #[cfg(feature = "native")]
     pub fn promote(&mut self) -> Result<()> {
         self.own_ids("active", self.ledger.ids("candidate"), 0)?;
         self.ledger.release("candidate");
         self.ledger.trim();
         Ok(())
     }
+    #[cfg(feature = "native")]
     pub fn release(&mut self, owner: &str) {
         self.ledger.release(owner);
         self.cancel_unowned();
@@ -395,6 +384,22 @@ impl Resources {
         Ok(())
     }
 }
+fn declared_assets(engine: &Engine) -> Result<BTreeSet<String>> {
+    let mut ids = BTreeSet::new();
+    for entity in engine.world().scene()?.entities.values() {
+        for reference in engine
+            .model_registry()
+            .entity_asset_references(entity)
+            .map_err(|e| format!("{e:?}"))?
+        {
+            if !matches!(reference.kind.as_str(), "terrain_page" | "tile_chunk") {
+                ids.insert(reference.asset_id);
+            }
+        }
+    }
+    Ok(ids)
+}
+
 impl Drop for Resources {
     fn drop(&mut self) {
         // Never detach decode workers when a window/proof exits. Cancellation
@@ -405,5 +410,30 @@ impl Drop for Resources {
         for job in self.jobs.drain(..) {
             let _ = job.worker.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod registry_tests {
+    use super::*;
+    #[test]
+    fn runtime_only_components_do_not_get_validated_against_authoring_types() {
+        let simulation = engine_runtime::Simulation::from_json(
+            include_str!("../../../../examples/arena.scene.json"),
+            1,
+            false,
+        )
+        .unwrap();
+        assert!(
+            simulation
+                .engine()
+                .world()
+                .scene()
+                .unwrap()
+                .entities
+                .values()
+                .any(|entity| entity.components.contains_key("game.arena.actor_state@1"))
+        );
+        assert!(declared_assets(simulation.engine()).unwrap().is_empty());
     }
 }

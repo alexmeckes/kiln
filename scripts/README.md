@@ -599,3 +599,9 @@ and screenshots, then stop the owned server. Preparation is not browser evidence
 no game or independent Cargo target is created. The fixture source asset catalog
 is retained. `check-network-view-runtime.mjs` is part of the host suite and checks
 stale generation, ownership and world rejection separately.
+
+## Android development APKs
+
+`package-android.py` is invoked by `engine export --target android --backend native`; it needs Android SDK/platform/build tools, NDK, Java and a current Rust cross-build as described in [mobile exports](../docs/mobile-exports.md). It creates a new APK and retains a project-local development signing key. No store upload or Gradle cache is involved.
+
+`prepare-mobile-fixture.py --project NEW_PROJECT` copies the existing Arena scene and adds two touch controls through guarded public operations. `check-mobile-player.py --output OUTPUT --adb ABS_ADB --serial SERIAL` requires its current APK in `OUTPUT/export`; it installs/clears only `com.engine.mobilefixture`, sends actual Android input, checks suspension/relaunch and retains screenshot/diagnostic evidence. It stops the fixture app in `finally`; it does not stop an emulator it did not start. `node scripts/check-mobile-replay.mjs OUTPUT web/pkg` requires matching Wasm and compares full recorded Android state. Follow the usual proof/cache cleanup discipline; emulator evidence is not physical-mobile performance evidence.

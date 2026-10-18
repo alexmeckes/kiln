@@ -305,7 +305,7 @@ pub fn verify_package(config_path: &Path, player_root: &Path) -> Result<Verified
 }
 /// Verify every packaged byte, retaining only documents. Asset workers recheck
 /// the original payload size/hash on every read; changed files cannot enter play.
-#[cfg(feature = "native")]
+#[cfg(feature = "player")]
 pub fn verify_native_package(config_path: &Path, player_root: &Path) -> Result<VerifiedPackage> {
     verify_package_storage(config_path, player_root, true)
 }

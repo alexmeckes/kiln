@@ -1,6 +1,8 @@
 //! Trusted local Rust application builds and transport-independent project dispatch.
+mod android;
 mod cargo;
 mod desktop;
+pub(crate) use android::{build_android_player, package_android_apk};
 mod identity;
 mod publication;
 pub(crate) use desktop::{build_native_player, build_shell};

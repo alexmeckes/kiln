@@ -1,0 +1,132 @@
+{
+  "date": "2026-10-18",
+  "scope": "Initial Android single-scene development APK; existing Arena fixture with two public-operation touch controls",
+  "passed": true,
+  "device": {
+    "device": "emulator-5554",
+    "device_model": "sdk_gphone64_arm64",
+    "emulator": true
+  },
+  "renderer": {
+    "adapter": "SwiftShader Device (LLVM 10.0.0)",
+    "backend": "Vulkan"
+  },
+  "apk": {
+    "sha256": "e25c319593c810bd1ced4011996e1c4b59e11dad322a5611a5c194729046ee76",
+    "abi": "arm64-v8a",
+    "min_sdk": 26,
+    "target_sdk": 35,
+    "signing": "development"
+  },
+  "library": {
+    "sha256": "ec953f1bb4f756f372fbe148405fb25545f0b24153d692bd7fc5064d38935352",
+    "bytes": 42957160,
+    "target": "aarch64-linux-android",
+    "profile": "release",
+    "source_hash": "ce5dfae5721a38f68a895cd4c5e43b4f0e203e790baddd08ae3615a324f53aa2"
+  },
+  "checks": {
+    "initial_tick": 464,
+    "background_tick": 968,
+    "resumed_tick": 1412,
+    "saved_tick": 1420,
+    "restored_checkpoint_hash": "449918332c690cdf11ee4bfd1be6500b5fe88792c2c8a638945dd1f21c4838aa",
+    "touch_events": 13,
+    "action_samples": 48
+  },
+  "parity": {
+    "passed": true,
+    "reports": [
+      {
+        "name": "background",
+        "input_frames": 968,
+        "exact_checkpoint": true,
+        "exact_snapshot": true
+      },
+      {
+        "name": "resumed",
+        "input_frames": 1412,
+        "exact_checkpoint": true,
+        "exact_snapshot": true
+      },
+      {
+        "name": "relaunched",
+        "input_frames": 464,
+        "exact_checkpoint": true,
+        "exact_snapshot": true
+      }
+    ]
+  },
+  "presented_frames": {
+    "initial": 120,
+    "touched": 240,
+    "resumed": 114,
+    "relaunched": 120
+  },
+  "audio": {
+    "cached_assets": 0,
+    "callback_contentions": 0,
+    "callbacks": 610,
+    "channels": 2,
+    "device": "aaudio:-1",
+    "device_errors": 0,
+    "last_device_error": null,
+    "nonzero_samples": 0,
+    "output_frames": 627878,
+    "reserved_bytes": 0,
+    "sample_rate": 44100,
+    "voices": 0
+  },
+  "tests": {
+    "desktop_native_lib": 63,
+    "export_lib": 8,
+    "android_wrapper_and_id": 2,
+    "save_restoration_example": 1,
+    "clippy": [
+      "Android target",
+      "desktop native and shell all targets",
+      "CLI all targets"
+    ],
+    "format": true
+  },
+  "desktop_regression": {
+    "passed": false,
+    "reason": "macOS session locked; native Metal fixture timed out with zero presented frames",
+    "repeat": "python3 scripts/check-native-player.py --output test-results/mobile-desktop-regression-unlocked"
+  },
+  "limitations": [
+    "No physical Android GPU, thermal, battery or audible speaker acceptance",
+    "Fixture has no audio source; callback activity alone does not establish audible audio",
+    "Only bundled factory executed on Android; independent-project wrapper features/profiles/patches are unit-tested, not device-verified",
+    "No orientation-change device proof; viewport conversion is unit-tested",
+    "Development signing only; no AAB/store workflow",
+    "Single scene only; no streamed terrain/tile pages or world sessions",
+    "iOS host/export is not implemented"
+  ],
+  "evidence_directory": "test-results/android-player",
+  "source_files": {
+    "crates/engine_desktop/src/native/mobile.rs": "5258ac3593115c684ee0dc9d6e0fd962e7f7b40b23962744746e23bff34fd7e3",
+    "crates/engine_desktop/src/native/mobile_viewport.rs": "9f9672bf3f31448e3366fb46149e0d590a683838c4b6269a6bfd4c5c6e7ea85a",
+    "crates/engine_desktop/src/native/resources.rs": "5528148075ac8d1e72bd143cb30df3d4f28886cad822531ac77be43af7081604",
+    "crates/engine_desktop/src/native_ui.rs": "529afa688da7988663a0abe55cbde35fc5b11507a9f4f4785e3b6b1091afd5ad",
+    "scripts/check-mobile-player.py": "72a9835de28a052a38aad7e37b1f39483d676a9e618b53bec44004919fa5b098",
+    "scripts/check-mobile-replay.mjs": "2f78e1b4922978f1f69430b0c295e64eb2555c9f9e3e9f9495a67e8d9877caed"
+  },
+  "storage": {
+    "sdk_target_before": "4.6 GiB",
+    "sdk_target_peak": "9.7 GiB",
+    "removed_dev_cache": "5.6 GiB",
+    "sdk_target_after_cli_rebuild": "5.6 GiB",
+    "android_evidence_and_exports": "42 MiB",
+    "persistent_ndk_installation": "3.1 GiB; retained SDK toolchain, not disposable proof output",
+    "fixture_cleanup_plan": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/android-player/fixture",
+      "apply": false,
+      "remove": [],
+      "retained_builds": [],
+      "warnings": [],
+      "estimated_reclaim_bytes": 0
+    },
+    "emulator_stopped": true
+  }
+}

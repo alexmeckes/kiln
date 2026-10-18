@@ -3,10 +3,18 @@ mod admission;
 mod pages;
 mod resources;
 pub use pages::PageLoader;
+#[cfg(all(feature = "mobile", target_os = "android"))]
+pub mod mobile;
+#[cfg(any(target_os = "android", test))]
+mod mobile_viewport;
 mod runtime;
+#[cfg(feature = "native")]
 mod window;
-use crate::{RendererBackend, Result, VerifiedPackage};
+#[cfg(feature = "native")]
+use crate::RendererBackend;
+use crate::{Result, VerifiedPackage};
 pub use runtime::PlayerRuntime;
+#[cfg(feature = "native")]
 use serde_json::json;
 use std::path::PathBuf;
 #[derive(Default)]
@@ -17,6 +25,7 @@ pub struct Options {
     pub script: Option<PathBuf>,
     pub report: Option<PathBuf>,
 }
+#[cfg(feature = "native")]
 pub fn main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
     if let Err(error) = run(factory) {
         eprintln!(
@@ -26,6 +35,7 @@ pub fn main_entry(factory: Option<engine_runtime::ApplicationFactory>) {
         std::process::exit(1);
     }
 }
+#[cfg(feature = "native")]
 fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
     if let Some(factory) = factory {
         engine_runtime::install_application(factory)?;
@@ -82,6 +92,7 @@ fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
     }
     window::run(package, runtime, options)
 }
+#[cfg(feature = "native")]
 pub(super) fn data_dir(app_id: &str) -> Result<PathBuf> {
     #[cfg(target_os = "macos")]
     let root = PathBuf::from(std::env::var_os("HOME").ok_or("Missing HOME")?)

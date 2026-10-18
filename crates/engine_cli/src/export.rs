@@ -17,6 +17,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+mod android;
 mod native_check;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
@@ -26,6 +27,7 @@ pub enum ExportTarget {
     Web,
     Macos,
     Windows,
+    Android,
 }
 
 impl ExportTarget {
@@ -35,12 +37,21 @@ impl ExportTarget {
             Self::Web => "web",
             Self::Macos => "macos",
             Self::Windows => "windows",
+            Self::Android => "android",
         }
     }
 
     fn validate_host(self) -> Result<(), CliError> {
         let required = match self {
             Self::Web => return Ok(()),
+            Self::Android if cfg!(any(target_os = "macos", target_os = "linux")) => return Ok(()),
+            Self::Android => {
+                return Err(CliError::new(
+                    "export_target_unavailable",
+                    "Initial Android exports require a macOS or Linux build host",
+                    json!({"target":self,"host_os":std::env::consts::OS}),
+                ));
+            }
             Self::Macos => "macos",
             Self::Windows => "windows",
         };
@@ -73,7 +84,7 @@ pub struct ExportOptions {
     pub target: ExportTarget,
     #[arg(long)]
     pub app_name: Option<String>,
-    /// Stable reverse-DNS identity for desktop saves, for example com.example.game.
+    /// Stable reverse-DNS identity for packaged saves, for example com.example.game.
     #[arg(long)]
     pub app_id: Option<String>,
     #[arg(long)]
@@ -91,6 +102,7 @@ pub fn targets() -> Value {
     json!({
         "default":"web", "host":{"os":host,"arch":std::env::consts::ARCH},
         "targets":[
+            {"target":"android","label":"Android development APK","available":cfg!(any(target_os = "macos", target_os = "linux")),"reason":"Requires Android SDK 35, NDK 29, Java 17 and the Rust arm64 Android target","runtime_requirement":"Android API 26+, Vulkan; initial single-scene native player","signing":"local development key; not store distribution"},
             {"target":"web","label":"Web","available":true,"reason":null,"runtime_requirement":"Browser with WebGL2 or WebGPU"},
             {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; native GPU/audio or system WKWebView"},
             {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later; native GPU/audio or WebView2 Runtime"}
@@ -101,9 +113,9 @@ pub fn targets() -> Value {
 
 pub fn options_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
-        "target":{"type":"string","enum":["web","macos","windows"],"default":"web"},
-        "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional desktop display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
-        "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for desktop: stable lowercase reverse-DNS identity. Changing it changes local save storage."},
+        "target":{"type":"string","enum":["web","macos","windows","android"],"default":"web"},
+        "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
+        "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for desktop/Android: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
         "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
         "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"default":"webgl"},
         "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
@@ -129,6 +141,14 @@ impl Project {
         // Cheap rejection precedes dispatch: unsupported targets and existing
         // output never trigger an expensive application or shell build.
         options.target.validate_host()?;
+        if options.target == ExportTarget::Android && options.backend != DesktopBackend::Native {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "Android requires --backend native",
+                json!({}),
+            ));
+        }
+
         require_fresh_output(output)?;
         let desktop = if options.target == ExportTarget::Web {
             if options.app_name.is_some()
@@ -164,6 +184,10 @@ impl Project {
             fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
                 .map_err(|error| CliError::io(self.root(), error))?
         };
+        if options.target == ExportTarget::Android {
+            android::validate_id(&config.app_id)?;
+            return android::package(self, relative, web, output, config, &sdk);
+        }
         package_desktop(
             self,
             relative,
@@ -314,7 +338,9 @@ fn package_desktop(
                 PathBuf::from("engine-game.exe"),
                 PathBuf::from("engine-game.exe"),
             ),
-            ExportTarget::Web => unreachable!("desktop packaging requires a desktop target"),
+            ExportTarget::Web | ExportTarget::Android => {
+                unreachable!("desktop packaging requires a desktop target")
+            }
         };
         let resources_path = staging.join(&resources);
         fs::create_dir_all(&resources_path)
@@ -325,47 +351,7 @@ fn package_desktop(
         // runs against this private immutable snapshot, never under scene locks.
         let mut shell = build_shell(project)?;
         if config.backend == engine_desktop::RendererBackend::Native {
-            // The common exporter has already admitted the complete content and
-            // application. Native delivery retains content, not a browser runtime.
-            for entry in fs::read_dir(&player).map_err(|e| CliError::io(&player, e))? {
-                let entry = entry.map_err(|e| CliError::io(&player, e))?;
-                if ![
-                    "assets",
-                    "assets.index.json",
-                    "scene.json",
-                    "world.json",
-                    "export-manifest.json",
-                    "CREDITS.md",
-                ]
-                .contains(&entry.file_name().to_string_lossy().as_ref())
-                {
-                    let path = entry.path();
-                    if entry
-                        .file_type()
-                        .map_err(|e| CliError::io(&path, e))?
-                        .is_dir()
-                    {
-                        fs::remove_dir_all(&path)
-                    } else {
-                        fs::remove_file(&path)
-                    }
-                    .map_err(|e| CliError::io(&path, e))?;
-                }
-            }
-            let mut content = web_export["manifest"].clone();
-            content["package_kind"] = json!("native_content");
-            content.as_object_mut().unwrap().remove("entrypoint");
-            content["payloads"] = serde_json::to_value(
-                payload_index(&player)?
-                    .into_iter()
-                    .filter(|p| p.path != "export-manifest.json")
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(crate::serialization_error)?;
-            crate::store::atomic_write(
-                &player.join("export-manifest.json"),
-                &serde_json::to_vec_pretty(&content).map_err(crate::serialization_error)?,
-            )?;
+            prepare_native_content(&player, &web_export)?;
         }
 
         let source = PathBuf::from(shell["executable"].as_str().ok_or_else(|| {
@@ -468,6 +454,51 @@ fn portable_path(path: &Path) -> String {
         .map(|part| part.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+fn prepare_native_content(player: &Path, web_export: &Value) -> Result<(), CliError> {
+    // The common exporter has already admitted the complete content and
+    // application. Native delivery retains content, not a browser runtime.
+    for entry in fs::read_dir(player).map_err(|e| CliError::io(player, e))? {
+        let entry = entry.map_err(|e| CliError::io(player, e))?;
+        if ![
+            "assets",
+            "assets.index.json",
+            "scene.json",
+            "world.json",
+            "export-manifest.json",
+            "CREDITS.md",
+        ]
+        .contains(&entry.file_name().to_string_lossy().as_ref())
+        {
+            let path = entry.path();
+            if entry
+                .file_type()
+                .map_err(|e| CliError::io(&path, e))?
+                .is_dir()
+            {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            }
+            .map_err(|e| CliError::io(&path, e))?;
+        }
+    }
+    let mut content = web_export["manifest"].clone();
+    content["package_kind"] = json!("native_content");
+    content.as_object_mut().unwrap().remove("entrypoint");
+    content["payloads"] = serde_json::to_value(
+        payload_index(player)?
+            .into_iter()
+            .filter(|p| p.path != "export-manifest.json")
+            .collect::<Vec<_>>(),
+    )
+    .map_err(crate::serialization_error)?;
+    crate::store::atomic_write(
+        &player.join("export-manifest.json"),
+        &serde_json::to_vec_pretty(&content).map_err(crate::serialization_error)?,
+    )?;
+    Ok(())
 }
 
 fn payload_index(root: &Path) -> Result<Vec<engine_desktop::DesktopPayload>, CliError> {

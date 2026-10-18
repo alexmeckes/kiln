@@ -259,7 +259,7 @@ fn native_application_manifest(project: &Path) -> Result<PathBuf, CliError> {
     })
 }
 
-fn native_wrapper_manifest(project: &Path, sdk: &Path) -> Result<String, CliError> {
+pub(super) fn native_wrapper_manifest(project: &Path, sdk: &Path) -> Result<String, CliError> {
     let root = manifest_value(&project.join("Cargo.toml"))?;
     let original = native_application_manifest(project)?;
     let base = original.parent().expect("manifest has parent");
@@ -471,7 +471,7 @@ fn native_lock_graph(bytes: &[u8]) -> Result<NativeLockGraph, CliError> {
 /// Host-only packages and additional versions may be added. Shared packages
 /// retain their old identities and dependency resolutions, even when Cargo must
 /// qualify names that were unambiguous in the original project's lock.
-fn validate_native_lock(original: &[u8], resolved: &[u8]) -> Result<(), CliError> {
+pub(super) fn validate_native_lock(original: &[u8], resolved: &[u8]) -> Result<(), CliError> {
     let before = native_lock_graph(original)?;
     let after = native_lock_graph(resolved)?;
     for (package, dependencies) in &before {
@@ -505,7 +505,7 @@ fn validate_native_lock(original: &[u8], resolved: &[u8]) -> Result<(), CliError
     Ok(())
 }
 
-fn native_sdk_inputs(sdk: &Path) -> Result<BTreeMap<String, String>, CliError> {
+pub(super) fn native_sdk_inputs(sdk: &Path) -> Result<BTreeMap<String, String>, CliError> {
     let mut files = BTreeMap::new();
     source_files(sdk, &sdk.join("crates"), &mut files, "sdk", false)?;
     for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
@@ -535,7 +535,7 @@ fn generated_inputs(directory: &Path) -> Result<BTreeMap<String, String>, CliErr
     Ok(files)
 }
 
-fn confined_executable(executable: &Path, target: &Path) -> Result<PathBuf, CliError> {
+pub(super) fn confined_executable(executable: &Path, target: &Path) -> Result<PathBuf, CliError> {
     let executable = fs::canonicalize(executable).map_err(|e| CliError::io(executable, e))?;
     let target = fs::canonicalize(target).map_err(|e| CliError::io(target, e))?;
     if !executable.starts_with(&target) || !executable.is_file() {

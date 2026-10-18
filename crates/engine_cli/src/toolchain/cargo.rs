@@ -92,6 +92,7 @@ pub(super) struct CargoArtifacts {
     pub native: Option<PathBuf>,
     pub wasm: Option<PathBuf>,
     pub desktop: Option<PathBuf>,
+    pub android: Option<PathBuf>,
     pub report: CargoReport,
 }
 
@@ -117,6 +118,15 @@ impl CargoArtifacts {
                 if let Some(path) = message["executable"].as_str() {
                     self.desktop = Some(path.into());
                 }
+            }
+            Some("engine_android") => {
+                self.android = message["filenames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(PathBuf::from)
+                    .find(|path| path.extension().is_some_and(|extension| extension == "so"));
             }
             Some("engine_project_web") => {
                 self.wasm = message["filenames"]

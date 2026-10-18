@@ -34,6 +34,15 @@ struct Node {
     text: UiTextReport,
 }
 
+/// Device touch phases; cancellation never produces a button click.
+#[derive(Clone, Copy)]
+pub enum TouchPhase {
+    Started,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
 pub struct NativeUi {
     nodes: BTreeMap<String, Node>,
     frame: NativeUiFrame,
@@ -42,6 +51,7 @@ pub struct NativeUi {
     painted_focus: Option<String>,
     pointer: [f32; 2],
     pointer_owner: Option<String>,
+    touches: BTreeMap<u64, (String, [f32; 2])>,
     key_owner: Option<(String, String)>,
     pending_controls: BTreeMap<String, [f32; 2]>,
     pulses: BTreeSet<String>,
@@ -73,6 +83,7 @@ impl NativeUi {
             painted_focus: None,
             pointer: [0.; 2],
             pointer_owner: None,
+            touches: BTreeMap::new(),
             key_owner: None,
             pending_controls: BTreeMap::new(),
             pulses: BTreeSet::new(),
@@ -125,6 +136,7 @@ impl NativeUi {
     pub fn clear_input(&mut self) {
         self.focused = None;
         self.pointer_owner = None;
+        self.touches.clear();
         self.key_owner = None;
         self.pending_controls.clear();
         self.pulses.clear();
@@ -219,6 +231,7 @@ impl NativeUi {
                     })
             })
         };
+        self.touches.retain(|_, (id, _)| eligible(id));
         self.pending_controls.retain(|id, _| eligible(id));
         self.pulses.retain(&eligible);
         if self.pointer_owner.as_ref().is_some_and(|id| !eligible(id)) {
@@ -322,6 +335,55 @@ impl NativeUi {
             true
         } else {
             false
+        }
+    }
+
+    /// At most ten independently captured controls. Ownership begins on touch
+    /// down and never jumps to another control while a finger is held.
+    pub fn touch(&mut self, finger: u64, phase: TouchPhase, point: [f32; 2]) -> bool {
+        if point.iter().any(|value| !value.is_finite()) {
+            return false;
+        }
+        match phase {
+            TouchPhase::Started => {
+                if self.touches.len() >= 10 || self.touches.contains_key(&finger) {
+                    return false;
+                }
+                let Some(id) = self.hit(point, true) else {
+                    return false;
+                };
+                if self.touches.values().any(|(owner, _)| owner == &id)
+                    || self.pointer_owner.as_ref() == Some(&id)
+                {
+                    return false;
+                }
+                if let Some(value) = self.control_value(&id, point) {
+                    self.pending_controls.insert(id.clone(), value);
+                }
+                self.touches.insert(finger, (id, point));
+                true
+            }
+            TouchPhase::Moved => {
+                if let Some((_, position)) = self.touches.get_mut(&finger) {
+                    *position = point;
+                    true
+                } else {
+                    false
+                }
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some((id, _)) = self.touches.remove(&finger) else {
+                    return false;
+                };
+                if matches!(phase, TouchPhase::Cancelled) {
+                    self.pending_controls.remove(&id);
+                } else if self.nodes.get(&id).is_some_and(|node| {
+                    node.control.is_none() && contains(node.resolved.clip, point)
+                }) {
+                    self.pulses.insert(id);
+                }
+                true
+            }
         }
     }
 
@@ -482,6 +544,7 @@ impl NativeUi {
             || !self.pulses.is_empty()
             || self.pointer_owner.is_some()
             || self.key_owner.is_some()
+            || !self.touches.is_empty()
         {
             let current = resolve_world_ui_layout(
                 world,
@@ -512,6 +575,7 @@ impl NativeUi {
                             .is_some_and(|node| node.interactive)
                 })
             };
+            self.touches.retain(|_, (id, _)| eligible(id));
             self.pending_controls.retain(|id, _| eligible(id));
             self.pulses.retain(&eligible);
             if self.pointer_owner.as_ref().is_some_and(|id| !eligible(id)) {
@@ -526,6 +590,11 @@ impl NativeUi {
             && let Some(value) = self.control_value(id, self.pointer)
         {
             controls.insert(id.clone(), value);
+        }
+        for (id, point) in self.touches.values() {
+            if let Some(value) = self.control_value(id, *point) {
+                controls.insert(id.clone(), value);
+            }
         }
         if let Some((_, id)) = &self.key_owner {
             controls.insert(id.clone(), [1., 0.]);
@@ -840,6 +909,69 @@ mod tests {
             }}
         }})).unwrap(),1).unwrap()
     }
+    #[test]
+    fn touch_cancel_reset_and_release_do_not_retarget_or_replay_clicks() {
+        let engine = engine();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        assert!(ui.touch(1, TouchPhase::Started, [20., 20.]));
+        assert!(!ui.touch(2, TouchPhase::Started, [20., 20.]));
+        assert!(ui.touch(1, TouchPhase::Cancelled, [20., 20.]));
+        assert!(ui.take_input(engine.world()).unwrap().actions.is_empty());
+        assert!(!ui.touch(1, TouchPhase::Ended, [20., 20.]));
+        ui.touch(3, TouchPhase::Started, [20., 20.]);
+        ui.clear_input();
+        assert!(!ui.touch(3, TouchPhase::Moved, [30., 20.]));
+        assert!(!ui.touch(3, TouchPhase::Ended, [30., 20.]));
+        assert!(ui.take_input(engine.world()).unwrap().actions.is_empty());
+        ui.touch(4, TouchPhase::Started, [20., 20.]);
+        ui.touch(4, TouchPhase::Ended, [20., 20.]);
+        assert_eq!(
+            ui.take_input(engine.world()).unwrap().actions["confirm"],
+            1.
+        );
+        assert!(ui.take_input(engine.world()).unwrap().actions.is_empty());
+    }
+
+    #[test]
+    fn simultaneous_touch_controls_keep_independent_ownership() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        builder.register_action("left", "Left", 0., 1.).unwrap();
+        builder.register_action("right", "Right", 0., 1.).unwrap();
+        let second = "d2000000-0000-4000-8000-000000000002";
+        let scene = serde_json::from_value(json!({"schema_version":1,
+            "id":"d2000000-0000-4000-8000-000000000099","label":"Touch fixture","entities":{
+            BUTTON:{"label":"Left","parent":null,"components":{
+                UI:{"kind":"button","rect":[0,0,100,100]},
+                engine_features::UI_CONTROL:{"kind":"hold","action":"left"}}},
+            second:{"label":"Right","parent":null,"components":{
+                UI:{"kind":"button","rect":[120,0,100,100]},
+                engine_features::UI_CONTROL:{"kind":"hold","action":"right"}}}
+        }}))
+        .unwrap();
+        let engine = builder.build(scene, 1).unwrap();
+        let mut ui = NativeUi::new();
+        ui.render(engine.world(), 320, 180).unwrap();
+        assert!(ui.touch(1, TouchPhase::Started, [20., 20.]));
+        assert!(ui.touch(2, TouchPhase::Started, [140., 20.]));
+        let sample = ui.take_input(engine.world()).unwrap();
+        assert_eq!(sample.actions["left"], 1.);
+        assert_eq!(sample.actions["right"], 1.);
+        ui.touch(1, TouchPhase::Cancelled, [20., 20.]);
+        let sample = ui.take_input(engine.world()).unwrap();
+        assert_eq!(sample.actions.get("left").copied().unwrap_or(0.), 0.);
+        assert_eq!(sample.actions["right"], 1.);
+        ui.touch(2, TouchPhase::Ended, [20., 20.]);
+        assert!(
+            ui.take_input(engine.world())
+                .unwrap()
+                .actions
+                .values()
+                .all(|v| *v == 0.)
+        );
+    }
+
     #[test]
     fn shared_report_pixels_focus_and_one_sample_click_are_read_only() {
         let engine = engine();

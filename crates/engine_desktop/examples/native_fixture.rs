@@ -27,10 +27,11 @@ mod tests {
         ));
         runtime.step(Default::default()).unwrap();
         let before = runtime.observation().unwrap();
+        assert!(runtime.restore_slot(&store, app).unwrap().is_none());
         assert!(runtime.read_slot(&store, app).is_err());
         assert_eq!(runtime.observation().unwrap(), before);
         runtime.write_slot(&store, app).unwrap();
-        let restored = runtime.read_slot(&store, app).unwrap();
+        let restored = runtime.restore_slot(&store, app).unwrap().unwrap();
         assert_eq!(restored.observation().unwrap(), before);
 
         let mut item = store
@@ -53,6 +54,7 @@ mod tests {
                 expected_revision: SlotRevisionGuard::Unchecked,
             })
             .unwrap();
+        assert!(runtime.restore_slot(&store, app).is_err());
         assert!(runtime.read_slot(&store, app).is_err());
         assert_eq!(runtime.observation().unwrap(), before);
     }
