@@ -33,7 +33,14 @@ try {
     ['candidate', candidatePath],
   ]) {
     const manifest = JSON.parse(readFileSync(join(root, 'export-manifest.json')));
-    const player = dirname(resolve(root, manifest.web_manifest));
+    assert.ok(
+      ['standalone_player', 'desktop_player'].includes(manifest.package_kind),
+      'Expected a standalone web or desktop WebView export',
+    );
+    const player =
+      manifest.package_kind === 'standalone_player'
+        ? resolve(root)
+        : dirname(resolve(root, manifest.web_manifest));
     const bindings = await import(pathToFileURL(join(player, 'pkg/engine_web.js')));
     const wasm = readFileSync(join(player, 'pkg/engine_web_bg.wasm'));
     bindings.initSync({ module: wasm });

@@ -23,11 +23,34 @@ the engine.
 | Check what exists | [Capabilities below](#capabilities) · [Implementation status and limits](docs/implementation-status.md) |
 | Test or ship a game | [Verify and export](#verify-and-export) · [Verification modes](docs/game-verification.md) |
 | Load resources across scenes | [Shared resource loading and budgets](docs/resource-loading.md) · [World transitions](docs/worlds.md) |
+| Stream terrain and tile maps | [Terrain pages](docs/terrain3d.md#immutable-page-streaming) · [Tile pages](docs/chunked-worlds.md#on-demand-source-pages) · [Native delivery](docs/resource-loading.md#native-terrain-and-tile-pages) |
 | Investigate runtime cost | [Profiling API](docs/performance-api.md) · [Measured performance](docs/performance.md) |
 
 This is an actively developed engine. The [design](docs/design.md) describes the
 larger direction; [implementation status](docs/implementation-status.md) is the
 reference for shipped contracts and their verification scope.
+
+## Choose a runtime
+
+All three routes run the same Rust game factory. Device support and acceptance
+are specific to each host:
+
+| Runtime | Export selection | Device scope |
+| --- | --- | --- |
+| Browser | Default web export | WebGPU/WebGL2, browser input, UI, audio and IndexedDB saves |
+| Desktop WebView | `--target macos` or `--target windows` | The standalone browser player inside an OS window, with native save storage; GPU support depends on the system WebView |
+| Native desktop | Add `--backend native` | Rust/wgpu rendering, keyboard/mouse, bounded UI and clip audio, native saves and terrain/tile page loading |
+
+Native desktop does not yet support gamepads/touch, typed form widgets,
+authored-font shaping, streamed audio and audio DSP/rooms/occlusion. See the
+[native device contract](docs/native-player.md#runtime-and-devices) before choosing
+that export. Required page loads hold simulation ticks until admission; background
+I/O does not imply seamless movement through unloaded geometry.
+
+Recent native resource-loading, staged-upload and page-streaming changes have
+passing headless/browser evidence, but their final native window acceptance is
+still pending. [Recorded checks and limits](docs/native-pages-acceptance.json)
+distinguish source support from verified device behavior.
 
 ## What we are building
 
@@ -289,7 +312,7 @@ checks on both backends. Desktop changes require native execution on the affecte
 OS. Native unit tests and DOM mocks alone do not verify those device paths.
 
 [Acceptance records](docs/implementation-status.md) describe their recorded build
-and scope, not a guarantee for later source. The current
+and scope, not a guarantee for later source. The historical
 [capability expansion record](docs/engine-expansion-acceptance.md) includes broad
 regression checks, native/Wasm comparisons, both browser GPU backends and real
 macOS save/relaunch acceptance. Older records retain their original deadline and
@@ -323,6 +346,21 @@ input/audio/UI/save adapters; see the [supported native surface and fixture
 check](docs/native-player.md). Saves are app-scoped. Packages use the host
 architecture and are unsigned; installers, signing and notarization are separate
 distribution steps.
+
+To measure an existing web export with the installed browser tooling:
+
+```sh
+node scripts/performance-player.mjs --export dist --name my-game \
+  --backend webgl --output test-results/my-game-webgl.json
+node scripts/performance-player.mjs --export dist --name my-game \
+  --backend webgpu --output test-results/my-game-webgpu.json
+```
+
+Use fresh report paths and run measurements separately from builds. These checks
+measure idle playback on this machine, including CPU frame cost, startup and
+Wasm memory; they do not exercise your game's input or establish native desktop
+performance. For a controlled simulation-only comparison, use
+[the paired Wasm benchmark](docs/performance.md#identical-animation-decoding--2026-10-16).
 
 ## Extend the engine in Rust
 

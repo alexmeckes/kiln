@@ -125,12 +125,17 @@ Use an interactive desktop with a working GPU and audio output device. These
 checks use a small engine fixture, not a new game:
 
 ```sh
+cargo build -p engine_cli --locked
+cargo clippy -p engine_desktop --no-default-features --all-targets --locked -- -D warnings
 cargo test -p engine_desktop --features native --lib --locked
 cargo clippy -p engine_desktop --features native,shell --all-targets --locked -- -D warnings
 python3 scripts/check-native-player.py --output test-results/native-player-new
 python3 scripts/check-desktop-export.py --backend native --output test-results/native-export-new
 python3 scripts/check-native-pages.py --output test-results/native-pages-new
 ```
+
+Keep the default CLI build and no-default-feature check: native-feature builds
+alone cannot catch accidentally unconditional imports of optional native APIs.
 
 The helper builds the native fixture and matching release-Wasm replay, opens a
 real native window, feeds scripted keyboard/pointer observations through the

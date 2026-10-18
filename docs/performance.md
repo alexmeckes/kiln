@@ -4,6 +4,48 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Current stress check — 2026-10-18
+
+The existing 165-entity fixture was exported again with the current CLI and
+release Wasm. Exact native/Wasm state, checkpoint restore and saved continuation
+pass. A README build-command check found an unconditional re-export of a
+native-only API that broke the default CLI build; the re-export now carries the
+same feature guard as its implementation. Default and native/shell Clippy pass,
+along with all 19 default desktop tests. No simulation optimization was made.
+
+Ten current-build Node/V8 samples, each warming 240 ticks and measuring 240,
+give a median **4.58 ms per tick** (4.55–4.64 ms across samples). World validation
+accounts for **3.05 ms**, roughly 67% of the profiled tick; restore validation adds
+0.48 ms. Validation remains the largest measured optimization opportunity. The
+same-build runs establish repeatability, not improvement over another version.
+
+Real headless Chromium runs use a 960 × 640 viewport, three fresh browser
+processes per backend, 120 warmup frames and 240 measured frames per run:
+
+| Observation, median across runs | WebGL2 | WebGPU |
+| --- | ---: | ---: |
+| CPU frame median | 7.0 ms | 6.9 ms |
+| CPU frame p95 | 7.7 ms | 7.6 ms |
+| Render submission p95 | 1.0 ms | 0.9 ms |
+| Animation-frame interval p95 | 16.7 ms | 16.7 ms |
+| Navigation to first submission | 434.5 ms | 217.8 ms |
+| Final Wasm linear memory, each run | 17,104,896 bytes | 12,779,520 bytes |
+
+All six browser runs report zero dropped simulation time and no runtime/browser
+errors. Submission timing excludes GPU completion. Startup uses precompressed
+loopback content and shared OS/driver caches; memory is Wasm linear capacity,
+not total process/GPU residency. The mostly settled physics workload does not
+measure sustained collision, streaming, gameplay input or physical display latency.
+No builds or other task-owned benchmarks ran alongside these measurements.
+
+The attempted comparison with the October 16 validation-allocation export was
+rejected by exact-state checks: the old package records physics checkpoint
+version 13 while current state records version 14 with activation support.
+That failure is retained without stripping identity fields or asserting a
+cross-version speedup. Native window acceptance remains blocked by the locked Mac.
+The [evidence record](readme-performance-check.json) binds current artifacts,
+individual samples, commands, the rejected comparison and storage scope.
+
 ## Validation allocation — 2026-10-16
 
 Component validation remained the largest measured part of the stress fixture's
@@ -89,7 +131,9 @@ node --expose-gc scripts/benchmark-packaged-simulation.mjs \
 
 The report's parent directory must exist. Existing reports are refused. A passing
 report confirms matching state and valid samples; inspect all paired timings for
-the performance decision. It compiles nothing and creates no build cache.
+the performance decision. Both standalone web exports and desktop WebView export
+directories are accepted; a native Rust package has no Wasm to measure here.
+It compiles nothing and creates no build cache.
 [The evidence record](animation-decode-performance.json) retains all pairs,
 source/package hashes and limits. The owned shell cache was removed in `finally`;
 offline inspection found no remaining cleanup candidates. SDK `target` is 7.2 GiB,
