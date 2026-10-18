@@ -230,10 +230,12 @@ contract for commands and per-build evidence limits.
 ledger used by browser byte loading and native worker decoding. Active/candidate
 pins, encoded/decoded reservations, bounded concurrency, cancellation settlement
 and explicit retries preserve source scenes during admission. Native packages
-retain documents instead of every asset/PCM payload; GPU uploads remain on the
-device thread. Browser GPU/audio budgets remain separate. The three-scene helper
+retain documents instead of every asset/PCM payload. Native mesh/texture transfers
+use private staged resources, a 2 MiB per-turn byte cap and a 2 ms soft yield target;
+allocation and material compilation remain nonpreemptible. Browser GPU/audio
+budgets remain separate. The three-scene helper
 checks native/Wasm continuation and resource lifetimes; it does not establish
-process RSS, seamless streaming or Windows execution. The [acceptance record](resource-loading-acceptance.json) marks final native window/relaunch validation pending a Mac unlock; earlier native GPU evidence is scoped separately.
+process RSS, seamless streaming or Windows execution. The [acceptance record](resource-loading-acceptance.json) marks final native window/relaunch validation pending a Mac unlock; earlier native GPU evidence is scoped separately. The [staged-upload follow-up](gpu-upload-acceptance.json) records bounded shared-renderer transfers, cancellation and pixel checks on both browser backends, with native acceptance still pending.
 
 [Focused application discovery](discovery.md) exposes bounded catalog search and
 exact descriptor/JSON-pointer lookup through CLI, MCP and HTTP. It uses the

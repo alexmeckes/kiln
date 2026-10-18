@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -27,6 +28,13 @@ const routes = new Map([
     },
   ],
   ['/__probe.mjs', { body: probe, type: 'text/javascript' }],
+  [
+    '/__uploads.mjs',
+    {
+      body: await readFile('scripts/fixtures/resource-upload-browser.mjs'),
+      type: 'text/javascript',
+    },
+  ],
   ['/world.json', { body: world, type: 'application/json' }],
   [`/assets/${faultId}`, { body: faultBytes, type: 'application/octet-stream' }],
 ]);
@@ -62,6 +70,7 @@ try {
         native.trace.map((e) => e.state),
         `${backend} complete native/Wasm state`,
       );
+      const uploads = await page.evaluate(() => fixture.uploads());
       let mode = 'delay',
         delayed = 0,
         corrupted = 0;
@@ -97,6 +106,7 @@ try {
         states: replay.states.length,
         memory: replay.memory,
         renderer: replay.renderer,
+        uploads,
         faults,
         failure,
       });
@@ -106,9 +116,35 @@ try {
     }
   }
   report.passed = true;
+} catch (error) {
+  report.error = error.stack || String(error);
+  throw error;
 } finally {
-  await browser?.close();
-  await server.close();
+  const cleanup = await Promise.allSettled([browser?.close(), server.close()]);
+  report.cleanup_errors = cleanup
+    .filter((item) => item.status === 'rejected')
+    .map((item) => String(item.reason));
+  if (report.cleanup_errors.length === 0) {
+    try {
+      // This proof owns only its output, never the input package or SDK target.
+      report.storage = JSON.parse(
+        execFileSync(
+          'python3',
+          [
+            '-c',
+            'import json,sys; from build_storage import finish_proof; print(json.dumps(finish_proof(sys.argv[1])))',
+            output,
+          ],
+          { cwd: resolve('scripts'), encoding: 'utf8' },
+        ),
+      );
+      if (report.storage.cleanup_failed) report.cleanup_errors.push(report.storage.cleanup_failed);
+    } catch (error) {
+      report.cleanup_errors.push(String(error));
+    }
+  }
+  if (report.cleanup_errors.length) report.passed = false;
   await writeFile(`${output}/report.json`, JSON.stringify(report, null, 2));
+  assert.equal(report.cleanup_errors.length, 0, 'Proof cleanup failed');
 }
 console.log(JSON.stringify({ passed: true, report: `${output}/report.json` }));

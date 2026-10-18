@@ -205,6 +205,24 @@ impl ArenaRenderer {
         self.renderer.import_texture(asset_id, bytes)
     }
 
+    /// Optional host-driven device transfer scheduling. Decoding is synchronous
+    /// in Wasm; native hosts prepare the same payload on their decode worker.
+    pub fn begin_texture_upload(&mut self, asset_id: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        let prepared = engine_render::PreparedTexture::decode(bytes).map_err(crate::error)?;
+        self.renderer.begin_texture_upload(asset_id, prepared)
+    }
+    pub fn begin_mesh_upload(&mut self, asset_id: &str, bytes: &[u8]) -> Result<(), JsValue> {
+        let prepared = engine_render::PreparedMesh::decode(bytes).map_err(crate::error)?;
+        self.renderer.begin_mesh_upload(asset_id, prepared)
+    }
+    pub fn advance_upload(&mut self, byte_budget: usize) -> Result<String, JsValue> {
+        let step = self.renderer.advance_upload(byte_budget)?;
+        Ok(serde_json::json!({"bytes":step.bytes,"metadata":step.metadata}).to_string())
+    }
+    pub fn cancel_upload(&mut self) {
+        self.renderer.cancel_upload();
+    }
+
     /// Compile and stage an immutable authored fragment program. The returned
     /// Promise owns its GPU error scope; it never borrows this renderer across
     /// an await. A rejected candidate leaves the previous program available.

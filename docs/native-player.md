@@ -78,8 +78,10 @@ diagnostic observations, not checkpoint fields or proof of audible speakers.
 Shared [resource loading and lifetime](resource-loading.md) now retains only owned
 scene resources on devices. Native workers read and decode in the background;
 active/candidate pins protect travel and save loading. Package verification and
-initial device admission remain synchronous, and GPU uploads remain on the
-device thread. Reports distinguish reserved bytes from retained bytes.
+initial device admission remain synchronous. Later mesh/texture device transfers
+are staged over host turns with a 2 MiB byte cap and 2 ms soft yield target;
+allocation, binding creation and material compilation remain nonpreemptible.
+Reports distinguish reserved/retained bytes and transfer/admission timing.
 
 ## Player controls and saves
 

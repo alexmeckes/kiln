@@ -1,0 +1,124 @@
+{
+  "date": "2026-10-18",
+  "status": "browser_verified_native_window_pending",
+  "passed": false,
+  "scope": "Incremental shared-renderer mesh/texture transfers and native host scheduling. Browser GPU correctness and bounded transfer work pass; native window/performance/save-relaunch acceptance remains blocked by the locked Mac.",
+  "source_sha256": {
+    "crates/engine_render/src/renderer.rs": "93c93f614cd1bf0c7b7c87e3bc94076f324d42ed0644e1fe765adb19afd3023f",
+    "crates/engine_render/src/renderer_upload.rs": "174386e15823bc366846a8aeb7469e71b7ea6b60fd2cc3e59aadbfd9fd8522b3",
+    "crates/engine_render/src/lib.rs": "5e0d3d508bc7070e080374c117f7f13d137ce2cdbf9b9332c3de2ac2d3d390cb",
+    "crates/engine_web/src/renderer.rs": "601b4373fa9dd9c1e142d396082df87c5b0c0efa353c794d0f20c24aceef6b5c",
+    "crates/engine_desktop/src/native/resources.rs": "a3927e3f048484e9f3c11ce068bc7b88b28f18c0b1488940daac38e39f01b333",
+    "crates/engine_desktop/src/native/window.rs": "13b9fc5d2473321b1e265a77727bdd4d43ea4f1fdd2c17c86f09a6eea7e76c4a",
+    "scripts/check-resource-loading.py": "8229acea03048d681493a10522f5f11417bddf5e8ba84b382c76229d15397c1a",
+    "scripts/check-resource-loading-browser.mjs": "047cfe9ad46c03ea891aaf3b058b1f5e108df460a0d7ad4574e198ee26ed3ba0",
+    "scripts/fixtures/resource-loading-browser.mjs": "faaab98f3afa4f7a8ba247e05610148a962b8d38181bcfd91a5df398ad6b39c4",
+    "scripts/fixtures/resource-upload-browser.mjs": "1a41860050988e1c4a046db5abf2010206274db28e897a35426524c872ce4974"
+  },
+  "checks": {
+    "renderer_tests": 76,
+    "desktop_tests": 52,
+    "host_suites": 36,
+    "native_shell_clippy": "passed",
+    "wasm_clippy": "passed",
+    "format": "passed",
+    "logs": "test-results/gpu-upload-checks"
+  },
+  "browser": {
+    "passed": true,
+    "report": "test-results/gpu-upload-browser-accepted/report.json",
+    "sha256": "a2ff8cfb55d7d232c34d25e210f3eea3b4bf8a808f8eca164d2d7da0c386368a",
+    "wasm_sha256": "2b6bcba78a868814e900443ede4f4c08ec0df5ff91f357db428f4b3d9e9913be",
+    "states_per_backend": 26,
+    "scope": "Exact replay of the retained native simulation/host tape, not a new native window run. Both GPU backends cover multi-turn transfers, cancellation, prior asset preservation, invalid budget rejection, pixel equality and removal counterfactuals for both stress assets.",
+    "runs": [
+      {
+        "backend": "webgl",
+        "assets": [
+          {
+            "kind": "texture",
+            "turns": 6,
+            "total_bytes": 11184808,
+            "max_bytes_per_turn": 2097152,
+            "max_transfer_ms": 0.6000000238418579,
+            "synchronous_decode_and_upload_ms": 62,
+            "unbudgeted_transfer_ms": 1,
+            "cancelled_partial": true,
+            "prior_preserved": true
+          },
+          {
+            "kind": "mesh",
+            "turns": 3,
+            "total_bytes": 4192080,
+            "max_bytes_per_turn": 2097152,
+            "max_transfer_ms": 0.2999999523162842,
+            "synchronous_decode_and_upload_ms": 6.100000023841858,
+            "unbudgeted_transfer_ms": 0.19999992847442627,
+            "cancelled_partial": true,
+            "prior_preserved": true
+          }
+        ],
+        "pixel_sha256": "e24f43f5010886fad254d8c6a39b7554354c5afa5503d554e4ec058d83d816d2",
+        "pixel_equality": true
+      },
+      {
+        "backend": "webgpu",
+        "assets": [
+          {
+            "kind": "texture",
+            "turns": 6,
+            "total_bytes": 11184808,
+            "max_bytes_per_turn": 2097152,
+            "max_transfer_ms": 1.5,
+            "synchronous_decode_and_upload_ms": 65.70000004768372,
+            "unbudgeted_transfer_ms": 5.299999952316284,
+            "cancelled_partial": true,
+            "prior_preserved": true
+          },
+          {
+            "kind": "mesh",
+            "turns": 3,
+            "total_bytes": 4192080,
+            "max_bytes_per_turn": 2097152,
+            "max_transfer_ms": 1.0999999046325684,
+            "synchronous_decode_and_upload_ms": 7.099999904632568,
+            "unbudgeted_transfer_ms": 1.7000000476837158,
+            "cancelled_partial": true,
+            "prior_preserved": true
+          }
+        ],
+        "pixel_sha256": "e24f43f5010886fad254d8c6a39b7554354c5afa5503d554e4ec058d83d816d2",
+        "pixel_equality": true
+      }
+    ],
+    "cleanup": {
+      "skipped": "Project was not created"
+    }
+  },
+  "native_content": {
+    "passed": true,
+    "report": "test-results/gpu-upload-checks/native-verify.json",
+    "binary_sha256": "f46b389f07cb2a33da58e7ecfd5d9cf80ff9db480462d5d2c5ea84e3d4b886ef",
+    "scope": "Current native binary verifies the retained three-scene package. No device admission or native window claim."
+  },
+  "limits": [
+    "2 MiB transfer cap and 32 steps per host turn; 2 ms is a soft yield target, not a hard wall-time limit.",
+    "GPU allocation, final bindings and material compilation remain nonpreemptible. The earlier 28 ms native admission spike is not claimed fixed.",
+    "Browser timings are single diagnostic samples of CPU submission, not GPU completion or native frame-rate benchmarks. Decode-plus-upload timings are separate from transfer-only timings.",
+    "Shipped browser loading still drains synchronously; the optional incremental renderer API and native host use the same transfer implementation.",
+    "Required prepared travel/save admission keeps existing simulation pause/source guards; optional warm loading continues gameplay.",
+    "Memory caps cover declared/reserved payloads, not process RSS."
+  ],
+  "pending": [
+    "Unlock the Mac and rerun scripts/check-resource-loading.py for current native presentation, upload counters, cancellation and save continuation.",
+    "Run scripts/check-native-player.py for current native input/audio/save-relaunch parity.",
+    "Run scripts/check-desktop-export.py --backend native for actual current packaged save/relaunch acceptance."
+  ],
+  "storage": {
+    "sdk_start_gib": 4.8,
+    "sdk_peak_gib": 7.7,
+    "sdk_final_gib": 6.6,
+    "cleanup": "Removed 1.22 GB of idle target/aarch64-apple-darwin/release build files after confirming no Cargo/native proof processes. Retained current native/debug and Wasm caches, reports, packages and saves. No new game or independent target.",
+    "receipt": "test-results/gpu-upload-checks/storage-cleanup.json"
+  }
+}

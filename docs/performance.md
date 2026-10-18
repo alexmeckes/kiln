@@ -892,3 +892,25 @@ cargo run -p engine_features --example sprite_animation_bench --release --locked
 The output directory must be new. It contains phase timings and complete final
 snapshot/checkpoint pairs for the static, animated, and controlled arms. Asset
 loading, texture upload, browser observation and rendering are outside this probe.
+
+## Budgeted resource transfers — 2026-10-18
+
+Native image color/data mip preparation, environment analysis and mesh bounds now
+run on decode workers. The shared renderer stages GPU transfers privately and
+publishes an entire asset only after completion. The native host caps transfers
+at 2 MiB/32 steps per turn and yields between steps after a 2 ms soft target.
+Allocation, final binding creation and material compilation are nonpreemptible;
+this does not establish a hard frame deadline or eliminate the earlier 28 ms
+native admission observation.
+
+The existing three-scene browser helper adds a procedural 1024² image (11,184,808
+transfer bytes across both mip encodings) and a 40,401-vertex grid (4,192,080 bytes).
+They span six and three bounded turns respectively, with identical staged versus
+synchronous pixels on WebGPU and WebGL. Removing either asset changes the image;
+partial cancellation preserves prior live resources and simulation checkpoints.
+[The acceptance record](gpu-upload-acceptance.json) retains per-backend timings,
+source hashes and the complete scope. Transfer-only timings compare the same
+prepared path drained in one turn against bounded turns; synchronous decode plus
+upload is reported separately. These single browser CPU-submission samples are
+not a native speedup, GPU-completion benchmark or throughput guarantee. Native
+window/performance/save-relaunch acceptance is still blocked by the locked Mac.

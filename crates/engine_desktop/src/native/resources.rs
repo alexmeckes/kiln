@@ -44,6 +44,12 @@ pub(super) struct Resources {
     dependencies: BTreeMap<String, BTreeSet<String>>,
     pub ledger: ResourceLedger,
     jobs: Vec<Job>,
+    upload: Option<Ticket>,
+    pub upload_turns: u64,
+    pub max_upload_bytes: usize,
+    pub upload_bytes: usize,
+    pub max_transfer_ms: f64,
+    pub cancelled_uploads: u64,
     retained: BTreeSet<String>,
     pub max_upload_ms: f64,
     pub loads: BTreeMap<String, u64>,
@@ -82,6 +88,12 @@ impl Resources {
                 concurrent: 2,
             })?,
             jobs: Vec::new(),
+            upload: None,
+            upload_turns: 0,
+            max_upload_bytes: 0,
+            upload_bytes: 0,
+            max_transfer_ms: 0.,
+            cancelled_uploads: 0,
             retained: BTreeSet::new(),
             max_upload_ms: 0.,
             loads: BTreeMap::new(),
@@ -184,16 +196,28 @@ impl Resources {
         if self.ledger.ready(owner) {
             return Ok(true);
         }
-        if self.jobs.is_empty() {
+        if self.jobs.is_empty() && self.upload.is_none() {
             return Err("Resource budget cannot admit the complete active/candidate set".into());
         }
         Ok(false)
     }
-    /// At most one device publication per host turn. File reads and CPU decodes
-    /// run on at most two workers; a single GPU upload/compile is nonpreemptible.
+    /// Transfers use at most 2 MiB / 32 steps per host turn and yield after
+    /// 2 ms between steps. An individual driver allocation/compile cannot be
+    /// preempted. A ticket stays reserved until publication or cancellation.
     pub fn poll(&mut self, renderer: &mut SceneRenderer, audio: &mut NativeAudio) -> Result<()> {
         self.cancel_unowned();
-        if let Some(index) = self.jobs.iter().position(|job| job.worker.is_finished()) {
+        let start = std::time::Instant::now();
+        if let Some(ticket) = &self.upload
+            && self.ledger.cancelled(ticket)
+        {
+            renderer.cancel_upload();
+            let ticket = self.upload.take().unwrap();
+            self.ledger.settle(&ticket, Err("Cancelled".into()))?;
+            self.cancelled_uploads += 1;
+        }
+        if self.upload.is_none()
+            && let Some(index) = self.jobs.iter().position(|job| job.worker.is_finished())
+        {
             let job = self.jobs.swap_remove(index);
             let result = job
                 .worker
@@ -203,41 +227,93 @@ impl Resources {
                 drop(result);
                 self.ledger.settle(&job.ticket, Err("Cancelled".into()))?;
             } else {
-                let start = std::time::Instant::now();
                 let id = &job.ticket.request.id;
-                let result = result.and_then(|payload| {
-                    match payload {
-                        Payload::Mesh(mesh) => {
-                            renderer.import_prepared_mesh(id, mesh)?;
-                        }
-                        Payload::Texture(texture) => {
-                            renderer.import_prepared_texture(id, texture)?;
-                        }
-                        Payload::Audio(clip) => {
-                            audio.insert_prepared(clip)?;
-                        }
-                        Payload::Program(bytes) => {
-                            pollster::block_on(renderer.import_material_program(id, &bytes)?)?;
-                        }
+                let admission = result.and_then(|payload| match payload {
+                    Payload::Mesh(mesh) => {
+                        renderer.begin_mesh_upload(id, mesh)?;
+                        Ok(true)
                     }
-                    let kind = &self.assets[id].kind;
-                    let decoded = if kind == "audio" {
-                        audio.resource_bytes(id)
-                    } else {
-                        renderer.resource_bytes(kind, id)
-                    };
-                    Ok((0, decoded as u64))
+                    Payload::Texture(texture) => {
+                        renderer.begin_texture_upload(id, texture)?;
+                        Ok(true)
+                    }
+                    Payload::Audio(clip) => {
+                        audio.insert_prepared(clip)?;
+                        Ok(false)
+                    }
+                    Payload::Program(bytes) => {
+                        pollster::block_on(renderer.import_material_program(id, &bytes)?)?;
+                        Ok(false)
+                    }
                 });
-                self.max_upload_ms = self
-                    .max_upload_ms
-                    .max(start.elapsed().as_secs_f64() * 1000.);
-                self.ledger.settle(&job.ticket, result)?;
-                // Failed admission may have populated a partial device cache.
-                // Force reconciliation even if the successful ID set is unchanged.
-                self.reconcile(renderer, audio, true)?;
+                match admission {
+                    Ok(true) => self.upload = Some(job.ticket),
+                    result => {
+                        self.settle_device(job.ticket, result.map(|_| ()), renderer, audio)?
+                    }
+                }
             }
         }
+        if self.upload.is_some() {
+            let transfer_start = std::time::Instant::now();
+            let mut bytes = 0;
+            for _ in 0..32 {
+                let remaining = 2 * 1024 * 1024 - bytes;
+                if remaining < 16 * 1024 || start.elapsed().as_secs_f64() >= 0.002 {
+                    break;
+                }
+                match renderer.advance_upload(remaining.min(256 * 1024)) {
+                    Ok(progress) => {
+                        bytes += progress.bytes;
+                        if progress.metadata.is_some() {
+                            let ticket = self.upload.take().unwrap();
+                            self.settle_device(ticket, Ok(()), renderer, audio)?;
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        renderer.cancel_upload();
+                        let ticket = self.upload.take().unwrap();
+                        self.settle_device(ticket, Err(error), renderer, audio)?;
+                        break;
+                    }
+                }
+            }
+            self.upload_turns += 1;
+            self.upload_bytes += bytes;
+            self.max_upload_bytes = self.max_upload_bytes.max(bytes);
+            self.max_transfer_ms = self
+                .max_transfer_ms
+                .max(transfer_start.elapsed().as_secs_f64() * 1000.);
+        }
+        self.max_upload_ms = self
+            .max_upload_ms
+            .max(start.elapsed().as_secs_f64() * 1000.);
         self.start(renderer, audio)
+    }
+    fn settle_device(
+        &mut self,
+        ticket: Ticket,
+        result: Result<()>,
+        renderer: &mut SceneRenderer,
+        audio: &mut NativeAudio,
+    ) -> Result<()> {
+        let id = &ticket.request.id;
+        let kind = &self.assets[id].kind;
+        let result = result.map(|()| {
+            (
+                0,
+                if kind == "audio" {
+                    audio.resource_bytes(id)
+                } else {
+                    renderer.resource_bytes(kind, id)
+                } as u64,
+            )
+        });
+        self.ledger.settle(&ticket, result)?;
+        // Failed admission can have populated a partial cache. Reconcile even
+        // when the set of successfully retained IDs has not changed.
+        self.reconcile(renderer, audio, true)
     }
     /// Reserve/start workers without publishing a second completed payload in
     /// the same host turn (a turn may execute several fixed simulation ticks).

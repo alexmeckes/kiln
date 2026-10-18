@@ -1,3 +1,4 @@
+import { checkResourceUploads } from '/__uploads.mjs';
 import init, {
   initialize,
   WasmSimulation,
@@ -42,6 +43,11 @@ window.ready = (async () => {
   });
   let saved;
   window.fixture = {
+    async uploads() {
+      const result = await checkResourceUploads(renderer, simulation, WasmSimulation);
+      retainRenderAssets(renderer, [simulation]);
+      return result;
+    },
     async replay(trace) {
       const states = [],
         memory = [];

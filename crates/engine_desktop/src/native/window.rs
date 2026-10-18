@@ -938,6 +938,15 @@ impl HostLoop {
                 "resources":self.player.resources.ledger.status(),
                 "resource_loads":self.player.resources.loads,
                 "max_resource_upload_ms":self.player.resources.max_upload_ms,
+                "resource_uploads":{
+                    "turns":self.player.resources.upload_turns,
+                    "bytes":self.player.resources.upload_bytes,
+                    "max_bytes_per_turn":self.player.resources.max_upload_bytes,
+                    "byte_budget":2 * 1024 * 1024,
+                    "soft_time_budget_ms":2,
+                    "max_transfer_ms":self.player.resources.max_transfer_ms,
+                    "cancelled":self.player.resources.cancelled_uploads,
+                },
                 "elapsed_seconds":self.start.elapsed().as_secs_f64(), "final":self.player.runtime.observation().ok(),
             });
             if let Err(error) = write_report(path, &report) {

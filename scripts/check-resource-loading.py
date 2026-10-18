@@ -50,6 +50,9 @@ def execute(output, skip_build, report):
         check(r['resident_encoded'] + r['reserved_encoded'] <= r['budget']['encoded'], 'Encoded budget exceeded')
         check(r['resident_decoded'] + r['reserved_decoded'] <= r['budget']['decoded'], 'Decoded budget exceeded')
         check(r['in_flight'] <= r['budget']['concurrent'], 'Worker bound exceeded')
+    uploads = native['resource_uploads']
+    check(uploads['turns'] > 0 and uploads['bytes'] > 0, 'No staged native transfers')
+    check(uploads['max_bytes_per_turn'] <= uploads['byte_budget'], 'Native upload byte cap exceeded')
     assets = read(resources / 'player/assets.index.json')
     common = '3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134'
     audio = next(a['asset_id'] for a in assets if a['kind'] == 'audio')
@@ -58,7 +61,7 @@ def execute(output, skip_build, report):
     visits = [e['resources']['resident_decoded'] for e in native['trace'] if e['operation']['op'] == 'travel' and e['state']['session']['active_scene'].endswith('000000000003')]
     check(len(set(visits)) == 1, 'Repeated C visits grow residency')
     run(output, ['node', 'scripts/check-resource-loading-browser.mjs', '--output', output / 'browser', '--resources', resources, '--native', output / 'native.json'], 'browser', timeout=600)
-    report.update(passed=True, native=helper.artifact_identity(binary), wasm=helper.artifact_identity(ROOT / 'web/pkg/engine_web_bg.wasm'), states=len(native['trace']), resources=native['resources'], loads=native['resource_loads'], max_upload_ms=native['max_resource_upload_ms'])
+    report.update(passed=True, native=helper.artifact_identity(binary), wasm=helper.artifact_identity(ROOT / 'web/pkg/engine_web_bg.wasm'), states=len(native['trace']), resources=native['resources'], loads=native['resource_loads'], max_upload_ms=native['max_resource_upload_ms'], uploads=uploads)
 
 
 def main():

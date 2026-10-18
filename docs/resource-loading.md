@@ -87,11 +87,42 @@ catch-up simulation ticks accumulate during admission. Pending host jobs are
 never saved: restoring a save reconstructs ownership from the validated runtime.
 An in-flight world transition must first commit or cancel before saving.
 
-At most one completed resource publishes to devices per host turn. GPU upload
-and material compilation remain nonpreemptible device-thread operations; reports
-include their maximum duration. Cancellation is cooperative between bounded
-read/decode operations. Window teardown joins every worker instead of detaching
-it. These contracts do not promise seamless streaming or zero-frame stalls.
+### Budgeted device transfers
+
+Native image mip preparation (both color/data encodings), environment analysis
+and mesh bounds run on decode workers. The renderer then keeps one private
+pending import. It transfers whole image rows and aligned vertex/index ranges;
+a partial mesh or texture is never discoverable or drawable as a live asset.
+Completion publishes the entire asset atomically. Cancellation drops staged
+handles and preserves any previous live entry. Cache limits are checked before
+staging and again at publication. The resource ticket keeps its reservation
+until publication or cancellation settles, so CPU completion cannot free its
+budget early.
+
+Each native host turn transfers at most **2 MiB**, in at most **32 steps** of
+at most **256 KiB** each. Between steps it yields after a **2 ms soft target**.
+Allocation and final publication count as steps even when they transfer no bytes.
+GPU allocation, final binding creation and material compilation remain
+nonpreemptible device-thread work; these limits do not guarantee a 2 ms wall-clock
+maximum or eliminate the earlier recorded 28 ms device-admission spike.
+The old scene remains drawable during travel; optional warm loading runs while
+simulation plays, while required prepared travel/save admission retains its
+existing simulation pause and source guards.
+
+`SceneRenderer::begin_mesh_upload` / `begin_texture_upload` accept worker-prepared
+data. `advance_upload(byte_budget)` performs one allocation, transfer or final
+publication; its receipt reports bytes and optional completion metadata. A step
+budget must be 16 KiB–2 MiB so even a maximum-width texture row fits.
+`cancel_upload()` discards the partial import. Only one import can be pending per
+renderer. Existing synchronous import APIs drain this same path before returning.
+The Wasm adapter exposes the incremental API too, with synchronous CPU decoding;
+shipped browser loading still uses its existing synchronous admission flow.
+
+Reports include transfer turns, total/max bytes per turn, maximum transfer-turn
+time, overall maximum admission time and partial-upload cancellation count.
+These are device observations outside saves. Cancellation is cooperative between
+bounded operations; teardown joins every worker instead of detaching it.
+These contracts do not promise seamless streaming or zero-frame stalls.
 Native streamed terrain/tile pages remain unsupported by native content admission.
 
 ## Verification
@@ -111,6 +142,12 @@ The browser proof replays the complete native authoritative states on WebGPU and
 WebGL and injects delayed/corrupt responses through the actual Wasm ledger.
 Ledger tests separately cover pinned budget exhaustion, late/duplicate tickets,
 explicit retries, atomic ownership errors and repeated three-scene ownership.
+The browser helper also uploads a procedural 1024² image and a 40,401-vertex grid
+through the shared renderer on both backends. It checks multi-turn byte bounds,
+partial cancellation, preservation of an existing asset, staged/synchronous
+metadata and pixels, and an unchanged simulation checkpoint. Timings separate
+staged device work, same-path unbudgeted device work, and synchronous decode plus
+upload; they are browser measurements, not native window performance evidence.
 
 Use `--skip-build` only for iteration; it explicitly does not establish freshness.
 The helper reuses SDK caches, creates no game project, reaps child process groups
@@ -122,3 +159,7 @@ not Windows execution, audible speakers, pixel identity or memory benchmarking.
 The [acceptance record](resource-loading-acceptance.json) distinguishes passing
 browser/unit/package checks from the final native window/relaunch checks still
 pending a Mac unlock. An earlier native GPU iteration is retained separately.
+
+The [GPU upload follow-up](gpu-upload-acceptance.json) records the current staged
+transfer checks and diagnostic timings separately; native window/save-relaunch
+acceptance remains pending.

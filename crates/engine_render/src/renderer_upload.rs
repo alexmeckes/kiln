@@ -1,0 +1,437 @@
+//! Incremental device transfers. Partial resources are private to this renderer;
+//! dropping the pending import cancels it without replacing a live cache entry.
+use super::*;
+use std::collections::VecDeque;
+
+/// One bounded transfer/allocation/publication step. `metadata` is present only
+/// after the complete asset has been atomically published.
+pub struct UploadProgress {
+    pub bytes: usize,
+    pub metadata: Option<String>,
+}
+struct ImageWork {
+    key: usize,
+    srgb: bool,
+    image: texture::Image,
+    texture: Option<wgpu::Texture>,
+    level: usize,
+    row: u32,
+}
+struct MeshWork {
+    source: Option<glb::ImportedPrimitive>,
+    mesh: Option<Mesh>,
+    bounds: (Vec3, Vec3),
+    offset: usize,
+    indices: bool,
+}
+enum Work {
+    Image(ImageWork),
+    Mesh(Box<MeshWork>),
+}
+enum Output {
+    Mesh {
+        asset: Asset,
+        descriptors: BTreeMap<usize, glb::ImportedTexture>,
+    },
+    Texture {
+        environment: environment::ImageLighting,
+        bytes: usize,
+    },
+}
+pub(super) struct PendingUpload {
+    id: String,
+    metadata: String,
+    work: VecDeque<Work>,
+    views: BTreeMap<(usize, bool), wgpu::TextureView>,
+    output: Output,
+}
+impl PendingUpload {
+    fn image_work(key: usize, image: texture::Image, srgb: bool) -> Work {
+        Work::Image(ImageWork {
+            key,
+            srgb,
+            image,
+            texture: None,
+            level: 0,
+            row: 0,
+        })
+    }
+    pub(super) fn texture(id: &str, metadata: String, prepared: PreparedTexture) -> Self {
+        let bytes = prepared.image.bytes() * 2;
+        Self {
+            id: id.into(),
+            metadata,
+            work: VecDeque::from([
+                Self::image_work(0, prepared.image, true),
+                Self::image_work(0, prepared.linear, false),
+            ]),
+            views: BTreeMap::new(),
+            output: Output::Texture {
+                environment: prepared.environment,
+                bytes,
+            },
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn mesh(
+        id: &str,
+        metadata: String,
+        parsed: glb::ImportedAsset,
+        mut linear: BTreeMap<usize, texture::Image>,
+        bounds: Vec<(Vec3, Vec3)>,
+        bytes: usize,
+        resident_bytes: usize,
+        texture_bytes: usize,
+    ) -> Self {
+        let mut work = VecDeque::new();
+        for (key, image) in parsed.images {
+            work.push_back(Self::image_work(key, image, true));
+            work.push_back(Self::image_work(key, linear.remove(&key).unwrap(), false));
+        }
+        for (source, bounds) in parsed.primitives.into_iter().zip(bounds) {
+            work.push_back(Work::Mesh(Box::new(MeshWork {
+                source: Some(source),
+                mesh: None,
+                bounds,
+                offset: 0,
+                indices: false,
+            })));
+        }
+        Self {
+            id: id.into(),
+            metadata,
+            work,
+            views: BTreeMap::new(),
+            output: Output::Mesh {
+                descriptors: parsed.textures,
+                asset: Asset {
+                    nodes: parsed.nodes,
+                    skins: parsed.skins,
+                    parts: Vec::new(),
+                    min: parsed.min,
+                    max: parsed.max,
+                    bytes,
+                    resident_bytes,
+                    texture_bytes,
+                    textures: BTreeMap::new(),
+                },
+            },
+        }
+    }
+    fn step(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: usize) -> usize {
+        let (bytes, done) = match self.work.front_mut().unwrap() {
+            Work::Image(work) => work.step(device, queue, budget),
+            Work::Mesh(work) => work.step(device, queue, budget),
+        };
+        if done {
+            match self.work.pop_front().unwrap() {
+                Work::Image(work) => {
+                    self.views.insert(
+                        (work.key, work.srgb),
+                        work.texture.unwrap().create_view(&Default::default()),
+                    );
+                }
+                Work::Mesh(work) => {
+                    if let Output::Mesh { asset, .. } = &mut self.output {
+                        asset.parts.push(work.mesh.unwrap());
+                    }
+                }
+            }
+        }
+        bytes
+    }
+    fn publish(self, renderer: &mut SceneRenderer) -> Result<String, RenderError> {
+        match self.output {
+            Output::Mesh {
+                mut asset,
+                descriptors,
+            } => {
+                // Recheck against live caches: another public operation may have
+                // imported assets between steps. Never evict active data to fit.
+                renderer.check_texture_budget(asset.texture_bytes, descriptors.len())?;
+                let resident: usize = renderer.assets.values().map(|a| a.resident_bytes).sum();
+                let source: usize = renderer
+                    .assets
+                    .iter()
+                    .filter(|(id, _)| **id != self.id)
+                    .map(|(_, a)| a.bytes)
+                    .sum();
+                let parts: usize = renderer.assets.values().map(|a| a.parts.len()).sum();
+                if resident + asset.resident_bytes > 128 * 1024 * 1024
+                    || source + asset.bytes > 128 * 1024 * 1024
+                    || parts + asset.parts.len() > 8192
+                {
+                    return Err(error("Mesh cache changed during staged admission"));
+                }
+                asset.textures = descriptors
+                    .into_iter()
+                    .map(|(id, descriptor)| {
+                        (
+                            id,
+                            GpuTexture {
+                                srgb: self.views[&(descriptor.image, true)].clone(),
+                                linear: self.views[&(descriptor.image, false)].clone(),
+                                sampler: texture_gpu::create_sampler(
+                                    &renderer.device,
+                                    descriptor.sampler,
+                                ),
+                            },
+                        )
+                    })
+                    .collect();
+                renderer.assets.insert(self.id, asset);
+            }
+            Output::Texture { environment, bytes } => {
+                renderer.check_texture_budget(bytes, 3)?;
+                let view = &self.views[&(0, true)];
+                let sampler = |linear| texture::Sampler {
+                    u: texture::Wrap::Clamp,
+                    v: texture::Wrap::Clamp,
+                    mag_linear: linear,
+                    min_linear: linear,
+                    mip_linear: false,
+                    mipmaps: false,
+                };
+                let asset = TextureAsset {
+                    environment,
+                    bytes,
+                    maps: GpuTexture {
+                        srgb: view.clone(),
+                        linear: self.views[&(0, false)].clone(),
+                        sampler: texture_gpu::create_sampler(
+                            &renderer.device,
+                            texture::Sampler::default(),
+                        ),
+                    },
+                    sprite_nearest: texture_gpu::bind(
+                        &renderer.device,
+                        &renderer.texture_layout,
+                        view,
+                        sampler(false),
+                    ),
+                    sprite_linear: texture_gpu::bind(
+                        &renderer.device,
+                        &renderer.texture_layout,
+                        view,
+                        sampler(true),
+                    ),
+                };
+                renderer.textures.insert(self.id, asset);
+            }
+        }
+        renderer.materials.clear();
+        Ok(self.metadata)
+    }
+}
+impl ImageWork {
+    fn step(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: usize) -> (usize, bool) {
+        let first = &self.image.levels[0];
+        if self.texture.is_none() {
+            self.texture = Some(device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Staged material image"),
+                size: wgpu::Extent3d {
+                    width: first.width,
+                    height: first.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: self.image.levels.len() as u32,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: if self.srgb {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                },
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            }));
+            return (0, false);
+        }
+        let mip = &self.image.levels[self.level];
+        let (rows, bytes) = texture_rows(mip.width, mip.height - self.row, budget);
+        let offset = self.row as usize * mip.width as usize * 4;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: self.texture.as_ref().unwrap(),
+                mip_level: self.level as u32,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: self.row,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &mip.rgba[offset..offset + bytes],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(mip.width * 4),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width: mip.width,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.row += rows;
+        if self.row == mip.height {
+            self.level += 1;
+            self.row = 0;
+        }
+        (bytes, self.level == self.image.levels.len())
+    }
+}
+impl MeshWork {
+    fn step(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, budget: usize) -> (usize, bool) {
+        if let Some(p) = self.source.take() {
+            debug_assert_eq!(p.double_sided, p.features.double_sided);
+            let buffer = |label, size, usage| {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            };
+            self.mesh = Some(Mesh {
+                vertices: buffer(
+                    "Staged vertices",
+                    (p.vertices.len() * std::mem::size_of::<Vertex>()) as u64,
+                    wgpu::BufferUsages::VERTEX,
+                ),
+                indices: buffer(
+                    "Staged indices",
+                    (p.indices.len() * 4) as u64,
+                    wgpu::BufferUsages::INDEX,
+                ),
+                count: p.indices.len() as u32,
+                cpu_vertices: p.vertices,
+                triangles: p.indices,
+                local_bounds: self.bounds,
+                morph_targets: p.morph_targets,
+                morph_weights: p.morph_weights,
+                node: Some(p.node),
+                source_world: p.source_world,
+                color: p.color,
+                roughness: p.roughness,
+                metallic: p.metallic,
+                color_texture: p.color_texture,
+                normal_texture: p.normal_texture,
+                metallic_roughness_texture: p.metallic_roughness_texture,
+                emissive_texture: p.emissive_texture,
+                occlusion_texture: p.occlusion_texture,
+                features: p.features,
+                has_uv: p.has_uv,
+                has_uv1: p.has_uv1,
+            });
+            return (0, false);
+        }
+        let mesh = self.mesh.as_ref().unwrap();
+        let (buffer, data): (_, &[u8]) = if self.indices {
+            (&mesh.indices, bytemuck::cast_slice(&mesh.triangles))
+        } else {
+            (&mesh.vertices, bytemuck::cast_slice(&mesh.cpu_vertices))
+        };
+        let bytes = buffer_bytes(data.len() - self.offset, budget);
+        if bytes > 0 {
+            queue.write_buffer(
+                buffer,
+                self.offset as u64,
+                &data[self.offset..self.offset + bytes],
+            );
+        }
+        self.offset += bytes;
+        if self.offset == data.len() {
+            if self.indices {
+                return (bytes, true);
+            }
+            self.indices = true;
+            self.offset = 0;
+        }
+        (bytes, false)
+    }
+}
+fn texture_rows(width: u32, remaining: u32, budget: usize) -> (u32, usize) {
+    let stride = width as usize * 4;
+    let rows = remaining.min((budget / stride) as u32);
+    (rows, rows as usize * stride)
+}
+fn buffer_bytes(remaining: usize, budget: usize) -> usize {
+    remaining.min(budget / 4 * 4)
+}
+impl SceneRenderer {
+    pub(super) fn require_upload_idle(&self) -> Result<(), RenderError> {
+        if self.pending_upload.is_some() {
+            Err(error("A render upload is already pending"))
+        } else {
+            Ok(())
+        }
+    }
+    /// Discard partial device resources; the prior live asset remains unchanged.
+    pub fn cancel_upload(&mut self) {
+        self.pending_upload = None;
+    }
+    /// At most one allocation, byte transfer, or final publication. The budget
+    /// must fit a maximum-width image row (16 KiB), and never exceeds 2 MiB.
+    /// Driver allocation and final binding creation are not time-preemptible.
+    pub fn advance_upload(&mut self, byte_budget: usize) -> Result<UploadProgress, RenderError> {
+        if !(16 * 1024..=2 * 1024 * 1024).contains(&byte_budget) {
+            return Err(error("Upload step budget must be 16 KiB through 2 MiB"));
+        }
+        let mut pending = self
+            .pending_upload
+            .take()
+            .ok_or_else(|| error("No render upload pending"))?;
+        if pending.work.is_empty() {
+            return pending.publish(self).map(|metadata| UploadProgress {
+                bytes: 0,
+                metadata: Some(metadata),
+            });
+        }
+        let bytes = pending.step(&self.device, &self.queue, byte_budget);
+        self.pending_upload = Some(pending);
+        Ok(UploadProgress {
+            bytes,
+            metadata: None,
+        })
+    }
+    pub(super) fn finish_upload_synchronously(&mut self) -> Result<String, RenderError> {
+        loop {
+            if let Some(metadata) = self.advance_upload(2 * 1024 * 1024)?.metadata {
+                return Ok(metadata);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn texture_chunks_cover_odd_rows_and_all_mips_within_budget() {
+        for width in [1, 3, 255, 1025, 4096] {
+            for budget in [16384, 65537, 262144] {
+                let mut remaining = 4096;
+                let mut total = 0;
+                while remaining > 0 {
+                    let (rows, bytes) = texture_rows(width, remaining, budget);
+                    assert!(rows > 0 && bytes <= budget);
+                    remaining -= rows;
+                    total += bytes;
+                }
+                assert_eq!(total, width as usize * 4096 * 4);
+            }
+        }
+    }
+    #[test]
+    fn buffer_chunks_preserve_alignment_and_tail() {
+        for size in [0, 4, 262140, 262144, 262148, 1_048_580] {
+            let mut remaining = size;
+            while remaining > 0 {
+                let bytes = buffer_bytes(remaining, 262147);
+                assert!(bytes > 0 && bytes <= 262147 && bytes % 4 == 0);
+                remaining -= bytes;
+            }
+        }
+    }
+}

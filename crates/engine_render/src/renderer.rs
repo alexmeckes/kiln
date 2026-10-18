@@ -71,6 +71,8 @@ mod ui_overlay;
 /// CPU-only decoded data. Hosts may create these on background workers; GPU
 /// upload and cache publication remain on the renderer's owning thread.
 pub struct PreparedMesh {
+    linear_images: BTreeMap<usize, texture::Image>,
+    bounds: Vec<(Vec3, Vec3)>,
     source_bytes: usize,
     parsed: glb::ImportedAsset,
 }
@@ -79,18 +81,44 @@ impl PreparedMesh {
         if bytes.len() > engine_assets::MAX_GLB_BYTES {
             return Err("Mesh source exceeds limit".into());
         }
+        let parsed = glb::parse(bytes)?;
+        let linear_images = parsed
+            .images
+            .iter()
+            .map(|(id, image)| (*id, texture::linear_image(image)))
+            .collect();
+        let bounds = parsed
+            .primitives
+            .iter()
+            .map(|p| skin::bounds(p.vertices.iter().map(|v| Vec3::from_array(v.position))).unwrap())
+            .collect();
         Ok(Self {
             source_bytes: bytes.len(),
-            parsed: glb::parse(bytes)?,
+            parsed,
+            linear_images,
+            bounds,
         })
     }
 }
-pub struct PreparedTexture(texture::Image);
+pub struct PreparedTexture {
+    image: texture::Image,
+    linear: texture::Image,
+    environment: environment::ImageLighting,
+}
 impl PreparedTexture {
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
-        texture::decode(bytes).map(Self)
+        let image = texture::decode(bytes)?;
+        Ok(Self {
+            linear: texture::linear_image(&image),
+            environment: environment::analyze(&image),
+            image,
+        })
     }
 }
+
+#[path = "renderer_upload.rs"]
+mod upload;
+pub use upload::UploadProgress;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -165,7 +193,6 @@ struct Mesh {
     node: Option<usize>,
     source_world: Mat4,
     local_bounds: (Vec3, Vec3),
-    double_sided: bool,
     triangles: Vec<u32>,
     color: [f32; 3],
     roughness: f32,
@@ -288,6 +315,7 @@ struct ScenePipelines {
 }
 
 pub struct SceneRenderer {
+    pending_upload: Option<upload::PendingUpload>,
     #[cfg(target_arch = "wasm32")]
     canvas: web_sys::HtmlCanvasElement,
     #[cfg(not(target_arch = "wasm32"))]
@@ -994,6 +1022,7 @@ impl SceneRenderer {
             selected: String::new(),
             fault,
             frame_count: 0,
+            pending_upload: None,
             light_count: 0,
             max_dimension,
             shadow_size,
@@ -1485,6 +1514,16 @@ impl SceneRenderer {
         asset_id: &str,
         prepared: PreparedMesh,
     ) -> Result<String, RenderError> {
+        self.begin_mesh_upload(asset_id, prepared)?;
+        self.finish_upload_synchronously()
+    }
+    /// Begin an isolated import. Nothing is visible until advance_upload completes.
+    pub fn begin_mesh_upload(
+        &mut self,
+        asset_id: &str,
+        prepared: PreparedMesh,
+    ) -> Result<(), RenderError> {
+        self.require_upload_idle()?;
         if asset_id.len() != 64
             || !asset_id
                 .bytes()
@@ -1508,6 +1547,8 @@ impl SceneRenderer {
         let PreparedMesh {
             source_bytes,
             parsed,
+            linear_images,
+            bounds,
         } = prepared;
         let texture_bytes: usize = parsed.images.values().map(|image| image.bytes() * 2).sum();
         self.check_texture_budget(texture_bytes, parsed.textures.len())?;
@@ -1586,84 +1627,17 @@ impl SceneRenderer {
             "textures":parsed.textures.len(), "images":parsed.images.len(),
             "texture_gpu_bytes":texture_bytes, "warnings":parsed.warnings
         }).to_string();
-        // A decoded image may be used in both color and data roles. Their mip chains
-        // differ, so upload/account both encodings rather than reinterpreting sRGB data.
-        let views: BTreeMap<usize, (wgpu::TextureView, wgpu::TextureView)> = parsed
-            .images
-            .iter()
-            .map(|(id, image)| {
-                (
-                    *id,
-                    (
-                        texture_gpu::upload(&self.device, &self.queue, image),
-                        texture_gpu::upload_encoded(
-                            &self.device,
-                            &self.queue,
-                            &texture::linear_image(image),
-                            false,
-                        ),
-                    ),
-                )
-            })
-            .collect();
-        let textures = parsed
-            .textures
-            .into_iter()
-            .map(|(id, descriptor)| {
-                (
-                    id,
-                    GpuTexture {
-                        srgb: views[&descriptor.image].0.clone(),
-                        linear: views[&descriptor.image].1.clone(),
-                        sampler: texture_gpu::create_sampler(&self.device, descriptor.sampler),
-                    },
-                )
-            })
-            .collect();
-        let parts = parsed
-            .primitives
-            .into_iter()
-            .map(|p| {
-                let mut part = mesh(
-                    &self.device,
-                    p.vertices,
-                    p.indices,
-                    p.color,
-                    p.roughness,
-                    p.metallic,
-                );
-                part.node = Some(p.node);
-                part.morph_targets = p.morph_targets;
-                part.morph_weights = p.morph_weights;
-                part.source_world = p.source_world;
-                part.double_sided = p.double_sided;
-                part.color_texture = p.color_texture;
-                part.normal_texture = p.normal_texture;
-                part.metallic_roughness_texture = p.metallic_roughness_texture;
-                part.emissive_texture = p.emissive_texture;
-                part.occlusion_texture = p.occlusion_texture;
-                part.has_uv1 = p.has_uv1;
-                part.features = p.features;
-                part.has_uv = p.has_uv;
-                part
-            })
-            .collect();
-        self.assets.insert(
-            asset_id.into(),
-            Asset {
-                nodes: parsed.nodes,
-                skins: parsed.skins,
-                parts,
-                min: parsed.min,
-                max: parsed.max,
-                bytes: source_bytes,
-                resident_bytes,
-                textures,
-                texture_bytes,
-            },
-        );
-        self.materials.clear();
-        Ok(metadata)
+        self.pending_upload = Some(upload::PendingUpload::mesh(
+            asset_id,
+            metadata,
+            parsed,
+            linear_images,
+            bounds,
+            source_bytes,
+            resident_bytes,
+            texture_bytes,
+        ));
+        Ok(())
     }
     /// Device-cache observation only. No simulation, decoding or allocation.
     pub fn has_render_asset(&self, kind: &str, id: &str) -> Result<bool, RenderError> {
@@ -1683,6 +1657,15 @@ impl SceneRenderer {
         asset_id: &str,
         prepared: PreparedTexture,
     ) -> Result<String, RenderError> {
+        self.begin_texture_upload(asset_id, prepared)?;
+        self.finish_upload_synchronously()
+    }
+    pub fn begin_texture_upload(
+        &mut self,
+        asset_id: &str,
+        prepared: PreparedTexture,
+    ) -> Result<(), RenderError> {
+        self.require_upload_idle()?;
         if asset_id.len() != 64
             || !asset_id
                 .bytes()
@@ -1692,48 +1675,15 @@ impl SceneRenderer {
                 "Texture asset ID must be a 64-character lowercase SHA-256 identifier",
             ));
         }
-        let PreparedTexture(image) = prepared;
+        let image = &prepared.image;
         self.check_texture_budget(image.bytes() * 2, 3)?;
         let first = &image.levels[0];
         if first.width > self.max_dimension || first.height > self.max_dimension {
             return Err(error("Texture exceeds this adapter's maximum dimension"));
         }
         let metadata = serde_json::json!({"asset_id":asset_id,"width":first.width,"height":first.height,"mip_levels":image.levels.len(),"gpu_bytes":image.bytes() * 2,"color_space":"sRGB color + linear data copies","has_alpha":image.has_alpha,"warnings":[]}).to_string();
-        let view = texture_gpu::upload(&self.device, &self.queue, &image);
-        let maps = GpuTexture {
-            srgb: view.clone(),
-            linear: texture_gpu::upload_encoded(
-                &self.device,
-                &self.queue,
-                &texture::linear_image(&image),
-                false,
-            ),
-            sampler: texture_gpu::create_sampler(&self.device, texture::Sampler::default()),
-        };
-        let sampler = |linear| texture::Sampler {
-            u: texture::Wrap::Clamp,
-            v: texture::Wrap::Clamp,
-            mag_linear: linear,
-            min_linear: linear,
-            mip_linear: false,
-            mipmaps: false,
-        };
-        let sprite_nearest =
-            texture_gpu::bind(&self.device, &self.texture_layout, &view, sampler(false));
-        let sprite_linear =
-            texture_gpu::bind(&self.device, &self.texture_layout, &view, sampler(true));
-        self.textures.insert(
-            asset_id.into(),
-            TextureAsset {
-                environment: environment::analyze(&image),
-                maps,
-                sprite_nearest,
-                sprite_linear,
-                bytes: image.bytes() * 2,
-            },
-        );
-        self.materials.clear();
-        Ok(metadata)
+        self.pending_upload = Some(upload::PendingUpload::texture(asset_id, metadata, prepared));
+        Ok(())
     }
     /// Reference sets let the host retain old + candidate assets during admission,
     /// then release unreachable GPU/CPU caches after commit or cancellation.
@@ -4587,7 +4537,6 @@ fn mesh(
         morph_weights: Vec::new(),
         node: None,
         source_world: Mat4::IDENTITY,
-        double_sided: false,
         triangles: indices,
         color,
         roughness,
