@@ -1,7 +1,8 @@
-//! Optional desktop packaging around the exact standalone player export.
+//! Desktop packaging around shared, admitted standalone content.
 //!
 //! Native shells own a window and local content transport. They never reimplement
-//! gameplay, select a different application build or admit authoring routes.
+//! gameplay, select a different application build or admit authoring routes. The
+//! native backend links the project's Rust factory and the shared renderer.
 
 use crate::{
     CliError,
@@ -16,6 +17,9 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+mod android;
+mod ios;
+mod native_check;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +28,8 @@ pub enum ExportTarget {
     Web,
     Macos,
     Windows,
+    Android,
+    Ios,
 }
 
 impl ExportTarget {
@@ -33,13 +39,23 @@ impl ExportTarget {
             Self::Web => "web",
             Self::Macos => "macos",
             Self::Windows => "windows",
+            Self::Android => "android",
+            Self::Ios => "ios",
         }
     }
 
     fn validate_host(self) -> Result<(), CliError> {
         let required = match self {
             Self::Web => return Ok(()),
-            Self::Macos => "macos",
+            Self::Android if cfg!(any(target_os = "macos", target_os = "linux")) => return Ok(()),
+            Self::Android => {
+                return Err(CliError::new(
+                    "export_target_unavailable",
+                    "Initial Android exports require a macOS or Linux build host",
+                    json!({"target":self,"host_os":std::env::consts::OS}),
+                ));
+            }
+            Self::Macos | Self::Ios => "macos",
             Self::Windows => "windows",
         };
         if std::env::consts::OS != required {
@@ -60,6 +76,29 @@ pub enum DesktopBackend {
     #[default]
     Webgl,
     Webgpu,
+    Native,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum IosPlatform {
+    #[default]
+    Simulator,
+    Device,
+}
+impl IosPlatform {
+    pub(crate) fn triple(self) -> &'static str {
+        match self {
+            Self::Simulator => "aarch64-apple-ios-sim",
+            Self::Device => "aarch64-apple-ios",
+        }
+    }
+    pub(crate) fn sdk(self) -> &'static str {
+        match self {
+            Self::Simulator => "iphonesimulator",
+            Self::Device => "iphoneos",
+        }
+    }
 }
 
 /// Transport-independent export settings. Omitted settings preserve web exports.
@@ -68,9 +107,12 @@ pub enum DesktopBackend {
 pub struct ExportOptions {
     #[arg(long, value_enum, default_value = "web")]
     pub target: ExportTarget,
+    /// iOS destination: simulator (default) or unsigned arm64 device app.
+    #[arg(long, value_enum)]
+    pub ios_platform: Option<IosPlatform>,
     #[arg(long)]
     pub app_name: Option<String>,
-    /// Stable reverse-DNS identity for desktop saves, for example com.example.game.
+    /// Stable reverse-DNS identity for packaged saves, for example com.example.game.
     #[arg(long)]
     pub app_id: Option<String>,
     #[arg(long)]
@@ -88,21 +130,24 @@ pub fn targets() -> Value {
     json!({
         "default":"web", "host":{"os":host,"arch":std::env::consts::ARCH},
         "targets":[
+            {"target":"ios","label":"iOS native app","available":host == "macos","runtime_requirement":"iOS 16+, arm64 Metal; single scene","signing":"ad-hoc Simulator app or unsigned device app; device installation requires Apple signing"},
+            {"target":"android","label":"Android development APK","available":cfg!(any(target_os = "macos", target_os = "linux")),"reason":"Requires Android SDK 35, NDK 29, Java 17 and the Rust arm64 Android target","runtime_requirement":"Android API 26+, Vulkan; initial single-scene native player","signing":"local development key; not store distribution"},
             {"target":"web","label":"Web","available":true,"reason":null,"runtime_requirement":"Browser with WebGL2 or WebGPU"},
-            {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; system WKWebView"},
-            {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later with WebView2 Runtime"}
+            {"target":"macos","label":"macOS app","available":host == "macos","reason":if host == "macos" {None} else {Some("Build this target on macOS")},"runtime_requirement":"macOS 13 or later; native GPU/audio or system WKWebView"},
+            {"target":"windows","label":"Windows app","available":host == "windows","reason":if host == "windows" {None} else {Some("Build this target on Windows")},"runtime_requirement":"Windows 10 or later; native GPU/audio or WebView2 Runtime"}
         ],
-        "desktop":{"signing":"unsigned","backend_default":"webgl","app_id_required":true,"cross_compilation":false,"architecture":"host"}
+        "desktop":{"signing":"unsigned","backend_default":"webgl","app_id_required":true,"cross_compilation":false,"architecture":"host","backends":["webgl","webgpu","auto","native"],"native_runtime":"Rust simulation and wgpu; bounded native device capabilities"}
     })
 }
 
 pub fn options_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"properties":{
-        "target":{"type":"string","enum":["web","macos","windows"],"default":"web"},
-        "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional desktop display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
-        "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for desktop: stable lowercase reverse-DNS identity. Changing it changes local save storage."},
+        "target":{"type":"string","enum":["web","macos","windows","android","ios"],"default":"web"},
+        "ios_platform":{"type":"string","enum":["simulator","device"],"description":"iOS only; defaults to simulator. Device app is unsigned."},
+        "app_name":{"type":"string","minLength":1,"maxLength":80,"description":"Optional packaged app display and bundle name. ASCII letters, digits, spaces, periods, hyphens and underscores."},
+        "app_id":{"type":"string","minLength":3,"maxLength":200,"description":"Required for packaged apps: stable lowercase reverse-DNS identity. Android segments cannot contain hyphens. Changing it changes local save storage."},
         "app_version":{"type":"string","maxLength":32,"default":"0.1.0","description":"Three nonnegative numeric components, for example 1.0.0."},
-        "backend":{"type":"string","enum":["auto","webgl","webgpu"],"default":"webgl"},
+        "backend":{"type":"string","enum":["auto","webgl","webgpu","native"],"default":"webgl"},
         "width":{"type":"integer","minimum":320,"maximum":8192,"default":1280},
         "height":{"type":"integer","minimum":240,"maximum":8192,"default":720}
     }})
@@ -126,6 +171,23 @@ impl Project {
         // Cheap rejection precedes dispatch: unsupported targets and existing
         // output never trigger an expensive application or shell build.
         options.target.validate_host()?;
+        if options.target != ExportTarget::Ios && options.ios_platform.is_some() {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "ios_platform requires --target ios",
+                json!({}),
+            ));
+        }
+        if matches!(options.target, ExportTarget::Android | ExportTarget::Ios)
+            && options.backend != DesktopBackend::Native
+        {
+            return Err(CliError::new(
+                "invalid_export_options",
+                "Mobile exports require --backend native",
+                json!({}),
+            ));
+        }
+
         require_fresh_output(output)?;
         let desktop = if options.target == ExportTarget::Web {
             if options.app_name.is_some()
@@ -161,6 +223,21 @@ impl Project {
             fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
                 .map_err(|error| CliError::io(self.root(), error))?
         };
+        if options.target == ExportTarget::Ios {
+            return ios::package(
+                self,
+                relative,
+                web,
+                output,
+                config,
+                &sdk,
+                options.ios_platform.unwrap_or_default(),
+            );
+        }
+        if options.target == ExportTarget::Android {
+            android::validate_id(&config.app_id)?;
+            return android::package(self, relative, web, output, config, &sdk);
+        }
         package_desktop(
             self,
             relative,
@@ -168,7 +245,13 @@ impl Project {
             output,
             options.target,
             config,
-            |project| crate::toolchain::build_shell(project.root(), &sdk),
+            |project| {
+                if options.backend == DesktopBackend::Native {
+                    crate::toolchain::build_native_player(project.root(), &sdk)
+                } else {
+                    crate::toolchain::build_shell(project.root(), &sdk)
+                }
+            },
         )
     }
 }
@@ -210,6 +293,7 @@ fn desktop_config(
             DesktopBackend::Auto => engine_desktop::RendererBackend::Auto,
             DesktopBackend::Webgl => engine_desktop::RendererBackend::Webgl,
             DesktopBackend::Webgpu => engine_desktop::RendererBackend::Webgpu,
+            DesktopBackend::Native => engine_desktop::RendererBackend::Native,
         },
         width: options.width.unwrap_or(1280),
         height: options.height.unwrap_or(720),
@@ -304,7 +388,9 @@ fn package_desktop(
                 PathBuf::from("engine-game.exe"),
                 PathBuf::from("engine-game.exe"),
             ),
-            ExportTarget::Web => unreachable!("desktop packaging requires a desktop target"),
+            ExportTarget::Web | ExportTarget::Android | ExportTarget::Ios => {
+                unreachable!("desktop packaging requires a desktop target")
+            }
         };
         let resources_path = staging.join(&resources);
         fs::create_dir_all(&resources_path)
@@ -314,6 +400,10 @@ fn package_desktop(
         // export_web_payload has returned and dropped its authored guard. Cargo
         // runs against this private immutable snapshot, never under scene locks.
         let mut shell = build_shell(project)?;
+        if config.backend == engine_desktop::RendererBackend::Native {
+            prepare_native_content(&player, &web_export)?;
+        }
+
         let source = PathBuf::from(shell["executable"].as_str().ok_or_else(|| {
             CliError::new(
                 "desktop_build_missing",
@@ -355,6 +445,9 @@ fn package_desktop(
                 plist.as_bytes(),
             )?;
         }
+        if config.backend == engine_desktop::RendererBackend::Native {
+            native_check::verify(&executable_path, &resources_path)?;
+        }
         if let Some(expected) = web_export["manifest"]["application_build"]["source_hash"].as_str()
         {
             let status = crate::toolchain::status(project.root())?;
@@ -380,15 +473,16 @@ fn package_desktop(
             "app_id":config.app_id,"app_version":config.app_version,"backend":config.backend,
             "launch_path":portable_path(&launch_path),"executable":portable_path(&executable),
             "web_manifest":portable_path(&resources.join("player/export-manifest.json")),
+            "content_manifest":portable_path(&resources.join("player/export-manifest.json")),
             "desktop_config":portable_path(&resources.join("desktop.json")),
             "scene_revision":web_export["manifest"]["scene_revision"],
             "application_build":web_export["manifest"]["application_build"],
             "shell_build":shell,"payloads":payloads,
             "signing":{"status":"unsigned","notarized":false},
-            "runtime_requirement": if target == ExportTarget::Windows {"Windows 10 or later with WebView2 Runtime"} else {"macOS 13 or later; system WKWebView"},
+            "runtime_requirement": if config.backend == engine_desktop::RendererBackend::Native {"Native OS GPU and audio devices; no WebView"} else if target == ExportTarget::Windows {"Windows 10 or later with WebView2 Runtime"} else {"macOS 13 or later; system WKWebView"},
             "development_service_required":false,"studio_included":false,"service_routes":[],
             "storage":{"scope":"per_user_app_id","app_id":config.app_id,"survives_relaunch":true},
-            "build_scope":"native shell for the host OS and architecture; unchanged Wasm simulation"
+            "build_scope":if config.backend == engine_desktop::RendererBackend::Native {"native Rust application factory and shared wgpu renderer for host OS and architecture"} else {"native shell for the host OS and architecture; unchanged Wasm simulation"}
         });
         atomic_write_new(
             &staging.join("export-manifest.json"),
@@ -410,6 +504,51 @@ fn portable_path(path: &Path) -> String {
         .map(|part| part.as_os_str().to_string_lossy())
         .collect::<Vec<_>>()
         .join("/")
+}
+
+fn prepare_native_content(player: &Path, web_export: &Value) -> Result<(), CliError> {
+    // The common exporter has already admitted the complete content and
+    // application. Native delivery retains content, not a browser runtime.
+    for entry in fs::read_dir(player).map_err(|e| CliError::io(player, e))? {
+        let entry = entry.map_err(|e| CliError::io(player, e))?;
+        if ![
+            "assets",
+            "assets.index.json",
+            "scene.json",
+            "world.json",
+            "export-manifest.json",
+            "CREDITS.md",
+        ]
+        .contains(&entry.file_name().to_string_lossy().as_ref())
+        {
+            let path = entry.path();
+            if entry
+                .file_type()
+                .map_err(|e| CliError::io(&path, e))?
+                .is_dir()
+            {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            }
+            .map_err(|e| CliError::io(&path, e))?;
+        }
+    }
+    let mut content = web_export["manifest"].clone();
+    content["package_kind"] = json!("native_content");
+    content.as_object_mut().unwrap().remove("entrypoint");
+    content["payloads"] = serde_json::to_value(
+        payload_index(player)?
+            .into_iter()
+            .filter(|p| p.path != "export-manifest.json")
+            .collect::<Vec<_>>(),
+    )
+    .map_err(crate::serialization_error)?;
+    crate::store::atomic_write(
+        &player.join("export-manifest.json"),
+        &serde_json::to_vec_pretty(&content).map_err(crate::serialization_error)?,
+    )?;
+    Ok(())
 }
 
 fn payload_index(root: &Path) -> Result<Vec<engine_desktop::DesktopPayload>, CliError> {
@@ -545,11 +684,15 @@ mod tests {
             "player-runtime.js",
             "game-host.js",
             "game-host-audio.js",
+            "audio-reverb.js",
+            "audio-stretch.js",
             "game-host-ui.js",
             "game-host-widgets.js",
             "desktop-storage.js",
             "progress-storage.js",
             "progress-panel.js",
+            "progress-cloud.js",
+            "progress-cloud-panel.js",
             "package.json",
             "pkg/engine_web.js",
             "pkg/engine_web_bg.wasm",
@@ -611,10 +754,69 @@ mod tests {
             json!({"target":"macos","app_id":"com.example.game","app_name":"CON.exe"}),
             json!({"target":"macos","app_id":"com.example.game","app_version":"1.2"}),
             json!({"target":"macos","app_id":"com.example.game","width":0}),
+            json!({"target":"macos","app_id":"com.example.game","backend":"native","width":4096,"height":4096}),
         ] {
             let options = serde_json::from_value(value).unwrap();
             assert!(desktop_config(&project, &options).is_err());
         }
+        assert!(!project.root().join(".engine/desktop-target").exists());
+    }
+
+    #[test]
+    fn ios_options_are_discoverable_and_rejected_before_building_when_misrouted() {
+        let cli = crate::Cli::try_parse_from([
+            "engine",
+            "export",
+            "--scene",
+            "scene.json",
+            "--output",
+            "exports/ios",
+            "--target",
+            "ios",
+            "--ios-platform",
+            "device",
+            "--backend",
+            "native",
+            "--app-id",
+            "com.example.game",
+        ])
+        .unwrap();
+        let crate::Command::Export {
+            options: parsed, ..
+        } = cli.command
+        else {
+            panic!("expected export");
+        };
+        assert_eq!(parsed.target, ExportTarget::Ios);
+        assert_eq!(parsed.ios_platform, Some(IosPlatform::Device));
+        assert!(
+            options_schema()["properties"]["target"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("ios"))
+        );
+        let (_directory, project, web) = fixture();
+        let output = project.root().join("exports/ios");
+        let mut wrong_target = options(ExportTarget::Web);
+        wrong_target.ios_platform = Some(IosPlatform::Device);
+        assert_eq!(
+            project
+                .export_with_options("missing.json", &web, &output, wrong_target)
+                .unwrap_err()
+                .code,
+            "invalid_export_options"
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                project
+                    .export_with_options("missing.json", &web, &output, options(ExportTarget::Ios))
+                    .unwrap_err()
+                    .code,
+                "invalid_export_options"
+            );
+        }
+        assert!(!output.exists());
+        assert!(!project.root().join(".engine/ios-player").exists());
         assert!(!project.root().join(".engine/desktop-target").exists());
     }
 

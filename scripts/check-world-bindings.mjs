@@ -143,6 +143,48 @@ try {
     single.free();
   }
   checks.push('Single-scene snapshot, tick, and save envelopes remain compatible');
+  const backgroundBundle = structuredClone(bundle);
+  backgroundBundle.scenes[root].entities[id(3)].components['engine.world_background@1'] = {
+    regions: {
+      [destination]: {
+        model: 'engine.rates@1',
+        period_ticks: 4,
+        initial: { channels: { stock: { value: 0, per_tick: 2, minimum: 0, maximum: 100 } } },
+      },
+    },
+  };
+  const background = new WasmSimulation(JSON.stringify(backgroundBundle), 17);
+  try {
+    background.action_step(3, '{"actions":{}}');
+    const before = state(background);
+    const record = before.active.resources['engine.background_state@1'].regions[destination];
+    assert.equal(record.pending_ticks, 3);
+    assert.equal(record.value.channels.stock.value, 0);
+    background.prepare_transition(outward, status(background).epoch);
+    const prepared = background.take_prepared(status(background).epoch);
+    background.activate_prepared(prepared);
+    const after = state(background);
+    assert.equal(
+      after.active.resources['engine.background_state@1'].regions[destination].value.channels.stock
+        .value,
+      6,
+    );
+    const saved = background.save_game('offscreen model');
+    background.action_step(5, '{"actions":{}}');
+    assert.equal(
+      state(background).active.resources['engine.background_state@1'].regions[destination].value
+        .channels.stock.value,
+      6,
+    );
+    background.load_game(saved);
+    assert.deepEqual(state(background), after);
+  } finally {
+    background.free();
+  }
+  checks.push(
+    'Actual Wasm world binding admits offscreen models, flushes entry and restores exact saves',
+  );
+
   console.log(
     JSON.stringify(
       {

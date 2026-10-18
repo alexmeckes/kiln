@@ -1,0 +1,85 @@
+{
+  "date": "2026-10-16",
+  "base_commit": "e22e75f8d6230b2b5eb1b47befd7c85551dbfe73",
+  "passed": true,
+  "scope": "Opt-in scene-local time domains and reusable timers. Engine-only native/Node-Wasm checkpoints, snapshots and save continuation. No browser/GPU or native-window claim.",
+  "contract": {
+    "plugin": "engine_core::time::TimePlugin",
+    "resource": "engine.time_domains@1",
+    "max_domains": 16,
+    "max_timer_records": 256,
+    "subticks_per_tick": 1024,
+    "scale_range": [
+      0,
+      8192
+    ],
+    "sampling": "after pause input and admitted deferred commands; before scheduled systems",
+    "pause": "follow player or independent per declaration; independent clocks still require step calls; local domain pause and zero scale freeze either policy",
+    "delivery": "durable accumulated firing count; active acknowledgement clears count, terminal acknowledgement removes record",
+    "ownership": "optional UUID plus generation; expired owners cancel before due delivery even on frozen clocks",
+    "checkpoint": "full clocks, fractional progress, scales, local pauses, timer deadlines, periods, serials and unread outcomes; no sampling on restore"
+  },
+  "focused_tests": {
+    "engine_core/time_domains": 11,
+    "engine_core/deferred_commands": 13,
+    "engine_core/player_controls": 3,
+    "engine_core/profiling": 5,
+    "total": 32
+  },
+  "conformance": {
+    "passed": true,
+    "fixture": "time_domains",
+    "scope": "Exact native/Node-Wasm lifecycle/time checkpoints and presentation data. No GPU or browser-device claim.",
+    "native_sha256": "1c62ec73b650a721ccc5f003e3c85635e49c0c459aaaba5fcc5af227224b05de",
+    "wasm_sha256": "bfd7d3b285db854d0e72a0ee08a069747c57eb785dcccfdcb5261b309919b083",
+    "checkpoints": 8
+  },
+  "save_continuation_steps_per_observation": 6,
+  "checks": [
+    "32 focused core tests passed",
+    "Affected core/runtime libraries, tests and time_domains example passed Clippy with warnings denied",
+    "cargo fmt --all -- --check passed",
+    "Pinned Prettier check passed for scripts/check-entity-lifecycle.mjs",
+    "Native CLI and release browser Wasm (WebGPU + WebGL2) built from matching source",
+    "git diff --check passed"
+  ],
+  "build_notes": [
+    "Native CLI build emits two existing vendored tiny_http unused/dead-code warnings.",
+    "No SDK CLI service was using the rebuilt binary."
+  ],
+  "storage": {
+    "initial_sdk_target_gib_rounded": 5.6,
+    "final_sdk_target_bytes": 7227518976,
+    "final_test_results_bytes": 4229902336,
+    "final_proof_bytes": 2916352,
+    "private_project_cache_created": false,
+    "offline_projects_inspected": 6,
+    "offline_cleanup_candidates": 0,
+    "maintenance": "Reused the shared SDK target; below the 8 GiB maintenance trigger. No evidence or exports deleted."
+  },
+  "limits": [
+    "Independent clocks advance only on explicit accepted step calls. Paused browser playback withholds ordinary calls.",
+    "No automatic physics/animation scaling or independently scheduled UI callbacks. Existing gameplay dt remains 1/60.",
+    "Timer tickets and ownership tokens are scene-local; pending timers do not travel with persistent entities or session resources.",
+    "Owner cancellation retains previous unread firings and completed results.",
+    "No new game or CI run."
+  ],
+  "source_sha256": {
+    "crates/engine_core/src/time.rs": "d6b68f3b60eb66cc1379f008455d17f350bf98742d85ecdd7edab706a1aa1381",
+    "crates/engine_core/src/lib.rs": "16a98430886205deb818724fc2a6941a26f2eedc8d5a9b38e5d9c2bdfa2484c8",
+    "crates/engine_core/tests/time_domains.rs": "6e29cd58e37341a8982c9d5b97c321dc9999208c925d60ccaa6ee80a28efb3f8",
+    "crates/engine_core/examples/support/time_domains.rs": "a2c3425324d9acfd6ada7f967d31e454a916525fa4325746e5aa5e9e49c658be",
+    "crates/engine_runtime/examples/time_domains.rs": "6860249510bdbe4e1c095da110318d6a6820c8cff865329f916d2e5c8a7fd5f5",
+    "scripts/check-entity-lifecycle.mjs": "c0ed738008140f4ce093ce8c932b8ffbb1785a93033ae3e8af3e795cda069cfa"
+  },
+  "evidence_sha256": {
+    "test-results/time-domains-final/report.json": "3213cdf68bbe8273802e055055460df8b795cc28fff23e4a22e03980f322cc86",
+    "test-results/time-domains-final/native.json": "d9d57632913d59bd9987135f11549d94b02881a2fcae4caf04ebdc0188e4ca28",
+    "test-results/time-domains-final/wasm.json": "e504b1e936a1ad6e762b0afacc9159b7539b9f52d2091aa61bf71ee73335951b",
+    "test-results/time-domains-pass/offline-storage.json": "4837db79e0f9171cfeddf06d61faf4c6029b03f9c1fdc0d0ff2b417d9b32b4c4"
+  },
+  "built_artifact_sha256": {
+    "target/debug/engine": "ba2585194225a5492c5d646ec7c79678acf1684916ec954ecc6a201f84d8b165",
+    "web/pkg/engine_web_bg.wasm": "fd63a6f216a247de5fc2b658be3b6b196e417793d331fbe88a1bbd4f99f41de0"
+  }
+}

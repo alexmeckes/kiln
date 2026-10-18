@@ -152,6 +152,9 @@ pub fn ray_cast(world: &EngineWorld, query: &RayQuery2d) -> Result<Option<RayHit
     );
     let mut nearest: Option<RayHit2d> = None;
     for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
         let collider = &state.world.colliders[link.collider];
         if (!query.include_sensors && collider.is_sensor())
             || query.excluded_entities.contains(id)
@@ -249,6 +252,9 @@ pub fn shape_cast(
         .ok_or("Physics2dPlugin is not installed")?;
     let mut nearest: Option<ShapeHit2d> = None;
     for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
         let collider = &state.world.colliders[link.collider];
         if !allows(&query.query.filter, groups, id, collider) {
             continue;
@@ -338,6 +344,9 @@ pub fn overlap(world: &EngineWorld, query: &OverlapQuery2d) -> Result<OverlapRes
     let mut entity_ids = Vec::with_capacity(query.limit.min(state.links.len()));
     let mut total_matches = 0;
     for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
         let collider = &state.world.colliders[link.collider];
         if !allows(&query.query.filter, groups, id, collider) {
             continue;

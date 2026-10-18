@@ -636,6 +636,16 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
                 };
             }
 
+            // Engine load observation. All solve workers have crossed the
+            // preceding barrier; this stage writes only diagnostic joint fields.
+            if worker_id == 0 {
+                let joints = unsafe { core::slice::from_raw_parts_mut(ctx.joints, ctx.num_joints) };
+                unsafe { &*ctx.joint_constraints }
+                    .record_peak_impulses(joints, group_bodies.clone());
+                sync.complete(stage, 1, 1);
+            }
+            stage = sync.sync(stage, 1);
+
             /*
              * Stage: integrate positions (parallel over claimed body slots).
              * Worker 0 also integrates the multibodies (sole accessor of `bodies` and

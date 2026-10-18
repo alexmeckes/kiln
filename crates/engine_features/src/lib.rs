@@ -9,10 +9,16 @@ pub mod audio_mixer;
 pub mod behavior;
 pub mod behavior_animation;
 pub mod camera;
+pub mod chunked_tiles;
+pub use chunked_tiles::*;
+mod dormancy;
 pub mod foot_plant;
+pub mod full_body_ik;
 pub mod grid;
 pub mod ik;
+pub use full_body_ik::*;
 pub mod input;
+pub mod interaction;
 pub mod morph_animation;
 pub mod navigation;
 pub mod navigation2d;
@@ -27,16 +33,22 @@ pub use navigation_mesh_prepare::{
     NavigationMeshBlocker, NavigationTriangleRecipe, PreparedTriangleNavigation,
     prepare_triangle_navigation,
 };
+pub mod motion_warp;
 pub mod navigation_prepare;
 pub mod particles;
+pub mod perception;
+pub use perception::*;
 pub mod prefab;
 pub mod rig;
 pub mod root_motion;
+pub use motion_warp::*;
+pub mod background;
 pub mod scene_layers;
 pub mod sequence;
 pub mod sequence_preview;
 pub mod sequence_targets;
 pub mod sprite_animation;
+pub mod terrain;
 pub mod tile_animation;
 pub mod tiles;
 pub mod trails;
@@ -44,10 +56,14 @@ pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
 pub mod ui_locale;
+pub mod ui_shaping;
 mod ui_source;
 pub mod ui_text;
+pub use ui_shaping::*;
 pub mod ui_widgets;
 pub mod world;
+pub mod world_archive;
+pub mod world_layer_archive;
 pub use animation::*;
 pub use animation_blend::*;
 pub use animation_controller::*;
@@ -63,6 +79,7 @@ pub use foot_plant::*;
 pub use grid::*;
 pub use ik::*;
 pub use input::*;
+pub use interaction::*;
 pub use morph_animation::*;
 pub use navigation::*;
 pub use navigation_prepare::*;
@@ -86,6 +103,8 @@ pub use ui_locale::*;
 pub use ui_text::*;
 pub use ui_widgets::*;
 pub use world::*;
+pub use world_archive::{WORLD_ARCHIVE, WorldArchive};
+pub use world_layer_archive::{WORLD_LAYER_ARCHIVE, WorldLayerArchive};
 pub const ANIMATION: &str = "engine.animation@1";
 pub const ANIMATION_STATE: &str = "engine.animation_state@1";
 pub const UI: &str = "engine.ui@1";
@@ -365,12 +384,14 @@ impl Plugin for FeaturesTypesPlugin {
         rig::register(builder)?;
         morph_animation::register(builder)?;
         ik::register(builder)?;
+        full_body_ik::register(builder)?;
         foot_plant::register(builder)?;
         pose_constraints::register(builder)?;
         animation_machine::register(builder)?;
         animation_blend::register(builder)?;
         animation_controller::register(builder)?;
         root_motion::register(builder)?;
+        motion_warp::register(builder)?;
         camera::register(builder)?;
         navigation::register(builder)?;
         particles::register(builder)?;
@@ -378,9 +399,15 @@ impl Plugin for FeaturesTypesPlugin {
         sprite_animation::register(builder)?;
         behavior_animation::register(builder)?;
         tiles::register(builder)?;
+        chunked_tiles::register(builder)?;
+        terrain::stream::register(builder)?;
         tile_animation::register(builder)?;
         audio_mixer::register(builder)?;
+        perception::register(builder)?;
         world::register(builder)?;
+        background::register(builder)?;
+        world_archive::register(builder)?;
+        world_layer_archive::register(builder)?;
         scene_layers::register(builder)?;
         builder.register_component::<AnimationClip>(
             ANIMATION,
@@ -396,6 +423,7 @@ impl Plugin for FeaturesTypesPlugin {
         builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
         ui_layout::register(builder)?;
         ui_text::register(builder)?;
+        ui_shaping::register(builder)?;
         ui_control::register(builder)?;
         ui_widgets::register(builder)?;
         ui_locale::register(builder)?;
@@ -486,6 +514,7 @@ impl Plugin for FeaturesTypesPlugin {
         sequence_targets::register_sequence_targets(builder)?;
         sequence::register(builder)?;
         behavior::register(builder)?;
+        dormancy::register(builder)?;
         Ok(())
     }
 }
@@ -580,6 +609,9 @@ pub struct FeaturesPlugin;
 impl Plugin for FeaturesPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         builder.add_plugin(FeaturesTypesPlugin)?;
+        chunked_tiles::install(builder)?;
+        terrain::stream::install(builder)?;
+        background::install(builder)?;
         builder.add_startup_system(
             SystemDescriptor::new("features.initialize")
                 .writes(ANIMATION_OBSERVATIONS)
@@ -595,7 +627,9 @@ impl Plugin for FeaturesPlugin {
                 .writes(ANIMATION_CONTROLLER_STATE)
                 .writes(ROOT_MOTION_STATE)
                 .reads(TWO_BONE_IK)
+                .reads(FULL_BODY_IK)
                 .writes(TWO_BONE_IK_STATE)
+                .writes(FULL_BODY_IK_STATE)
                 .writes(FOLLOW_CAMERA_STATE),
             initialize,
         )?;
@@ -659,9 +693,11 @@ impl Plugin for FeaturesPlugin {
                 .reads(ANIMATION_MACHINE)
                 .reads(ANIMATION_PARAMETERS)
                 .reads(TWO_BONE_IK)
+                .reads(FULL_BODY_IK)
                 .writes(ANIMATION_MACHINE_STATE)
                 .writes(RIG_STATE)
                 .writes(TWO_BONE_IK_STATE)
+                .writes(FULL_BODY_IK_STATE)
                 .writes("engine.transform3d@1"),
             animation_machine::update,
         )?;
@@ -677,7 +713,9 @@ impl Plugin for FeaturesPlugin {
                 .reads(JOINT)
                 .reads(ROOT_MOTION)
                 .reads(TWO_BONE_IK)
+                .reads(FULL_BODY_IK)
                 .writes(TWO_BONE_IK_STATE)
+                .writes(FULL_BODY_IK_STATE)
                 .writes(ANIMATION_BLEND_STATE)
                 .writes(ANIMATION_CONTROLLER_STATE)
                 .writes(ROOT_MOTION_STATE)
@@ -692,9 +730,21 @@ impl Plugin for FeaturesPlugin {
                 .reads(JOINT)
                 .writes(RIG_STATE)
                 .reads(TWO_BONE_IK)
+                .reads(FULL_BODY_IK)
                 .writes(TWO_BONE_IK_STATE)
+                .writes(FULL_BODY_IK_STATE)
                 .writes("engine.transform3d@1"),
             rig::update,
+        )?;
+        builder.add_system(
+            SystemDescriptor::new("features.motion_warp")
+                .after("features.rig")
+                .after("features.animation_blend")
+                .reads(MOTION_WARP)
+                .reads(ROOT_MOTION_STATE)
+                .reads("engine.transform3d@1")
+                .writes(MOTION_WARP_STATE),
+            motion_warp::update,
         )?;
         let mut camera = SystemDescriptor::new("features.follow_camera")
             .after("features.rig")
@@ -745,6 +795,12 @@ impl Plugin for FeaturesPlugin {
         if physics {
             particles = particles.after("physics.step");
         }
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s["name"] == "physics2d.step"))
+        {
+            particles = particles.after("physics2d.step");
+        }
         builder.add_system(particles, particles::update)?;
         // Trail history observes completed pose and movement. Reciprocal edges
         // in each physics plugin cover the opposite plugin installation order.
@@ -785,6 +841,7 @@ impl Plugin for FeaturesPlugin {
                 .writes(ANIMATION_CONTROLLER_STATE)
                 .writes(MORPH_ANIMATION_STATE)
                 .writes(TWO_BONE_IK_STATE)
+                .writes(FULL_BODY_IK_STATE)
                 .writes(FOOT_PLANT_STATE)
                 .writes(JOINT_CONSTRAINT_STATE)
                 .writes(SPRITE_ANIMATION_STATE)
@@ -806,6 +863,8 @@ fn initialize(world: &mut EngineWorld, context: &TickContext) -> Result<(), Stri
 }
 
 fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    chunked_tiles::validate_world(world)?;
+    terrain::stream::validate_world(world)?;
     sequence::validate_world(world)?;
     animation::validate_world(world)?;
     morph_animation::validate_world(world)?;
@@ -814,6 +873,7 @@ fn validate_world(world: &EngineWorld) -> Result<(), String> {
     animation_blend::validate_world(world)?;
     animation_controller::validate_world(world)?;
     root_motion::validate_world(world)?;
+    motion_warp::validate_world(world)?;
     ik::validate_world(world)?;
     camera::validate_world(world)?;
     audio::validate_world(world)?;
@@ -843,6 +903,7 @@ fn reconcile(world: &mut EngineWorld, context: &TickContext) -> Result<(), Strin
     animation_machine::initialize(world)?;
     animation_blend::initialize(world)?;
     animation_controller::initialize(world)?;
+    motion_warp::initialize(world)?;
     sequence::initialize(world, context)?;
     camera::initialize(world, context)?;
     audio::initialize(world, context)?;

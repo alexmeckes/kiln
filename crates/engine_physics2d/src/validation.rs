@@ -220,7 +220,10 @@ pub(crate) fn scene(scene: &Scene) -> Vec<Diagnostic> {
                             .into(),
                     );
                 }
-                crate::platform::validate_geometry(&body, &collider, &pose)?;
+                let policy: crate::CharacterPlatform2d =
+                    serde_json::from_value(entity.components[crate::CHARACTER_PLATFORM2D].clone())
+                        .map_err(|e| e.to_string())?;
+                crate::platform::validate_motion(&policy, &body, &collider, &pose)?;
             }
             if character.is_some() != motor.is_some() {
                 return Err("2D character controller and motor require each other".into());

@@ -11,6 +11,16 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+#[path = "character_controllable.rs"]
+mod controllable;
+#[path = "character_game_flow.rs"]
+mod game_flow;
+#[path = "character_interaction.rs"]
+mod interaction;
+pub use game_flow::GameFlowRecipeOptions;
+pub use interaction::InteractionRecipeOptions;
+#[path = "character_ragdoll.rs"]
+mod ragdoll;
 #[path = "character_retarget.rs"]
 mod retarget;
 pub use engine_assets::RetargetClipSelection as ClipSelection;
@@ -18,6 +28,53 @@ pub use engine_assets::RetargetClipSelection as ClipSelection;
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CharacterRequest {
+    PrepareGameFlow {
+        scene: String,
+        document_revision: String,
+        validation_catalog: String,
+        options: GameFlowRecipeOptions,
+    },
+    ValidateGameFlow {
+        scene: String,
+    },
+    PrepareInteraction {
+        scene: String,
+        document_revision: String,
+        validation_catalog: String,
+        options: InteractionRecipeOptions,
+    },
+    ValidateInteraction {
+        scene: String,
+    },
+    PrepareControllable {
+        scene: String,
+        document_revision: String,
+        validation_catalog: String,
+        options: engine_runtime::recipes::CharacterRecipeOptions,
+    },
+    ValidateControllable {
+        scene: String,
+    },
+    FitRagdoll {
+        scene: String,
+        rig: String,
+        document_revision: String,
+        validation_catalog: String,
+        #[serde(default)]
+        options: engine_physics::RagdollFitOptions,
+    },
+    SimplifyMesh {
+        asset_id: String,
+        node: usize,
+        primitive: usize,
+        options: engine_assets::simplify::SimplifyOptions,
+    },
+    MapRig {
+        source_asset_id: String,
+        target_asset_id: String,
+        source_skin: usize,
+        target_skin: usize,
+    },
     Inspect {
         asset_id: String,
     },
@@ -39,6 +96,8 @@ pub enum CharacterRequest {
         target_asset_id: String,
         root_id: String,
         mapping: Vec<engine_assets::RetargetMapping>,
+        #[serde(default)]
+        calibration: Vec<engine_assets::AnatomicalCalibration>,
         translation: engine_assets::TranslationPolicy,
         clips: BTreeMap<String, ClipSelection>,
         #[serde(default)]
@@ -68,6 +127,21 @@ pub fn request_schema() -> Value {
         .as_array_mut()
         .unwrap()
         .push(retarget::request_schema());
+    schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","source_asset_id","target_asset_id","source_skin","target_skin"],"properties":{"operation":{"const":"map_rig"},"source_asset_id":identity,"target_asset_id":identity,"source_skin":{"type":"integer","minimum":0,"maximum":31},"target_skin":{"type":"integer","minimum":0,"maximum":31}}}));
+    schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","asset_id","node","primitive","options"],"properties":{"operation":{"const":"simplify_mesh"},"asset_id":identity,"node":{"type":"integer","minimum":0},"primitive":{"type":"integer","minimum":0},"options":{"type":"object","additionalProperties":false,"required":["target_triangles","max_error"],"properties":{"target_triangles":{"type":"integer","minimum":1,"maximum":4096},"max_error":{"type":"number","minimum":0,"maximum":1000}}}}}));
+    schema["oneOf"].as_array_mut().unwrap().push(json!({"type":"object","additionalProperties":false,"required":["operation","scene","rig","document_revision","validation_catalog"],"properties":{"operation":{"const":"fit_ragdoll"},"scene":{"type":"string"},"rig":{"type":"string","format":"uuid"},"document_revision":{"type":"string"},"validation_catalog":{"type":"string"},"options":{"type":"object","additionalProperties":false,"properties":{"total_mass":{"type":"number","minimum":0.1,"maximum":100000,"default":70},"radius_ratio":{"type":"number","minimum":0.01,"maximum":0.5,"default":0.15},"minimum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.03},"maximum_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.3},"terminal_radius":{"type":"number","minimum":0.005,"maximum":2,"default":0.08},"tails":{"type":"object","maxProperties":32,"additionalProperties":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-10,"maximum":10}}}}}}}));
+    schema["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .extend(controllable::request_schemas());
+    schema["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .extend(interaction::schemas());
+    schema["oneOf"]
+        .as_array_mut()
+        .unwrap()
+        .extend(game_flow::schemas());
     schema
 }
 
@@ -111,9 +185,21 @@ pub fn node_id(root_id: &str, index: usize) -> Result<String, CliError> {
 
 impl Project {
     pub fn character(&self, request: CharacterRequest) -> Result<Value, CliError> {
-        // Preparation checks component support in the selected application. Its
-        // whole-scene gameplay rules run only when apply validates the merged scene.
-        let observed = matches!(&request, CharacterRequest::Retarget { .. });
+        // Legacy asset fragments defer whole-scene validation to apply. Observed
+        // recipes validate their complete candidate here without running startup.
+        let observed = matches!(
+            &request,
+            CharacterRequest::Retarget { .. }
+                | CharacterRequest::PrepareGameFlow { .. }
+                | CharacterRequest::ValidateGameFlow { .. }
+                | CharacterRequest::PrepareInteraction { .. }
+                | CharacterRequest::ValidateInteraction { .. }
+                | CharacterRequest::PrepareControllable { .. }
+                | CharacterRequest::ValidateControllable { .. }
+                | CharacterRequest::MapRig { .. }
+                | CharacterRequest::SimplifyMesh { .. }
+                | CharacterRequest::FitRagdoll { .. }
+        );
         let dispatch = if observed {
             crate::toolchain::dispatch_read_only(self.root(), "character", wire_value(&request)?)
         } else {
@@ -130,11 +216,135 @@ impl Project {
             self.authored_guard()?
         };
         match request {
+            CharacterRequest::PrepareGameFlow {
+                scene,
+                document_revision,
+                validation_catalog,
+                options,
+            } => game_flow::prepare(
+                self,
+                &scene,
+                &document_revision,
+                &validation_catalog,
+                options,
+            ),
+            CharacterRequest::ValidateGameFlow { scene } => game_flow::validate(self, &scene),
+            CharacterRequest::PrepareInteraction {
+                scene,
+                document_revision,
+                validation_catalog,
+                options,
+            } => interaction::prepare(
+                self,
+                &scene,
+                &document_revision,
+                &validation_catalog,
+                options,
+            ),
+            CharacterRequest::ValidateInteraction { scene } => interaction::validate(self, &scene),
+            CharacterRequest::PrepareControllable {
+                scene,
+                document_revision,
+                validation_catalog,
+                options,
+            } => controllable::prepare(
+                self,
+                &scene,
+                &document_revision,
+                &validation_catalog,
+                options,
+            ),
+            CharacterRequest::ValidateControllable { scene } => {
+                controllable::validate(self, &scene)
+            }
+            CharacterRequest::FitRagdoll {
+                scene,
+                rig,
+                document_revision,
+                validation_catalog,
+                options,
+            } => ragdoll::prepare(
+                self,
+                &scene,
+                &rig,
+                &document_revision,
+                &validation_catalog,
+                options,
+            ),
+            CharacterRequest::SimplifyMesh {
+                asset_id,
+                node,
+                primitive,
+                options,
+            } => {
+                let prepared = engine_assets::simplify::prepare(
+                    &self.asset_bytes(&asset_id)?,
+                    node,
+                    primitive,
+                    &options,
+                )
+                .map_err(|error| invalid(error, json!({"asset_id":asset_id})))?;
+                if prepared.glb.len() > 2 * 1024 * 1024 {
+                    return Err(invalid(
+                        "Prepared mesh exceeds2MiB response budget; select a smaller source/material payload",
+                        json!({"bytes":prepared.glb.len()}),
+                    ));
+                }
+                let hash = format!("{:x}", Sha256::digest(&prepared.glb));
+                let mut hex = String::with_capacity(prepared.glb.len() * 2);
+                use std::fmt::Write;
+                for byte in &prepared.glb {
+                    write!(&mut hex, "{byte:02x}").unwrap();
+                }
+                Ok(
+                    json!({"read_only":true,"source_asset":asset_id,"asset_id":hash,"glb_hex":hex,"report":prepared.report,
+                    "publication":"Import immutable GLB bytes, then apply the mesh or mesh_lod component with the destination's original document/catalog guards. Output has node_index0 and one primitive."}),
+                )
+            }
+            CharacterRequest::MapRig {
+                source_asset_id,
+                target_asset_id,
+                source_skin,
+                target_skin,
+            } => {
+                let failed = |diagnostics| {
+                    CliError::new(
+                        "character_mapping_failed",
+                        "Cannot propose the selected rig mapping",
+                        json!({"diagnostics":diagnostics}),
+                    )
+                };
+                let source = engine_assets::rig_mapping::RigMappingSource::from_asset(
+                    parse(self, &source_asset_id)?,
+                    source_skin,
+                )
+                .map_err(|d| failed(vec![d]))?;
+                let target = engine_assets::rig_mapping::RigMappingSource::from_asset(
+                    parse(self, &target_asset_id)?,
+                    target_skin,
+                )
+                .map_err(|d| failed(vec![d]))?;
+                let proposal =
+                    engine_assets::rig_mapping::propose(&source, &target).map_err(failed)?;
+                let hash = engine_core::canonical_hash(&(
+                    &source_asset_id,
+                    &target_asset_id,
+                    source_skin,
+                    target_skin,
+                    &proposal,
+                ))
+                .map_err(crate::runtime_error)?;
+                Ok(
+                    json!({"operation":"map_rig","read_only":true,"source_asset_id":source_asset_id,"target_asset_id":target_asset_id,"source_skin":source_skin,"target_skin":target_skin,"validation_catalog":crate::store::catalog_revision(),"proposal_hash":hash,"proposal":proposal,"write_contract":"Review every proposed mapping and unresolved joint. Copy the reviewed mapping into explicit retarget preparation with an explicit translation policy. Publish the target fragment using the destination scene's original guards; mapping proposals never write source."}),
+                )
+            }
+
             CharacterRequest::Retarget {
                 source_asset_id,
                 target_asset_id,
                 root_id,
                 mapping,
+                calibration,
                 translation,
                 clips,
                 parent,
@@ -151,6 +361,7 @@ impl Project {
                     autoplay,
                     request: engine_assets::RetargetRequest {
                         mapping,
+                        calibration,
                         translation,
                         clips,
                     },

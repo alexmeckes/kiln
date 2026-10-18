@@ -1,0 +1,11 @@
+[package]
+name = "engine_android"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+engine_desktop = { workspace = true, features = ["mobile"] }

@@ -1,0 +1,83 @@
+{
+  "date": "2026-10-18",
+  "status": "native_window_recheck_pending",
+  "passed": false,
+  "scope": "Shared host ownership, reservation and cancellation; native background CPU decoding; three-scene fixture. Final native device acceptance remains pending because the Mac locked during verification.",
+  "source_sha256": {
+    "crates/engine_assets/src/resource_loading.rs": "a0eff25ae7356298e060a53f35c735ff87e6f5e6f9acd26c8c46d96f26cc284e",
+    "crates/engine_desktop/src/native/resources.rs": "0198e719eb52142c7ce1c955622ed9631222f3142437e9ff7bc5a4b7a1d0d7a4",
+    "crates/engine_desktop/src/native/window.rs": "6c08dbb305a5ee67d431421cf563a143434d8dd55b1d716451804fe11d8cd034",
+    "crates/engine_desktop/src/native/runtime.rs": "9ae97f0a7b5fa18da92a314124f7c8955430332f5bebe19ab3107f4d8a590372",
+    "crates/engine_desktop/src/package.rs": "6cb47c2f5afd3c83e017e56710804dcf12f6f765029f8bb79d2c360de9211099",
+    "crates/engine_desktop/src/native_audio.rs": "c8dbd3b29765af84c2bccde190cf5734778f4b196e3c10f4632733858995c484",
+    "crates/engine_render/src/renderer.rs": "dd1be4bd3cd0f62f3e9cd95b359b53c464abbe39f14ce3cb4c3d7360d759de98",
+    "crates/engine_web/src/resource_loading.rs": "b86d5357ae15410cad5372459660afed68149188df79237b537d9c1ac4a9bde5",
+    "web/player-runtime.js": "9f950ffd7f6abb516526fc785b15455406ccbb487b9923617d10cc936e7abd1c",
+    "web/player.js": "d46a88dc401907eccb8dc1337dec135ad2a0dce1d36e47efca4ec9c0c4c91068",
+    "web/app.js": "c20bf9761702b103afa698a1638ff78c8767a5aa890ada52dc6ad7b54c79e065",
+    "scripts/check-resource-loading.py": "ffeb6525c44003d6f3edfa44fbebd4fb2b1590d35c05b7c365f4e36b2409f538",
+    "scripts/check-resource-loading-browser.mjs": "bab23c31b44a4613a3a1a7176e09d12b1cd4c15cde18eb41708403e505ad2a38",
+    "scripts/fixtures/resource-loading-browser.mjs": "618acf825e9ea94d1bb52e7bd38ba36f9a26e085179c704fc6740a2ce63861e5",
+    "scripts/fixtures/resource-loading.json": "cb5267349ce270db79430c9e3c91c9a564bf43e1e01ac0c795a5ccb7f45e5751"
+  },
+  "checks": {
+    "ledger_tests": 5,
+    "desktop_tests": 52,
+    "renderer_tests": 74,
+    "host_suites": 36,
+    "native_shell_clippy": "passed",
+    "wasm_clippy": "passed",
+    "format": "passed",
+    "logs": "test-results/resource-loading-checks"
+  },
+  "browser": {
+    "passed": true,
+    "backends": [
+      "webgl",
+      "webgpu"
+    ],
+    "exact_states_per_backend": 26,
+    "delayed_and_corrupt_http": "passed",
+    "report": "test-results/resource-loading-browser-final/report.json",
+    "sha256": "083728d570b22b032b48927ca9c19fc7b55384e62d814ba2eae33df6e57e96ec",
+    "native_tape_scope": "Current resource behavior with corrected typed JSON; OS surface presented zero frames while locked, so the tape is simulation/host evidence, not final native GPU acceptance."
+  },
+  "staging": {
+    "passed": true,
+    "scope": "Actual standalone player steps during prefetch; render staging on WebGPU/WebGL. Recorded before final cache-hit accounting correction, which the final three-scene browser proof covers.",
+    "report": "test-results/resource-loading-staging-final/report.json",
+    "sha256": "24a7037228be0b339a636bf0cac1bff25012a633e67aafc387b4685deee0186f"
+  },
+  "package": {
+    "passed": true,
+    "scope": "Public native export, relocation, original hash validation, overwrite rejection and corruption rejection. Verification only; no final native window/relaunch claim.",
+    "report": "test-results/resource-loading-public-export/report.json",
+    "sha256": "a7da327f45ef364330202a2a95aa229bb198bf5eee06e23d78de64d6f889dc67"
+  },
+  "earlier_native_iteration": {
+    "passed": true,
+    "presented_frames": 74,
+    "max_resource_upload_ms": 28.231958000000002,
+    "report": "test-results/resource-loading-iteration1/native.json",
+    "sha256": "d44c2910e02f161cbe742df14bb350ca2d5bd0bd996456e73cde71cc7e44e3d7",
+    "scope": "Three scenes, cancellation, shared texture/audio loaded once, stable repeated residency, disk save/load. Superseded by diagnostic JSON and first-presented-frame gate fixes; not full acceptance of the final source."
+  },
+  "pending": [
+    "Unlock the Mac, then rerun the three-scene native/browser helper.",
+    "Run the existing native-player input/audio/save fixture on the final code.",
+    "Run actual packaged native save/relaunch acceptance on the final package."
+  ],
+  "storage": {
+    "sdk_start_gib": 5.1,
+    "sdk_peak_gib": 8.6,
+    "sdk_after_maintenance_gib": 4.8,
+    "cleanup": "Cargo dev/test maintenance removed 6.5 GiB, release maintenance removed 143 MiB; rebuilt the CLI and needed native export only. Retained authored fixtures, logs, saves, browser bindings and exports. No new game/private Cargo cache.",
+    "offline_fixture_pruning": "Public export fixture has no engine.toml or independent build cache; clean-build-artifacts declined it without deleting anything. Proof finally cleanup and SDK maintenance handled owned caches."
+  },
+  "limits": [
+    "Budgets cover declared/reserved and retained resource payloads, not process RSS.",
+    "GPU publication and material compilation remain device-thread operations, not zero-stall guarantees.",
+    "Browser decoded audio/GPU/page budgets remain separate.",
+    "No Windows execution or audible speaker-output claim."
+  ]
+}

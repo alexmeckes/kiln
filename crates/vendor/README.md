@@ -9,7 +9,7 @@ The physics directories below contain upstream Apache-2.0 source, not engine-aut
 Source was copied from the exact crates.io packages. Each directory retains its
 upstream README, original manifest, Cargo VCS provenance and Apache-2.0 LICENSE.
 Upstream tests, examples, benches and their manifest entries/dev dependencies are
-omitted. Runtime semantic changes are limited to the angle patches below and the linked 2D signed-slope correction. Rust source is also
+omitted. Runtime patches include the angle and 2D signed-slope corrections plus the diagnostic joint-load observation below. Rust source is also
 normalized with the repository's pinned Rust 1.98.1 formatter; those formatting
 changes do not alter behavior. Rapier's manifest
 points directly to the adjacent Parry package; engine_physics points directly to
@@ -133,3 +133,23 @@ no response before navigation timed out. This patch fixes a reproduced starvatio
 path consistent with that trace; the original trace contains no server stack that
 could establish that specific scheduling interleaving. Browser timeouts, retry
 policy and assertion gates are unchanged.
+
+## Joint substep load observation (2D and 3D)
+
+`ImpulseJoint.peak_impulses` is a serialized diagnostic spatial vector. The engine
+zeros it before each complete physics step. At a synchronized worker barrier
+after each biased solve, `JointConstraintsSet::record_peak_impulses` records peak
+absolute constraint-row impulses for the current solver-body group, including
+scalar, generic and SIMD rows. Friction/internal unsupported rows are skipped.
+The worker stage only writes this diagnostic field; solver inputs, warm starts,
+velocities and integration formulas are unchanged. It is not read by the solver.
+
+Final-substep writeback alone loses an earlier impact when later substeps have
+zero load. The engine uses the observed per-axis peak norms for explicit break
+thresholds. These are conservative solver-load envelopes, not net body forces.
+The field is included in complete backend checkpoints with a new engine backend
+identity. Engine fixtures `rope_break` in both physics crates and
+`scripts/check-mechanism-expansion.mjs` verify the impact regression and exact
+native/Wasm continuation; retain the patch on vendor upgrades until an equivalent
+upstream per-step observation passes that regression. Clear the field explicitly
+if using the vendored backend outside the engine bridge.

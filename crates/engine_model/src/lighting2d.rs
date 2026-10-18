@@ -47,6 +47,10 @@ pub struct Light2dDefinition {
     pub intensity: f32,
     #[serde(default = "radius")]
     pub radius: f32,
+    #[serde(default)]
+    pub soft_radius: f32,
+    #[serde(default = "one")]
+    pub height: f32,
     #[serde(default = "mask")]
     pub receiver_mask: u16,
     #[serde(default = "mask")]
@@ -64,6 +68,8 @@ impl Default for Light2dDefinition {
             color: white(),
             intensity: one(),
             radius: radius(),
+            soft_radius: 0.,
+            height: 1.,
             receiver_mask: mask(),
             shadow_mask: mask(),
             min_layer: min_layer(),
@@ -81,6 +87,13 @@ impl Light2dDefinition {
             || !(0.001..=10000.).contains(&self.radius)
         {
             return Err("2D light intensity must be within [0,100] and world-space radius within [0.001,10000]".into());
+        }
+        if !self.soft_radius.is_finite()
+            || !(0. ..=self.radius).contains(&self.soft_radius)
+            || !self.height.is_finite()
+            || !(0.001..=10000.).contains(&self.height)
+        {
+            return Err("2D light soft_radius requires 0..radius and height 0.001..10000".into());
         }
         if self.min_layer > self.max_layer {
             return Err("2D light minimum layer exceeds maximum layer".into());
@@ -121,12 +134,31 @@ fn validate_color(color: [f32; 3], label: &str) -> Result<(), String> {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Light2dReceiver {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_texture: Option<String>,
     #[serde(default = "mask")]
     pub mask: u16,
 }
 impl Default for Light2dReceiver {
     fn default() -> Self {
-        Self { mask: mask() }
+        Self {
+            mask: mask(),
+            normal_texture: None,
+        }
+    }
+}
+
+impl Light2dReceiver {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.normal_texture.as_ref().is_some_and(|id| {
+            id.len() != 64
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }) {
+            return Err("2D normal texture requires a lowercase SHA256 asset ID".into());
+        }
+        Ok(())
     }
 }
 
@@ -325,17 +357,17 @@ pub fn lighting2d_occluder_vertices(
 pub(crate) fn register(registry: &mut ComponentRegistry) {
     registry.register::<Light2dDefinition>(LIGHT2D,json!({"requires":[TRANSFORM],"description":"Flat XY point light. Radius is world-space; masks select opted-in sprite/tile receivers and polygon shadows. Layer bounds are inclusive. Zero shadow_mask disables shadows.","fields":{
         "color":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[1,1,1]},"intensity":{"type":"number","minimum":0,"maximum":100,"default":1},"radius":{"type":"number","minimum":0.001,"maximum":10000,"default":5},
-        "receiver_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"shadow_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"min_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":-32768},"max_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":32767},"enabled":{"type":"boolean","default":true}
+        "soft_radius":{"type":"number","minimum":0,"maximum":10000,"default":0},"height":{"type":"number","minimum":0.001,"maximum":10000,"default":1},"receiver_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"shadow_mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"min_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":-32768},"max_layer":{"type":"integer","minimum":-32768,"maximum":32767,"default":32767},"enabled":{"type":"boolean","default":true}
     }}),Light2dDefinition::validate).expect("unique 2D light");
     registry.register::<Light2dEnvironment>(LIGHT2D_ENVIRONMENT,json!({"description":"One active 2D ambient environment. Absent environment uses linear [0.1,0.1,0.1]; unlit geometry ignores it.","fields":{"ambient":{"type":"number_array","length":3,"minimum":0,"maximum":1,"default":[0.1,0.1,0.1]}}}),Light2dEnvironment::validate).expect("unique 2D environment");
-    registry.register::<Light2dReceiver>(LIGHT2D_RECEIVER,json!({"requires":[TRANSFORM],"description":"Opt a sprite or tilemap into flat 2D lighting. Mask zero receives ambient only. Material program emission remains unlit.","fields":{"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1}}}), |_| Ok(())).expect("unique 2D receiver");
+    registry.register::<Light2dReceiver>(LIGHT2D_RECEIVER,json!({"requires":[TRANSFORM],"description":"Opt a sprite or tilemap into flat 2D lighting. Mask zero receives ambient only. Material program emission remains unlit.","fields":{"normal_texture":{"type":"asset","kind":"texture","optional":true},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1}}}), Light2dReceiver::validate).expect("unique 2D receiver");
     registry.register::<Light2dOccluder>(LIGHT2D_OCCLUDER,json!({"requires":[TRANSFORM],"description":"Simple closed local XY polygon casting hard 2D shadows; 3..16 vertices, either winding. Independent of physics, painter order and Z.","fields":{"vertices":{"type":"array","min_length":3,"max_length":16,"items":{"type":"number_array","length":2,"minimum":-10000,"maximum":10000}},"mask":{"type":"integer","minimum":0,"maximum":65535,"default":1},"enabled":{"type":"boolean","default":true}}}),Light2dOccluder::validate).expect("unique 2D occluder");
     registry
-        .register_scene_validator("engine.lighting2d@1", validate_scene)
+        .register_scene_validator("engine.lighting2d@1", validate_lighting2d_scene)
         .expect("unique 2D lighting validator");
 }
 
-fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+pub fn validate_lighting2d_scene(scene: &Scene) -> Vec<Diagnostic> {
     let mut diagnostics = vec![];
     let (mut lights, mut occluders, mut edges, mut environments) = (0, 0, 0, 0);
     let mut cache = BTreeMap::new();
@@ -404,6 +436,41 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn soft_shape_bounds_and_normal_dependency() {
+        let mut light = super::Light2dDefinition::default();
+        light.soft_radius = light.radius + 1.;
+        assert!(light.validate().is_err());
+        light.soft_radius = 0.5;
+        light.height = 0.;
+        assert!(light.validate().is_err());
+        light.height = 1.;
+        assert!(light.validate().is_ok());
+        let id = "b".repeat(64);
+        let receiver = super::Light2dReceiver {
+            normal_texture: Some(id.clone()),
+            ..Default::default()
+        };
+        assert!(receiver.validate().is_ok());
+        let refs = crate::default_registry()
+            .component_asset_references(
+                super::LIGHT2D_RECEIVER,
+                &serde_json::to_value(receiver).unwrap(),
+            )
+            .unwrap();
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].asset_id, id);
+        assert_eq!(refs[0].kind, crate::AssetKind::Texture);
+        assert!(
+            super::Light2dReceiver {
+                normal_texture: Some("invalid".into()),
+                ..Default::default()
+            }
+            .validate()
+            .is_err()
+        );
+    }
+
     use super::*;
     fn scene() -> Scene {
         serde_json::from_value(json!({"schema_version":1,"id":"64000000-0000-4000-8000-000000000001","label":"Lighting","entities":{

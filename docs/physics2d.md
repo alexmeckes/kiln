@@ -101,6 +101,11 @@ axis bounded to ±100. Settings are scene-local typed state.
 
 ## Controls and lifecycle
 
+These velocity controls apply to ordinary bodies. Platformer and top-down motor
+actors own their body's measured velocity: control their motor instead. For
+top-down restart/respawn, follow the [pose-and-stop recipe](top-down2d.md#restarting-or-respawning-an-actor)
+before the physics step; zeroing the body velocity directly is not a supported reset.
+
 Write body configuration, velocity and transforms in a named system ordered
 **before** `physics2d.step`. Afterward, `RigidBody2d.velocity` and
 `angular_velocity` contain the solver's measured world-space motion. Game rules

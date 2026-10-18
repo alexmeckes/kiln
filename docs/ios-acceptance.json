@@ -1,0 +1,190 @@
+{
+  "date": "2026-10-18",
+  "passed": true,
+  "scope": "Initial single-scene iOS native host/export, existing Arena plus two public-operation touch controls; no new game",
+  "toolchain": {
+    "rust": "1.98.1",
+    "apple_sdks": "iPhoneOS/iPhoneSimulator 27.1",
+    "deployment_minimum": "iOS 16.0"
+  },
+  "packages": {
+    "simulator": {
+      "platform": "simulator",
+      "signing": "ad-hoc",
+      "target": "aarch64-apple-ios-sim",
+      "minimum_os": "16.0",
+      "app_id": "com.engine.mobilefixture",
+      "binary_sha256": "385ceaf7d89d21be258a488df3fdc163e9921bbf66e859cd99bd2448260e4bb9",
+      "binary_bytes": 43045600,
+      "cargo_binary_sha256": "caf03efbbe4a340ee4594f5b1404e1becf29bd1d7b267be5901d26e4e9a43a78",
+      "manifest_sha256": "f48f153423ab214ab5afc5334571133908fd143e8f1a1adf3b1ea5ca35256ec7",
+      "all_payload_hashes_verified": true,
+      "execution": "XCTest on iPhone 17 Simulator, iOS 26.5"
+    },
+    "device": {
+      "platform": "device",
+      "signing": "unsigned",
+      "target": "aarch64-apple-ios",
+      "minimum_os": "16.0",
+      "app_id": "com.engine.mobilefixture",
+      "binary_sha256": "f7e71a1309cf9218e7ecc7a1dfd0c346a644c7d02041c20bc8f6a2a7f92636b6",
+      "binary_bytes": 43011240,
+      "cargo_binary_sha256": "f7e71a1309cf9218e7ecc7a1dfd0c346a644c7d02041c20bc8f6a2a7f92636b6",
+      "manifest_sha256": "95025d4596dcd0d9f748ff2ec665da5302659a02de8862e353c33ea315f4edd4",
+      "all_payload_hashes_verified": true,
+      "execution": "not run; unsigned cross-build only"
+    }
+  },
+  "simulator": {
+    "model": "iPhone 17",
+    "runtime": "iOS 26.5",
+    "renderer": {
+      "backend": "Metal",
+      "adapter": "Apple iOS simulator GPU"
+    },
+    "viewport": {
+      "content_rect": [
+        0,
+        186,
+        1206,
+        2520
+      ],
+      "logical": [
+        402,
+        874
+      ],
+      "scale": 3
+    },
+    "driver": "XCTest",
+    "touch_events": 2,
+    "action_samples": 32,
+    "background_tick": 130,
+    "resumed_tick": 131,
+    "saved_tick": 148,
+    "restored_checkpoint_hash": "47e87c8af4fcdd9a62393b9608005aec71a14bcbda8d5fd83b11d6e5d2c27545",
+    "background_checkpoint_frozen": true,
+    "resume_input_neutral": true,
+    "exact_save_restoration": true,
+    "screenshot_reviewed": true,
+    "parity": {
+      "passed": true,
+      "reports": [
+        {
+          "name": "background",
+          "input_frames": 130,
+          "exact_checkpoint": true,
+          "exact_snapshot": true
+        },
+        {
+          "name": "resumed",
+          "input_frames": 131,
+          "exact_checkpoint": true,
+          "exact_snapshot": true
+        },
+        {
+          "name": "relaunched",
+          "input_frames": 29,
+          "exact_checkpoint": true,
+          "exact_snapshot": true
+        }
+      ]
+    }
+  },
+  "android_regression": {
+    "passed": true,
+    "device_model": "sdk_gphone64_arm64",
+    "emulator": true,
+    "touch_events": 5,
+    "action_samples": 16,
+    "background_tick": 252,
+    "resumed_tick": 332,
+    "saved_tick": 336,
+    "restored_checkpoint_hash": "316cebec55da99c0d5d2d534c1159b66409d9c4921d461665932a5c98e13d25b",
+    "parity": {
+      "passed": true,
+      "reports": [
+        {
+          "name": "background",
+          "input_frames": 252,
+          "exact_checkpoint": true,
+          "exact_snapshot": true
+        },
+        {
+          "name": "resumed",
+          "input_frames": 332,
+          "exact_checkpoint": true,
+          "exact_snapshot": true
+        },
+        {
+          "name": "relaunched",
+          "input_frames": 104,
+          "exact_checkpoint": true,
+          "exact_snapshot": true
+        }
+      ]
+    },
+    "owned_emulator_stopped": true
+  },
+  "checks": {
+    "ios_target_check_and_clippy": "passed (aarch64-apple-ios-sim)",
+    "android_target_clippy": "passed (aarch64-linux-android)",
+    "desktop_native_and_shell_clippy": "passed",
+    "cli_all_targets_clippy": "passed",
+    "desktop_library_tests": {
+      "passed": 63,
+      "note": "58 passed in sandbox; five loopback-server tests blocked by sandbox socket permissions then passed with local network access"
+    },
+    "export_tests": 7,
+    "ios_wrapper_tests": 1,
+    "wrong_platform_packaging": "Simulator binary rejected for device before output creation",
+    "signing": "strict ad-hoc Simulator verification passed; device binary verified unsigned",
+    "format_and_script_syntax": "passed",
+    "reusable_verifier": "XCTest runner builds in unique temporary DerivedData, owns child process groups and cleans device runner/cache in finally",
+    "unavailable_simulator_failure": "Clear error, no app mutation, temporary DerivedData removed",
+    "rebuilt_cli": "passed; ios target and ios-platform simulator/device exposed"
+  },
+  "limits": [
+    "No physical iPhone/iPad execution, signing/provisioning, IPA/archive or App Store submission",
+    "Single scenes only; no mobile world/page streaming, gamepads, text-entry widgets or authored-font shaping",
+    "Only bundled factory executed; independent-project features/profiles/patches preserved by wrapper tests, not device-verified",
+    "Touch press/release followed by OS suspension verified; suspension mid-contact and game-kernel pause button not exercised",
+    "Portrait Simulator fixture only; no exhaustive orientations, interruptions, device loss, thermal/performance or accessibility coverage",
+    "CoreAudio device admitted; fixture has no audible assets, so audible output is not verified",
+    "Exact Wasm replay establishes simulation agreement, not matching pixels or sound",
+    "Complete workspace, browsers and older native page/performance fixtures were not rerun"
+  ],
+  "storage": {
+    "sdk_target_after_cli_rebuild": "7.4G",
+    "evidence_and_exports": "102M",
+    "sdk_dev_cleanup": "Removed 6466 files, 4.9GiB total",
+    "xctest_derived_data_removed": true,
+    "fixture_cleanup": {
+      "project": "test-results/ios-player/fixture",
+      "apply": false,
+      "remove": [],
+      "retained_builds": [],
+      "warnings": [],
+      "estimated_reclaim_bytes": 0
+    },
+    "simulator": "Pre-existing user Simulator retained; dedicated app/test runner stopped",
+    "retained": "Sources, reports, XCTest result bundles, exports and app saves; release Cargo caches retained",
+    "idle_cross_target_dev_cleanup": {
+      "removed": [
+        {
+          "path": "target/aarch64-apple-ios-sim/debug",
+          "allocated_bytes": 332943360
+        },
+        {
+          "path": "target/aarch64-linux-android/debug",
+          "allocated_bytes": 300126208
+        },
+        {
+          "path": "target/wasm32-unknown-unknown/debug",
+          "allocated_bytes": 230293504
+        }
+      ],
+      "live_cache_users": []
+    }
+  },
+  "evidence_root": "test-results/ios-player (ignored local reports/exports)"
+}

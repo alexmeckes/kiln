@@ -9,6 +9,17 @@ use std::collections::BTreeSet;
 
 #[path = "behavior_navigation2d.rs"]
 mod behavior;
+#[path = "navigation2d_crowd.rs"]
+mod crowd;
+pub use crowd::{
+    NAVIGATION_CROWD2D, NavigationCrowd2d, NavigationCrowdSample2d, NavigationNeighbor2d,
+};
+#[path = "navigation2d_dynamic.rs"]
+mod dynamic;
+pub use dynamic::{
+    NAVIGATION_CARVING2D, NAVIGATION_OBSTACLE2D, NavigationCarvedGrid2d, NavigationCarving2d,
+    NavigationObstacle2d, NavigationObstacleSample2d,
+};
 #[path = "navigation2d_cache.rs"]
 mod cache;
 #[path = "navigation2d_ownership.rs"]
@@ -123,6 +134,8 @@ pub struct NavigationSample2d {
     pub target: Option<[f32; 2]>,
     pub velocity: [f32; 2],
     pub requested_translation: [f32; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crowd: Option<NavigationCrowdSample2d>,
 }
 
 #[derive(Component, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -142,6 +155,8 @@ pub struct NavigationAgentState2d {
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    dynamic::register(builder)?;
+    crowd::register(builder)?;
     builder.register_component::<NavigationAgent2d>(NAVIGATION_AGENT2D, json!({
         "requires":[crate::TOP_DOWN_CONTROLLER2D,crate::TOP_DOWN_MOTOR2D],
         "entity_references":["/grid"],
@@ -165,6 +180,16 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "blocked_ticks":"0..3600", "sample":"NavigationSample2d or null", "last_motion":"TopDownReceipt2d or null"
         }
     }), validation::state)?;
+    builder.register_component_clock_fields::<NavigationAgentState2d>(
+        NAVIGATION_AGENT_STATE2D,
+        engine_core::ClockFields::new(&[
+            "/admitted_tick",
+            "/request/submitted_tick",
+            "/planned_tick",
+            "/sample/tick",
+            "/last_motion/tick",
+        ]),
+    )?;
     builder
         .model_registry_mut()
         .register_scene_validator("engine.physics2d.navigation@1", validation::scene)?;
@@ -182,6 +207,7 @@ impl Plugin for PhysicsNavigation2dPlugin {
         {
             return Err("Install Physics2dPlugin before PhysicsNavigation2dPlugin".into());
         }
+        dynamic::install(builder)?;
         builder.register_resource(
             NAVIGATION_OWNERSHIP2D,
             ownership::Navigation2dOwnership::default(),
@@ -314,7 +340,8 @@ pub fn inspect_navigation2d_request(
     let pending = state.reason == NavigationReason2d::SourceChanged
         || state.request.revision != state.request.sampled_revision
         || state.sample.as_ref().is_none_or(|sample| {
-            sample.settings != *agent
+            sample.crowd.as_ref().map(|s| &s.policy) != world.get::<NavigationCrowd2d>(id)
+                || sample.settings != *agent
                 || sample.profile != profile
                 || sample.controller != controller
                 || sample.source_hash != prepared.source_hash()

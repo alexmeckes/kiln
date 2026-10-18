@@ -6,6 +6,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "navigation_carve.rs"]
+mod carve;
+pub use carve::{NavigationCarve, NavigationCarveBox, carve_navigation};
+
 #[path = "navigation_geometry.rs"]
 mod geometry;
 #[path = "navigation_query.rs"]
@@ -197,7 +201,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "description": "Static world-space convex capsule-center surfaces and shared-boundary portals. Clearance is explicitly author-certified; no collision/visual-mesh inference. Entity transforms do not transform these world coordinates.",
         "bounds": {"regions":512,"portals":1024,"links":256,"vertices_per_region":16,"visited_states":2561},
         "fields": {
-            "links": "Optional canonical UUID to directed {from,to,entry,exit,kind:jump|drop,clearance,enabled,extra_cost}. Endpoints lie inside incident regions; explicit query/controller capabilities required.",
+            "links": "Optional canonical UUID to directed {from,to,entry,exit,kind:jump|drop|ride,clearance,enabled,extra_cost}. Endpoints lie inside incident regions; explicit query/controller capabilities required. Ride execution requires the physics navigation carrier binding component.",
             "regions": "Canonical UUID to {vertices:[[x,y,z]],clearance:{radius,height}}. Upward convex coplanar floor points, already inset for the declared capsule dimensions.",
             "portals": "Canonical UUID to {from,to,endpoints:[[x,y,z],[x,y,z]],bidirectional:true}. IDs refer to regions in this mesh. Both endpoints must share a boundary edge of both incident regions; no gaps, jumps or teleports."
         },

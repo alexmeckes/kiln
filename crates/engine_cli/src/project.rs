@@ -14,7 +14,10 @@ use uuid::Uuid;
 pub const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_PROJECT_FILES: usize = 10_000;
 pub const MAX_EXPORT_BYTES: usize = 256 * 1024 * 1024;
-const ASSET_EXTENSIONS: [&str; 5] = ["glb", "png", "jpg", "wav", "material"];
+const ASSET_EXTENSIONS: [&str; 12] = [
+    "glb", "png", "jpg", "wav", "flac", "mp3", "aac", "opus", "audio", "material", "tile",
+    "terrain",
+];
 
 #[derive(Clone)]
 pub struct Project {
@@ -61,11 +64,29 @@ impl Project {
         let _guard = self.authored_guard()?;
         let mut result = execute(Cli {
             command: Command::Inspect {
+                project: None,
+                source_only: false,
                 scene: self.scene_path(relative)?,
             },
         })?;
         result["path"] = json!(relative);
         Ok(result)
+    }
+
+    /// Original authored observation without build, recovery or game startup.
+    pub fn inspect_source(&self, relative: &str) -> Result<Value, CliError> {
+        if let Some(result) = crate::toolchain::dispatch_read_only(
+            &self.root,
+            "inspect_source",
+            json!({"path":relative}),
+        ) {
+            return result;
+        }
+        let observed = self.observe_authoring_scene(relative)?;
+        let mut response = observed.response(relative, "authored_source_without_startup");
+        response["scene"] =
+            serde_json::to_value(&observed.model).map_err(crate::serialization_error)?;
+        Ok(response)
     }
 
     pub fn describe(&self) -> Result<Value, CliError> {
@@ -262,12 +283,22 @@ impl Project {
         )
     }
 
+    /// Import the same confined, project-local source used by CLI and MCP.
+    /// Content addressing makes repeated imports of identical bytes idempotent.
+    pub fn import_asset_path(&self, relative: &str) -> Result<Value, CliError> {
+        let path = confined_path(&self.root, relative, false)?;
+        self.import_asset(&read_bounded(&path, MAX_ASSET_BYTES)?)
+    }
+
     pub fn import_asset(&self, bytes: &[u8]) -> Result<Value, CliError> {
         let _guard = self.authored_guard()?;
         let (extension, mime) = asset_format(bytes)?;
         if extension == "material" {
             let program = crate::material::parse_program(bytes)?;
             crate::material::texture_dependencies(&program, |id| self.asset_bytes(id))?;
+        }
+        if extension == "audio" {
+            crate::audio_assets::dependencies(bytes, |id| self.asset_bytes(id))?;
         }
         let asset_id = digest(bytes);
         let relative = format!("assets/{asset_id}.{extension}");
@@ -400,6 +431,9 @@ impl Project {
                         },
                     )?;
                 }
+                if format == "audio" {
+                    crate::audio_assets::dependencies(&bytes, &read_asset)?;
+                }
                 kinds.insert(reference.asset_id.clone(), asset_kind(format));
             }
             if kinds[&reference.asset_id] != reference.kind.as_str() {
@@ -412,8 +446,12 @@ impl Project {
                 ));
             }
         }
+        crate::audio_assets::validate_impulses(scene, &read_asset)?;
         crate::character::validate_bindings_with(scene, &read_asset)?;
         crate::material::validate_bindings_with(scene, &read_asset)?;
+        crate::tile_assets::validate(scene, &read_asset)?;
+        crate::terrain_assets::validate(scene, &read_asset)?;
+        crate::mesh_lod::validate(scene, &read_asset)?;
         Ok(())
     }
 
@@ -721,16 +759,30 @@ fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
         ("player-runtime.js", "player-runtime.js"),
         ("game-host.js", "game-host.js"),
         ("game-host-audio.js", "game-host-audio.js"),
+        ("audio-reverb.js", "audio-reverb.js"),
+        ("audio-stretch.js", "audio-stretch.js"),
         ("game-host-ui.js", "game-host-ui.js"),
         ("game-host-widgets.js", "game-host-widgets.js"),
         ("desktop-storage.js", "desktop-storage.js"),
         ("progress-storage.js", "progress-storage.js"),
         ("progress-panel.js", "progress-panel.js"),
+        ("progress-cloud.js", "progress-cloud.js"),
+        ("progress-cloud-panel.js", "progress-cloud-panel.js"),
         ("package.json", "package.json"),
         ("pkg/engine_web.js", "pkg/engine_web.js"),
         ("pkg/engine_web_bg.wasm", "pkg/engine_web_bg.wasm"),
     ]
     .into_iter()
+    .chain(
+        web.join("network-host.js")
+            .exists()
+            .then_some([
+                ("network-host.js", "network-host.js"),
+                ("network-view-runtime.js", "network-view-runtime.js"),
+            ])
+            .into_iter()
+            .flatten(),
+    )
     .map(|(destination, source)| {
         let file = confined_path(web, source, false).map_err(|error| {
             CliError::new(
@@ -764,8 +816,10 @@ pub fn asset_kind(extension: &str) -> &'static str {
     match extension {
         "glb" => "mesh",
         "png" | "jpg" => "texture",
-        "wav" => "audio",
+        "wav" | "flac" | "mp3" | "aac" | "opus" | "audio" => "audio",
         "material" => "material_program",
+        "tile" => "tile_chunk",
+        "terrain" => "terrain_page",
         _ => "unknown",
     }
 }
@@ -776,7 +830,12 @@ pub fn asset_mime(extension: &str) -> &'static str {
         "png" => "image/png",
         "jpg" => "image/jpeg",
         "wav" => "audio/wav",
-        "material" => "application/json",
+        "flac" => "audio/flac",
+        "mp3" => "audio/mpeg",
+        "aac" => "audio/aac",
+        "opus" => "audio/ogg",
+        "audio" => "application/json",
+        "material" | "tile" | "terrain" => "application/json",
         _ => "application/octet-stream",
     }
 }
@@ -794,6 +853,37 @@ pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliErr
         .find(|byte| !byte.is_ascii_whitespace())
         == Some(b'{')
     {
+        if serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .and_then(|v| v.get("format").cloned())
+            .as_ref()
+            .and_then(Value::as_str)
+            == Some("engine-audio-stream")
+        {
+            crate::audio_assets::parse_stream(bytes)?;
+            return Ok(("audio", asset_mime("audio")));
+        }
+        if serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .and_then(|v| v.get("format").cloned())
+            .as_ref()
+            .and_then(Value::as_str)
+            == Some("engine-tile-chunk")
+        {
+            crate::tile_assets::parse(bytes)?;
+            return Ok(("tile", asset_mime("tile")));
+        }
+        if serde_json::from_slice::<Value>(bytes)
+            .ok()
+            .and_then(|v| v.get("format").cloned())
+            .as_ref()
+            .and_then(Value::as_str)
+            == Some("engine-terrain-page")
+        {
+            engine_features::terrain::stream::parse_terrain_page(bytes)
+                .map_err(|e| CliError::new("terrain_page", e, json!({})))?;
+            return Ok(("terrain", asset_mime("terrain")));
+        }
         crate::material::parse_program(bytes)?;
         return Ok(("material", asset_mime("material")));
     }
@@ -836,42 +926,24 @@ pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliErr
             offset += size;
         }
     }
-    if bytes.len() >= 44
-        && &bytes[..4] == b"RIFF"
-        && &bytes[8..12] == b"WAVE"
-        && u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize + 8 == bytes.len()
+    if bytes.starts_with(b"RIFF")
+        || bytes.starts_with(b"fLaC")
+        || engine_assets::audio::is_compressed_audio(bytes)
     {
-        let mut offset = 12;
-        let (mut format, mut data) = (false, false);
-        while offset + 8 <= bytes.len() {
-            let kind = &bytes[offset..offset + 4];
-            let size =
-                u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
-            offset += 8;
-            if size > bytes.len() - offset {
-                break;
-            }
-            if kind == b"fmt " && size >= 16 {
-                let encoding = u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap());
-                let channels =
-                    u16::from_le_bytes(bytes[offset + 2..offset + 4].try_into().unwrap());
-                let rate = u32::from_le_bytes(bytes[offset + 4..offset + 8].try_into().unwrap());
-                format = [1, 3].contains(&encoding)
-                    && (1..=2).contains(&channels)
-                    && (8000..=192000).contains(&rate);
-            }
-            if kind == b"data" && size > 0 {
-                data = true;
-            }
-            offset += size + size % 2;
-        }
-        if format && data {
-            return Ok(("wav", asset_mime("wav")));
-        }
+        let metadata =
+            engine_assets::audio::inspect_audio(bytes).map_err(crate::audio_assets::error)?;
+        let extension = match metadata.codec.as_str() {
+            "flac" => "flac",
+            "mp3" => "mp3",
+            "aac" => "aac",
+            "opus" => "opus",
+            _ => "wav",
+        };
+        return Ok((extension, asset_mime(extension)));
     }
     Err(CliError::new(
         "invalid_asset",
-        "Supported assets are embedded GLB 2.0, PNG/JPEG up to 4096 pixels per dimension, PCM/float WAV, and validated engine-material-program JSON",
+        "Supported assets are embedded GLB 2.0, PNG/JPEG up to 4096 pixels per dimension, PCM/float WAV, FLAC, MP3, AAC-LC ADTS, Ogg Opus, and validated engine audio-stream/material-program JSON",
         json!({}),
     ))
 }

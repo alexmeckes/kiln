@@ -89,7 +89,7 @@ fn error(code: &str, path: impl Into<String>, message: &str) -> NavigationError 
 fn valid_id(id: &str) -> bool {
     uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == id)
 }
-fn stable_id(parts: impl Serialize) -> Result<String, NavigationError> {
+pub(crate) fn stable_id(parts: impl Serialize) -> Result<String, NavigationError> {
     let bytes = engine_core::canonical_hash(&parts)
         .map_err(|_| error("navigation_recipe", "", "Cannot encode geometry identity"))?;
     let digest = Sha256::digest(bytes.as_bytes());

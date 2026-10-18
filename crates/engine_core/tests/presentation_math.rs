@@ -154,3 +154,74 @@ fn presentation_and_skin_preserve_left_to_right_hierarchy_arithmetic() {
         );
     }
 }
+
+#[test]
+fn repeated_projection_observes_edits_and_preserves_nonfinite_errors() {
+    use engine_core::SystemDescriptor;
+    const ROOT: &str = "92000000-0000-4000-8000-000000000001";
+    const CHILD: &str = "92000000-0000-4000-8000-000000000002";
+    let scene = Scene {
+        schema_version: 1,
+        id: "92000000-0000-4000-8000-000000000000".into(),
+        label: "Projection edits".into(),
+        entities: [(ROOT, None), (CHILD, Some(ROOT))]
+            .into_iter()
+            .map(|(id, parent)| {
+                (
+                    id.into(),
+                    EntityDef {
+                        label: id.into(),
+                        parent: parent.map(str::to_owned),
+                        components: BTreeMap::from([(
+                            "engine.transform3d@1".into(),
+                            serde_json::to_value(Transform::default()).unwrap(),
+                        )]),
+                    },
+                )
+            })
+            .collect(),
+    };
+    let mut builder = EngineBuilder::new();
+    builder
+        .add_startup_system(
+            SystemDescriptor::new("test.projection_edits"),
+            |world, _| {
+                assert_eq!(world.presentation()?[1].translation, [0.; 3]);
+                world.get_mut::<Transform>(ROOT).unwrap().translation[0] = 4.;
+                world.get_mut::<Transform>(CHILD).unwrap().translation[0] = 2.;
+                assert_eq!(world.presentation()?[1].translation, [6., 0., 0.]);
+                world.remove_component::<Transform>(CHILD)?;
+                assert_eq!(world.presentation()?[1].translation, [4., 0., 0.]);
+                world.insert(
+                    CHILD,
+                    Transform {
+                        translation: [5., 0., 0.],
+                        ..Default::default()
+                    },
+                )?;
+                assert_eq!(world.presentation()?[1].translation, [9., 0., 0.]);
+                world.set_parent(CHILD, None)?;
+                assert_eq!(world.presentation()?[1].translation, [5., 0., 0.]);
+                assert_eq!(
+                    world.world_matrix("missing").unwrap_err(),
+                    "Unknown parent entity"
+                );
+                world.get_mut::<Transform>(CHILD).unwrap().translation[0] = f32::NAN;
+                assert_eq!(
+                    world.presentation().unwrap_err(),
+                    format!("Entity {CHILD} has a non-finite world matrix")
+                );
+                world.get_mut::<Transform>(CHILD).unwrap().translation[0] = 5.;
+                world.get_mut::<Transform>(CHILD).unwrap().scale = [0.; 3];
+                assert_eq!(
+                    world.presentation().unwrap_err(),
+                    format!("Entity {CHILD} has a non-finite world transform")
+                );
+                world.get_mut::<Transform>(CHILD).unwrap().scale = [1.; 3];
+                assert_eq!(world.presentation()?[1].translation, [5., 0., 0.]);
+                Ok(())
+            },
+        )
+        .unwrap();
+    builder.build(scene, 0).unwrap();
+}

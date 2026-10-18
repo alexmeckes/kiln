@@ -1,0 +1,326 @@
+use super::*;
+use engine_core::{EngineWorld, RenderEntity, TickContext, Transform};
+use engine_model::{Diagnostic, Scene};
+
+fn initial(s: &ChunkedLevelMap) -> Result<ChunkStreamState, String> {
+    let resident = select_chunks(s, s.initial_center, &BTreeSet::new())?;
+    let ready = pages::required(s, &resident).is_empty();
+    Ok(ChunkStreamState {
+        source_hash: chunk_source_hash(s)?,
+        requested_center: s.initial_center,
+        sampled_center: s.initial_center,
+        previous: BTreeSet::new(),
+        resident: if ready { resident } else { BTreeSet::new() },
+        ready,
+        pages: BTreeMap::new(),
+        position_ticks: 0,
+        playing: s.animation_autoplay,
+    })
+}
+fn expected(s: &ChunkedLevelMap, state: &ChunkStreamState) -> Result<(), String> {
+    state_valid(state)?;
+    if chunk_source_hash(s)? != state.source_hash
+        || (state.ready
+            && select_chunks(s, state.sampled_center, &state.previous)? != state.resident)
+        || (!state.ready
+            && (!state.resident.is_empty()
+                || !state.previous.is_empty()
+                || !state.pages.is_empty()))
+    {
+        return Err("Chunk source or deterministic residency differs from saved selection; restart explicitly after source edits".into());
+    }
+    resolve_chunk_pages(s, &state.pages, &state.resident)?;
+    Ok(())
+}
+fn projection_equal(a: &EntityDef, b: &EntityDef) -> bool {
+    engine_core::canonical_hash(&json!(a)).ok() == engine_core::canonical_hash(&json!(b)).ok()
+}
+pub(super) fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
+    let mut errors = Vec::new();
+    let mut owners = 0;
+    let mut source_cells = 0;
+    let mut active_cells = 0;
+    let mut cached_bytes = 0;
+    let mut expected_children = BTreeSet::new();
+    for (owner, e) in &scene.entities {
+        let Some(v) = e.components.get(CHUNKED_LEVEL_MAP) else {
+            continue;
+        };
+        owners += 1;
+        let result: Result<(), String> = (|| {
+            let source: ChunkedLevelMap =
+                serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            validate_chunked_level_map(&source)?;
+            source_cells += source.chunks.values().map(Vec::len).sum::<usize>();
+            let pose: Transform = serde_json::from_value(
+                e.components
+                    .get("engine.transform3d@1")
+                    .ok_or("Chunk owner transform missing")?
+                    .clone(),
+            )
+            .map_err(|e| e.to_string())?;
+            if pose != Transform::default()
+                || e.parent.is_some()
+                || e.components.contains_key(crate::LEVEL_MAP)
+                || e.components.contains_key("engine.tilemap@1")
+                || e.components.contains_key("engine.rigid_body2d@1")
+                || e.components.contains_key("engine.rigid_body@1")
+            {
+                return Err("Chunk source requires an unparented identity nonphysical owner; position through explicit origin".into());
+            }
+            if source
+                .focus
+                .as_ref()
+                .is_some_and(|id| !scene.entities.contains_key(id))
+            {
+                return Err("Chunk focus entity missing".into());
+            }
+            if let Some(v) = e.components.get(CHUNK_STREAM_STATE) {
+                let state: ChunkStreamState =
+                    serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+                cached_bytes += state.pages.values().map(String::len).sum::<usize>();
+                source_cells +=
+                    state.pages.len() * (source.chunk_size[0] * source.chunk_size[1]) as usize;
+                expected(&source, &state)?;
+                let resolved = resolve_chunk_pages(&source, &state.pages, &state.resident)?;
+                for c in &state.resident {
+                    let id = chunk_entity_id(owner, *c)?;
+                    let projected = source::project_validated(&resolved, owner, *c)?;
+                    if scene
+                        .entities
+                        .get(&id)
+                        .is_none_or(|actual| !projection_equal(actual, &projected))
+                    {
+                        return Err(format!(
+                            "Owned chunk {id} is missing or its complete projection changed"
+                        ));
+                    }
+                    expected_children.insert(id);
+                    active_cells += (source.chunk_size[0] * source.chunk_size[1]) as usize;
+                }
+            }
+            Ok(())
+        })();
+        if let Err(message) = result {
+            errors.push(Diagnostic::new(
+                "chunk_projection",
+                format!("/entities/{owner}/components/{CHUNKED_LEVEL_MAP}"),
+                message,
+            ));
+        }
+    }
+    for (id, e) in &scene.entities {
+        if e.components.contains_key(LEVEL_CHUNK) && !expected_children.contains(id) {
+            errors.push(Diagnostic::new(
+                "chunk_ownership",
+                format!("/entities/{id}"),
+                "Generated chunk has no matching initialized owner",
+            ));
+        }
+        if e.parent.as_ref().is_some_and(|p| {
+            scene
+                .entities
+                .get(p)
+                .is_some_and(|e| e.components.contains_key(LEVEL_CHUNK))
+        }) {
+            errors.push(Diagnostic::new("chunk_descendant",format!("/entities/{id}/parent"),"Generated chunks cannot own game entities; parent game state to an independent anchor"));
+        }
+    }
+    if owners > 4 || source_cells > 131072 || active_cells > 16384 || cached_bytes > 4 * 1024 * 1024
+    {
+        errors.push(Diagnostic::new(
+            "chunk_capacity",
+            "/entities",
+            "At most 4 chunk sources, 131072 inline/cached cells, 16384 resident cells and 4 MiB cached source bytes",
+        ));
+    }
+    errors
+}
+pub(super) fn install(
+    world: &mut EngineWorld,
+    owner: &str,
+    s: &ChunkedLevelMap,
+    state: ChunkStreamState,
+    replace: bool,
+) -> Result<(), String> {
+    // Build every fragment first. Ownership disallows game data on generated
+    // entities, so replacement cannot silently discard gameplay components.
+    let old = world
+        .get::<ChunkStreamState>(owner)
+        .map(|v| v.resident.clone())
+        .unwrap_or_default();
+    let mut additions = BTreeMap::new();
+    for c in &state.resident {
+        if replace || !old.contains(c) {
+            let id = chunk_entity_id(owner, *c)?;
+            if world.contains(&id)
+                && world
+                    .get::<LevelChunk>(&id)
+                    .is_none_or(|m| m.owner != owner || m.coordinate != *c)
+            {
+                return Err("Generated chunk UUID collides with an existing entity".into());
+            }
+            additions.insert(id, source::project_validated(s, owner, *c)?);
+        }
+    }
+    for c in &old {
+        if replace || !state.resident.contains(c) {
+            let id = chunk_entity_id(owner, *c)?;
+            if world.contains(&id) {
+                world.despawn(&id)?;
+            }
+        }
+    }
+    world.insert(owner, state)?;
+    if !additions.is_empty() {
+        world.spawn_batch(additions)?;
+    }
+    Ok(())
+}
+pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    for owner in world.query::<ChunkedLevelMap>() {
+        if world.get::<ChunkStreamState>(&owner).is_some() {
+            continue;
+        }
+        let s = world.get::<ChunkedLevelMap>(&owner).unwrap().clone();
+        let state = initial(&s)?;
+        install(world, &owner, &s, state, false)?;
+    }
+    Ok(())
+}
+pub(crate) fn reconcile(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+    initialize(world, ctx)?;
+    validate_world(world)
+}
+pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    for owner in world.query::<ChunkedLevelMap>() {
+        expected(
+            world.get::<ChunkedLevelMap>(&owner).unwrap(),
+            world
+                .get::<ChunkStreamState>(&owner)
+                .ok_or("Chunk source missing initialized state")?,
+        )?;
+    }
+    Ok(())
+}
+pub(super) fn center(
+    world: &EngineWorld,
+    s: &ChunkedLevelMap,
+    state: &ChunkStreamState,
+) -> Result<[i32; 2], String> {
+    let Some(focus) = &s.focus else {
+        return Ok(state.requested_center);
+    };
+    let position = world.world_transform(focus)?.translation;
+    let value = [
+        libm::floorf((position[0] - s.origin[0]) / (s.chunk_size[0] as f32 * s.cell_size[0])),
+        libm::floorf((s.origin[1] - position[1]) / (s.chunk_size[1] as f32 * s.cell_size[1])),
+    ];
+    if value
+        .iter()
+        .any(|n| !n.is_finite() || !(-32768. ..=32767.).contains(n))
+    {
+        return Err("Chunk focus outside supported coordinate domain".into());
+    }
+    Ok(value.map(|v| v as i32))
+}
+pub(crate) fn update(world: &mut EngineWorld, ctx: &TickContext) -> Result<(), String> {
+    initialize(world, ctx)?;
+    for owner in world.query::<ChunkedLevelMap>() {
+        let source = world.get::<ChunkedLevelMap>(&owner).unwrap().clone();
+        let mut state = world.get::<ChunkStreamState>(&owner).unwrap().clone();
+        expected(&source, &state)?;
+        let center = center(world, &source, &state)?;
+        let selected = select_chunks(&source, center, &state.resident)?;
+        let required = pages::required(&source, &selected);
+        let available = required.iter().all(|id| state.pages.contains_key(id));
+        if available {
+            state.previous = state.resident.clone();
+            state.resident = selected;
+            state.sampled_center = center;
+            state.ready = true;
+            state.pages.retain(|id, _| required.contains(id));
+        }
+        // Keep the complete old geometry while the host fetches missing pages.
+        // Never turn missing terrain data into an empty neighbor or partial floor.
+        if state.playing && !source.tileset.frame_animations.is_empty() {
+            state.position_ticks = state
+                .position_ticks
+                .checked_add(1)
+                .filter(|n| *n <= engine_core::MAX_TICK)
+                .ok_or("Chunk animation clock exhausted")?;
+        }
+        let resolved = resolve_chunk_pages(&source, &state.pages, &state.resident)?;
+        install(world, &owner, &resolved, state, false)?;
+    }
+    Ok(())
+}
+pub fn request_chunk_center(
+    world: &mut EngineWorld,
+    owner: &str,
+    center: [i32; 2],
+) -> Result<(), String> {
+    if !valid_coord(center) {
+        return Err("Chunk center outside signed coordinate domain".into());
+    }
+    let s = world
+        .get::<ChunkedLevelMap>(owner)
+        .ok_or("Chunk source missing")?;
+    if s.focus.is_some() {
+        return Err(
+            "Chunk center is owned by explicit focus; clear focus in source before manual control"
+                .into(),
+        );
+    }
+    let mut state = world
+        .get::<ChunkStreamState>(owner)
+        .ok_or("Chunk state missing")?
+        .clone();
+    state.requested_center = center;
+    world.insert(owner, state)
+}
+/// Explicitly rebind a changed source and replace the complete active projection.
+/// On a live trusted system failure the engine quarantines; use edited_candidate
+/// with this entire operation when the old world must remain active on rejection.
+pub fn restart_chunked_level_map(
+    world: &mut EngineWorld,
+    owner: &str,
+    source: ChunkedLevelMap,
+) -> Result<(), String> {
+    let state = initial(&source)?;
+    if world.get::<ChunkedLevelMap>(owner).is_none() {
+        return Err("Chunk source missing".into());
+    }
+    world.insert(owner, source.clone())?;
+    install(world, owner, &source, state, true)
+}
+pub(super) fn project_animation(
+    world: &EngineWorld,
+    entities: &mut [RenderEntity],
+) -> Result<(), String> {
+    let mut frames = BTreeMap::new();
+    for owner in world.query::<ChunkedLevelMap>() {
+        let source = world.get::<ChunkedLevelMap>(&owner).unwrap();
+        let ticks = world
+            .get::<ChunkStreamState>(&owner)
+            .map_or(0, |s| s.position_ticks);
+        frames.insert(
+            owner,
+            crate::tile_animation::sampled_frames(&source.tileset.frame_animations, ticks),
+        );
+    }
+    for e in entities {
+        if let Some(chunk) = world.get::<LevelChunk>(&e.id) {
+            let samples = frames
+                .get(&chunk.owner)
+                .ok_or("Chunk animation owner missing")?;
+            let tiles = &mut e.tilemap.as_mut().ok_or("Chunk tilemap missing")?.tiles;
+            for frame in tiles.iter_mut().flatten() {
+                if let Some(value) = samples.get(frame) {
+                    *frame = *value;
+                }
+            }
+        }
+    }
+    Ok(())
+}

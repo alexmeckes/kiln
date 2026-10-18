@@ -2,13 +2,18 @@
 //! transforms; complete pinned Rapier2D solver state lives in a registered resource.
 #[cfg(test)]
 extern crate self as engine_physics2d;
+mod audio;
 mod behavior_interaction;
 mod character;
 mod geometry;
 mod joints;
 mod joints_backend;
+mod lighting;
 mod navigation2d;
+mod particles;
+mod perception;
 mod platform;
+mod platformer_navigation;
 mod queries;
 mod simulation;
 mod state;
@@ -23,8 +28,10 @@ pub use behavior_interaction::{
 };
 pub use character::*;
 pub use joints::*;
+pub use lighting::*;
 pub use navigation2d::*;
 pub use platform::*;
+pub use platformer_navigation::*;
 pub use queries::{
     MAX_OVERLAP_RESULTS2D, MAX_QUERY_EXCLUSIONS2D, OverlapQuery2d, OverlapResult2d, QueryFilter2d,
     RayHit2d, RayQuery2d, ShapeCastQuery2d, ShapeHit2d, ShapeQuery2d, overlap, ray_cast,
@@ -46,8 +53,10 @@ impl Plugin for Physics2dTypesPlugin {
         character::register(builder)?;
         top_down::register(builder)?;
         navigation2d::register(builder)?;
+        platformer_navigation::register(builder)?;
         tiles::register(builder)?;
         platform::register(builder)?;
+        lighting::register(builder)?;
         builder
             .model_registry_mut()
             .register_scene_validator("engine.physics2d.scene@1", validation::scene)?;
@@ -59,31 +68,50 @@ pub struct Physics2dPlugin;
 impl Plugin for Physics2dPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         Physics2dTypesPlugin.build(builder)?;
+        audio::register(builder)?;
+        perception::register(builder)?;
+        particles::register(builder)?;
         builder.register_resource(
             PHYSICS2D_STATE,
             state::PhysicsState::default(),
             state::validate,
+        )?;
+        builder.register_resource_clock_fields::<state::PhysicsState>(
+            PHYSICS2D_STATE,
+            engine_core::ClockFields::new(&["/links/*/top_down_motor/receipt/tick"]),
         )?;
         builder.register_resource(
             PHYSICS2D_SETTINGS,
             Physics2dSettings::default(),
             types::validate_settings,
         )?;
+        let chunks = builder.catalog()["startup"]
+            .as_array()
+            .is_some_and(|systems| {
+                systems
+                    .iter()
+                    .any(|system| system["name"] == "features.chunks.initialize")
+            });
+        let initialize_descriptor = SystemDescriptor::new("physics2d.initialize")
+            .reads(PHYSICS_JOINT2D)
+            .writes(JOINT_STATE2D)
+            .reads(COLLIDER2D)
+            .reads(TILE_COLLIDER2D)
+            .reads(TOP_DOWN_CONTROLLER2D)
+            .writes(TOP_DOWN_MOTOR2D)
+            .reads(CHARACTER_CONTROLLER2D)
+            .reads(CHARACTER_PLATFORM2D)
+            .writes(CHARACTER_MOTOR2D)
+            .reads(PHYSICS2D_SETTINGS)
+            .writes(RIGID_BODY2D)
+            .writes("engine.transform3d@1")
+            .writes(PHYSICS2D_STATE);
         builder.add_startup_system(
-            SystemDescriptor::new("physics2d.initialize")
-                .reads(PHYSICS_JOINT2D)
-                .writes(JOINT_STATE2D)
-                .reads(COLLIDER2D)
-                .reads(TILE_COLLIDER2D)
-                .reads(TOP_DOWN_CONTROLLER2D)
-                .writes(TOP_DOWN_MOTOR2D)
-                .reads(CHARACTER_CONTROLLER2D)
-                .reads(CHARACTER_PLATFORM2D)
-                .writes(CHARACTER_MOTOR2D)
-                .reads(PHYSICS2D_SETTINGS)
-                .writes(RIGID_BODY2D)
-                .writes("engine.transform3d@1")
-                .writes(PHYSICS2D_STATE),
+            if chunks {
+                initialize_descriptor.after("features.chunks.initialize")
+            } else {
+                initialize_descriptor
+            },
             simulation::initialize,
         )?;
         let mut step_descriptor = SystemDescriptor::new("physics2d.step")
@@ -122,15 +150,29 @@ impl Plugin for Physics2dPlugin {
         {
             step_descriptor = step_descriptor.before("features.trails");
         }
+        if chunks {
+            step_descriptor = step_descriptor.after("features.chunks");
+        }
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s["name"] == "features.particles"))
+        {
+            step_descriptor = step_descriptor.before("features.particles");
+        }
         builder.add_system(step_descriptor, simulation::step)?;
+        let reconcile_descriptor = SystemDescriptor::new("physics2d.reconcile")
+            .reads(RIGID_BODY2D)
+            .reads(COLLIDER2D)
+            .reads(TILE_COLLIDER2D)
+            .reads(PHYSICS_JOINT2D)
+            .writes(JOINT_STATE2D)
+            .writes(PHYSICS2D_STATE);
         builder.add_reconcile_system(
-            SystemDescriptor::new("physics2d.reconcile")
-                .reads(RIGID_BODY2D)
-                .reads(COLLIDER2D)
-                .reads(TILE_COLLIDER2D)
-                .reads(PHYSICS_JOINT2D)
-                .writes(JOINT_STATE2D)
-                .writes(PHYSICS2D_STATE),
+            if chunks {
+                reconcile_descriptor.after("features.chunks.reconcile")
+            } else {
+                reconcile_descriptor
+            },
             simulation::reconcile_layers,
         )?;
         builder.add_restore_validator(state::validate_restored);

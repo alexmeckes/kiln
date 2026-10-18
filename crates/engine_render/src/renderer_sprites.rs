@@ -4,18 +4,24 @@ use glam::{Mat4, Vec3};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(target_arch = "wasm32", derive(bytemuck::Pod, bytemuck::Zeroable))]
+#[cfg_attr(
+    any(target_arch = "wasm32", feature = "native"),
+    derive(bytemuck::Pod, bytemuck::Zeroable)
+)]
 pub(super) struct Instance {
     pub model: [[f32; 4]; 4],
     pub uv_rect: [f32; 4],
     pub tint: [f32; 4],
     pub lighting: [f32; 4],
+    pub triangle_uv01: [f32; 4],
+    pub triangle_uv2: [f32; 4],
 }
 
 pub(super) struct Quad<'a> {
     pub entity: &'a str,
     pub texture: Option<&'a str>,
     pub surface: Option<&'a engine_model::SurfaceDefinition>,
+    pub normal_texture: Option<&'a str>,
     pub additive: bool,
     pub linear: bool,
     pub layer: i32,
@@ -25,6 +31,18 @@ pub(super) struct Quad<'a> {
 }
 
 pub(super) fn local_bounds(entity: &RenderEntity) -> Option<(Vec3, Vec3)> {
+    if let Some(skin) = &entity.sprite_skin {
+        let points =
+            engine_core::deform_sprite_skin(skin, super::transform::entity_matrix(entity)).ok()?;
+        let mut min = Vec3::splat(f32::INFINITY);
+        let mut max = Vec3::splat(f32::NEG_INFINITY);
+        for p in points {
+            let p = Vec3::new(p[0], p[1], 0.);
+            min = min.min(p);
+            max = max.max(p);
+        }
+        return Some((min, max));
+    }
     if let Some(sprite) = &entity.sprite {
         let min = Vec3::new(
             -sprite.anchor[0] * sprite.size[0],
@@ -48,7 +66,16 @@ fn receiver(entity: &RenderEntity, layer: i32) -> [f32; 4] {
         .light2d_receiver
         .as_ref()
         .map_or([0.; 4], |receiver| {
-            [1., receiver.mask as f32, layer as f32, 0.]
+            [
+                1.,
+                receiver.mask as f32,
+                layer as f32,
+                if receiver.normal_texture.is_some() {
+                    1.
+                } else {
+                    0.
+                },
+            ]
         })
 }
 
@@ -72,6 +99,10 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
         entity: &entity.id,
         texture: Some(&sprite.texture),
         surface: entity.surface.as_ref(),
+        normal_texture: entity
+            .light2d_receiver
+            .as_ref()
+            .and_then(|r| r.normal_texture.as_deref()),
         additive: false,
         linear: sprite.filter == "linear",
         layer: sprite.layer,
@@ -82,6 +113,8 @@ fn sprite_quad<'a>(entity: &'a RenderEntity, sprite: &'a Sprite, world: Mat4) ->
             uv_rect,
             tint: sprite.tint,
             lighting: receiver(entity, sprite.layer),
+            triangle_uv01: [0.; 4],
+            triangle_uv2: [0.; 4],
         },
     }
 }
@@ -111,6 +144,10 @@ fn tile_quad<'a>(
         entity: &entity.id,
         texture: Some(&map.texture),
         surface: entity.surface.as_ref(),
+        normal_texture: entity
+            .light2d_receiver
+            .as_ref()
+            .and_then(|r| r.normal_texture.as_deref()),
         additive: false,
         linear: map.filter == "linear",
         layer: map.layer,
@@ -121,20 +158,141 @@ fn tile_quad<'a>(
             uv_rect: [uv[0], uv[1], uv[0] + uv_size[0], uv[1] + uv_size[1]],
             tint: map.tint,
             lighting: receiver(entity, map.layer),
+            triangle_uv01: [0.; 4],
+            triangle_uv2: [0.; 4],
         },
     }
 }
 
+/// Per-view work counters. Tile cell counts include empty slots; quad counts do not.
+#[derive(Clone, Copy, Debug, Default, serde::Serialize)]
+pub(super) struct VisibilityStatistics {
+    pub source_cells: usize,
+    pub visited_tile_cells: usize,
+    pub skipped_tile_cells: usize,
+    pub tested_quads: usize,
+    pub emitted_quads: usize,
+    pub culled_sprites: usize,
+}
+
+pub(super) struct Frame<'a> {
+    pub quads: Vec<Quad<'a>>,
+    pub statistics: VisibilityStatistics,
+}
+
+/// Use all four corners and the GPU's homogeneous clip planes (0 <= Z <= W).
+/// The absolute-product bound retains numerically uncertain edges, including
+/// large translations cancelled by the camera. Nonfinite intermediates fail open.
+struct ClipTransform {
+    matrix: Mat4,
+    magnitude: Mat4,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visibility {
+    Outside,
+    Intersecting,
+    Inside,
+}
+impl ClipTransform {
+    fn new(view: Mat4, model: Mat4) -> Self {
+        fn absolute(matrix: Mat4) -> Mat4 {
+            Mat4::from_cols(
+                matrix.x_axis.abs(),
+                matrix.y_axis.abs(),
+                matrix.z_axis.abs(),
+                matrix.w_axis.abs(),
+            )
+        }
+        Self {
+            matrix: view * model,
+            magnitude: absolute(view) * absolute(model),
+        }
+    }
+    fn visible(&self, min: [f32; 2], max: [f32; 2]) -> bool {
+        self.classify(min, max) != Visibility::Outside
+    }
+    fn classify(&self, min: [f32; 2], max: [f32; 2]) -> Visibility {
+        let local = [
+            glam::Vec4::new(min[0], min[1], 0., 1.),
+            glam::Vec4::new(max[0], min[1], 0., 1.),
+            glam::Vec4::new(max[0], max[1], 0., 1.),
+            glam::Vec4::new(min[0], max[1], 0., 1.),
+        ];
+        let points = local.map(|point| self.matrix * point);
+        let tolerance = local
+            .map(|point| (self.magnitude * point.abs()).max_element())
+            .into_iter()
+            .fold(1_f32, f32::max)
+            * (32. * f32::EPSILON);
+        if !tolerance.is_finite() || points.iter().any(|point| !point.is_finite()) {
+            return Visibility::Intersecting;
+        }
+        let distances =
+            points.map(|p| [p.x + p.w, p.w - p.x, p.y + p.w, p.w - p.y, p.z, p.w - p.z]);
+        if (0..6).any(|plane| distances.iter().all(|d| d[plane] < -tolerance)) {
+            Visibility::Outside
+        } else if distances.iter().flatten().all(|d| *d > tolerance) {
+            Visibility::Inside
+        } else {
+            Visibility::Intersecting
+        }
+    }
+}
+
 pub(super) fn quads(entities: &[RenderEntity]) -> Result<Vec<Quad<'_>>, String> {
-    // Reserve once from the validated authored bound, including empty cells. Do not allocate
-    // an unbounded intermediate before applying the limit when called on untrusted presentation.
+    Ok(assemble(entities, None)?.quads)
+}
+
+pub(super) fn visible_quads(
+    entities: &[RenderEntity],
+    view_projection: Mat4,
+) -> Result<Frame<'_>, String> {
+    assemble(entities, Some(view_projection))
+}
+
+/// Complete raw-presentation admission, including hidden weighted geometry.
+pub(super) fn validate(entities: &[RenderEntity]) -> Result<(), String> {
+    let mut count = 0;
+    let mut vertices = 0;
+    let mut primitives = 0;
+    for e in entities {
+        if let Some(s) = &e.sprite_skin {
+            if e.sprite.is_none() || e.tilemap.is_some() || e.mesh_id.is_some() || e.skin.is_some()
+            {
+                return Err("Sprite skin needs exclusive sprite presentation".into());
+            }
+            count += 1;
+            vertices += s.source.vertices.len();
+            primitives += s.source.triangles.len();
+            if count > 128 || vertices > 32768 {
+                return Err("Sprite skin presentation budget exceeded".into());
+            }
+            engine_core::deform_sprite_skin(s, super::transform::entity_matrix(e))?;
+        } else {
+            primitives += usize::from(e.sprite.is_some());
+        }
+        primitives += e.tilemap.as_ref().map_or(0, |m| m.tiles.len());
+        if primitives > engine_model::MAX_2D_QUADS {
+            return Err("2D source exceeds 65,536 primitives including skin triangles".into());
+        }
+    }
+    Ok(())
+}
+
+fn assemble(entities: &[RenderEntity], view_projection: Option<Mat4>) -> Result<Frame<'_>, String> {
+    validate(entities)?;
+    // Admission always sees the full active source, even when every cell is offscreen.
     let count = entities
         .iter()
         .filter(|e| e.active)
         .try_fold(0usize, |count, e| {
             count
                 .checked_add(
-                    usize::from(e.sprite.is_some())
+                    e.sprite_skin
+                        .as_ref()
+                        .map_or(usize::from(e.sprite.is_some()), |s| {
+                            s.source.triangles.len()
+                        })
                         + e.tilemap.as_ref().map_or(0, |m| m.tiles.len()),
                 )
                 .ok_or("2D quad count overflow")
@@ -142,26 +300,172 @@ pub(super) fn quads(entities: &[RenderEntity]) -> Result<Vec<Quad<'_>>, String> 
     if count > engine_model::MAX_2D_QUADS {
         return Err("2D presentation exceeds 65,536 sprite/tile cells".into());
     }
-    let mut result = Vec::with_capacity(count);
+    let mut statistics = VisibilityStatistics {
+        source_cells: count,
+        ..Default::default()
+    };
+    // A large source no longer forces a large frame allocation when it is hidden.
+    let mut result = Vec::with_capacity(if view_projection.is_some() {
+        count.min(256)
+    } else {
+        count
+    });
     for entity in entities.iter().filter(|e| e.active) {
         let world = super::transform::entity_matrix(entity);
         if let Some(sprite) = &entity.sprite {
             if sprite.tint[3] > 0. || entity.surface.is_some() {
-                result.push(sprite_quad(entity, sprite, world));
+                if let Some(skin) = &entity.sprite_skin {
+                    let points = engine_core::deform_sprite_skin(skin, world)?;
+                    for (index, t) in skin.source.triangles.iter().enumerate() {
+                        let [a, b, c] = t.map(|i| {
+                            let p = points[usize::from(i)];
+                            Vec3::new(p[0], p[1], 0.)
+                        });
+                        if (b - a).cross(c - a).z.abs() < 1e-10 {
+                            continue;
+                        }
+                        let model = world
+                            * Mat4::from_cols(
+                                (b - a).extend(0.),
+                                (c - a).extend(0.),
+                                Vec3::Z.extend(0.),
+                                a.extend(1.),
+                            );
+                        statistics.tested_quads += 1;
+                        if view_projection.is_some_and(|view| {
+                            !ClipTransform::new(view, model).visible([0., 0.], [1., 1.])
+                        }) {
+                            statistics.culled_sprites += 1;
+                            continue;
+                        }
+                        let uv = t.map(|i| {
+                            let mut uv = skin.source.vertices[usize::from(i)].uv;
+                            if sprite.flip_x {
+                                uv[0] = 1. - uv[0];
+                            }
+                            if sprite.flip_y {
+                                uv[1] = 1. - uv[1];
+                            }
+                            [
+                                sprite.uv_rect[0] + uv[0] * (sprite.uv_rect[2] - sprite.uv_rect[0]),
+                                sprite.uv_rect[1] + uv[1] * (sprite.uv_rect[3] - sprite.uv_rect[1]),
+                            ]
+                        });
+                        let mut quad = sprite_quad(entity, sprite, world);
+                        quad.index = index;
+                        quad.depth = world.transform_point3((a + b + c) / 3.).z;
+                        quad.instance.model = model.to_cols_array_2d();
+                        quad.instance.uv_rect = sprite.uv_rect;
+                        quad.instance.triangle_uv01 = [uv[0][0], uv[0][1], uv[1][0], uv[1][1]];
+                        quad.instance.triangle_uv2 = [uv[2][0], uv[2][1], 1., 0.];
+                        result.push(quad);
+                    }
+                    continue;
+                }
+                let quad = sprite_quad(entity, sprite, world);
+                statistics.tested_quads += 1;
+                if view_projection.is_none_or(|view| {
+                    ClipTransform::new(view, Mat4::from_cols_array_2d(&quad.instance.model))
+                        .visible([0., 0.], [1., 1.])
+                }) {
+                    result.push(quad);
+                } else {
+                    statistics.culled_sprites += 1;
+                }
             }
         } else if let Some(map) = &entity.tilemap {
             if map.columns == 0 || map.atlas_columns == 0 || map.atlas_rows == 0 {
                 return Err("Tilemap dimensions must be positive".into());
             }
-            if map.tint[3] > 0. || entity.surface.is_some() {
-                result.extend(map.tiles.iter().enumerate().filter_map(|(i, tile)| {
-                    tile.map(|tile| tile_quad(entity, map, world, i, tile))
-                }));
+            if map.tint[3] <= 0. && entity.surface.is_none() {
+                continue;
+            }
+            let columns = map.columns as usize;
+            let rows = map.tiles.len().div_ceil(columns);
+            let clip = view_projection.map(|view| ClipTransform::new(view, world));
+            let map_visibility = clip.as_ref().map_or(Visibility::Inside, |clip| {
+                clip.classify(
+                    [0., -(rows as f32) * map.tile_size[1]],
+                    [columns as f32 * map.tile_size[0], 0.],
+                )
+            });
+            if map_visibility == Visibility::Outside {
+                statistics.skipped_tile_cells += map.tiles.len();
+                continue;
+            }
+            // Fixed chunks need no cached authored state or invalidation. Reject
+            // them before touching their cells or constructing per-tile models.
+            // A wholly contained map retains the original row-major fast path.
+            let chunk_size = if map_visibility == Visibility::Intersecting {
+                16
+            } else {
+                columns.max(rows).max(1)
+            };
+            for first_row in (0..rows).step_by(chunk_size) {
+                for first_column in (0..columns).step_by(chunk_size) {
+                    let end_row = (first_row + chunk_size).min(rows);
+                    let end_column = (first_column + chunk_size).min(columns);
+                    let min = [
+                        first_column as f32 * map.tile_size[0],
+                        -(end_row as f32) * map.tile_size[1],
+                    ];
+                    let max = [
+                        end_column as f32 * map.tile_size[0],
+                        -(first_row as f32) * map.tile_size[1],
+                    ];
+                    let visibility = if map_visibility == Visibility::Inside {
+                        Visibility::Inside
+                    } else {
+                        clip.as_ref()
+                            .map_or(Visibility::Inside, |clip| clip.classify(min, max))
+                    };
+                    if visibility == Visibility::Outside {
+                        // A raw presentation can contain a partial final row.
+                        for row in first_row..end_row {
+                            statistics.skipped_tile_cells += (end_column
+                                .min(map.tiles.len().saturating_sub(row * columns)))
+                            .saturating_sub(first_column);
+                        }
+                        continue;
+                    }
+                    for row in first_row..end_row {
+                        for column in first_column..end_column {
+                            let index = row * columns + column;
+                            let Some(tile) = map.tiles.get(index) else {
+                                continue;
+                            };
+                            statistics.visited_tile_cells += 1;
+                            let Some(tile) = tile else {
+                                continue;
+                            };
+                            if visibility != Visibility::Inside {
+                                statistics.tested_quads += 1;
+                            }
+                            let min = [
+                                column as f32 * map.tile_size[0],
+                                -(row as f32 + 1.) * map.tile_size[1],
+                            ];
+                            let max = [
+                                (column as f32 + 1.) * map.tile_size[0],
+                                -(row as f32) * map.tile_size[1],
+                            ];
+                            if visibility == Visibility::Inside
+                                || clip.as_ref().is_none_or(|clip| clip.visible(min, max))
+                            {
+                                result.push(tile_quad(entity, map, world, index, *tile));
+                            }
+                        }
+                    }
+                }
             }
         }
     }
     sort_quads(&mut result);
-    Ok(result)
+    statistics.emitted_quads = result.len();
+    Ok(Frame {
+        quads: result,
+        statistics,
+    })
 }
 
 /// Sprites and XY particles share one painter order; batching never changes it.
@@ -179,6 +483,7 @@ pub(super) fn sort_quads(result: &mut [Quad<'_>]) {
 pub(super) struct QuadBatch<'a> {
     pub texture: Option<&'a str>,
     pub surface: Option<&'a engine_model::SurfaceDefinition>,
+    pub normal_texture: Option<&'a str>,
     pub linear: bool,
     pub additive: bool,
     pub start: u32,
@@ -194,6 +499,7 @@ pub(super) fn batches<'a>(quads: &[Quad<'a>]) -> Vec<QuadBatch<'a>> {
             && last.linear == quad.linear
             && last.additive == quad.additive
             && last.surface == quad.surface
+            && last.normal_texture == quad.normal_texture
         {
             last.end = index as u32 + 1;
             continue;
@@ -201,6 +507,7 @@ pub(super) fn batches<'a>(quads: &[Quad<'a>]) -> Vec<QuadBatch<'a>> {
         result.push(QuadBatch {
             texture: quad.texture,
             surface: quad.surface,
+            normal_texture: quad.normal_texture,
             linear: quad.linear,
             additive: quad.additive,
             start: index as u32,
@@ -222,7 +529,12 @@ pub(super) fn pick<'a>(quads: &[Quad<'a>], origin: Vec3, direction: Vec3) -> Opt
         }
         let t = -origin.z / direction.z;
         let point = origin + direction * t;
-        (t >= 0. && point.x >= 0. && point.x <= 1. && point.y >= 0. && point.y <= 1.)
+        (t >= 0.
+            && point.x >= 0.
+            && point.x <= 1.
+            && point.y >= 0.
+            && point.y <= 1.
+            && (quad.instance.triangle_uv2[2] == 0. || point.x + point.y <= 1.))
             .then_some(quad.entity)
     })
 }

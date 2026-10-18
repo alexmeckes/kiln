@@ -13,6 +13,8 @@ pub struct Counter {
 
 pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
+    // One pause authority for keyboard, player toolbar, scenarios and saves.
+    builder.enable_player_controls("pause")?;
     // Build one discoverable capability registry before feature registration.
     // Entity arguments use behavior bindings, so prefab/world remapping stays safe.
     let mut behaviors = engine_features::BehaviorRegistry::builtin();
@@ -24,6 +26,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     builder.add_plugin(engine_physics::PhysicsPlugin)?;
     builder.add_plugin(engine_physics2d::Physics2dPlugin)?;
     builder.add_plugin(engine_features::FeaturesPlugin)?;
+    builder.add_plugin(engine_features::PerceptionPlugin)?;
     builder.add_plugin(engine_physics::PhysicsNavigationPlugin)?;
     builder.add_plugin(engine_physics2d::PhysicsNavigation2dPlugin)?;
     builder.add_plugin(engine_physics::PhysicsBehaviorPlugin)?;

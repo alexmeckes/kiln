@@ -374,11 +374,15 @@ fn dormant_cue_variants_are_in_export_manifest_and_verified_payload() {
         "player-runtime.js",
         "game-host.js",
         "game-host-audio.js",
+        "audio-reverb.js",
+        "audio-stretch.js",
         "game-host-ui.js",
         "game-host-widgets.js",
         "desktop-storage.js",
         "progress-storage.js",
         "progress-panel.js",
+        "progress-cloud.js",
+        "progress-cloud-panel.js",
         "package.json",
         "pkg/engine_web.js",
     ] {
@@ -407,5 +411,100 @@ fn dormant_cue_variants_are_in_export_manifest_and_verified_payload() {
         )
         .unwrap(),
         bytes
+    );
+}
+
+#[test]
+fn guarded_preview_preserves_pitch_fraction_and_dsp_source() {
+    let (directory, project, mut candidate) = fixture();
+    candidate["cues"]["hit"]["pitch"] = json!([1.5, 1.5]);
+    candidate["cues"]["hit"]["dsp"] =
+        json!({"low_pass_hz":1000,"high_pass_hz":100,"compressor":{"threshold_db":-20}});
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    let mut request = preview(&project, candidate.clone());
+    request["ticks"] = json!(5);
+    request["commands"] = json!([{"action":"play","at":0,"cue":"hit"}]);
+    let result = project
+        .audio(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    let voices = result["preview"]["mix"]["voices"].as_array().unwrap();
+    let voice = voices.iter().find(|v| v["cue"] == "hit").unwrap();
+    assert_eq!(voice["pitch_q8"], 384);
+    assert_eq!(voice["position_ticks"], 7);
+    assert_eq!(voice["position_fraction"], 128);
+    assert_eq!(voice["dsp"]["low_pass_hz"], 1000.);
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+    let observed = project.inspect("scene.json").unwrap();
+    apply(
+        &project,
+        &observed,
+        result["operations"].clone(),
+        "publish-pitch-dsp",
+    )
+    .unwrap();
+    let stored: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("scene.json")).unwrap()).unwrap();
+    assert_eq!(
+        stored["entities"][MIXER]["components"][SOURCE]["cues"]["hit"]["pitch"],
+        candidate["cues"]["hit"]["pitch"]
+    );
+    assert!(
+        project
+            .audio(serde_json::from_value(request).unwrap())
+            .is_err(),
+        "old preparation guards must conflict"
+    );
+}
+
+#[test]
+fn reverb_preview_preserves_original_guards_and_rejects_excess_capacity() {
+    let (directory, project, mut candidate) = fixture();
+    candidate["cues"]["hit"]["dsp"] = json!({"reverb":{"wet":0.4,"decay_seconds":0.6}});
+    let request = preview(&project, candidate.clone());
+    let prepared = project
+        .audio(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    let voice = prepared["preview"]["mix"]["voices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|v| v["cue"] == "hit")
+        .unwrap();
+    assert_eq!(voice["dsp"]["reverb"]["seed"], 0);
+    let receipt = apply(
+        &project,
+        &prepared,
+        prepared["operations"].clone(),
+        "publish-reverb",
+    )
+    .unwrap();
+    assert_eq!(
+        apply(
+            &project,
+            &prepared,
+            prepared["operations"].clone(),
+            "publish-reverb"
+        )
+        .unwrap(),
+        receipt
+    );
+    assert!(
+        project
+            .audio(serde_json::from_value(request).unwrap())
+            .is_err()
+    );
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    candidate["cues"]["bed"]["dsp"] = json!({"reverb":{}});
+    assert!(
+        project
+            .audio(serde_json::from_value(preview(&project, candidate)).unwrap())
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
     );
 }

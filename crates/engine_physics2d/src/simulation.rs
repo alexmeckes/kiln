@@ -98,16 +98,18 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         if let Some(control) = &character {
             crate::character::validate_geometry(control, &config, &collider, &transform)?;
         }
-        if platform.is_some() {
+        if let Some(policy) = &platform {
             if tiles.is_some() || character.is_some() || motor.is_some() {
                 return Err(
                     "2D character platforms cannot share an entity with tiles or characters".into(),
                 );
             }
-            crate::platform::validate_geometry(&config, &collider, &transform)?;
+            crate::platform::validate_motion(policy, &config, &collider, &transform)?;
         }
+        let generation = world.entity_generation(&id).unwrap();
         desired.push((
             id,
+            generation,
             local,
             parent,
             transform,
@@ -137,6 +139,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     }
     for (
         id,
+        generation,
         local,
         parent,
         transform,
@@ -150,9 +153,21 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         top_down_motor,
     ) in desired
     {
+        // A new incarnation must not inherit the previous entity's contact identity.
+        // Zero-time reconciliation emits no events; the next completed step observes
+        // fresh starts/enters for the replacement body.
+        if state
+            .links
+            .get(&id)
+            .is_some_and(|l| l.generation != generation)
+        {
+            state.contacts.retain(|(a, b)| a != &id && b != &id);
+            state.sensors.retain(|(a, b)| a != &id && b != &id);
+        }
         let previous = state.links.get(&id);
         let rebuild = previous.is_none_or(|l| {
-            l.config.kind != config.kind
+            l.generation != generation
+                || l.config.kind != config.kind
                 || l.config.mass != config.mass
                 || l.config.gravity_scale != config.gravity_scale
                 || l.config.lock_rotation != config.lock_rotation
@@ -163,8 +178,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || l.top_down.is_some() != top_down.is_some()
                 || l.world_template.scale != transform.scale
         });
-        let pose_changed =
-            previous.is_none_or(|l| l.last_local != local || l.parent_matrix != parent);
+        let pose_changed = previous.is_none_or(|l| {
+            l.generation != generation || l.last_local != local || l.parent_matrix != parent
+        });
         if rebuild {
             // Preserve the exact solver pose when only material/mass/filter changes.
             let pose = previous
@@ -195,6 +211,8 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             state.links.insert(
                 id,
                 BodyLink {
+                    enabled: true,
+                    generation,
                     body,
                     collider: handle,
                     config,
@@ -241,6 +259,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             link.world_template = transform;
         }
     }
+    apply_activation(world);
     Ok(())
 }
 fn publish(world: &mut EngineWorld) -> Result<(), String> {
@@ -323,6 +342,7 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     // Trusted systems may use resource_mut/get_mut. Revalidate inputs before any
     // solver mutation, not only during the completed-world consistency check.
+    crate::platformer_navigation::validate_submission(world, context.tick)?;
     let gravity = validated_gravity(world)?;
     reconcile(world)?;
     crate::joints_backend::reconcile(world)?;
@@ -333,6 +353,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         let state = world.resource_mut::<PhysicsState>().unwrap();
         state.world.gravity = Vector::from_array(gravity);
         state.world.integration_parameters.dt = context.dt;
+        crate::joints_backend::begin_step(state);
         state.world.step();
         let (contacts, sensors) = state::pairs(state);
         for pair in contacts.difference(&state.contacts) {
@@ -350,6 +371,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         state.contacts = contacts;
         state.sensors = sensors;
     }
+    crate::joints_backend::complete(world)?;
     crate::top_down::complete(world)?;
     publish(world)?;
     crate::joints_backend::publish_status(world)?;
@@ -470,4 +492,33 @@ pub fn apply_impulse_at_point(
         *velocity += impulse / body.mass;
     }
     world.insert(id, body)
+}
+
+fn apply_activation(world: &mut EngineWorld) {
+    let activity: Vec<_> = world
+        .resource::<PhysicsState>()
+        .unwrap()
+        .links
+        .keys()
+        .map(|id| (id.clone(), world.is_entity_active(id)))
+        .collect();
+    let state = world.resource_mut::<PhysicsState>().unwrap();
+    for (id, enabled) in activity {
+        let link = state.links.get_mut(&id).unwrap();
+        let changed = state.world.bodies[link.body].is_enabled() != enabled
+            || state.world.colliders[link.collider].is_enabled() != enabled;
+        if state.world.bodies[link.body].is_enabled() != enabled {
+            state.world.bodies[link.body].set_enabled(enabled);
+        }
+        if state.world.colliders[link.collider].is_enabled() != enabled {
+            state.world.colliders[link.collider].set_enabled(enabled);
+        }
+        if changed {
+            // Collider activation changes solver mass participation. Complete
+            // this update at zero delta too, so saves have one canonical state.
+            state.world.bodies[link.body]
+                .recompute_mass_properties_from_colliders(&state.world.colliders);
+        }
+        link.enabled = enabled;
+    }
 }

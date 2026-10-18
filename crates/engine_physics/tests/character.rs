@@ -726,3 +726,28 @@ fn capsule_climbs_adjacent_stair_row_in_its_ascent_direction() {
         "Valid adjacent stair row must be climbed from its low end: {p:?}"
     );
 }
+
+#[test]
+fn inactive_capsule_keeps_pose_and_restores_before_resuming() {
+    let mut app = builder();
+    app.add_plugin(engine_core::activation::ActivationPlugin)
+        .unwrap();
+    let mut run = app.build(scene(), 17).unwrap();
+    run.step(input(0.5, 0., false)).unwrap();
+    run = run
+        .edited_candidate(|w| w.set_entity_active(PLAYER, false))
+        .unwrap();
+    let pose = position(&run);
+    let saved = run.checkpoint().unwrap();
+    run.advance(4, input(0.5, 0., false)).unwrap();
+    assert_eq!(pose, position(&run));
+    let expected = run.checkpoint().unwrap();
+    run.restore(saved).unwrap();
+    run.advance(4, input(0.5, 0., false)).unwrap();
+    assert_eq!(expected, run.checkpoint().unwrap());
+    run = run
+        .edited_candidate(|w| w.set_entity_active(PLAYER, true))
+        .unwrap();
+    run.step(input(0.5, 0., false)).unwrap();
+    assert_ne!(pose, position(&run));
+}

@@ -175,3 +175,15 @@ releaseSpan();
 await disabledSpan;
 assert.equal('awaiting.disable' in lifecycle.report().lifecycle, false);
 assert.equal(lifecycle.report().discarded_cross_boundary_spans, 2);
+
+const pausedLedger = new FixedStepAccounting();
+pausedLedger.admit(1 / 60, 1 / 60);
+observeFixedTick(
+  { current_tick: () => 4 },
+  () => {},
+  () => pausedLedger.consume(true),
+  true,
+);
+assert.equal(pausedLedger.report(0).simulated_ticks, 0);
+assert.equal(pausedLedger.report(0).paused_domain_samples, 1);
+assert.equal(pausedLedger.report(0).reconciliation_error_seconds, 0);

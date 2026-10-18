@@ -66,10 +66,18 @@ pub enum HdrMode {
     Auto,
     Required,
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TransparencyMode {
+    #[default]
+    Sorted,
+    Weighted,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct RenderPipeline {
     pub hdr: HdrMode,
+    pub transparency: TransparencyMode,
     pub post: PostProcessSettings,
     /// Additional fixed-resolution targets, composited over the primary view.
     pub views: Vec<RenderView>,
@@ -340,7 +348,7 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
     }), SurfaceDefinition::validate).expect("unique surface contract");
     registry.register_raw("engine.render_pipeline@1", json!({
         "description":"Read-only rendering configuration: primary scene plus up to four explicit offscreen camera views. Targets compose by (order,id), never feed shaders or each other. Adapter HDR fallback is observable, never a simulation change.",
-        "fields":{"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse"},"views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh,order:+/-1024 default0,opacity:0..1 default1}"},
+        "fields":{"transparency":{"enum":["sorted","weighted"],"default":"sorted","description":"Weighted OIT requires float blending, bounds transparent triangles to4096 and radiance to64; additive effects follow resolve."},"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse"},"views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh,order:+/-1024 default0,opacity:0..1 default1}"},
         "limits":{"additional_view_pixels":MAX_RENDER_VIEW_PIXELS,"additional_views":MAX_RENDER_VIEWS,"feedback":false}
     }), |value, path| {
         RenderPipeline::parse_value(value.clone()).err().map(|message| Diagnostic::new("invalid_render_pipeline",path,message)).into_iter().collect()

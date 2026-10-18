@@ -88,6 +88,7 @@ pub fn fixture() -> (RetargetSource, Vec<AssetNode>, RetargetRequest) {
         ],
     };
     let request = RetargetRequest {
+        calibration: Vec::new(),
         mapping: (0..3)
             .map(|index| RetargetMapping {
                 source_node: index,

@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import subprocess
 import uuid
+from build_storage import finish_proof, require_build_space
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("asset_reimport_proof", ROOT / "scripts/check-asset-reimport.py")
@@ -372,9 +373,11 @@ def main():
                         help="Create owned fresh clone/private cache and stop before any build; resume after SDK freeze")
     parser.add_argument("--export", action="store_true")
     parser.add_argument("--timeout", type=int, default=1800)
+    parser.add_argument("--keep-build-cache", action="store_true")
     args = parser.parse_args()
     require(not (args.continue_build and args.cache_from), "Do not reseed a continuation's existing private target")
     harness = Harness(args)
+    require_build_space(harness.output)
     harness.clone()
     if args.cache_from:
         harness.warm_private_cache()
@@ -382,11 +385,13 @@ def main():
         print(json.dumps({"prepared": True, "report": str(harness.output / "report.json"), "built": False}), flush=True)
         return
     try:
+        require_build_space(harness.output)
         harness.run()
     except BaseException as error:
         harness.report["error"] = f"{type(error).__name__}: {str(error)[:6000]}"
         raise
     finally:
+        harness.report['storage_cleanup'] = finish_proof(harness.project, keep_cache=args.keep_build_cache)
         harness.write_report()
     print(json.dumps({"passed": harness.report["passed"], "report": str(harness.output / "report.json"),
                       "checks": len(harness.report["checks"]), "seconds": harness.report["seconds"]}), flush=True)

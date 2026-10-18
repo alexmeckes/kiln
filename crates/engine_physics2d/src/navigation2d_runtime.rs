@@ -136,9 +136,11 @@ pub(super) fn at_final_waypoint(state: &NavigationAgentState2d) -> bool {
 
 pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     ownership::before_follow(world)?;
+    dynamic::sample(world, context.tick)?;
     cache::refresh(world)?;
     ownership::invalidate_changed_routes(world)?;
-    for id in world.query::<NavigationAgent2d>() {
+    let neighbors = crowd::capture(world)?;
+    for id in world.query_active::<NavigationAgent2d>() {
         let agent = world.get::<NavigationAgent2d>(&id).unwrap().clone();
         let (start, profile, controller) = geometry(world, &id, &agent)?;
         let prepared = cache::observed_preparation(world, &agent, profile)?;
@@ -205,7 +207,13 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 }
             }
         }
-        let velocity = velocity(start, next, agent.speed);
+        let desired = velocity(start, next, agent.speed);
+        let crowd = crowd::sample(world, &id, start, profile, desired, &prepared, &neighbors)?;
+        let velocity = if let Some(sample) = &crowd {
+            crowd::resolve(start, profile.radius + profile.skin_width, desired, sample)?
+        } else {
+            desired
+        };
         state.request.sampled_revision = state.request.revision;
         state.sample = Some(NavigationSample2d {
             tick: context.tick,
@@ -218,6 +226,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             start,
             target: next,
             velocity,
+            crowd,
             requested_translation: crate::top_down::requested_translation(
                 &controller,
                 velocity,
@@ -244,7 +253,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
 }
 
 pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
-    let ids = world.query::<NavigationAgent2d>();
+    let ids = world.query_active::<NavigationAgent2d>();
     if ids.iter().cloned().collect::<BTreeSet<_>>()
         != world
             .resource::<ownership::Navigation2dOwnership>()
@@ -272,6 +281,8 @@ pub(super) fn complete(world: &mut EngineWorld, context: &TickContext) -> Result
             .ok_or("Navigation2D movement receipt missing")?;
         if sample.tick != context.tick
             || sample.request_revision != state.request.revision
+            || sample.crowd.as_ref().map(|s| &s.policy) != world.get::<NavigationCrowd2d>(&id)
+            || sample.crowd.as_ref().is_some_and(|s| s.owner != id)
             || sample.settings != *agent
             || sample.profile != profile
             || sample.controller != controller

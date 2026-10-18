@@ -69,12 +69,44 @@ pub(super) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             count: None,
         });
     }
+    for slot in 0..2 {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 20 + slot * 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        });
+        entries.push(wgpu::BindGroupLayoutEntry {
+            binding: 21 + slot * 2,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+            count: None,
+        });
+    }
+    entries.push(wgpu::BindGroupLayoutEntry {
+        binding: 24,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: wgpu::BufferSize::new(208),
+        },
+        count: None,
+    });
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("PBR five-map material"),
         entries: &entries,
     })
 }
 
+pub(super) struct EnvironmentBinding<'a> {
+    pub maps: [(&'a wgpu::TextureView, &'a wgpu::Sampler); 2],
+    pub parameters: [f32; 52],
+}
 pub(super) fn bind(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
@@ -82,6 +114,7 @@ pub(super) fn bind(
     parameters: Parameters,
     program_maps: [(&wgpu::TextureView, &wgpu::Sampler); 4],
     program_parameters: [[f32; 4]; 16],
+    environment: EnvironmentBinding<'_>,
 ) -> wgpu::BindGroup {
     let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Immutable material factors"),
@@ -122,6 +155,25 @@ pub(super) fn bind(
             resource: wgpu::BindingResource::Sampler(sampler),
         });
     }
+    for (index, (view, sampler)) in environment.maps.iter().enumerate() {
+        entries.push(wgpu::BindGroupEntry {
+            binding: 20 + index as u32 * 2,
+            resource: wgpu::BindingResource::TextureView(view),
+        });
+        entries.push(wgpu::BindGroupEntry {
+            binding: 21 + index as u32 * 2,
+            resource: wgpu::BindingResource::Sampler(sampler),
+        });
+    }
+    let environment_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Immutable image lighting"),
+        contents: bytemuck::cast_slice(&environment.parameters),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    entries.push(wgpu::BindGroupEntry {
+        binding: 24,
+        resource: environment_buffer.as_entire_binding(),
+    });
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Immutable material textures and factors"),
         layout,

@@ -153,11 +153,16 @@ assert.equal(requestLog.at(-1).expected_revision, null);
 assert.equal((await nativeSlots.inspect('progress')).revision, nativeFirst.revision);
 await assert.rejects(nativeSlots.write('progress', envelope(9), null), /changed since inspection/);
 
+globalThis.location = { href: 'http://127.0.0.1:4199/', origin: 'http://127.0.0.1:4199' };
 function rootElement() {
   const controls = new Map();
   return {
     innerHTML: '',
     querySelector(selector) {
+      if (selector === '[data-progress="cloud"]') {
+        if (!controls.has(selector)) controls.set(selector, rootElement());
+        return controls.get(selector);
+      }
       if (!controls.has(selector))
         controls.set(selector, {
           value: 'progress',

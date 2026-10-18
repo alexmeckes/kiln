@@ -25,7 +25,8 @@ pub(crate) fn observe(engine: &Engine) -> Result<Value, String> {
                 "id":id, "initialized":false, "capacity":emitter.capacity,
                 "playing":false, "emitting":false, "generation":0, "elapsed_ticks":0,
                 "active":0, "pending":0, "emitted":0, "dropped":0, "expired":0,
-                "dimension":emitter.dimension, "blend":emitter.blend, "texture":emitter.texture
+                "dimension":emitter.dimension, "blend":emitter.blend, "texture":emitter.texture,
+            "mesh":emitter.mesh,"soft_distance":emitter.soft_distance,"sub_emitted":0,"sub_dropped":0
             }));
             continue;
         };
@@ -46,7 +47,8 @@ pub(crate) fn observe(engine: &Engine) -> Result<Value, String> {
             "active":state.particles.len(),
             "pending":state.pending.iter().map(|burst| u64::from(burst.count)).sum::<u64>(),
             "emitted":state.emitted, "dropped":state.dropped, "expired":state.expired,
-            "dimension":emitter.dimension, "blend":emitter.blend, "texture":emitter.texture
+            "dimension":emitter.dimension, "blend":emitter.blend, "texture":emitter.texture,
+            "mesh":emitter.mesh,"soft_distance":emitter.soft_distance,"sub_emitted":state.sub_emitted,"sub_dropped":state.sub_dropped
         }));
     }
     Ok(json!({

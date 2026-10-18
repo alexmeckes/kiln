@@ -440,6 +440,9 @@ fn measure_run(
                 measure_session_step(session, input.clone(), location, &mut clock, measurements)?
             }
         };
+        let admission = Instant::now();
+        let result = result.and_then(|()| run.admit_pages());
+        measurements.add("outside_tick.source_pages".into(), elapsed(admission))?;
         if !run.accept_step(result) {
             break;
         }

@@ -163,9 +163,9 @@ pub(crate) fn validate_bindings_with(
     Ok(())
 }
 
-/// Export expands only explicit material texture dependencies after ordinary
-/// declaration resolution. Binding/reimport still addresses the immutable
-/// program as a whole, never pretends a texture is a mutable scene field.
+/// Export expands explicit immutable material textures and audio segments after
+/// ordinary declaration resolution. Binding/reimport addresses the parent asset
+/// as a whole; dependencies are not mutable scene fields.
 pub(crate) fn dependency_closure(
     roots: BTreeSet<String>,
     read_asset: impl Fn(&str) -> Result<Vec<u8>, CliError>,
@@ -173,6 +173,16 @@ pub(crate) fn dependency_closure(
     let mut result = roots.clone();
     for asset_id in roots {
         let bytes = read_asset(&asset_id)?;
+        if crate::project::asset_format(&bytes)?.0 == "audio" {
+            result.extend(crate::audio_assets::dependencies(&bytes, &read_asset)?);
+            if result.len() > crate::asset_references::MAX_SCENE_REFERENCES {
+                return Err(CliError::new(
+                    "asset_reference_limit",
+                    "Audio dependency closure exceeds the bounded asset graph",
+                    json!({}),
+                ));
+            }
+        }
         if crate::project::asset_format(&bytes)?.0 == "material" {
             let program = parse_program(&bytes)?;
             for dependency in texture_dependencies(&program, &read_asset)? {

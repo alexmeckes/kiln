@@ -391,6 +391,7 @@ impl ImpulseJointSet {
         self.bump_assembly_epoch();
         let handle = self.joint_ids.insert(0.into());
         let joint = ImpulseJoint {
+            peak_impulses: Default::default(),
             body1,
             body2,
             data,

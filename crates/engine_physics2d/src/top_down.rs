@@ -257,5 +257,9 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             }}
         }
     }), validate_motor)?;
+    builder.register_component_clock_fields::<TopDownMotor2d>(
+        TOP_DOWN_MOTOR2D,
+        engine_core::ClockFields::new(&["/receipt/tick"]),
+    )?;
     Ok(())
 }

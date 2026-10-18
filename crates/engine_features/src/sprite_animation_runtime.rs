@@ -193,7 +193,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         let source = world.get::<SpriteAnimation>(&id).unwrap();
         let mut state = world.get::<SpriteAnimationState>(&id).unwrap().clone();
         validation::validate_pair_hash(source, &state, source_memo.hash(source)?)?;
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             continue;
         }
         let clip = &source.clips[&state.clip];

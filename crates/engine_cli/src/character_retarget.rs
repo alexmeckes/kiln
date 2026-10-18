@@ -32,8 +32,13 @@ pub(super) fn request_schema() -> Value {
                 }
             }
         ],
-        "description": "Rest preserves target offsets. Scaled deltas are source-parent-space offsets; no automatic axis alignment."
+        "description": "Rest preserves target offsets. Scaled deltas are source-parent-space offsets unless explicit anatomical calibration supplies their reviewed axis map."
     });
+    let vector = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number","minimum":-100000,"maximum":100000}});
+    let axis = json!({"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["mode","node","pole"],"properties":{"mode":{"const":"child"},"node":{"type":"integer","minimum":0,"maximum":127},"pole":vector}},
+        {"type":"object","additionalProperties":false,"required":["mode","axis","pole","length"],"properties":{"mode":{"const":"explicit"},"axis":vector,"pole":vector,"length":{"type":"number","minimum":0.00001,"maximum":100000}}}
+    ]});
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -74,6 +79,7 @@ pub(super) fn request_schema() -> Value {
                     }
                 }
             },
+            "calibration":{"type":"array","maxItems":128,"items":{"type":"object","additionalProperties":false,"required":["source_node","source","target"],"properties":{"source_node":{"type":"integer","minimum":0,"maximum":127},"source":axis,"target":axis,"scale_translation":{"type":"boolean","default":false}}},"description":"Optional explicit anatomical calibration per mapped source_node. source/target each select {mode:child,node,pole:[x,y,z]} or {mode:explicit,axis:[x,y,z],pole:[x,y,z],length}. +Y follows bone; projected pole defines +X. Optional scale_translation multiplies scaled deltas by local target/source bone length. Parallel poles and conflicting mapped tips are rejected."},
             "translation": translation,
             "clips": {
                 "type": "object",
@@ -192,6 +198,7 @@ pub(super) fn prepare(project: &Project, input: Preparation) -> Result<Value, Cl
         "source_summary": source_summary,
         "retarget": {
             "mapping": result.mapping,
+            "calibration": result.calibration,
             "tick_hz": result.tick_hz,
             "clips": clip_summaries,
             "baked_samples": result.baked_samples,
@@ -200,11 +207,11 @@ pub(super) fn prepare(project: &Project, input: Preparation) -> Result<Value, Cl
             "diagnostics_omitted": result.diagnostics_omitted
         },
         "provenance": {
-            "algorithm": "engine.local-rest-retarget@1",
+            "algorithm": if input.request.calibration.is_empty() {"engine.local-rest-retarget@1"} else {"engine.anatomical-frame-retarget@1"},
             "transfer_request_sha256": request_hash,
             "source_asset_id": input.source_asset_id,
             "target_asset_id": input.target_asset_id,
-            "rotation": "target_rest * inverse(source_rest) * source_sample; normalized local delta, no basis inference",
+            "rotation": "target_rest * C * (inverse(source_rest) * source_sample) * inverse(C); C=identity unless explicitly calibrated from reviewed anatomical axes/poles",
             "scale": "target_rest * source_sample / source_rest",
             "translation": input.request.translation,
             "source_samples": "Original 60Hz baked ticks and endpoint; exact constant output tracks compacted only",

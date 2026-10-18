@@ -20,7 +20,7 @@ List matching names and short descriptions:
 ```
 
 Omit `kind` to search all categories. Kinds are `component`, `resource`, `action`,
-`system`, `startup` and `operation`. Search matches names and descriptions without
+`system`, `startup`, `operation` and `recipe`. Search matches names and descriptions without
 case sensitivity; it is a text filter, not semantic search. The response includes
 `rows`, `matched_count` and `next_cursor`. Each row identifies its kind, exact name
 and descriptor revision. Shortened descriptions explicitly set
@@ -66,6 +66,14 @@ The operation category covers JSON-request contracts, including `apply`,
 It is not a list of every CLI command. Describing an operation does not execute
 it or imply that the described operation is read-only. For example, transactions
 publish source edits and change preparation can retain candidate records.
+
+Recipe descriptors expose executable engine compositions, including prerequisites,
+availability in the selected application, wiring rules and preparation operations.
+Start with `{"operation":"list","kind":"recipe"}`; the
+[controllable character recipe](controllable-character.md) remains discoverable
+even when its opt-in plugin is absent. The [interaction recipe](interaction-recipe.md)
+adds explicit target selection and typed completion calls. Read `available` before
+preparing either recipe.
 
 ## Identities and pagination
 
@@ -124,3 +132,8 @@ For verification, run `cargo test -p engine_cli --test discovery --locked` and
 the discovery module's unit tests. Preserve transport parity, exact descriptor
 equality, custom application isolation, stale cursor/build rejection, no startup
 or source mutation, and explicit overflow behavior when extending this API.
+
+The `objective_game_flow2d@1` recipe is also discoverable when its opt-in plugin
+is absent. It describes objective sources, prerequisites, run phases, restart
+semantics and `prepare_game_flow` / `validate_game_flow` through `character`. See
+[objective/game-flow authoring](objective-game-flow.md).

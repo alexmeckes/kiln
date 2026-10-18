@@ -17,6 +17,7 @@ pub enum JointKind {
     Fixed,
     Revolute,
     Prismatic,
+    Rope,
     Spherical,
 }
 
@@ -49,6 +50,21 @@ pub struct JointMotor {
     pub max_force: f32,
 }
 
+/// Hard maximum anchor distance; slack does not push bodies apart.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct JointRope {
+    pub max_length: f32,
+}
+
+/// Peak-substep solver impulse thresholds (N s and N m s).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct JointBreak {
+    pub linear_impulse: f32,
+    pub angular_impulse: f32,
+}
+
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PhysicsJoint {
@@ -67,6 +83,10 @@ pub struct PhysicsJoint {
     pub limits: Option<[f32; 2]>,
     #[serde(default)]
     pub motor: Option<JointMotor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rope: Option<JointRope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_threshold: Option<JointBreak>,
 }
 fn enabled_default() -> bool {
     true
@@ -82,6 +102,9 @@ pub struct JointState {
     pub velocity: Option<f32>,
     pub anchor_error: f32,
     pub enabled: bool,
+    pub broken: bool,
+    pub linear_impulse: f32,
+    pub angular_impulse: f32,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -115,6 +138,22 @@ pub(crate) fn validate_config(value: &PhysicsJoint) -> Result<(), String> {
     }
     validate_frame(&value.local_frame_a)?;
     validate_frame(&value.local_frame_b)?;
+    match (&value.rope, value.kind) {
+        (Some(rope), JointKind::Rope)
+            if rope.max_length.is_finite() && (0.001..=1000.).contains(&rope.max_length) => {}
+        (None, kind) if kind != JointKind::Rope => {}
+        _ => return Err("Only rope joints require rope.max_length in [0.001,1000] metres".into()),
+    }
+    if let Some(threshold) = &value.break_threshold
+        && [threshold.linear_impulse, threshold.angular_impulse]
+            .iter()
+            .any(|v| !v.is_finite() || !(0.000001..=1_000_000.).contains(v))
+    {
+        return Err(
+            "Break thresholds require positive finite linear/angular impulse in [0.000001,1000000]"
+                .into(),
+        );
+    }
     let bound = match value.kind {
         JointKind::Revolute => std::f32::consts::PI,
         JointKind::Prismatic => 1000.,
@@ -152,7 +191,11 @@ pub(crate) fn validate_config(value: &PhysicsJoint) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn validate_status(value: &JointState) -> Result<(), String> {
-    if !value.anchor_error.is_finite()
+    if [value.linear_impulse, value.angular_impulse]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.)
+        || (value.broken && value.enabled)
+        || !value.anchor_error.is_finite()
         || value.anchor_error < 0.
         || value.position.is_some() != value.velocity.is_some()
         || value.position.is_some_and(|v| !v.is_finite())
@@ -182,8 +225,8 @@ fn validate_endpoints(
     if a.2 || b.2 {
         return Err("Character-controller bodies cannot be joint endpoints".into());
     }
-    if a.0 != "dynamic" && b.0 != "dynamic" {
-        return Err("A physics joint requires at least one dynamic body".into());
+    if config.enabled && a.0 != "dynamic" && b.0 != "dynamic" {
+        return Err("An enabled physics joint requires at least one dynamic body".into());
     }
     Ok(())
 }
@@ -294,12 +337,12 @@ fn motor_schema() -> serde_json::Value {
 }
 fn joint_schema() -> serde_json::Value {
     json!({
-        "description": "Impulse constraint on an independent entity. Local frames use body-local metres, unaffected by collider/visual scale. Local +X is the hinge/slider free axis. At least one endpoint is dynamic; character controllers are excluded.",
+        "description": "Impulse constraint on an independent entity. Local frames use body-local metres, unaffected by collider/visual scale. Local +X is the hinge/slider free axis. Enabled joints require a dynamic endpoint; disabled joints may connect two kinematic bodies. Character controllers are excluded.",
         "entity_references": ["/body_a", "/body_b"],
         "limits": {"max_joints": MAX_PHYSICS_JOINTS},
         "lifecycle": "Schedule edits/removals before physics.step. A new joint on existing bodies may be added later with absent JointState; it is checkpointable pending initialization. Existing backend/config/status must agree at tick boundaries.",
         "fields": {
-            "kind": {"type": "string", "enum": ["fixed", "revolute", "prismatic", "spherical"]},
+            "kind": {"type": "string", "enum": ["fixed", "revolute", "prismatic", "spherical", "rope"]},
             "body_a": {"type": "string", "format": "uuid"},
             "body_b": {"type": "string", "format": "uuid"},
             "local_frame_a": frame_schema(),
@@ -310,6 +353,8 @@ fn joint_schema() -> serde_json::Value {
                 "type": "number_array_or_null", "length": 2, "default": null,
                 "description": "Ordered hinge radians within [-pi,pi], or slider metres within [-1000,1000]. Only hinge/slider."
             },
+            "rope": {"type":"object_or_null","default":null,"fields":{"max_length":{"type":"number","minimum":0.001,"maximum":1000}}},
+            "break_threshold": {"type":"object_or_null","default":null,"description":"Latch at either solver impulse threshold; repair_joint rearms explicitly.","fields":{"linear_impulse":{"type":"number","minimum":0.000001,"maximum":1000000},"angular_impulse":{"type":"number","minimum":0.000001,"maximum":1000000}}},
             "motor": motor_schema()
         }
     })
@@ -317,12 +362,15 @@ fn joint_schema() -> serde_json::Value {
 fn status_schema() -> serde_json::Value {
     json!({
         "scope": "runtime", "requires": [PHYSICS_JOINT],
-        "description": "Derived after initialization and each completed step. Hinge position is principal signed twist radians (no turn count); slider position is metres. Velocity is relative about/along frame A +X. Slider anchor_error is transverse separation; others use full anchor distance. Fixed/spherical position and velocity are null.",
+        "description": "Derived after initialization and each completed step; impulse norms use per-axis peak row loads across substeps, including bias. Breaks latch until repair_joint. Rope position/velocity are radial distance/speed, error is excess length. Hinge position is principal signed twist radians (no turn count); slider position is metres. Velocity is relative about/along frame A +X. Slider anchor_error is transverse separation; others use full anchor distance. Fixed/spherical position and velocity are null.",
         "fields": {
             "position": {"type": "number_or_null"},
             "velocity": {"type": "number_or_null"},
             "anchor_error": {"type": "number", "minimum": 0},
-            "enabled": {"type": "boolean"}
+            "enabled": {"type": "boolean"},
+            "broken": {"type":"boolean"},
+            "linear_impulse": {"type":"number","minimum":0},
+            "angular_impulse": {"type":"number","minimum":0}
         }
     })
 }
@@ -333,4 +381,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .model_registry_mut()
         .register_scene_validator("engine.physics.joints@1", validate_scene)?;
     Ok(())
+}
+
+/// Explicitly rearm an existing broken constraint before the physics step.
+/// Does not move bodies; authored settings must match the reconciled joint.
+pub fn repair_joint(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    crate::joints_backend::repair(world, id)
 }

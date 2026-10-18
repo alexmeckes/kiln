@@ -1,0 +1,686 @@
+//! Bounded native device projection of the existing Rust audio transport.
+//!
+//! Simulation owns voice admission, clocks, gain and pitch. This adapter only
+//! decodes immutable clips and renders their resolved intent through CPAL. Its
+//! callback counters and sample phase are observations, never save authority.
+mod decode;
+mod mixer;
+pub use mixer::PreparedAudio;
+use mixer::{Clip, Mixer, VoiceIntent};
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use engine_core::EngineWorld;
+use engine_features::{
+    AUDIO_MIXER, AUDIO_SOURCE, AudioDsp, AudioListener, AudioListenerFrame, AudioMixer,
+    AudioRolloff, AudioSource, AudioSpatial, AudioState, audio_spatial_gain, extract_audio_mix,
+    follow_camera_view,
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    fmt::{Display, Write},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+pub const MAX_NATIVE_AUDIO_VOICES: usize = 64;
+pub const MAX_NATIVE_AUDIO_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_NATIVE_AUDIO_ASSETS: usize = 1024;
+const MAX_DEVICE_ERROR_BYTES: usize = 512;
+
+/// The same complete clip admission without opening an OS audio device. Export
+/// verification uses this to reject unsupported dormant content before shipping.
+#[derive(Default)]
+pub struct NativeAudioAssets {
+    clips: BTreeMap<String, Arc<Clip>>,
+    reserved_bytes: usize,
+}
+
+impl NativeAudioAssets {
+    pub fn insert_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
+        insert_clip(&mut self.clips, &mut self.reserved_bytes, id, bytes)
+    }
+
+    /// Complete codec validation without retaining dormant PCM after export
+    /// admission. Device workers later decode only owned scene resources.
+    pub fn insert_metadata_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
+        let prepared = PreparedClip::decode(id, bytes)?;
+        let mut clip = Arc::try_unwrap(prepared.clip).map_err(|_| "Unexpected shared clip")?;
+        clip.samples = Vec::new();
+        clip.reserved_bytes = 0;
+        self.clips.insert(id.into(), Arc::new(clip));
+        Ok(())
+    }
+
+    pub fn validate_scene(&self, scene: &engine_model::Scene, fixed_dt: f64) -> Result<(), String> {
+        validate_tick_duration(fixed_dt)?;
+        for entity in scene.entities.values() {
+            if let Some(value) = entity.components.get(AUDIO_MIXER) {
+                let mixer: AudioMixer =
+                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                validate_mixer(&self.clips, &mixer, fixed_dt)?;
+            }
+            if let Some(value) = entity.components.get(AUDIO_SOURCE) {
+                let source: AudioSource =
+                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                validate_source(&self.clips, &source, fixed_dt)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_world(&self, world: &EngineWorld, fixed_dt: f64) -> Result<(), String> {
+        prepare(&self.clips, world, fixed_dt, false).map(|_| ())
+    }
+}
+
+/// CPU-only immutable PCM prepared on a resource worker.
+pub struct PreparedClip {
+    id: String,
+    clip: Arc<Clip>,
+}
+impl PreparedClip {
+    pub fn decode(id: &str, bytes: &[u8]) -> Result<Self, String> {
+        let mut clips = BTreeMap::new();
+        let mut reserved = 0;
+        insert_clip(&mut clips, &mut reserved, id, bytes)?;
+        Ok(Self {
+            id: id.into(),
+            clip: clips.remove(id).ok_or("Missing decoded clip")?,
+        })
+    }
+    pub fn bytes(&self) -> usize {
+        self.clip.reserved_bytes
+    }
+}
+
+#[derive(Default)]
+struct Counters {
+    callbacks: AtomicU64,
+    nonzero_samples: AtomicU64,
+    output_frames: AtomicU64,
+    callback_contentions: AtomicU64,
+    device_errors: AtomicU64,
+    last_device_error: Mutex<Option<String>>,
+}
+
+impl Counters {
+    fn report_device_error(&self, error: impl Display) {
+        self.device_errors.fetch_add(1, Ordering::Relaxed);
+        // This is CPAL's error callback, separate from the PCM callback. Keep
+        // only the latest bounded message, and never wait on a host reader.
+        if let Ok(mut latest) = self.last_device_error.try_lock() {
+            let mut message = BoundedDeviceError(String::with_capacity(MAX_DEVICE_ERROR_BYTES));
+            let _ = write!(&mut message, "{error}");
+            *latest = Some(message.0);
+        }
+    }
+
+    fn take_error_notice(&self, already_reported: &mut bool) -> Option<String> {
+        if *already_reported || self.device_errors.load(Ordering::Relaxed) == 0 {
+            return None;
+        }
+        *already_reported = true;
+        Some(
+            self.last_device_error
+                .lock()
+                .ok()
+                .and_then(|message| message.clone())
+                .unwrap_or_else(|| "Native output device reported a stream error".into()),
+        )
+    }
+}
+
+struct BoundedDeviceError(String);
+impl std::fmt::Write for BoundedDeviceError {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        let available = MAX_DEVICE_ERROR_BYTES.saturating_sub(self.0.len());
+        let mut end = text.len().min(available);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        self.0.push_str(&text[..end]);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NativeAudioStats {
+    pub callbacks: u64,
+    pub nonzero_samples: u64,
+    pub output_frames: u64,
+    pub callback_contentions: u64,
+    pub device_errors: u64,
+    pub last_device_error: Option<String>,
+    pub voices: usize,
+    pub cached_assets: usize,
+    pub reserved_bytes: usize,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub device: String,
+}
+
+pub struct NativeAudio {
+    // Keep the stream alive for as long as its callback state. Drop stops output.
+    _stream: cpal::Stream,
+    mixer: Arc<Mutex<Mixer>>,
+    counters: Arc<Counters>,
+    clips: BTreeMap<String, Arc<Clip>>,
+    reserved_bytes: usize,
+    sample_rate: u32,
+    channels: u16,
+    device: String,
+    error_reported: bool,
+}
+
+impl NativeAudio {
+    /// Open the actual default OS output device. Unavailable/unsupported output
+    /// is an explicit error, never a silent null device presented as acceptance.
+    pub fn open() -> Result<Self, String> {
+        let device = cpal::default_host()
+            .default_output_device()
+            .ok_or("No native audio output device is available")?;
+        let config = device.default_output_config().map_err(|e| e.to_string())?;
+        if !(1..=2).contains(&config.channels()) || !(8000..=192000).contains(&config.sample_rate())
+        {
+            return Err("Native audio output requires mono/stereo at 8–192 kHz".into());
+        }
+        let mixer = Arc::new(Mutex::new(Mixer::default()));
+        let counters = Arc::new(Counters::default());
+        let stream_config = config.config();
+        let stream = match config.sample_format() {
+            cpal::SampleFormat::F32 => {
+                output_stream::<f32>(&device, &stream_config, &mixer, &counters)
+            }
+            cpal::SampleFormat::F64 => {
+                output_stream::<f64>(&device, &stream_config, &mixer, &counters)
+            }
+            cpal::SampleFormat::I16 => {
+                output_stream::<i16>(&device, &stream_config, &mixer, &counters)
+            }
+            cpal::SampleFormat::I32 => {
+                output_stream::<i32>(&device, &stream_config, &mixer, &counters)
+            }
+            cpal::SampleFormat::U16 => {
+                output_stream::<u16>(&device, &stream_config, &mixer, &counters)
+            }
+            other => Err(format!("Native audio output format {other} is unsupported")),
+        }?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(Self {
+            _stream: stream,
+            mixer,
+            counters,
+            clips: BTreeMap::new(),
+            reserved_bytes: 0,
+            sample_rate: stream_config.sample_rate,
+            channels: stream_config.channels,
+            device: device.id().map_err(|e| e.to_string())?.to_string(),
+            error_reported: false,
+        })
+    }
+
+    /// Preload before world admission. SHA256 and the shared complete-file audio
+    /// validator run before decoding or publishing into the bounded cache.
+    pub fn insert_asset(&mut self, id: &str, bytes: &[u8]) -> Result<(), String> {
+        insert_clip(&mut self.clips, &mut self.reserved_bytes, id, bytes)
+    }
+
+    pub fn insert_prepared(&mut self, clip: PreparedClip) -> Result<(), String> {
+        if self.clips.contains_key(&clip.id) {
+            return Ok(());
+        }
+        if self.clips.len() >= MAX_NATIVE_AUDIO_ASSETS
+            || self.reserved_bytes + clip.bytes() > MAX_NATIVE_AUDIO_BYTES
+        {
+            return Err("Native audio resident budget exceeded".into());
+        }
+        self.reserved_bytes += clip.bytes();
+        self.clips.insert(clip.id, clip.clip);
+        Ok(())
+    }
+    pub fn retain_assets(&mut self, ids: &std::collections::BTreeSet<String>) {
+        self.clips.retain(|id, _| ids.contains(id));
+        self.reserved_bytes = self.clips.values().map(|c| c.reserved_bytes).sum();
+    }
+    pub fn resource_bytes(&self, id: &str) -> usize {
+        self.clips.get(id).map_or(0, |c| c.reserved_bytes)
+    }
+
+    /// Check dormant variants as well as currently playing sources. Unsupported
+    /// authored audio must be rejected at admission, not discovered mid-level.
+    pub fn validate_world(&self, world: &EngineWorld, fixed_dt: f64) -> Result<(), String> {
+        self.prepare(world, fixed_dt, false).map(|_| ())
+    }
+
+    pub fn prepare(
+        &self,
+        world: &EngineWorld,
+        fixed_dt: f64,
+        paused: bool,
+    ) -> Result<PreparedAudio, String> {
+        prepare(&self.clips, world, fixed_dt, paused)
+    }
+
+    /// Publish a previously prepared projection. Call reset before committing a
+    /// restored or replaced world so old device phase cannot leak into the save.
+    pub fn commit(&mut self, frame: PreparedAudio) -> Result<(), String> {
+        self.mixer
+            .lock()
+            .map_err(|_| "Native audio callback state is poisoned")?
+            .apply(frame);
+        Ok(())
+    }
+
+    pub fn sync(&mut self, world: &EngineWorld, fixed_dt: f64, paused: bool) -> Result<(), String> {
+        if let Some(message) = self.counters.take_error_notice(&mut self.error_reported) {
+            // Report once per stream so a disconnected device cannot flood the
+            // log. Full error count/latest diagnostic remain inspectable. Audio
+            // failure never advances, pauses or otherwise changes game state.
+            eprintln!(
+                "Native audio output failed: {message}. Further errors remain in audio diagnostics."
+            );
+        }
+        let frame = self.prepare(world, fixed_dt, paused)?;
+        self.commit(frame)
+    }
+
+    pub fn reset(&mut self) -> Result<(), String> {
+        self.mixer
+            .lock()
+            .map_err(|_| "Native audio callback state is poisoned")?
+            .clear();
+        Ok(())
+    }
+
+    pub fn stats(&self) -> NativeAudioStats {
+        let read = |value: &AtomicU64| value.load(Ordering::Relaxed);
+        NativeAudioStats {
+            callbacks: read(&self.counters.callbacks),
+            nonzero_samples: read(&self.counters.nonzero_samples),
+            output_frames: read(&self.counters.output_frames),
+            callback_contentions: read(&self.counters.callback_contentions),
+            device_errors: read(&self.counters.device_errors),
+            last_device_error: self
+                .counters
+                .last_device_error
+                .lock()
+                .ok()
+                .and_then(|message| message.clone()),
+            voices: self.mixer.lock().map_or(0, |mixer| mixer.len()),
+            cached_assets: self.clips.len(),
+            reserved_bytes: self.reserved_bytes,
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            device: self.device.clone(),
+        }
+    }
+}
+
+fn insert_clip(
+    clips: &mut BTreeMap<String, Arc<Clip>>,
+    reserved_bytes: &mut usize,
+    id: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if bytes.len() > engine_assets::audio::MAX_AUDIO_BYTES {
+        return Err("Native audio asset exceeds 32 MiB encoded bound".into());
+    }
+    if format!("{:x}", Sha256::digest(bytes)) != id {
+        return Err("Native audio asset SHA256 does not match its immutable ID".into());
+    }
+    if clips.contains_key(id) {
+        return Ok(());
+    }
+    if clips.len() >= MAX_NATIVE_AUDIO_ASSETS {
+        return Err("Native audio cache exceeds 1024 assets".into());
+    }
+    if bytes.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{') {
+        return Err("Native audio does not yet support segmented stream manifests".into());
+    }
+    let info = engine_assets::audio::inspect_audio(bytes).map_err(|e| e.message)?;
+    let reservation = usize::try_from(info.decoded_bytes).map_err(|e| e.to_string())?;
+    if reservation > MAX_NATIVE_AUDIO_BYTES - *reserved_bytes {
+        return Err("Native audio decoded/reserved cache exceeds 128 MiB".into());
+    }
+    let (decoded, samples) = decode::decode(bytes)?;
+    if decoded != info || samples.len() as u64 != info.frames * u64::from(info.channels) {
+        return Err("Native audio decoder disagrees with its inspected frame count".into());
+    }
+    let clip = Clip {
+        samples,
+        sample_rate: info.sample_rate,
+        channels: info.channels as usize,
+        frames: info.frames as usize,
+        reserved_bytes: reservation,
+    };
+    *reserved_bytes += clip.reserved_bytes;
+    clips.insert(id.into(), Arc::new(clip));
+    Ok(())
+}
+
+fn validate_world(
+    clips: &BTreeMap<String, Arc<Clip>>,
+    world: &EngineWorld,
+    fixed_dt: f64,
+) -> Result<(), String> {
+    validate_tick_duration(fixed_dt)?;
+    for id in world.query::<AudioMixer>() {
+        validate_mixer(clips, world.get::<AudioMixer>(&id).unwrap(), fixed_dt)?;
+    }
+    for id in world.query::<AudioSource>() {
+        validate_source(clips, world.get::<AudioSource>(&id).unwrap(), fixed_dt)?;
+    }
+    Ok(())
+}
+
+fn validate_tick_duration(fixed_dt: f64) -> Result<(), String> {
+    if !fixed_dt.is_finite() || fixed_dt <= 0. || fixed_dt > 1. {
+        return Err("Native audio needs a finite fixed tick duration in (0,1] seconds".into());
+    }
+    Ok(())
+}
+
+fn validate_mixer(
+    clips: &BTreeMap<String, Arc<Clip>>,
+    source: &AudioMixer,
+    fixed_dt: f64,
+) -> Result<(), String> {
+    for (name, cue) in &source.cues {
+        if cue.speed.is_some()
+            || cue.dsp != AudioDsp::default()
+            || cue.spatial.as_ref().is_some_and(|spatial| {
+                spatial.room_mask != 0 || spatial.occlusion_mask != 0 || spatial.physics.is_some()
+            })
+        {
+            return Err(format!(
+                "Native audio cue {name:?} requires unsupported independent speed, DSP, room or occlusion processing"
+            ));
+        }
+        for variant in &cue.variants {
+            let clip = clip_for(clips, &variant.asset)?;
+            duration_end(clip, Some(f64::from(variant.duration_ticks) * fixed_dt))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_source(
+    clips: &BTreeMap<String, Arc<Clip>>,
+    source: &AudioSource,
+    fixed_dt: f64,
+) -> Result<(), String> {
+    let clip = clip_for(clips, &source.asset)?;
+    duration_end(
+        clip,
+        source
+            .duration_ticks
+            .map(|ticks| f64::from(ticks) * fixed_dt),
+    )?;
+    Ok(())
+}
+
+fn clip_for<'a>(
+    clips: &'a BTreeMap<String, Arc<Clip>>,
+    asset: &str,
+) -> Result<&'a Arc<Clip>, String> {
+    clips
+        .get(asset)
+        .ok_or_else(|| format!("Native audio clip {asset} was not preloaded"))
+}
+
+fn duration_end(clip: &Clip, seconds: Option<f64>) -> Result<f64, String> {
+    let end = seconds.map_or(clip.frames as f64, |time| {
+        time * f64::from(clip.sample_rate)
+    });
+    if !end.is_finite() || end <= 0. || end > clip.frames as f64 + 0.0001 {
+        return Err("Native audio authored duration exceeds decoded clip frames".into());
+    }
+    Ok(end.min(clip.frames as f64))
+}
+
+fn prepare(
+    clips: &BTreeMap<String, Arc<Clip>>,
+    world: &EngineWorld,
+    fixed_dt: f64,
+    paused: bool,
+) -> Result<PreparedAudio, String> {
+    validate_world(clips, world, fixed_dt)?;
+    let mix = extract_audio_mix(world)?;
+    let listener = match mix.as_ref().and_then(|frame| frame.listener.clone()) {
+        Some(listener) => listener,
+        None => listener_frame(world)?,
+    };
+    let mut voices = Vec::new();
+    if let Some(mix) = mix {
+        let incarnation = world
+            .entity_lifetime(&mix.mixer)
+            .ok_or("Native audio mixer owner is missing")?
+            .generation;
+        for voice in mix.voices {
+            if voice.dsp != AudioDsp::default() || voice.speed_q8.is_some() || voice.room.is_some()
+            {
+                return Err(
+                    "Native audio projection requires unsupported speed/DSP/room processing".into(),
+                );
+            }
+            let clip = clip_for(clips, &voice.asset)?.clone();
+            let end = duration_end(&clip, Some(f64::from(voice.duration_ticks) * fixed_dt))?;
+            let position = (f64::from(voice.position_ticks)
+                + f64::from(voice.position_fraction) / 256.)
+                * fixed_dt
+                * f64::from(clip.sample_rate);
+            let gain = spatial_gains(
+                voice.gain,
+                voice.spatial.as_ref(),
+                voice.position.unwrap_or([0.; 3]),
+                &listener,
+            );
+            voices.push(VoiceIntent {
+                key: format!(
+                    "mixer:{}:{incarnation}:{}:{}",
+                    mix.mixer, mix.source_hash, voice.id
+                ),
+                clip,
+                position: if voice.looped {
+                    position % end
+                } else {
+                    position
+                },
+                end,
+                rate: f64::from(voice.pitch_q8) / 256.,
+                looped: voice.looped,
+                paused: paused || mix.paused,
+                gain,
+                spatial: voice.spatial.is_some(),
+            });
+        }
+    }
+    for id in world.query::<AudioSource>() {
+        let source = world.get::<AudioSource>(&id).unwrap();
+        // A source spawned after features.audio is valid without transport until
+        // the producer's next update. Device projection must remain silent, not
+        // initialize simulation state or reject a restorable late-tick spawn.
+        let Some(state) = world.get::<AudioState>(&id) else {
+            continue;
+        };
+        if !state.playing || !world.is_entity_active(&id) {
+            continue;
+        }
+        let incarnation = world
+            .entity_lifetime(&id)
+            .ok_or("Native audio source owner is missing")?
+            .generation;
+        let clip = clip_for(clips, &source.asset)?.clone();
+        let end = duration_end(
+            &clip,
+            source
+                .duration_ticks
+                .map(|ticks| f64::from(ticks) * fixed_dt),
+        )?;
+        let position = state.position_ticks as f64 * fixed_dt * f64::from(clip.sample_rate);
+        let spatial = source.spatial.then_some(AudioSpatial {
+            room_mask: 0,
+            physics: None,
+            occlusion_mask: 0,
+            min_distance: 1.,
+            max_distance: 10000.,
+            rolloff: AudioRolloff::Inverse,
+        });
+        voices.push(VoiceIntent {
+            key: format!(
+                "source:{id}:{incarnation}:{}:{}:{}",
+                source.asset, state.generation, source.looped
+            ),
+            clip,
+            position: if source.looped {
+                position % end
+            } else {
+                position
+            },
+            end,
+            rate: 1.,
+            looped: source.looped,
+            paused,
+            gain: spatial_gains(
+                source.gain,
+                spatial.as_ref(),
+                world.world_transform(&id)?.translation,
+                &listener,
+            ),
+            spatial: source.spatial,
+        });
+    }
+    if voices.len() > MAX_NATIVE_AUDIO_VOICES {
+        return Err("Native audio projection exceeds combined 64-voice device bound".into());
+    }
+    Ok(PreparedAudio { voices })
+}
+
+fn spatial_gains(
+    gain: f32,
+    spatial: Option<&AudioSpatial>,
+    position: [f32; 3],
+    listener: &AudioListenerFrame,
+) -> [f32; 2] {
+    let Some(spatial) = spatial else {
+        return [gain; 2];
+    };
+    let attenuation = audio_spatial_gain(spatial, position, listener.eye);
+    let direction = std::array::from_fn::<_, 3, _>(|i| position[i] - listener.eye[i]);
+    let [a, b, c] = listener.forward;
+    let [d, e, f] = listener.up;
+    let right = [b * f - c * e, c * d - a * f, a * e - b * d];
+    let length = |value: [f32; 3]| value.into_iter().map(|v| v * v).sum::<f32>().sqrt();
+    let denominator = length(direction) * length(right);
+    let pan = if denominator > 0.000001 {
+        (direction
+            .into_iter()
+            .zip(right)
+            .map(|(a, b)| a * b)
+            .sum::<f32>()
+            / denominator)
+            .clamp(-1., 1.)
+    } else {
+        0.
+    };
+    // Explicit equal-power stereo projection, not an HRTF implementation.
+    let angle = (pan + 1.) * std::f32::consts::FRAC_PI_4;
+    [
+        angle.cos() * gain * attenuation,
+        angle.sin() * gain * attenuation,
+    ]
+}
+
+fn listener_frame(world: &EngineWorld) -> Result<AudioListenerFrame, String> {
+    if let Some(id) = world.query::<AudioListener>().first() {
+        let matrix = world.world_matrix(id)?;
+        let forward = (-matrix.z_axis.truncate()).normalize();
+        let right = forward.cross(matrix.y_axis.truncate()).normalize();
+        let up = right.cross(forward).normalize();
+        if !forward.is_finite() || !up.is_finite() {
+            return Err("Native audio listener axes collapse after composition".into());
+        }
+        return Ok(AudioListenerFrame {
+            eye: matrix.w_axis.truncate().to_array(),
+            forward: forward.to_array(),
+            up: up.to_array(),
+        });
+    }
+    if let Some(camera) = follow_camera_view(world)? {
+        let (yaw_sin, yaw_cos) = camera.yaw.sin_cos();
+        let (pitch_sin, pitch_cos) = camera.pitch.sin_cos();
+        let radial = [yaw_sin * pitch_cos, pitch_sin, yaw_cos * pitch_cos];
+        return Ok(AudioListenerFrame {
+            eye: std::array::from_fn(|i| camera.target[i] + radial[i] * camera.distance),
+            forward: radial.map(|value| -value),
+            up: [-yaw_sin * pitch_sin, pitch_cos, -yaw_cos * pitch_sin],
+        });
+    }
+    Ok(AudioListenerFrame {
+        eye: [0.; 3],
+        forward: [0., 0., -1.],
+        up: [0., 1., 0.],
+    })
+}
+
+fn output_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    mixer: &Arc<Mutex<Mixer>>,
+    counters: &Arc<Counters>,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    let mixer = Arc::clone(mixer);
+    let errors = Arc::clone(counters);
+    let counters = Arc::clone(counters);
+    let channels = usize::from(config.channels);
+    let rate = config.sample_rate;
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _: &cpal::OutputCallbackInfo| {
+                counters.callbacks.fetch_add(1, Ordering::Relaxed);
+                counters
+                    .output_frames
+                    .fetch_add((data.len() / channels) as u64, Ordering::Relaxed);
+                // The real-time thread must never wait on asset admission/host work.
+                let Ok(mut mixer) = mixer.try_lock() else {
+                    data.fill(T::from_sample(0.));
+                    counters
+                        .callback_contentions
+                        .fetch_add(1, Ordering::Relaxed);
+                    return;
+                };
+                let mut nonzero = 0;
+                for output in data.chunks_mut(channels) {
+                    let stereo = mixer.next_frame(rate);
+                    for (channel, sample) in output.iter_mut().enumerate() {
+                        let value = if channels == 1 {
+                            (stereo[0] + stereo[1]) * 0.5
+                        } else {
+                            stereo[channel]
+                        };
+                        nonzero += u64::from(value != 0.);
+                        *sample = T::from_sample(value);
+                    }
+                }
+                counters
+                    .nonzero_samples
+                    .fetch_add(nonzero, Ordering::Relaxed);
+            },
+            move |error| {
+                errors.report_device_error(error);
+            },
+            None,
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests;

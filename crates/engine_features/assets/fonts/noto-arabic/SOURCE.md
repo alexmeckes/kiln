@@ -1,0 +1,1 @@
+Fixture font downloaded from https://github.com/google/fonts/tree/main/ofl/notosansarabic on 2026-10-12. Noto Sans Arabic variable OpenType, licensed under accompanying OFL.txt. Used only by shaping tests/examples, not embedded in every runtime.

@@ -11,13 +11,13 @@ transform or consume a rig's root motion a second time.
 
 ## Find the implementation
 
-| Responsibility | Source | Contract |
-| --- | --- | --- |
-| Registration, solver lifecycle and checkpoints | [lib.rs](src/lib.rs) | [Code map](../../docs/code-map.md) |
-| Capsule motors and explicit per-tick displacement | [character.rs](src/character.rs), [character_motion.rs](src/character_motion.rs) | [Character root motion](../../docs/character-root-motion.md) |
-| Convex/compound/mesh geometry and filtered queries | [convex.rs](src/convex.rs), [collision_prepare.rs](src/collision_prepare.rs), [queries.rs](src/queries.rs) | [3D geometry](../../docs/physics3d-geometry.md) |
-| Joint declarations and Rapier constraints | [joints.rs](src/joints.rs), [joints_backend.rs](src/joints_backend.rs) | [Joints](../../docs/physics-joints.md) |
-| Optional feature bridges | [camera.rs](src/camera.rs), [root_motion.rs](src/root_motion.rs), [navigation.rs](src/navigation.rs) | [Camera obstruction](../engine_features/README.md#follow-camera-obstruction), [root motion](../../docs/character-root-motion.md), [navigation](../../docs/navigation.md) |
+| Responsibility                                     | Source                                                                                                     | Contract                                                                                                                                                                 |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Registration, solver lifecycle and checkpoints     | [lib.rs](src/lib.rs)                                                                                       | [Code map](../../docs/code-map.md)                                                                                                                                       |
+| Capsule motors and explicit per-tick displacement  | [character.rs](src/character.rs), [character_motion.rs](src/character_motion.rs)                           | [Character root motion](../../docs/character-root-motion.md)                                                                                                             |
+| Convex/compound/mesh geometry and filtered queries | [convex.rs](src/convex.rs), [collision_prepare.rs](src/collision_prepare.rs), [queries.rs](src/queries.rs) | [3D geometry](../../docs/physics3d-geometry.md)                                                                                                                          |
+| Joint declarations and Rapier constraints          | [joints.rs](src/joints.rs), [joints_backend.rs](src/joints_backend.rs)                                     | [Joints](../../docs/physics-joints.md)                                                                                                                                   |
+| Optional feature bridges                           | [camera.rs](src/camera.rs), [root_motion.rs](src/root_motion.rs), [navigation.rs](src/navigation.rs)       | [Camera obstruction](../engine_features/README.md#follow-camera-obstruction), [root motion](../../docs/character-root-motion.md), [navigation](../../docs/navigation.md) |
 
 `PhysicsCameraPlugin`, `PhysicsRootMotionPlugin` and `PhysicsNavigationPlugin` are
 explicit application choices. Navigation and root motion cannot both own a
@@ -47,17 +47,21 @@ A character entity needs these components:
     "scale": [0.8, 1.8, 0.8]
   },
   "engine.rigid_body@1": {
-    "kind": "kinematic", "mass": 70, "restitution": 0,
-    "friction": 0.6, "velocity": [0, 0, 0], "gravity_scale": 0
+    "kind": "kinematic",
+    "mass": 70,
+    "restitution": 0,
+    "friction": 0.6,
+    "velocity": [0, 0, 0],
+    "gravity_scale": 0
   },
-  "engine.collider@1": {"shape": "capsule", "sensor": false},
+  "engine.collider@1": { "shape": "capsule", "sensor": false },
   "engine.character_controller@1": {},
   "engine.character_motor@1": {}
 }
 ```
 
 Capsule X and Z are its diameter; Y is its **total** height, including round caps.
-The capsule remains upright in world Y. Yaw and nonphysical parents with positive
+The capsule remains upright in its explicit gravity frame (world Y by default). Yaw and nonphysical parents with positive
 uniform world scale are supported. Keep a visual character/rig on a separate entity
 when its scale or animation should not change the collision capsule.
 
@@ -92,7 +96,7 @@ Sweeps exclude the character itself and all sensors. Characters resolve in stabl
 entity-ID order and later sweeps see the earlier characters' resolved positions.
 This is deterministic priority, not a symmetric crowd solver. There are at most
 64 controllers and 2,048 total bodies. Dynamic bodies can obstruct movement; there is
-no mass-based character pushing mechanic. Moving kinematic obstacles use Rapier's
+optional bounded virtual-mass pushing as described below. Moving kinematic obstacles use Rapier's
 contact/friction behavior, rather than an authored platform attachment system.
 
 ## Per-tick displacement and yaw
@@ -126,15 +130,15 @@ shape are unchanged.
 
 `CharacterMotion.request` is consumed and cleared once. `receipt` then exposes:
 
-| Field | Meaning |
-| --- | --- |
-| `tick` | Zero-based tick just completed. |
-| `requested_displacement` | Accepted planar world-space intent. |
-| `applied_displacement` | Exact final position minus initial position, including vertical motion, autostep and depenetration. |
-| `planar_residual` | Signed requested X/Z minus applied X/Z; may be negative if actual travel exceeds intent. |
-| `blocked` | Requested-direction projected shortfall exceeds `1e-5` world meters. Zero intent always reports false. |
-| `delta_yaw` | Accepted turn, not a wrapped angle measured from the final quaternion. |
-| `start_translation`, `end_translation`, `start_rotation`, `end_rotation` | Exact physical world-pose endpoints. |
+| Field                                                                    | Meaning                                                                                                |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `tick`                                                                   | Zero-based tick just completed.                                                                        |
+| `requested_displacement`                                                 | Accepted planar world-space intent.                                                                    |
+| `applied_displacement`                                                   | Exact final position minus initial position, including vertical motion, autostep and depenetration.    |
+| `planar_residual`                                                        | Signed requested X/Z minus applied X/Z; may be negative if actual travel exceeds intent.               |
+| `blocked`                                                                | Requested-direction projected shortfall exceeds `1e-5` world meters. Zero intent always reports false. |
+| `delta_yaw`                                                              | Accepted turn, not a wrapped angle measured from the final quaternion.                                 |
+| `start_translation`, `end_translation`, `start_rotation`, `end_rotation` | Exact physical world-pose endpoints.                                                                   |
 
 `blocked` is a progress diagnostic, not a collision-contact detector, collision-cause
 attribution, or scalar speed. Perpendicular slides and external correction are
@@ -169,8 +173,16 @@ Use `Collider.shape = "trimesh"`, a **fixed** rigid body, and
 
 ```json
 {
-  "vertices": [[0, 0, -3], [8, 4, -3], [0, 0, 3], [8, 4, 3]],
-  "triangles": [[0, 2, 1], [1, 2, 3]]
+  "vertices": [
+    [0, 0, -3],
+    [8, 4, -3],
+    [0, 0, 3],
+    [8, 4, 3]
+  ],
+  "triangles": [
+    [0, 2, 1],
+    [1, 2, 3]
+  ]
 }
 ```
 
@@ -223,3 +235,25 @@ checkpointable pending state: no obstruction result yet, so the view uses author
 distance until the next bridge update. Existing results must match current geometry
 exactly at checkpoint validation. Schedule configuration changes before the bridge,
 or explicitly remove the old derived result when replacing the configuration late.
+
+### Gravity frames and bounded pushing
+
+An optional `engine.character_frame@1` declares `rotation` as a unit XYZW
+quaternion. Its +Y is capsule up, gravity/jump use that axis, and motor
+`desired_velocity` uses its X/Z plane. The composed body's up must match. Foot
+probes follow this same body up. Source edits supply both frame and body pose;
+there is no implicit rotation sweep or gravity-field sampling. Nonidentity frames
+cannot combine with the current world-Y `CharacterMotion`, navigation,
+root-motion or capsule-balance adapters. Without the component, existing world-Y
+behavior and arithmetic remain.
+
+Add `engine.character_push@1` with `mass` (0.001–100000kg virtual character mass)
+and `max_force` (0–100000N total budget). Own-motion sweep contacts can push up to
+16 distinct dynamic bodies, ordered by UUID. Reduced character/target mass and
+relative normal velocity determine each impulse, capped by the remaining
+`max_force/60` budget. Impulses act at actual swept contact points before the
+solver. Carry and initial depenetration do not push. Kinematic characters still
+use swept movement; this does not turn them into finite-mass dynamic bodies.
+`CharacterPushState` saves the masses, velocities, contact geometry and impulses
+and verifies the exact reduction on restore. Target UUIDs are history, not live
+references. No global impulse is inferred from motor `applied_velocity`.

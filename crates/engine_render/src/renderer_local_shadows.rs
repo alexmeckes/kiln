@@ -28,9 +28,15 @@ pub(super) fn plan(
         }
         if light.cast_shadows {
             light.validate()?;
-            let count = if light.kind == LightKind::Point { 6 } else { 1 };
+            let count = match light.kind {
+                LightKind::Point => 6,
+                LightKind::Spot => 1,
+                LightKind::Rect => 4,
+            };
             if plan.faces + count > MAX_FACES {
-                return Err("Local shadow atlas exceeds twelve faces (point=6, spot=1)".into());
+                return Err(
+                    "Local shadow atlas exceeds twelve faces (point=6, spot=1, rect=4)".into(),
+                );
             }
             lights[index].inner_kind[2] = (plan.faces + 1) as f32;
             lights[index].inner_kind[3] = count as f32;
@@ -38,6 +44,11 @@ pub(super) fn plan(
             let position = matrix.transform_point3(Vec3::ZERO);
             let near = (light.range * 0.001).max(0.0001);
             for face in 0..count {
+                let position = if light.kind == LightKind::Rect {
+                    lighting::area_sample(&lights[index], face)
+                } else {
+                    position
+                };
                 let (direction, up, angle) = if light.kind == LightKind::Point {
                     let (direction, up) = cube_face(face);
                     (direction, up, std::f32::consts::FRAC_PI_2)
@@ -48,7 +59,15 @@ pub(super) fn plan(
                     } else {
                         Vec3::Y
                     };
-                    (direction, up, light.outer_cone * 2.)
+                    (
+                        direction,
+                        up,
+                        if light.kind == LightKind::Rect {
+                            3.10
+                        } else {
+                            light.outer_cone * 2.
+                        },
+                    )
                 };
                 plan.projections[plan.faces + face] =
                     (Mat4::perspective_rh(angle, 1., near, light.range)

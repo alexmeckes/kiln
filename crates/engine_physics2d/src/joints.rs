@@ -16,6 +16,7 @@ pub enum JointKind2d {
     Fixed,
     Revolute,
     Prismatic,
+    Rope,
     Spring,
 }
 
@@ -58,6 +59,21 @@ pub struct JointSpring2d {
     pub max_force: f32,
 }
 
+/// Hard maximum anchor distance; slack does not push bodies apart.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct JointRope2d {
+    pub max_length: f32,
+}
+
+/// Peak-substep solver impulse thresholds (N s and N m s).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct JointBreak2d {
+    pub linear_impulse: f32,
+    pub angular_impulse: f32,
+}
+
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct PhysicsJoint2d {
@@ -76,6 +92,10 @@ pub struct PhysicsJoint2d {
     pub limits: Option<[f32; 2]>,
     #[serde(default)]
     pub motor: Option<JointMotor2d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rope: Option<JointRope2d>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_threshold: Option<JointBreak2d>,
     #[serde(default)]
     pub spring: Option<JointSpring2d>,
 }
@@ -93,6 +113,9 @@ pub struct JointState2d {
     pub velocity: Option<f32>,
     pub anchor_error: f32,
     pub enabled: bool,
+    pub broken: bool,
+    pub linear_impulse: f32,
+    pub angular_impulse: f32,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -122,6 +145,22 @@ pub(crate) fn validate_config(value: &PhysicsJoint2d) -> Result<(), String> {
     }
     validate_frame(&value.local_frame_a)?;
     validate_frame(&value.local_frame_b)?;
+    match (&value.rope, value.kind) {
+        (Some(rope), JointKind2d::Rope)
+            if rope.max_length.is_finite() && (0.001..=1000.).contains(&rope.max_length) => {}
+        (None, kind) if kind != JointKind2d::Rope => {}
+        _ => return Err("Only rope joints require rope.max_length in [0.001,1000] metres".into()),
+    }
+    if let Some(threshold) = &value.break_threshold
+        && [threshold.linear_impulse, threshold.angular_impulse]
+            .iter()
+            .any(|v| !v.is_finite() || !(0.000001..=1_000_000.).contains(v))
+    {
+        return Err(
+            "Break thresholds require positive finite linear/angular impulse in [0.000001,1000000]"
+                .into(),
+        );
+    }
     match (&value.spring, value.kind) {
         (Some(spring), JointKind2d::Spring) => {
             if !crate::types::bounded(spring.rest_length, 0.001, 1000.)
@@ -175,7 +214,11 @@ pub(crate) fn validate_config(value: &PhysicsJoint2d) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn validate_status(value: &JointState2d) -> Result<(), String> {
-    if !value.anchor_error.is_finite()
+    if [value.linear_impulse, value.angular_impulse]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.)
+        || (value.broken && value.enabled)
+        || !value.anchor_error.is_finite()
         || value.anchor_error < 0.
         || value.position.is_some() != value.velocity.is_some()
         || value.position.is_some_and(|v| !v.is_finite())
@@ -320,11 +363,13 @@ fn joint_schema() -> serde_json::Value {
         "entity_references":["/body_a","/body_b"], "limits":{"max_joints":MAX_PHYSICS_JOINTS2D},
         "lifecycle":"Schedule edits/removals before physics2d.step. New joints on existing bodies may be added later with no JointState2d; pending admission is checkpointed.",
         "fields":{
-            "kind":{"type":"string","enum":["fixed","revolute","prismatic","spring"]},
+            "kind":{"type":"string","enum":["fixed","revolute","prismatic","rope","spring"]},
             "body_a":{"type":"string","format":"uuid"},"body_b":{"type":"string","format":"uuid"},
             "local_frame_a":frame_schema(),"local_frame_b":frame_schema(),
             "enabled":{"type":"boolean","default":true},"contacts_enabled":{"type":"boolean","default":false},
             "limits":{"type":"number_array_or_null","length":2,"default":null,"description":"Hinge ordered radians within +/-pi; slider ordered metres within +/-1000. Fixed and spring joints reject limits."},
+            "rope":{"type":"object_or_null","default":null,"fields":{"max_length":{"type":"number","minimum":0.001,"maximum":1000}},"description":"Required only for rope joints; slack until maximum anchor separation."},
+            "break_threshold":{"type":"object_or_null","default":null,"fields":{"linear_impulse":{"type":"number","minimum":0.000001,"maximum":1000000},"angular_impulse":{"type":"number","minimum":0.000001,"maximum":1000000}},"description":"Latch broken after a completed solver tick reaches either threshold; repair_joint explicitly rearms."},
             "motor":motor_schema(),
             "spring":{"type":"object_or_null","default":null,"description":"Required only for spring joints; soft distance spring, not a hard rope limit.","fields":{
                 "rest_length":{"type":"number","minimum":0.001,"maximum":1000},
@@ -336,8 +381,8 @@ fn joint_schema() -> serde_json::Value {
 }
 fn status_schema() -> serde_json::Value {
     json!({"scope":"runtime","requires":[PHYSICS_JOINT2D],
-        "description":"Completed solver observation. Hinge principal relative radians (not turns); slider signed metres; spring distance metres. Velocity is derivative of position. Fixed position/velocity are null. Anchor error is distance (hinge/fixed), transverse separation (slider), absolute rest-length error (spring); does not measure angular error or force.",
-        "fields":{"position":{"type":"number_or_null"},"velocity":{"type":"number_or_null"},"anchor_error":{"type":"number","minimum":0},"enabled":{"type":"boolean"}}})
+        "description":"Completed solver observation; impulse norms use per-axis peak row loads across substeps, including bias. Breaks latch until repair_joint. Hinge principal relative radians (not turns); slider signed metres; spring distance metres. Velocity is derivative of position. Fixed position/velocity are null. Anchor error is distance (hinge/fixed), transverse separation (slider), absolute rest-length error (spring); does not measure angular error or force.",
+        "fields":{"position":{"type":"number_or_null"},"velocity":{"type":"number_or_null"},"anchor_error":{"type":"number","minimum":0},"enabled":{"type":"boolean"},"broken":{"type":"boolean"},"linear_impulse":{"type":"number","minimum":0},"angular_impulse":{"type":"number","minimum":0}}})
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<PhysicsJoint2d>(
@@ -350,4 +395,10 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         .model_registry_mut()
         .register_scene_validator("engine.physics2d.joints@1", validate_scene)?;
     Ok(())
+}
+
+/// Explicitly rearm an existing broken constraint before the physics step.
+/// Does not move bodies; authored settings must match the reconciled joint.
+pub fn repair_joint(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    crate::joints_backend::repair(world, id)
 }

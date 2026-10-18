@@ -286,3 +286,264 @@ fn keys_include_entity_component_and_requested_type_and_raw_contract_is_unchange
         )]
     );
 }
+
+#[test]
+fn absent_types_still_run_validators_and_new_unregistered_sources_are_observed() {
+    let mut registry = ComponentRegistry::new();
+    registry
+        .register_context_scene_validator("fixture.observe@1", |context| {
+            VALIDATIONS.with(|count| count.set(count.get() + 1));
+            assert!(
+                context
+                    .decode::<Counted>("missing", COMPONENT)
+                    .unwrap()
+                    .is_none()
+            );
+            match context.decode::<Counted>(FIRST, COMPONENT) {
+                Ok(Some(value)) => vec![Diagnostic::new("observed", "/", value.value.to_string())],
+                Ok(None) => vec![Diagnostic::new("absent", "/", "No source")],
+                Err(error) => vec![Diagnostic::new("decode_error", "/", error)],
+            }
+        })
+        .unwrap();
+    let mut source = scene(json!({"value":7}));
+    source.entities.get_mut(FIRST).unwrap().components.clear();
+    reset_counts();
+    assert_eq!(source.validate_with_registry(&registry)[0].code, "absent");
+    source
+        .entities
+        .get_mut(FIRST)
+        .unwrap()
+        .components
+        .insert(COMPONENT.into(), json!({"value":7}));
+    let diagnostics = source.validate_with_registry(&registry);
+    // Context lookup observes authored values even without a registry entry.
+    assert_eq!(diagnostics[0].code, "unknown_component");
+    assert_eq!(diagnostics[1], Diagnostic::new("observed", "/", "7"));
+    source
+        .entities
+        .get_mut(FIRST)
+        .unwrap()
+        .components
+        .insert(COMPONENT.into(), json!({"value":"bad"}));
+    assert_eq!(
+        source.validate_with_registry(&registry)[1].code,
+        "decode_error"
+    );
+    source.entities.get_mut(FIRST).unwrap().components.clear();
+    assert_eq!(source.validate_with_registry(&registry)[0].code, "absent");
+    assert_eq!(counts(), (2, 4));
+}
+
+#[test]
+fn equal_values_in_distinct_slots_do_not_share_without_explicit_opt_in() {
+    let mut registry = registry();
+    registry
+        .register::<Counted>(ALIAS, json!({}), validate)
+        .unwrap();
+    registry
+        .cache_component_decode::<Counted>(COMPONENT)
+        .unwrap();
+    registry.cache_component_decode::<Counted>(ALIAS).unwrap();
+    registry
+        .register_context_scene_validator("slots@1", |context| {
+            let first = context
+                .decode::<Counted>(FIRST, COMPONENT)
+                .unwrap()
+                .unwrap();
+            let alias = context.decode::<Counted>(FIRST, ALIAS).unwrap().unwrap();
+            let second = context
+                .decode::<Counted>(SECOND, COMPONENT)
+                .unwrap()
+                .unwrap();
+            assert!(!Rc::ptr_eq(&first, &alias));
+            assert!(!Rc::ptr_eq(&first, &second));
+            assert!(Rc::ptr_eq(
+                &first,
+                &context
+                    .decode::<Counted>(FIRST, COMPONENT)
+                    .unwrap()
+                    .unwrap()
+            ));
+            Vec::new()
+        })
+        .unwrap();
+    let mut scene = scene(json!({"value":1}));
+    scene
+        .entities
+        .get_mut(FIRST)
+        .unwrap()
+        .components
+        .insert(ALIAS.into(), json!({"value":1}));
+    scene
+        .entities
+        .insert(SECOND.into(), scene.entities[FIRST].clone());
+    reset_counts();
+    assert!(scene.validate_with_registry(&registry).is_empty());
+    assert_eq!(counts(), (4, 4));
+}
+
+#[test]
+fn identical_decode_sharing_preserves_per_entity_diagnostics_and_fresh_observations() {
+    let mut ordinary = registry();
+    ordinary
+        .cache_component_decode::<Counted>(COMPONENT)
+        .unwrap();
+    let mut shared = ordinary.clone();
+    shared
+        .share_identical_component_decode::<Counted>(COMPONENT)
+        .unwrap();
+    assert_eq!(ordinary.catalog(), shared.catalog());
+    for value in [
+        json!({"value": 7}),
+        json!({"value": -1}),
+        json!({"value": "bad"}),
+    ] {
+        let mut scene = scene(value);
+        scene
+            .entities
+            .insert(SECOND.into(), scene.entities[FIRST].clone());
+        reset_counts();
+        let expected = scene.validate_with_registry(&ordinary);
+        let validations = counts().1;
+        assert_eq!(
+            counts().0,
+            2,
+            "Per-entity cache alone does not share decodes"
+        );
+        reset_counts();
+        assert_eq!(scene.validate_with_registry(&shared), expected);
+        assert_eq!(counts(), (1, validations));
+        assert_eq!(scene.validate_with_registry(&shared), expected);
+        assert_eq!(
+            counts(),
+            (2, validations * 2),
+            "No reuse across validation calls"
+        );
+        scene
+            .entities
+            .get_mut(SECOND)
+            .unwrap()
+            .components
+            .insert(COMPONENT.into(), json!({"value": 8}));
+        reset_counts();
+        let actual = scene.validate_with_registry(&shared);
+        assert_eq!(counts().0, 2, "A changed entity decodes independently");
+        assert_eq!(actual, scene.validate_with_registry(&ordinary));
+    }
+}
+
+#[test]
+fn identical_decode_sharing_is_explicit_and_scoped_to_registered_type_and_name() {
+    let mut registry = registry();
+    registry
+        .register::<Counted>(ALIAS, json!({}), validate)
+        .unwrap();
+    registry
+        .register_raw("fixture.raw@1", json!({}), |_, _| vec![])
+        .unwrap();
+    assert!(
+        registry
+            .share_identical_component_decode::<Other>(COMPONENT)
+            .is_err()
+    );
+    assert!(
+        registry
+            .share_identical_component_decode::<Counted>("fixture.raw@1")
+            .is_err()
+    );
+    assert!(
+        registry
+            .share_identical_component_decode::<Counted>("missing@1")
+            .is_err()
+    );
+    registry
+        .share_identical_component_decode::<Counted>(COMPONENT)
+        .unwrap();
+    registry.cache_component_decode::<Counted>(ALIAS).unwrap();
+    registry
+        .register_context_scene_validator("compare@1", |context| {
+            let a = context
+                .decode::<Counted>(FIRST, COMPONENT)
+                .unwrap()
+                .unwrap();
+            let b = context
+                .decode::<Counted>(SECOND, COMPONENT)
+                .unwrap()
+                .unwrap();
+            assert!(Rc::ptr_eq(&a, &b));
+            let a = context.decode::<Counted>(FIRST, ALIAS).unwrap().unwrap();
+            let b = context.decode::<Counted>(SECOND, ALIAS).unwrap().unwrap();
+            assert!(!Rc::ptr_eq(&a, &b));
+            let a = context.decode::<Other>(FIRST, COMPONENT).unwrap().unwrap();
+            let b = context.decode::<Other>(SECOND, COMPONENT).unwrap().unwrap();
+            assert!(!Rc::ptr_eq(&a, &b));
+            vec![]
+        })
+        .unwrap();
+    let mut scene = scene(json!({"value": 7}));
+    scene
+        .entities
+        .get_mut(FIRST)
+        .unwrap()
+        .components
+        .insert(ALIAS.into(), json!({"value": 7}));
+    scene
+        .entities
+        .insert(SECOND.into(), scene.entities[FIRST].clone());
+    reset_counts();
+    assert!(scene.validate_with_registry(&registry).is_empty());
+    assert_eq!(counts(), (3, 4));
+}
+
+#[test]
+fn identical_decode_sharing_preserves_nested_numeric_representation_and_signed_zero() {
+    #[derive(Deserialize)]
+    struct Numeric {
+        values: Vec<Value>,
+    }
+    let mut registry = ComponentRegistry::new();
+    registry
+        .register::<Numeric>(COMPONENT, json!({}), |_| Ok(()))
+        .unwrap();
+    registry
+        .share_identical_component_decode::<Numeric>(COMPONENT)
+        .unwrap();
+    registry
+        .register_context_scene_validator("numeric@1", |context| {
+            let a = context
+                .decode::<Numeric>(FIRST, COMPONENT)
+                .unwrap()
+                .unwrap();
+            let b = context
+                .decode::<Numeric>(SECOND, COMPONENT)
+                .unwrap()
+                .unwrap();
+            assert!(
+                !Rc::ptr_eq(&a, &b),
+                "Different numeric representations must not alias"
+            );
+            for (id, decoded) in [(FIRST, a), (SECOND, b)] {
+                let raw = &context.scene().entities[id].components[COMPONENT]["values"][0];
+                assert_eq!(decoded.values[0].is_f64(), raw.is_f64());
+                assert_eq!(
+                    decoded.values[0].as_f64().unwrap().to_bits(),
+                    raw.as_f64().unwrap().to_bits()
+                );
+            }
+            vec![]
+        })
+        .unwrap();
+    for (a, b) in [(json!(-0.0), json!(0.0)), (json!(1), json!(1.0))] {
+        let mut scene = scene(json!({"values": [a]}));
+        scene.entities.insert(
+            SECOND.into(),
+            EntityDef {
+                label: "Second".into(),
+                parent: None,
+                components: BTreeMap::from([(COMPONENT.into(), json!({"values": [b]}))]),
+            },
+        );
+        assert!(scene.validate_with_registry(&registry).is_empty());
+    }
+}

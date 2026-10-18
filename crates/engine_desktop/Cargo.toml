@@ -7,11 +7,19 @@ publish = false
 [features]
 default = []
 shell = ["dep:wry", "dep:tao"]
+native = ["dep:tao", "player"]
+mobile = ["player", "dep:winit"]
+player = ["dep:cpal", "dep:ttf-parser", "dep:pollster", "dep:wgpu", "dep:engine_core", "dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:engine_runtime", "dep:engine_render", "engine_render/native"]
 
 [[bin]]
 name = "engine-game"
 path = "src/main.rs"
 required-features = ["shell"]
+
+[[bin]]
+name = "engine-native"
+path = "src/native_main.rs"
+required-features = ["native"]
 
 [dependencies]
 serde.workspace = true
@@ -20,7 +28,30 @@ sha2.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 fs2.workspace = true
 tempfile.workspace = true
+engine_core = { workspace = true, optional = true }
+engine_model = { workspace = true, optional = true }
+engine_features = { workspace = true, optional = true }
+engine_assets = { workspace = true, optional = true }
+engine_runtime = { workspace = true, optional = true }
+engine_render = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+pollster = { version = "=0.4.0", optional = true }
+ttf-parser = { version = "=0.25.1", optional = true }
+
+cpal = { version = "=0.17.3", optional = true }
+winit = { version = "=0.30.13", optional = true, default-features = false, features = ["rwh_06", "android-native-activity"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 wry = { version = "=0.57.0", optional = true }
 tao = { version = "=0.37.1", optional = true }
+
+[[example]]
+name = "native_fixture"
+required-features = ["native"]
+
+[dev-dependencies]
+engine_physics.workspace = true
+
+[[example]]
+name = "native_pages"
+required-features = ["native"]

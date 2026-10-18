@@ -108,11 +108,15 @@ impl Fixture {
             "player-runtime.js",
             "game-host.js",
             "game-host-audio.js",
+            "audio-reverb.js",
+            "audio-stretch.js",
             "game-host-ui.js",
             "game-host-widgets.js",
             "desktop-storage.js",
             "progress-storage.js",
             "progress-panel.js",
+            "progress-cloud.js",
+            "progress-cloud-panel.js",
             "package.json",
             "pkg/engine_web.js",
             "pkg/engine_web_bg.wasm",
@@ -121,6 +125,40 @@ impl Fixture {
         }
         web
     }
+}
+
+#[test]
+fn archived_world_policy_uses_guarded_authoring_and_source_bound_session_saves() {
+    let fixture = Fixture::new();
+    fixture.replace_component(
+        HUB,
+        META,
+        engine_features::WORLD_ARCHIVE,
+        json!({"scenes":[fixture.hub, fixture.mission]}),
+        "archive-policy",
+    );
+    let report = fixture.world("bundle").unwrap();
+    assert_eq!(report["valid"], true);
+    let bundle: engine_runtime::session::WorldBundle =
+        serde_json::from_value(report["bundle"].clone()).unwrap();
+    let mut session = engine_runtime::session::WorldSession::new(bundle, 7).unwrap();
+    session.step(engine_core::InputState::default()).unwrap();
+    session
+        .prepare_transition(GO, session.status().epoch)
+        .unwrap();
+    session.activate_pending().unwrap();
+    let save = session.save_game("authored archive").unwrap();
+    assert!(save.archives.contains_key(&fixture.hub));
+    fixture.replace_component(
+        HUB,
+        META,
+        engine_features::WORLD_ARCHIVE,
+        json!({"scenes":[fixture.hub]}),
+        "revised-archive-policy",
+    );
+    let changed = fixture.world("bundle").unwrap();
+    let bundle = serde_json::from_value(changed["bundle"].clone()).unwrap();
+    assert!(engine_runtime::session::WorldSession::from_save(bundle, save).is_err());
 }
 
 #[test]
@@ -418,6 +456,21 @@ fn session_scenario_follows_input_transitions_carries_only_session_resources_and
         .unwrap();
     assert_eq!(report["passed"], true, "{report}");
     assert_eq!(report["scenes"].as_array().unwrap().len(), 2);
+    // Checkpoints before travel, at each destination, and at the final boundary.
+    for boundary in 0..=3 {
+        let mut continued = request.clone();
+        continued["checkpoint_at"] = json!(boundary);
+        let checked = fixture
+            .project
+            .scenario(serde_json::from_value(continued).unwrap())
+            .unwrap();
+        assert_eq!(checked["continuation"]["passed"], true, "{checked}");
+        assert_eq!(
+            checked["continuation"]["restored_snapshot"],
+            report["snapshot"]
+        );
+    }
+
     let profiled = fixture
         .project
         .profile(

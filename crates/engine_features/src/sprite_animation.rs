@@ -112,8 +112,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
         "fields":{"source_hash":"sha256","clip":"named clip","position_ticks":"integer 0..216000","cycles":"integer <= engine maximum tick","playing":"boolean","flip_x":"boolean","flip_y":"boolean"}
     }),validate_sprite_animation_state)?;
     let registry = builder.model_registry_mut();
-    registry.cache_component_decode::<SpriteAnimation>(SPRITE_ANIMATION)?;
-    registry.cache_component_decode::<SpriteAnimationState>(SPRITE_ANIMATION_STATE)?;
+    registry.share_identical_component_decode::<SpriteAnimation>(SPRITE_ANIMATION)?;
+    registry.share_identical_component_decode::<SpriteAnimationState>(SPRITE_ANIMATION_STATE)?;
     registry.register_context_scene_validator(
         "engine.sprite_animation.scene@1",
         validation::validate_scene,

@@ -1,0 +1,285 @@
+//! CLI entry to the SDK's sequential acceptance workflow. This coordinator
+//! deliberately runs outside application dispatch and does not install a game.
+use crate::{CliError, toolchain};
+use clap::{Args, ValueEnum};
+use serde_json::{Value, json};
+use std::{
+    path::PathBuf,
+    process::{Command, Stdio},
+};
+
+impl crate::project::Project {
+    /// Pin the complete suite for verification, independently of change-plan
+    /// worker budgets. No selected application, compilation or callback is needed.
+    pub fn verification_suite(&self) -> Result<Value, CliError> {
+        let _guard = self.observation_guard()?;
+        let pin = crate::regression_suite::observe(self.root())?;
+        for case in &pin.scenarios {
+            let validate = || {
+                engine_core::canonical_hash(&case.request).map_err(|cause| {
+                    CliError::new("invalid_verification_suite", cause, json!({}))
+                })?;
+                crate::scenario::validate_request(&case.request)?;
+                if case.request.seed > u64::from(u32::MAX) {
+                    return Err(CliError::new(
+                        "invalid_seed",
+                        "Verification seeds must fit in unsigned 32 bits",
+                        json!({}),
+                    ));
+                }
+                Ok::<(), CliError>(())
+            };
+            validate().map_err(|cause| {
+                crate::regression_suite::bound_diagnostic(CliError::new(
+                    "invalid_verification_suite",
+                    "Declared scenario is not valid for native/Wasm verification",
+                    json!({"case":case.name,"path":case.path(),"cause":cause}),
+                ))
+            })?;
+        }
+        Ok(pin.summary())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum VerifyMode {
+    Full,
+    Iteration,
+}
+
+impl VerifyMode {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Iteration => "iteration",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct VerifyArgs {
+    #[arg(long, default_value = ".")]
+    pub project: PathBuf,
+    /// Fresh directory outside the project or inside .engine/evidence.
+    #[arg(long)]
+    pub output: PathBuf,
+    /// Iteration checks dev builds/tests/UI/parity/saves; full also exports and checks browsers.
+    #[arg(long, value_enum, default_value = "full")]
+    pub mode: VerifyMode,
+    /// Authored project config (defaults to PROJECT/verification.json if present).
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    /// Trusted project .mjs exporting check({page, backend, output}).
+    #[arg(long)]
+    pub browser_check: Option<PathBuf>,
+    #[arg(long, default_value = "both", value_parser = ["both", "webgl", "webgl2", "webgpu", "auto"])]
+    pub backend: String,
+    #[arg(long, default_value = "python3")]
+    pub python: String,
+    #[arg(long, default_value = "node")]
+    pub node: String,
+    /// Deadline in seconds for each build/test/export/check child.
+    #[arg(long, default_value_t = 1800, value_parser = clap::value_parser!(u32).range(1..))]
+    pub timeout: u32,
+    #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u32).range(1..=3600))]
+    pub browser_timeout: u32,
+}
+
+pub fn run(args: VerifyArgs) -> Result<Value, CliError> {
+    let (root, manifest) = toolchain::manifest(&args.project)?;
+    let script = manifest.engine_path.join("scripts/verify-game.py");
+    if !script.is_file() {
+        return Err(CliError::new(
+            "verification_unavailable",
+            "Project SDK is missing scripts/verify-game.py",
+            json!({"path":script}),
+        ));
+    }
+    let executable = std::env::current_exe().map_err(|error| CliError::io(&root, error))?;
+    let mut command = Command::new(&args.python);
+    command
+        .arg(&script)
+        .arg("--project")
+        .arg(root)
+        .arg("--engine")
+        .arg(executable)
+        .arg("--output")
+        .arg(&args.output)
+        .arg("--mode")
+        .arg(args.mode.as_str())
+        .arg("--node")
+        .arg(args.node)
+        .arg("--backend")
+        .arg(args.backend)
+        .arg("--timeout")
+        .arg(args.timeout.to_string())
+        .arg("--browser-timeout")
+        .arg(args.browser_timeout.to_string());
+    if let Some(path) = args.config {
+        command.arg("--config").arg(path);
+    }
+    if let Some(path) = args.browser_check {
+        command.arg("--browser-check").arg(path);
+    }
+    // The SDK script owns bounded child lifetimes and per-stage evidence. Its
+    // stdout is one compact summary; progress streams directly to stderr.
+    let output = command.stderr(Stdio::inherit()).output().map_err(|error| {
+        CliError::new(
+            "verification_launch_failed",
+            "Could not launch verifier; Python 3.9+ and Node are required (full mode also needs Playwright/Chromium)",
+            json!({"python":args.python,"cause":error.to_string()}),
+        )
+    })?;
+    let result: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+        CliError::new(
+            "verification_response_invalid",
+            "Verifier did not return its summary; inspect stderr for prerequisites or arguments",
+            json!({"exit_code":output.status.code(),"cause":error.to_string()}),
+        )
+    })?;
+    if !output.status.success() || result["passed"] != true {
+        return Err(CliError::new(
+            "verification_failed",
+            "Verification failed; inspect the retained report and stage logs",
+            result,
+        ));
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    fn suite_fixture(count: usize, ticks: u32) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let tests = (0..count)
+            .map(|i| format!("case-{i}.json"))
+            .collect::<Vec<_>>();
+        let manifest = toolchain::Manifest {
+            format_version: 1,
+            name: "Complete suite".into(),
+            entry_scene: "main.scene.json".into(),
+            game_crate: "game".into(),
+            engine_path: "missing-sdk".into(),
+            tests: tests.clone(),
+        };
+        std::fs::write(
+            root.path().join("engine.toml"),
+            toml::to_string(&manifest).unwrap(),
+        )
+        .unwrap();
+        for file in tests {
+            std::fs::write(
+                root.path().join(file),
+                json!({"path":"main.scene.json", "ticks":ticks,
+                "assertions":[{"path":"/tick", "op":"eq", "value":ticks}]})
+                .to_string(),
+            )
+            .unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn complete_suite_has_independent_admission_but_shared_exact_identity() {
+        let root = suite_fixture(13, 10_001);
+        let project = crate::project::Project::open(root.path()).unwrap();
+        let suite = project.verification_suite().unwrap();
+        assert_eq!(suite["case_count"], 13);
+        assert_eq!(suite["total_ticks"], 130_013);
+        assert_eq!(suite["cases"][12]["path"], "case-12.json");
+        assert!(!root.path().join(".engine/builds").exists());
+        assert_eq!(
+            project
+                .change(crate::changes::ChangeRequest::Suite)
+                .unwrap_err()
+                .code,
+            "change_suite_limit"
+        );
+        let path = root.path().join("case-12.json");
+        let source = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{source}\n")).unwrap();
+        assert_ne!(
+            suite["suite_id"],
+            project.verification_suite().unwrap()["suite_id"]
+        );
+
+        let small = suite_fixture(2, 3);
+        let project = crate::project::Project::open(small.path()).unwrap();
+        assert_eq!(
+            project.verification_suite().unwrap(),
+            project
+                .change(crate::changes::ChangeRequest::Suite)
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn verification_keeps_manifest_and_scenario_bounds_and_rejects_invalid_tail() {
+        let root = suite_fixture(128, 100_000);
+        let project = crate::project::Project::open(root.path()).unwrap();
+        assert_eq!(project.verification_suite().unwrap()["case_count"], 128);
+        std::fs::write(
+            root.path().join("case-127.json"),
+            r#"{"path":"main.scene.json","ticks":100001,"assertions":[]}"#,
+        )
+        .unwrap();
+        let error = project.verification_suite().unwrap_err();
+        assert_eq!(error.code, "invalid_verification_suite");
+        assert_eq!(error.details["path"], "case-127.json");
+        let over = suite_fixture(129, 1);
+        assert!(
+            crate::project::Project::open(over.path())
+                .unwrap()
+                .verification_suite()
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn public_command_validates_deadlines_and_backend() {
+        let cli =
+            crate::Cli::try_parse_from(["engine", "verify", "--output", "new-evidence"]).unwrap();
+        let crate::Command::Verify(args) = cli.command else {
+            panic!("Wrong command")
+        };
+        assert_eq!(args.backend, "both");
+        assert_eq!(args.mode, VerifyMode::Full);
+        assert_eq!(args.project, PathBuf::from("."));
+        for extra in [
+            ["--timeout", "0"],
+            ["--browser-timeout", "3601"],
+            ["--backend", "misspelled"],
+            ["--mode", "misspelled"],
+        ] {
+            assert!(
+                crate::Cli::try_parse_from([
+                    "engine",
+                    "verify",
+                    "--output",
+                    "new-evidence",
+                    extra[0],
+                    extra[1]
+                ])
+                .is_err()
+            );
+        }
+        for mode in ["full", "iteration"] {
+            let cli = crate::Cli::try_parse_from([
+                "engine",
+                "verify",
+                "--output",
+                "new-evidence",
+                "--mode",
+                mode,
+            ])
+            .unwrap();
+            let crate::Command::Verify(args) = cli.command else {
+                panic!("Wrong command")
+            };
+            assert_eq!(args.mode.as_str(), mode);
+        }
+    }
+}

@@ -167,6 +167,9 @@ pub fn filtered_ray_cast(
     );
     let mut nearest: Option<RayHit3d> = None;
     for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
         let collider = &state.world.colliders[link.collider];
         if (!query.include_sensors && collider.is_sensor())
             || query.excluded_entities.contains(id)
@@ -246,6 +249,15 @@ pub fn shape_cast(
     world: &EngineWorld,
     query: &ShapeCastQuery3d,
 ) -> Result<Option<ShapeHit3d>, String> {
+    shape_cast_geometry(world, query, None)
+}
+/// Internal adapters may supply validated backend convex geometry while sharing
+/// the public query's pose/filter bounds, witnesses and stable tie resolution.
+pub(crate) fn shape_cast_geometry(
+    world: &EngineWorld,
+    query: &ShapeCastQuery3d,
+    geometry: Option<SharedShape>,
+) -> Result<Option<ShapeHit3d>, String> {
     let direction = Vector::from_array(query.direction);
     if !direction.is_finite()
         || !direction.length_squared().is_finite()
@@ -258,6 +270,7 @@ pub fn shape_cast(
     }
     let direction = direction.normalize();
     let (shape, pose, groups) = prepare_shape_query(world, &query.query)?;
+    let shape = geometry.unwrap_or(shape);
     let state = world
         .resource::<PhysicsState>()
         .ok_or("Physics3dPlugin is not installed")?;
@@ -270,6 +283,9 @@ pub fn shape_cast(
         .merged(&shape.compute_aabb(&end_pose));
     let mut nearest: Option<ShapeHit3d> = None;
     for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
         let collider = &state.world.colliders[link.collider];
         if !allows(&query.query.filter, groups, id, collider)
             || !swept_bounds.intersects(&collider.compute_aabb())
@@ -361,6 +377,9 @@ pub fn overlap(world: &EngineWorld, query: &OverlapQuery3d) -> Result<OverlapRes
     let mut entity_ids = Vec::with_capacity(query.limit.min(state.links.len()));
     let mut total_matches = 0;
     for (id, link) in &state.links {
+        if !link.enabled {
+            continue;
+        }
         let collider = &state.world.colliders[link.collider];
         if !allows(&query.query.filter, groups, id, collider)
             || !query_bounds.intersects(&collider.compute_aabb())

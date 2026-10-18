@@ -14,15 +14,23 @@ pub(super) fn default_program() -> String {
     .wgsl
 }
 pub(super) fn mesh(program: &str) -> String {
+    let mut bindings = String::new();
+    // Terrain reuses the four portable program texture slots. Programs still own
+    // their declared slots; textured terrain and custom programs are exclusive.
+    for slot in 0..4 {
+        if !program.contains(&format!("var _engine_program_texture_{slot}:")) {
+            bindings.push_str(&format!("@group(2) @binding({}) var _engine_program_texture_{slot}: texture_2d<f32>;\n@group(2) @binding({}) var _engine_program_sampler_{slot}: sampler;\n",12+slot*2,13+slot*2));
+        }
+    }
     include_str!("arena.wgsl").replace(
         "// ENGINE_MATERIAL_PROGRAM",
-        &format!("{program}\n{SANITIZE}"),
+        &format!("{program}\n{bindings}\n{SANITIZE}\n{OIT}"),
     )
 }
 pub(super) fn sprite(program: &str) -> String {
     include_str!("sprites.wgsl").replace(
         "// ENGINE_MATERIAL_PROGRAM",
-        &format!("{program}\n{SANITIZE}"),
+        &format!("{program}\n{SANITIZE}\n{OIT}"),
     )
 }
 /// Ribbons share the unlit sprite fragment path while supplying their own
@@ -60,3 +68,5 @@ fn _engine_material(input:MaterialInput)->MaterialOutput {
     return result;
 }
 "#;
+
+const OIT: &str = include_str!("oit-output.wgsl");

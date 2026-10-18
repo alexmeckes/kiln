@@ -3,15 +3,21 @@
 //! This is not a runtime change cache. Every call to Scene::validate_with_registry
 //! constructs a new context and still executes each registered validator. Cached
 //! values are owned decodes; the source scene is only borrowed, never mutated.
-use crate::Scene;
+use crate::{ComponentRegistry, Scene};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-type DecodeKey = (String, String, TypeId);
+// Each component Value has a distinct, stable address while this immutable
+// scene is borrowed. Use that address only for local cache lookup, never as
+// authored identity, iteration order for callbacks, or serialized state.
+// Including TypeId keeps alternate typed views of the same value independent.
+type DecodeKey = (*const Value, TypeId);
 type Decoded = Result<Rc<dyn Any>, String>;
+type SharedDecode<'scene> = Option<(&'scene Value, Decoded)>;
 
 /// An ephemeral view supplied to opt-in scene validators. `decode` reuses a
 /// component's deserialization, not its semantic validation result. Successfully
@@ -22,13 +28,39 @@ type Decoded = Result<Rc<dyn Any>, String>;
 pub struct ValidationContext<'scene> {
     scene: &'scene Scene,
     decoded: RefCell<BTreeMap<DecodeKey, Decoded>>,
+    component_names: BTreeSet<&'scene str>,
+    shared: RefCell<BTreeMap<(&'scene str, TypeId), SharedDecode<'scene>>>,
 }
 
 impl<'scene> ValidationContext<'scene> {
-    pub(crate) fn new(scene: &'scene Scene) -> Self {
+    pub(crate) fn new(scene: &'scene Scene, registry: &'scene ComponentRegistry) -> Self {
         Self {
             scene,
             decoded: RefCell::new(BTreeMap::new()),
+            shared: RefCell::new(
+                registry
+                    .components
+                    .iter()
+                    .filter(|(_, spec)| spec.share_identical_decode)
+                    .map(|(name, spec)| {
+                        (
+                            (
+                                name.as_str(),
+                                spec.typed
+                                    .as_ref()
+                                    .expect("Only typed components can opt in")
+                                    .type_id,
+                            ),
+                            None,
+                        )
+                    })
+                    .collect(),
+            ),
+            component_names: scene
+                .entities
+                .values()
+                .flat_map(|entity| entity.components.keys().map(String::as_str))
+                .collect(),
         }
     }
 
@@ -45,32 +77,75 @@ impl<'scene> ValidationContext<'scene> {
         entity: &str,
         component: &str,
     ) -> Result<Option<Rc<T>>, String> {
-        let Some(value) = self
-            .scene
-            .entities
-            .get(entity)
-            .and_then(|definition| definition.components.get(component))
-        else {
+        // The immutable source owns both this presence index and cache keys.
+        // Absent component types need no per-entity lookup; validators still run.
+        if !self.component_names.contains(component) {
+            return Ok(None);
+        }
+        let Some(definition) = self.scene.entities.get(entity) else {
             return Ok(None);
         };
-        let key = (entity.to_owned(), component.to_owned(), TypeId::of::<T>());
+        let Some((component_name, value)) = definition.components.get_key_value(component) else {
+            return Ok(None);
+        };
+        self.decode_value(component_name, value).map(Some)
+    }
+
+    // The component validation loop already holds these source borrows. Reuse
+    // them without resolving the entity/component again; both entry points must
+    // use the same cache so scene validators observe the original typed decode.
+    pub(crate) fn decode_value<T: DeserializeOwned + 'static>(
+        &self,
+        component_name: &'scene str,
+        value: &'scene Value,
+    ) -> Result<Rc<T>, String> {
+        let key = (std::ptr::from_ref(value), TypeId::of::<T>());
         let cached = {
             let mut decoded = self.decoded.borrow_mut();
             decoded
                 .entry(key)
                 .or_insert_with(|| {
-                    T::deserialize(value)
+                    let mut shared = self.shared.borrow_mut();
+                    let memo = shared.get_mut(&(component_name, TypeId::of::<T>()));
+                    if let Some(Some((previous, decoded))) = memo.as_ref()
+                        && exact_json_eq(previous, value)
+                    {
+                        return decoded.clone();
+                    }
+                    let result = T::deserialize(value)
                         .map(|value| Rc::new(value) as Rc<dyn Any>)
-                        .map_err(|error| error.to_string())
+                        .map_err(|error| error.to_string());
+                    if let Some(memo) = memo {
+                        *memo = Some((value, result.clone()));
+                    }
+                    result
                 })
                 .clone()
         };
         cached.map(|value| {
-            Some(
-                value
-                    .downcast::<T>()
-                    .unwrap_or_else(|_| unreachable!("Decode cache keys include the exact TypeId")),
-            )
+            value
+                .downcast::<T>()
+                .unwrap_or_else(|_| unreachable!("Decode cache keys include the exact TypeId"))
         })
+    }
+}
+
+// Value's numeric equality merges signed zeros. Decode reuse must preserve what
+// a deserializer observes, including float bits and integer/float representation.
+fn exact_json_eq(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::Number(a), Value::Number(b)) if a.is_f64() || b.is_f64() => {
+            a.is_f64() == b.is_f64() && a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits)
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| exact_json_eq(a, b))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|((ka, a), (kb, b))| ka == kb && exact_json_eq(a, b))
+        }
+        _ => left == right,
     }
 }

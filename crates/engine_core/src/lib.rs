@@ -22,8 +22,20 @@ use std::{
 pub const TICK_HZ: u32 = 60;
 pub const MAX_TICK: u64 = 9_007_199_254_704_991;
 pub const MAX_ADVANCE_TICKS: u32 = 100_000;
-pub const CORE_VERSION: &str = "generic-kernel-v2";
+pub mod activation;
+pub mod deferred_commands;
+mod entity_lifecycle;
+pub mod input_contexts;
+pub mod messages;
+pub mod processing;
+pub mod queries;
+pub mod reparent;
+pub mod time;
+pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
+pub const CORE_VERSION: &str = "generic-kernel-v3";
 mod extensions;
+mod player_controls;
+pub use player_controls::{PlayerControlsState, PlayerPause};
 mod lighting2d;
 mod material;
 pub use lighting2d::{Light2d, Light2dEnvironment, Light2dOccluder, Light2dReceiver};
@@ -33,18 +45,43 @@ mod presentation2d;
 mod render_extensions;
 pub use material::{AlphaMode, Light, LightKind, Material, RenderLight, RenderMaterialFeatures};
 pub use render_extensions::{RenderPipeline, Surface};
+pub mod dormancy;
+pub use dormancy::ClockFields;
 pub mod profiling;
 pub mod progress;
 mod skin;
+mod sprite_skin2d;
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
 pub use profiling::{ProfileSample, TickProfile};
 pub use skin::{RenderSkin, Skin};
+pub use sprite_skin2d::{
+    MAX_SPRITE_SKIN_TRIANGLES, MAX_SPRITE_SKIN_VERTICES, RenderSpriteSkin2d, SPRITE_SKIN2D,
+    SpriteBone2d, SpriteSkin2d, SpriteVertex2d, deform_sprite_skin, prepare_sprite_skin2d,
+    sprite_planar_matrix,
+};
 
 /// A presentation-only detail range. Its authored values are checkpointed;
 /// selected camera tier and renderer counters are not simulation state.
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(transparent)]
 pub struct Lod(pub engine_model::LodDefinition);
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MeshLod(pub engine_model::MeshLodDefinition);
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct Terrain(pub engine_model::TerrainDefinition);
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct EnvironmentLighting(pub engine_model::EnvironmentLighting);
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct ReflectionProbe(pub engine_model::ReflectionProbe);
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct Lightmap(pub engine_model::Lightmap);
+#[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct Decal(pub engine_model::DecalDefinition);
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -114,9 +151,21 @@ pub struct RenderEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terrain: Option<engine_model::TerrainDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment_lighting: Option<engine_model::EnvironmentLighting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reflection_probe: Option<engine_model::ReflectionProbe>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lightmap: Option<engine_model::Lightmap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decal: Option<engine_model::DecalDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh_node: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skin: Option<RenderSkin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sprite_skin: Option<RenderSpriteSkin2d>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub morph_weights: Option<MorphWeights>,
     #[serde(default = "default_roughness")]
@@ -145,6 +194,8 @@ pub struct RenderEntity {
     pub light2d_occluder: Option<engine_model::Light2dOccluder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lod: Option<engine_model::LodDefinition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh_lod: Option<engine_model::MeshLodDefinition>,
     /// Exact composed column-major matrix; TRS fields are inspection conveniences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub world_matrix: Option<[[f32; 4]; 4]>,
@@ -254,6 +305,12 @@ pub struct TickContext {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SystemDescriptor {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processing: Option<processing::SystemProcessing>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     pub name: String,
     pub before: Vec<String>,
     pub after: Vec<String>,
@@ -264,6 +321,9 @@ impl SystemDescriptor {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            input_context: None,
+            processing: None,
+            owner: None,
             before: vec![],
             after: vec![],
             reads: vec![],
@@ -292,6 +352,7 @@ pub type WorldValidator = fn(&EngineWorld) -> Result<(), String>;
 /// Read-only projection of typed feature state into ordinary render entities.
 pub type PresentationModifier = fn(&EngineWorld, &mut [RenderEntity]) -> Result<(), String>;
 type ResourceValidator = Arc<dyn Fn(&dyn Any) -> Result<(), String> + Send + Sync>;
+type MessageBoundary = fn(&mut EngineWorld) -> Result<(), String>;
 pub trait Plugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String>;
 }
@@ -325,6 +386,7 @@ struct ResourceBinding {
 }
 #[derive(Clone)]
 struct Registry {
+    message_boundaries: Vec<MessageBoundary>,
     application_identity: Option<String>,
     model: ComponentRegistry,
     components: BTreeMap<String, ComponentBinding>,
@@ -332,6 +394,8 @@ struct Registry {
     actions: BTreeMap<String, ActionDescriptor>,
     presentation_modifiers: BTreeMap<String, PresentationModifier>,
     progress: Option<progress::ProgressContract>,
+    component_clocks: BTreeMap<String, ClockFields>,
+    resource_clocks: BTreeMap<String, ClockFields>,
     extensions: BTreeMap<String, extensions::ExtensionBinding>,
 }
 #[derive(Clone)]
@@ -360,6 +424,7 @@ impl EngineBuilder {
     pub fn new() -> Self {
         let mut out = Self {
             registry: Registry {
+                message_boundaries: vec![],
                 application_identity: None,
                 model: engine_model::builtin_registry(),
                 components: BTreeMap::new(),
@@ -367,6 +432,8 @@ impl EngineBuilder {
                 actions: BTreeMap::new(),
                 presentation_modifiers: BTreeMap::new(),
                 progress: None,
+                component_clocks: BTreeMap::new(),
+                resource_clocks: BTreeMap::new(),
                 extensions: BTreeMap::new(),
             },
             authoring_identity: None,
@@ -375,12 +442,29 @@ impl EngineBuilder {
             reconcile: vec![],
             restore_validators: vec![],
         };
+        out.register_resource(
+            ENTITY_LIFECYCLE,
+            entity_lifecycle::EntityLifecycle::default(),
+            entity_lifecycle::EntityLifecycle::validate,
+        )
+        .expect("builtin lifecycle state");
         out.bind_component::<Transform>("engine.transform3d@1")
             .unwrap();
         out.bind_component::<Shape>("engine.shape@1").unwrap();
         out.bind_component::<Body>("engine.body@1").unwrap();
         out.bind_component::<Mesh>("engine.mesh@1").unwrap();
+        out.bind_component::<Decal>(engine_model::DECAL)
+            .expect("builtin decal codec");
+        out.bind_component::<Terrain>(engine_model::TERRAIN)
+            .unwrap();
+        out.bind_component::<EnvironmentLighting>(engine_model::ENVIRONMENT_LIGHTING)
+            .unwrap();
+        out.bind_component::<ReflectionProbe>(engine_model::REFLECTION_PROBE)
+            .unwrap();
+        out.bind_component::<Lightmap>(engine_model::LIGHTMAP)
+            .unwrap();
         skin::register(&mut out).expect("builtin skin registration");
+        sprite_skin2d::register(&mut out).expect("builtin sprite skin registration");
         morph::register(&mut out).expect("builtin morph registration");
         out.bind_component::<Material>("engine.material@1").unwrap();
         out.bind_component::<Light>("engine.light@1").unwrap();
@@ -396,6 +480,7 @@ impl EngineBuilder {
         out.bind_component::<RenderPipeline>("engine.render_pipeline@1")
             .unwrap();
         out.bind_component::<Lod>("engine.lod@1").unwrap();
+        out.bind_component::<MeshLod>("engine.mesh_lod@1").unwrap();
         out.bind_component::<Sprite>("engine.sprite@1").unwrap();
         out.bind_component::<Tilemap>("engine.tilemap@1").unwrap();
         out.bind_component::<Camera2d>("engine.camera2d@1").unwrap();
@@ -818,6 +903,9 @@ impl EngineBuilder {
         let fingerprint = hash(&catalog)?;
         let registry = Arc::new(self.registry);
         let world = EngineWorld::from_scene(scene.clone(), seed, registry.clone())?;
+        for system in &systems {
+            processing::validate_system(&world, &system.descriptor)?;
+        }
         let engine = Engine {
             world,
             registry,
@@ -860,6 +948,17 @@ fn catalog(
         "startup": startup.iter().map(|s| &s.descriptor).collect::<Vec<_>>(),
         "reconcile": reconcile.iter().map(|s| &s.descriptor).collect::<Vec<_>>()
     });
+    if registry
+        .resources
+        .contains_key(deferred_commands::DEFERRED_COMMANDS)
+    {
+        value["deferred_commands"] = json!({"version":1,"boundary":"after_pause_admission_before_systems","order":"ticket_ascending","ownership":"entity_generation","scope":"scene"});
+    }
+    if !registry.component_clocks.is_empty() || !registry.resource_clocks.is_empty() {
+        value["dormancy_clocks"] =
+            json!({"components":registry.component_clocks,"resources":registry.resource_clocks});
+    }
+
     if let Some(progress) = &registry.progress {
         value["progress"] = progress.descriptor();
     }
@@ -1001,6 +1100,11 @@ impl EngineWorld {
         self.entities.keys().cloned().collect()
     }
     pub fn query<T: Component>(&self) -> Vec<String> {
+        // Bevy registers a type when it first enters this world. An absent type
+        // cannot match any entity; avoid scanning every UUID for dormant features.
+        if self.ecs.components().get_id(TypeId::of::<T>()).is_none() {
+            return Vec::new();
+        }
         self.entities
             .iter()
             .filter(|(_, m)| self.ecs.get::<T>(m.entity).is_some())
@@ -1161,6 +1265,11 @@ impl EngineWorld {
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
+        let generation = if entities.is_empty() {
+            None
+        } else {
+            Some(self.next_generation()?)
+        };
         let mut inserted = Vec::with_capacity(entities.len());
         for (id, definition) in entities {
             if let Err(error) = self.insert_entity(&id, definition) {
@@ -1173,7 +1282,8 @@ impl EngineWorld {
             }
             inserted.push(id);
         }
-        if !inserted.is_empty() {
+        if let Some(generation) = generation {
+            self.record_spawn(&inserted, generation);
             // Invalidate only after commit: a failed batch must retain the live
             // world's history. IDs alone cannot detect same-tick replacements.
             self.mark_presentation_discontinuity();
@@ -1201,6 +1311,7 @@ impl EngineWorld {
                 break;
             }
         }
+        self.record_despawn(&removed);
         for id in &removed {
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
@@ -1253,9 +1364,33 @@ impl EngineWorld {
     }
     pub fn scene(&self) -> Result<Scene, String> {
         let mut entities = BTreeMap::new();
+        // Resolve codecs against actual ECS membership once per archetype, for
+        // this immutable call only. Keeping registry order preserves error order.
+        // Never retain this across inserts/removals, restoration or world swaps.
+        let mut archetype_codecs = BTreeMap::new();
+        let codec_ids: Vec<_> = self
+            .registry
+            .components
+            .iter()
+            .filter_map(|(name, binding)| {
+                self.ecs
+                    .components()
+                    .get_id(binding.ty)
+                    .map(|id| (id, name, binding))
+            })
+            .collect();
         for (id, meta) in &self.entities {
+            let entity = self.ecs.entity(meta.entity);
+            let archetype = entity.archetype();
+            let codecs = archetype_codecs.entry(archetype.id()).or_insert_with(|| {
+                codec_ids
+                    .iter()
+                    .filter(|(id, _, _)| archetype.contains(*id))
+                    .map(|(_, name, binding)| (*name, *binding))
+                    .collect::<Vec<_>>()
+            });
             let mut components = BTreeMap::new();
-            for (name, binding) in &self.registry.components {
+            for &(name, binding) in codecs.iter() {
                 if let Some(value) = (binding.encode)(&self.ecs, meta.entity)? {
                     validate_wire_numbers(&value).map_err(|e| format!("Component {name}: {e}"))?;
                     components.insert(name.clone(), value);
@@ -1291,6 +1426,7 @@ impl EngineWorld {
             .collect()
     }
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_lifecycle()?;
         let scene = self.scene()?;
         let errors = scene.validate_with_registry(&self.registry.model);
         if !errors.is_empty() {
@@ -1307,22 +1443,20 @@ impl EngineWorld {
         let mut current = Some(id);
         let mut seen = BTreeSet::new();
         while let Some(id) = current {
-            if !seen.insert(id.to_owned()) {
+            if !seen.insert(id) {
                 return Err("Hierarchy cycle".into());
             }
             let meta = self.entities.get(id).ok_or("Unknown parent entity")?;
-            chain.push(id);
+            chain.push(self.ecs.get::<Transform>(meta.entity));
             current = meta.parent.as_deref();
         }
         let mut matrix = Mat4::IDENTITY;
-        for id in chain.into_iter().rev() {
-            if let Some(t) = self.get::<Transform>(id) {
-                matrix *= Mat4::from_scale_rotation_translation(
-                    Vec3::from_array(t.scale),
-                    Quat::from_array(t.rotation),
-                    Vec3::from_array(t.translation),
-                );
-            }
+        for t in chain.into_iter().rev().flatten() {
+            matrix *= Mat4::from_scale_rotation_translation(
+                Vec3::from_array(t.scale),
+                Quat::from_array(t.rotation),
+                Vec3::from_array(t.translation),
+            );
         }
         if !matrix.is_finite() {
             return Err(format!("Entity {id} has a non-finite world matrix"));
@@ -1334,7 +1468,10 @@ impl EngineWorld {
     /// pins glam's scalar/libm path across native and Wasm. Do not normalize or
     /// round the result to hide differences between arithmetic implementations.
     pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
-        let (s, r, t) = self.world_matrix(id)?.to_scale_rotation_translation();
+        Self::decompose_world_matrix(id, self.world_matrix(id)?)
+    }
+    fn decompose_world_matrix(id: &str, matrix: Mat4) -> Result<Transform, String> {
+        let (s, r, t) = matrix.to_scale_rotation_translation();
         if !s.is_finite() || !r.is_finite() || !t.is_finite() {
             return Err(format!("Entity {id} has a non-finite world transform"));
         }
@@ -1349,10 +1486,15 @@ impl EngineWorld {
             .entities
             .iter()
             .map(|(id, meta)| {
-                let transform = self.world_transform(id)?;
-                let shape = self.get::<Shape>(id);
-                let material = self.get::<Material>(id);
-                let presentation = self.get::<Presentation>(id).cloned().unwrap_or_default();
+                // Resolve this immutable entity once. Reuse the exact composed
+                // matrix for decomposition and geometry; never round or regroup
+                // hierarchy multiplication to manufacture matching snapshots.
+                let entity = self.ecs.entity(meta.entity);
+                let matrix = self.world_matrix(id)?;
+                let transform = Self::decompose_world_matrix(id, matrix)?;
+                let shape = entity.get::<Shape>();
+                let material = entity.get::<Material>();
+                let presentation = entity.get::<Presentation>().cloned().unwrap_or_default();
                 Ok(RenderEntity {
                     id: id.clone(),
                     label: meta.label.clone(),
@@ -1368,29 +1510,36 @@ impl EngineWorld {
                         .unwrap_or([1.0; 3]),
                     role: presentation.role,
                     active: presentation.active,
-                    mesh_id: self.get::<Mesh>(id).map(|m| m.asset.clone()),
-                    mesh_node: self.get::<Mesh>(id).and_then(|m| m.node_index),
+                    mesh_id: entity.get::<Mesh>().map(|m| m.asset.clone()),
+                    terrain: entity.get::<Terrain>().map(|t| t.0.clone()),
+                    decal: entity.get::<Decal>().map(|t| t.0.clone()),
+                    environment_lighting: entity.get::<EnvironmentLighting>().map(|t| t.0.clone()),
+                    reflection_probe: entity.get::<ReflectionProbe>().map(|t| t.0.clone()),
+                    lightmap: entity.get::<Lightmap>().map(|t| t.0.clone()),
+                    mesh_node: entity.get::<Mesh>().and_then(|m| m.node_index),
                     skin: skin::presentation(self, id)?,
-                    morph_weights: self.get::<MorphWeights>(id).cloned(),
+                    sprite_skin: sprite_skin2d::presentation(self, id)?,
+                    morph_weights: entity.get::<MorphWeights>().cloned(),
                     roughness: material.map_or(0.65, |m| m.roughness),
                     metallic: material.map_or(0., |m| m.metallic),
                     material_override: material.is_some(),
                     color_texture: material.and_then(|m| m.color_texture.clone()),
                     material_features: material.and_then(Material::features),
-                    surface: self.get::<Surface>(id).map(|surface| surface.0.clone()),
-                    render_pipeline: self
-                        .get::<RenderPipeline>(id)
+                    surface: entity.get::<Surface>().map(|surface| surface.0.clone()),
+                    render_pipeline: entity
+                        .get::<RenderPipeline>()
                         .map(|pipeline| pipeline.0.clone()),
-                    light: self.get::<Light>(id).map(|light| light.0.clone()),
-                    light2d: self.get::<Light2d>(id).map(|v| v.0.clone()),
-                    light2d_environment: self.get::<Light2dEnvironment>(id).map(|v| v.0.clone()),
-                    light2d_receiver: self.get::<Light2dReceiver>(id).map(|v| v.0.clone()),
-                    light2d_occluder: self.get::<Light2dOccluder>(id).map(|v| v.0.clone()),
-                    lod: self.get::<Lod>(id).map(|lod| lod.0.clone()),
-                    world_matrix: Some(self.world_matrix(id)?.to_cols_array_2d()),
-                    sprite: self.get::<Sprite>(id).cloned(),
-                    tilemap: self.get::<Tilemap>(id).cloned(),
-                    camera2d: self.get::<Camera2d>(id).cloned(),
+                    light: entity.get::<Light>().map(|light| light.0.clone()),
+                    light2d: entity.get::<Light2d>().map(|v| v.0.clone()),
+                    light2d_environment: entity.get::<Light2dEnvironment>().map(|v| v.0.clone()),
+                    light2d_receiver: entity.get::<Light2dReceiver>().map(|v| v.0.clone()),
+                    light2d_occluder: entity.get::<Light2dOccluder>().map(|v| v.0.clone()),
+                    lod: entity.get::<Lod>().map(|lod| lod.0.clone()),
+                    mesh_lod: entity.get::<MeshLod>().map(|lod| lod.0.clone()),
+                    world_matrix: Some(matrix.to_cols_array_2d()),
+                    sprite: entity.get::<Sprite>().cloned(),
+                    tilemap: entity.get::<Tilemap>().cloned(),
+                    camera2d: entity.get::<Camera2d>().cloned(),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -1473,6 +1622,11 @@ impl Engine {
     pub fn catalog(&self) -> Value {
         self.catalog.clone()
     }
+    /// Read-only component contracts for this exact runtime, including types
+    /// installed by runtime plugins that are absent from authoring-only builds.
+    pub fn model_registry(&self) -> &ComponentRegistry {
+        &self.registry.model
+    }
     pub fn catalog_hash(&self) -> &str {
         &self.fingerprint
     }
@@ -1493,7 +1647,28 @@ impl Engine {
         &self,
         edit: impl FnOnce(&mut EngineWorld) -> Result<(), String>,
     ) -> Result<Self, String> {
+        self.edited_candidate_with_resources(BTreeMap::new(), edit)
+    }
+
+    /// Admit coordinated entity/resource edits on a private restored candidate.
+    /// All resources decode before edits; whole-world checks run after both.
+    pub fn edited_candidate_with_resources(
+        &self,
+        replacements: BTreeMap<String, Value>,
+        edit: impl FnOnce(&mut EngineWorld) -> Result<(), String>,
+    ) -> Result<Self, String> {
         let mut candidate = self.restored_candidate(self.checkpoint()?)?;
+        for (name, value) in replacements {
+            let binding = candidate
+                .registry
+                .resources
+                .get(&name)
+                .ok_or_else(|| format!("Unknown replacement resource {name}"))?;
+            validate_wire_numbers(&value)?;
+            let resource = (binding.decode)(value)?;
+            (binding.validate)(resource.as_ref())?;
+            candidate.world.resources.insert(name, resource);
+        }
         edit(&mut candidate.world)?;
         candidate.world.validate()?;
         let context = TickContext {
@@ -1592,7 +1767,7 @@ impl Engine {
     }
     fn step_inner(
         &mut self,
-        input: InputState,
+        mut input: InputState,
         mut trace: Option<&mut Vec<SystemTrace>>,
         mut profiler: Option<&mut profiling::TickProfiler<'_>>,
     ) -> Result<(), String> {
@@ -1618,12 +1793,47 @@ impl Engine {
             }
             Ok(())
         })?;
-        let context = TickContext {
-            tick: self.world.tick,
+        let gameplay_admitted = self.admit_player_input(&mut input)?;
+        let domain_before = time::clock_samples(&self.world);
+        if gameplay_admitted
+            && self
+                .world
+                .resource::<deferred_commands::DeferredCommands>()
+                .is_some()
+        {
+            profiling::observe_phase(&mut profiler, "deferred_commands", || {
+                deferred_commands::flush(&mut self.world)
+            })
+            .inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
+        for boundary in &self.registry.message_boundaries {
+            boundary(&mut self.world).inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
+        if self.world.resource::<time::TimeState>().is_some() {
+            profiling::observe_phase(&mut profiler, "time_domains", || {
+                time::advance(&mut self.world, !gameplay_admitted)
+            })
+            .inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
+        input_contexts::advance(&mut self.world, &mut input, gameplay_admitted)
+            .inspect_err(|error| self.fault = Some(error.clone()))?;
+        let gameplay_context = TickContext {
+            tick: self.world.tick(),
             dt: 1. / TICK_HZ as f32,
             input,
         };
         for system in &self.systems {
+            processing::validate_system(&self.world, &system.descriptor)
+                .inspect_err(|error| self.fault = Some(error.clone()))?;
+            let Some(context) = processing::sample(
+                &system.descriptor,
+                &self.world,
+                gameplay_admitted,
+                &domain_before,
+                &gameplay_context,
+            ) else {
+                continue;
+            };
             if trace.is_some() {
                 self.world.trace_events = Some(Vec::new());
                 self.world.trace_events_dropped = 0;
@@ -1653,7 +1863,9 @@ impl Engine {
             self.fault = Some(error.clone());
             return Err(error);
         }
-        self.world.tick += 1;
+        if gameplay_admitted {
+            self.world.tick += 1;
+        }
         let restored = profiling::observe_phase(&mut profiler, "restore_validation", || {
             for validate in &self.restore_validators {
                 validate(&self.world)?;
@@ -1748,6 +1960,9 @@ impl Engine {
         candidate.validate()?;
         for validate in &self.restore_validators {
             validate(&candidate)?;
+        }
+        for system in &self.systems {
+            processing::validate_system(&candidate, &system.descriptor)?;
         }
         let presentation = candidate.presentation()?;
         candidate.presentation_epoch = self.world.presentation_epoch.wrapping_add(1);

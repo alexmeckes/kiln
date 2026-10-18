@@ -119,29 +119,38 @@ fn validate_size(size: &[f32; 2]) -> Result<(), String> {
 impl Sprite {
     pub fn validate(&self) -> Result<(), String> {
         validate_common(&self.texture, &self.tint, self.layer, &self.filter)?;
-        validate_size(&self.size)?;
-        if self
-            .anchor
-            .iter()
-            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-        {
-            return Err("Sprite anchor must be within [0,1]".into());
-        }
-        if self
-            .uv_rect
-            .iter()
-            .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
-            || self.uv_rect[0] >= self.uv_rect[2]
-            || self.uv_rect[1] >= self.uv_rect[3]
-        {
-            return Err(
-                "UV rectangle must be [left,top,right,bottom] within [0,1] with positive area"
-                    .into(),
-            );
-        }
-        Ok(())
+        validate_sprite_geometry(&self.size, &self.anchor, &self.uv_rect)
     }
 }
+
+/// Shared quad geometry bounds for authored sprites and sampled atlas frames.
+/// Texture, tint, layer and filter validation belongs to the owning Sprite.
+/// Check order and diagnostics match `Sprite::validate`.
+pub fn validate_sprite_geometry(
+    size: &[f32; 2],
+    anchor: &[f32; 2],
+    uv_rect: &[f32; 4],
+) -> Result<(), String> {
+    validate_size(size)?;
+    if anchor
+        .iter()
+        .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+    {
+        return Err("Sprite anchor must be within [0,1]".into());
+    }
+    if uv_rect
+        .iter()
+        .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+        || uv_rect[0] >= uv_rect[2]
+        || uv_rect[1] >= uv_rect[3]
+    {
+        return Err(
+            "UV rectangle must be [left,top,right,bottom] within [0,1] with positive area".into(),
+        );
+    }
+    Ok(())
+}
+
 impl Tilemap {
     pub fn validate(&self) -> Result<(), String> {
         validate_common(&self.texture, &self.tint, self.layer, &self.filter)?;

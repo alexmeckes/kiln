@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Multiplayer engine acceptance</title>
+  <style>
+    body {
+      font: 16px system-ui;
+      background: #121b25;
+      color: #eef5ff;
+      margin: 24px;
+    }
+    button {
+      padding: 10px;
+      margin: 4px;
+    }
+    pre {
+      white-space: pre-wrap;
+    }
+    canvas {
+      background: #202e40;
+      width: 760px;
+      height: 220px;
+      max-width: 100%;
+    }
+  </style>
+  <h1>Authoritative multiplayer fixture</h1>
+  <p>
+    Two independent Wasm clients, one native engine server. Circles show owned probe positions; this
+    is an engine fixture.
+  </p>
+  <button id="run">Run multiplayer checks</button>
+  <canvas id="view" width="760" height="220"></canvas>
+  <pre id="report">Ready</pre>
+  <script type="module" src="./network-fixture.mjs"></script>
+</html>

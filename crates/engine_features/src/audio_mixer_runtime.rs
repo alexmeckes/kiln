@@ -37,6 +37,24 @@ pub(super) fn variation(seed: u32, request: u64, cue: &SoundCue) -> (u32, f32) {
     let unit = (hash(sample) >> 40) as f32 / 16777215.;
     (index, cue.gain[0] + (cue.gain[1] - cue.gain[0]) * unit)
 }
+/// Independent lane; pitch never perturbs variant or gain selection.
+pub(super) fn pitch(seed: u32, request: u64, cue: &SoundCue) -> u16 {
+    let sample =
+        hash((seed as u64) ^ request.wrapping_mul(0x517cc1b727220a95) ^ 0x70697463685f7631);
+    let unit = (sample >> 40) as f32 / 16777215.;
+    ((cue.pitch[0] + (cue.pitch[1] - cue.pitch[0]) * unit) * 256.).round() as u16
+}
+pub(super) fn transport_rate(cue: &SoundCue, pitch: u16) -> u16 {
+    cue.speed
+        .map_or(pitch, |speed| (speed * 256.).round() as u16)
+}
+/// MAX_TICK*512 fits u64; integer source phase is exact across native/Wasm.
+pub(super) fn phase(age: u64, pitch: u16, duration: u32) -> (u32, u8, bool) {
+    let source = age * u64::from(pitch);
+    let period = u64::from(duration) * 256;
+    let phase = source % period;
+    ((phase / 256) as u32, (phase % 256) as u8, source >= period)
+}
 fn allocate_music(source: &AudioMixer, state: &mut AudioMixerState) -> Result<(), String> {
     let score = source.music.as_ref().ok_or("Mixer has no music score")?;
     // Music owns reserved slots even when silent. This allows synchronous layer
@@ -55,6 +73,8 @@ fn allocate_music(source: &AudioMixer, state: &mut AudioMixerState) -> Result<()
             request: 0,
             play_gain: 1.,
             random_gain: 1.,
+            pitch_q8: 256,
+            position_fraction: 0,
             position_ticks: (state.clock % duration as u64) as u32,
             started_clock: state.clock,
             position: None,
@@ -214,6 +234,8 @@ pub fn play_cue(
             request: state.request_counter,
             play_gain: options.gain,
             random_gain,
+            pitch_q8: pitch(source.seed, state.request_counter, cue),
+            position_fraction: 0,
             position_ticks: 0,
             started_clock: state.clock,
             position: options.position,
@@ -383,10 +405,15 @@ fn advance_voice_transport(source: &AudioMixer, state: &mut AudioMixerState) -> 
         let age = state.clock - voice.started_clock;
         if voice.music_layer.is_some() {
             voice.position_ticks = (state.clock % duration as u64) as u32;
-        } else if !cue.looped && age >= duration as u64 {
-            finished.push(voice.id);
         } else {
-            voice.position_ticks = (age % duration as u64) as u32;
+            let (ticks, fraction, finished_now) =
+                phase(age, transport_rate(cue, voice.pitch_q8), duration);
+            if !cue.looped && finished_now {
+                finished.push(voice.id);
+            } else {
+                voice.position_ticks = ticks;
+                voice.position_fraction = fraction;
+            }
         }
     }
     state.voices.retain(|v| !finished.contains(&v.id));
@@ -429,7 +456,7 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
     validate_world(world)
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    for id in world.query::<AudioMixer>() {
+    for id in world.query_active::<AudioMixer>() {
         let (source, mut state) = load_validated_mixer(world, &id)?;
         let finished = update_state(&source, &mut state)?;
         publish_validated_state(world, &id, &source, state)?;

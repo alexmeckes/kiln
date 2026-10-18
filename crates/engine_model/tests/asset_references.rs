@@ -371,3 +371,39 @@ fn builtin_dependencies_are_registered_including_optional_material_maps() {
         assert_eq!(refs[0].field, format!("/{field}"));
     }
 }
+
+#[test]
+fn entity_errors_preserve_escaped_component_prefixes() {
+    let name = "demo~/assets@1";
+    let mut registry = ComponentRegistry::new();
+    let source = EntityDef {
+        label: "Errors".into(),
+        parent: None,
+        components: BTreeMap::from([(name.into(), json!({"image":false}))]),
+    };
+    assert_eq!(
+        registry.entity_asset_references(&source).unwrap_err(),
+        vec![engine_model::Diagnostic::new(
+            "unknown_component",
+            "/components/demo~0~1assets@1",
+            "Component demo~/assets@1 is not registered.",
+        )]
+    );
+    register(&mut registry, name);
+    registry
+        .register_component_asset_references(
+            name,
+            vec![declaration(AssetKind::Texture, vec![Path::field("image")])],
+        )
+        .unwrap();
+    let mut expected = registry
+        .component_asset_references(name, &source.components[name])
+        .unwrap_err();
+    for diagnostic in &mut expected {
+        diagnostic.path = format!("/components/demo~0~1assets@1{}", diagnostic.path);
+    }
+    assert_eq!(
+        registry.entity_asset_references(&source).unwrap_err(),
+        expected
+    );
+}

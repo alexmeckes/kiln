@@ -21,6 +21,8 @@ pub(super) fn initial_state(
         emitted: 0,
         dropped: 0,
         expired: 0,
+        sub_emitted: 0,
+        sub_dropped: 0,
         particles: Vec::new(),
         pending: Vec::new(),
     })
@@ -159,6 +161,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
     // Capacity is reserved by the complete authored population. An emitter cannot
     // steal another emitter's reservation; despawning it releases the reservation.
     validation::validate_population(world)?;
+    let mut deliveries = Vec::new();
     for id in world.query::<ParticleEmitter>() {
         ensure_state(world, &id)?;
         let source = world.get::<ParticleEmitter>(&id).unwrap().clone();
@@ -166,7 +169,7 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         if state.source_hash != particle_source_hash(&source)? {
             return Err("Particle source changed without restart_particles".into());
         }
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             continue;
         }
         state.elapsed_ticks = state
@@ -174,8 +177,26 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             .checked_add(1)
             .filter(|n| *n <= engine_core::MAX_TICK)
             .ok_or("Particle clock exhausted")?;
+        let local_frame = if source.space == ParticleSpace::Local {
+            world.world_matrix(&id)?
+        } else {
+            Mat4::IDENTITY
+        };
         for particle in &mut state.particles {
             particle.age_ticks += 1;
+            let collision = dynamics::advance(world, &id, &source, particle)?;
+            let dead = particle.age_ticks >= particle.lifetime_ticks;
+            if collision || dead {
+                let position =
+                    presentation::particle_position(&source, particle, local_frame)?.to_array();
+                for child in &source.sub_emitters {
+                    if (child.trigger == ParticleTrigger::Collision && collision)
+                        || (child.trigger == ParticleTrigger::Death && dead)
+                    {
+                        deliveries.push((id.clone(), child.clone(), position));
+                    }
+                }
+            }
         }
         let before = state.particles.len();
         state.particles.retain(|p| p.age_ticks < p.lifetime_ticks);
@@ -235,6 +256,28 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
         validate_particle_state(&state)?;
         *world.get_mut::<ParticleState>(&id).unwrap() = state;
     }
+    // Delivery after every emitter has updated makes the latency independent of UUID order.
+    // Queue saturation is expected VFX loss, never a trusted-system failure.
+    for (origin, child, position) in deliveries {
+        ensure_state(world, &child.target)?;
+        let target = world.get::<ParticleState>(&child.target).unwrap();
+        let fits = target.pending.len() < MAX_PARTICLE_BURSTS
+            && target.pending.iter().map(|b| b.count).sum::<u32>() + child.count
+                <= MAX_WORLD_PARTICLES;
+        if fits {
+            emit_particles(world, &child.target, child.count, Some(position))?;
+        }
+        let state = world.get_mut::<ParticleState>(&origin).unwrap();
+        let counter = if fits {
+            &mut state.sub_emitted
+        } else {
+            &mut state.sub_dropped
+        };
+        *counter = counter
+            .checked_add(u64::from(child.count))
+            .filter(|v| *v <= engine_core::MAX_TICK)
+            .ok_or("Particle sub-emission counter exhausted")?;
+    }
     Ok(())
 }
 fn spawn(
@@ -258,6 +301,7 @@ fn spawn(
             age_ticks: 0,
             lifetime_ticks: lifetime(source, serial),
             birth_frame: burst.birth_frame,
+            motion: dynamics::birth_motion(source, serial, burst.birth_frame)?,
         });
     }
     state.next_serial = next;

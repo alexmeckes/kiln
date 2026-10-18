@@ -8,6 +8,7 @@ Full matching-browser capture is separate: feed the retained bundle to
 scripts/capture-change.mjs. Original games are checked byte-for-byte unchanged.
 """
 import argparse
+from build_storage import finish_proof, require_build_space
 import copy
 import hashlib
 import importlib.util
@@ -351,17 +352,25 @@ def main():
     parser.add_argument("--cache-from", type=Path)
     parser.add_argument("--profile", choices=["dev", "release"], default="dev")
     parser.add_argument("--timeout", type=int, default=1800)
+    parser.add_argument("--keep-build-cache", action="store_true")
     args = parser.parse_args()
     harness = Harness(args)
+    cloned = False
     try:
+        require_build_space(harness.output)
         harness.clone()
+        cloned = True
         harness.run()
     except Exception as error:
-        if harness.output.exists():
+        if cloned:
             harness.report["error"] = f"{type(error).__name__}: {error}"
             harness.report["original_unchanged"] = snapshot_files(harness.source) == harness.original
             harness.report_now()
         raise
+    finally:
+        if cloned:
+            harness.report['storage_cleanup'] = finish_proof(harness.project, keep_cache=args.keep_build_cache)
+            harness.report_now()
 
 
 if __name__ == "__main__":

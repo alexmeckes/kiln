@@ -1,0 +1,100 @@
+{
+  "date": "2026-10-18",
+  "status": "headless_and_browser_verified_native_window_pending",
+  "passed": false,
+  "scope": "Native terrain/tile background delivery and guarded residency. Headless runtime and browser GPU checks pass; final native OS window/save acceptance is blocked by the locked Mac.",
+  "source_sha256": {
+    "crates/engine_desktop/Cargo.toml": "5c65c83ebaff121b2c8454e93a69075c2747b816d488c98fd037d900b4b5ae38",
+    "crates/engine_desktop/src/lib.rs": "2977c805a641122bf6f819c295556075cf11a120290e20d7acdd46375594d25e",
+    "crates/engine_desktop/src/native/admission.rs": "8b16e597fdc10a99767b4726adb247575c92643ce38fecad58d32d266259dfcd",
+    "crates/engine_desktop/src/native/mod.rs": "780da7c49c44dd5a6716268019c27d7700949a5903f9bee8af6dd01523ed102f",
+    "crates/engine_desktop/src/native/resources.rs": "21b8523c8852ac2886e9b5294181f9c451551bd5947284c5830dc02d1fc3037a",
+    "crates/engine_desktop/src/native/runtime.rs": "149db4705193a025f89b78fbffcc9584f6778bdc057945a08733fb004d7cab61",
+    "crates/engine_desktop/src/native/window.rs": "97f4cf29c6e915e407f9b8e3553cbf43af22dfc4e3dee8ff27bc2428b61ebdf0",
+    "scripts/README.md": "26faa647c2a81813d9206834bcf18846db2225d8938ade036e18032079ea714b",
+    "crates/engine_desktop/src/native/pages.rs": "9e089d815a6d474b7c0609f97935f89c6855ad63ed7c1372640ee8620f87e45f",
+    "crates/engine_desktop/src/native/pages_tests.rs": "993c38e452d1367df6fafd8f2284f844209b97917e30d1b3cd51abf4b03c9fe0",
+    "crates/engine_desktop/examples/native_pages.rs": "cc8ff3e58210bd37a4230c47bb5bc293dadb68bed1a72408eb4e9486ca042d22",
+    "crates/engine_desktop/examples/support/native_pages.rs": "98a9be588b4465d3649743bba8417482ec0787c688decd81b9623585483d788d",
+    "scripts/check-native-pages.py": "23bcab81bfa29f2bc8fb5788828f173a6ed0b54084f14ba6c76e9fe419ffd3fe",
+    "scripts/check-native-pages-browser.mjs": "6b26fd6dbcbbe10e490aadeaf2e7310fbd812a89abbf3374ce8a5ff31461a626",
+    "scripts/fixtures/native-pages-browser.mjs": "fd0409776a22efca77255a34f89f43b7d2c5270385292745ab0bc86cff3c5555"
+  },
+  "checks": {
+    "desktop_tests": 59,
+    "page_tests": 7,
+    "native_shell_clippy": "passed",
+    "format": "passed",
+    "logs": "test-results/native-pages-checks"
+  },
+  "headless": {
+    "report": "test-results/native-pages-final/report.json",
+    "sha256": "5b85d72cfe88833f94e26d80df2406264445d3fc4943210a810d5f7089976f6d",
+    "passed": true,
+    "host": "macOS-26.6.2-arm64-arm-64bit",
+    "scope": "Headless native workers, exact Wasm save continuation and browser GPU checks",
+    "native_window": {
+      "passed": false,
+      "status": "not_run_headless_scope"
+    },
+    "build_ran": true,
+    "fixture_records": 6,
+    "native": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/engine-native",
+      "bytes": 133273120,
+      "sha256": "b6eb7c4828f56939605195f7d0a729ffbc7c5dc9a164466ae777c5ffe70746b9"
+    },
+    "fixture": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/examples/native_pages",
+      "bytes": 107668640,
+      "sha256": "d2a83393bb9e9066f3f71ecd2334eb2c4ef1178b960c1b99b867406d0856a4e7"
+    },
+    "wasm": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/web/pkg/engine_web_bg.wasm",
+      "bytes": 34946415,
+      "sha256": "2b6bcba78a868814e900443ede4f4c08ec0df5ff91f357db428f4b3d9e9913be"
+    },
+    "storage": {
+      "skipped": "Project was not created"
+    }
+  },
+  "browser": {
+    "passed": true,
+    "report": "test-results/native-pages-final/browser/report.json",
+    "sha256": "afb6f9d0d948b888c1ed7cd794629206acacd115a1b8d545ddebe7bc72d9e3b3",
+    "runs": [
+      {
+        "backend": "webgl",
+        "records": 6,
+        "steps_per_record": 8,
+        "failed_fetch_preserved": true
+      },
+      {
+        "backend": "webgpu",
+        "records": 6,
+        "steps_per_record": 8,
+        "failed_fetch_preserved": true
+      }
+    ]
+  },
+  "native_window": {
+    "passed": false,
+    "status": "blocked_locked_mac",
+    "required": "Run python3 scripts/check-native-pages.py --output NEW_DIRECTORY on an unlocked desktop; native export acceptance remains required for OS/package sign-off. Prior resource-loading and staged-upload native window checks also remain pending."
+  },
+  "limits": [
+    "Page I/O holds simulation ticks at required boundaries; no seamless movement or native frame-time speedup claim.",
+    "Delivery uses a separate two-worker 8 MiB encoded/8 MiB decoded pool. This is not total RSS.",
+    "No Windows device execution or new native package relocation proof in this pass.",
+    "Headless package verification is not native GPU/audio/window acceptance."
+  ],
+  "storage": {
+    "sdk_target": "6.8 GiB",
+    "test_results": "5.0 GiB",
+    "independent_game_cache_created": false,
+    "cleanup": {
+      "skipped": "Project was not created"
+    },
+    "offline_project_cleanup": "Not applicable: fixture is a packaged-content directory without engine.toml, not a compiled game project."
+  }
+}

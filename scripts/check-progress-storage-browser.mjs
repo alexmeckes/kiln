@@ -9,10 +9,14 @@ const modules = new Map();
 for (const name of [
   'progress-storage.js',
   'progress-panel.js',
+  'progress-cloud.js',
+  'progress-cloud-panel.js',
   'game-host.js',
   'game-host-ui.js',
   'game-host-widgets.js',
   'game-host-audio.js',
+  'audio-reverb.js',
+  'audio-stretch.js',
 ]) {
   modules.set(`/${name}`, await readFile(new URL(`../web/${name}`, import.meta.url), 'utf8'));
 }

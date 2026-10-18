@@ -1,0 +1,40 @@
+{
+  "format": "engine-audio-stream",
+  "version": 1,
+  "sample_rate": 24000,
+  "channels": 1,
+  "segments": [
+    {
+      "asset": "d39cee63f289973f1bff60f65d56033ed33d6974d130f2be0292bed513ea5749",
+      "frames": 24000
+    },
+    {
+      "asset": "567cdb414b84b0e26ce1a1cb8e9ead9c91cb4d70bcb5d78f18c55b70e35d425d",
+      "frames": 24000
+    },
+    {
+      "asset": "157ca0de8328b97e488e5bf7cb9540167b4a8139a8a2713a345e5fe686ad59b3",
+      "frames": 24000
+    },
+    {
+      "asset": "467626d169b47ce197096030e268415de030fddf63453fccab654b7372403b00",
+      "frames": 24000
+    },
+    {
+      "asset": "d9d03e3a14d6b17ac4f51f4646e805f0ca8f3f179ffd20455cce4c81e91d3ac4",
+      "frames": 24000
+    },
+    {
+      "asset": "ecee81a8c3863bf58225cc12690bcf1936028c34e4a05b0519fcc813991d8b14",
+      "frames": 24000
+    },
+    {
+      "asset": "2b5dc41973755c0f38be3a790580a908fc71784afbe13545e62ac91ec442b46f",
+      "frames": 24000
+    },
+    {
+      "asset": "c035df2bf41761d47e953324d847fc559e642e1f91c217a9b4468216487bca12",
+      "frames": 24000
+    }
+  ]
+}

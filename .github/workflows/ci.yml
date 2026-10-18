@@ -43,6 +43,10 @@ jobs:
       - name: Record fresh runner disk budget
         run: df -h . "$RUNNER_TEMP"
       - run: npm ci
+      - name: Game workflow failure paths
+        run: python3 scripts/check-verify-game.py
+      - name: Generated artifact cleanup guards
+        run: python3 scripts/check-build-storage.py
       - run: npm run format:check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy -p engine_web --target wasm32-unknown-unknown --features webgl --locked -- -D warnings
@@ -53,6 +57,7 @@ jobs:
       - run: python3 scripts/check-performance-campaign-summary.py
       - run: python3 scripts/campaign-evaluation/test_helpers.py
       - run: node scripts/check-player.mjs
+      - run: node scripts/check-verify-simulation.mjs
       - run: cargo build -p engine_cli --example debug_faults --locked
       - name: Failed change evaluations never publish
         run: cargo test -p engine_cli --test changes_evaluation --locked -- --ignored
@@ -80,6 +85,8 @@ jobs:
       - run: node scripts/check-ui-conformance.mjs
       - name: Install browser for rendering and UI checks
         run: npx playwright install --with-deps chromium
+      - name: Player verification readiness and failure paths
+        run: node scripts/check-verify-player.mjs
       - name: Jointed mechanisms in the browser
         run: >-
           node scripts/check-physics-joints-browser.mjs
@@ -108,6 +115,7 @@ jobs:
           --backend webgl --software
       - run: node crates/engine_core/examples/verify_motion.mjs
       - run: node crates/engine_features/examples/verify_features.mjs
+      - run: node crates/engine_features/examples/verify_interaction_patterns.mjs
       - run: node crates/engine_features/examples/verify_navigation.mjs
       - run: node crates/engine_features/examples/verify_particles.mjs
       - run: node crates/engine_features/examples/verify_sprite_animation.mjs

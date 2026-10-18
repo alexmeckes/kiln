@@ -47,6 +47,10 @@ pub struct CharacterRootMotionSample {
 #[serde(deny_unknown_fields)]
 pub struct CharacterRootMotionState {
     pub rig: String,
+    /// Clock when this bridge was admitted. A composed or resumed world may
+    /// begin at a nonzero tick without having produced a physical receipt yet.
+    #[serde(default)]
+    pub admitted_tick: u64,
     /// None only before the first fixed tick. Zero motion still submits a sample.
     pub sample: Option<CharacterRootMotionSample>,
 }
@@ -83,8 +87,12 @@ impl Plugin for PhysicsRootMotionPlugin {
         builder.register_component::<CharacterRootMotionState>(CHARACTER_ROOT_MOTION_STATE, json!({
             "scope":"runtime", "requires":[CHARACTER_ROOT_MOTION],
             "description":"Read-only last submitted sample. Retains the historical pre-turn rig basis; restore recomputes the world request and compares it to the physics-owned receipt. This verifies consistency, not authenticity of history.",
-            "fields":{"rig":{"type":"entity_id"},"sample":"null before the first tick, then {tick,rig_matrix_before:column-major float4x4,local_delta:float3,requested_displacement:world float3,delta_yaw:radians}"}
+            "fields":{"rig":{"type":"entity_id"},"admitted_tick":"absolute simulation tick at bridge admission", "sample":"null before the first tick, then {tick,rig_matrix_before:column-major float4x4,local_delta:float3,requested_displacement:world float3,delta_yaw:radians}"}
         }), validate_state)?;
+        builder.register_component_clock_fields::<CharacterRootMotionState>(
+            CHARACTER_ROOT_MOTION_STATE,
+            engine_core::ClockFields::new(&["/admitted_tick", "/sample/tick"]),
+        )?;
         builder
             .model_registry_mut()
             .register_scene_validator("engine.physics.character_root_motion@1", validate_scene)?;
@@ -99,6 +107,7 @@ impl Plugin for PhysicsRootMotionPlugin {
         builder.add_system(
             SystemDescriptor::new("physics.root_motion")
                 .after("features.animation_blend")
+                .after("features.motion_warp")
                 .before("physics.step")
                 .reads(CHARACTER_ROOT_MOTION)
                 .reads(ROOT_MOTION_STATE)
@@ -177,6 +186,9 @@ fn world_request(matrix: Mat4, delta: [f32; 3]) -> [f32; 3] {
 }
 
 fn validate_state(state: &CharacterRootMotionState) -> Result<(), String> {
+    if state.admitted_tick > MAX_TICK {
+        return Err("Character root-motion admission exceeds the clock bound".into());
+    }
     validate_binding(&CharacterRootMotion {
         rig: state.rig.clone(),
     })?;
@@ -184,6 +196,7 @@ fn validate_state(state: &CharacterRootMotionState) -> Result<(), String> {
         let matrix = Mat4::from_cols_array_2d(&sample.rig_matrix_before);
         validate_frame(matrix)?;
         if sample.tick > MAX_TICK
+            || sample.tick < state.admitted_tick
             || sample.local_delta.iter().any(|v| !v.is_finite())
             || sample.local_delta[1] != 0.
             || !sample.delta_yaw.is_finite()
@@ -266,7 +279,7 @@ fn rig_frame(
 }
 
 fn validate_definition(definition: &RootMotion) -> Result<(), String> {
-    if definition.axes != [true, false, true] {
+    if definition.rotation || definition.axes != [true, false, true] {
         return Err("Character root-motion bridge requires axes [true,false,true]; controller jump/gravity own Y".into());
     }
     Ok(())
@@ -339,7 +352,8 @@ fn current_frame(
     binding: &CharacterRootMotion,
 ) -> Result<Mat4, String> {
     validate_binding(binding)?;
-    if world.get::<CharacterController>(body).is_none()
+    if world.get::<crate::CharacterBalance>(body).is_some()
+        || world.get::<CharacterController>(body).is_none()
         || world.get::<CharacterMotion>(body).is_none()
     {
         return Err(
@@ -369,6 +383,7 @@ fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
             &id,
             CharacterRootMotionState {
                 rig: binding.rig,
+                admitted_tick: world.tick(),
                 sample: None,
             },
         )?;
@@ -398,15 +413,20 @@ fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> 
                 "Character bridge requires fresh root motion and cannot consume it twice".into(),
             );
         }
+        let (local_delta, delta_yaw) =
+            engine_features::resolved_root_motion_intent(world, &binding.rig)?;
         let sample = CharacterRootMotionSample {
             tick: context.tick,
             rig_matrix_before: matrix.to_cols_array_2d(),
-            local_delta: output.delta,
-            requested_displacement: world_request(matrix, output.delta),
-            delta_yaw: output.delta_yaw,
+            local_delta,
+            requested_displacement: world_request(matrix, local_delta),
+            delta_yaw,
         };
         let state = CharacterRootMotionState {
             rig: binding.rig.clone(),
+            admitted_tick: world
+                .get::<CharacterRootMotionState>(&id)
+                .map_or(context.tick, |state| state.admitted_tick),
             sample: Some(sample),
         };
         validate_state(&state)?;
@@ -444,21 +464,25 @@ fn validate_completed(world: &EngineWorld, sampled_tick: Option<u64>) -> Result<
             .get::<CharacterRootMotionState>(&id)
             .ok_or("Missing character root-motion state; bind before the bridge update")?;
         validate_state(state)?;
-        if state.rig != binding.rig {
+        if state.rig != binding.rig || state.admitted_tick > world.tick() {
             return Err("Character root-motion state binding changed".into());
         }
         let receipt = world.get::<CharacterMotion>(&id).unwrap().receipt.as_ref();
         match (&state.sample, receipt) {
-            (None, None) if sampled_tick.is_none() => {}
+            (None, None)
+                if world.tick() == state.admitted_tick
+                    && sampled_tick.is_none_or(|tick| tick < state.admitted_tick) => {}
             (Some(sample), Some(receipt)) => {
                 let output = world
                     .get::<RootMotionState>(&binding.rig)
                     .ok_or("Missing sampled root motion")?;
+                let (local_delta, delta_yaw) =
+                    engine_features::resolved_root_motion_intent(world, &binding.rig)?;
                 if Some(sample.tick) != sampled_tick
                     || sample.tick != receipt.tick
                     || output.sampled_tick != sample.tick
-                    || output.delta != sample.local_delta
-                    || output.delta_yaw != sample.delta_yaw
+                    || local_delta != sample.local_delta
+                    || delta_yaw != sample.delta_yaw
                     || receipt.requested_displacement != sample.requested_displacement
                     || receipt.delta_yaw != sample.delta_yaw
                 {

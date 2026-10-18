@@ -184,3 +184,40 @@ fn only_committed_parent_changes_invalidate_presentation_history() {
     ]);
     builder.build(scene, 0).unwrap();
 }
+
+#[test]
+fn checked_batch_decode_failure_retains_live_entities_and_generation() {
+    let mut builder = EngineBuilder::new();
+    builder
+        .register_component::<FallibleCodec>("test.fallible@1", json!({}), |_| Ok(()))
+        .unwrap();
+    builder
+        .add_startup_system(SystemDescriptor::new("test.checked_batch"), |w, _| {
+            w.spawn(CHILD, definition(None))?;
+            let before = w.scene()?;
+            let generation = w.resource_json(engine_core::ENTITY_LIFECYCLE)?;
+            let epoch = w.presentation_epoch();
+            let mut replacement = definition(None);
+            replacement
+                .components
+                .insert("test.fallible@1".into(), json!({"value":1}));
+            DECODES.with(|n| n.set(0));
+            let result = w.apply_entity_batch(engine_core::EntityBatch {
+                replace: BTreeMap::from([(CHILD.into(), replacement.clone())]),
+                spawn: BTreeMap::from([(PARENT.into(), replacement)]),
+                ..Default::default()
+            });
+            assert!(
+                result
+                    .unwrap_err()
+                    .contains("injected second insertion failure")
+            );
+            assert_eq!(w.scene()?, before);
+            assert_eq!(w.resource_json(engine_core::ENTITY_LIFECYCLE)?, generation);
+            assert_eq!(w.presentation_epoch(), epoch);
+            assert!(w.query::<FallibleCodec>().is_empty());
+            Ok(())
+        })
+        .unwrap();
+    builder.build(empty(), 0).unwrap();
+}

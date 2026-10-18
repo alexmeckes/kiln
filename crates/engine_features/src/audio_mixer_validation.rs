@@ -44,7 +44,31 @@ pub fn validate_audio_mixer(source: &AudioMixer) -> Result<(), String> {
                 .as_ref();
         }
     }
+    if source.cues.values().any(|cue| {
+        cue.dsp.reverb.is_some() && cue.spatial.as_ref().is_some_and(|s| s.room_mask != 0)
+    }) {
+        return Err("Room acoustics and explicit cue reverb are exclusive".into());
+    }
+    let reverb_capacity: u32 = source
+        .cues
+        .values()
+        .filter(|cue| {
+            cue.dsp.reverb.is_some() || cue.spatial.as_ref().is_some_and(|s| s.room_mask != 0)
+        })
+        .map(|cue| cue.concurrency)
+        .sum();
+    if reverb_capacity > 8 {
+        return Err("Total declared reverb cue concurrency must not exceed8".into());
+    }
     for (id, cue) in &source.cues {
+        if cue
+            .speed
+            .is_some_and(|speed| !speed.is_finite() || !(0.5..=2.).contains(&speed))
+            || (cue.speed.is_some() && cue.variants.iter().any(|v| v.duration_ticks > 300))
+        {
+            return Err("Independent speed requires0.5..2 and effect clips up to300ticks".into());
+        }
+
         if !name(id)
             || !source.buses.contains_key(&cue.bus)
             || cue.variants.is_empty()
@@ -58,6 +82,15 @@ pub fn validate_audio_mixer(source: &AudioMixer) -> Result<(), String> {
                 "Invalid cue {id}: bounded variants, existing bus, concurrency 1..64 and ordered gain range 0..4 required"
             ));
         }
+        if !cue
+            .pitch
+            .iter()
+            .all(|p| p.is_finite() && (0.5..=2.).contains(p))
+            || cue.pitch[0] > cue.pitch[1]
+        {
+            return Err("Cue pitch requires an ordered range0.5..2".into());
+        }
+        cue.dsp.validate()?;
         for variant in &cue.variants {
             if !crate::asset_id(&variant.asset)
                 || !(1..=MAX_AUDIO_DURATION).contains(&variant.duration_ticks)
@@ -66,6 +99,14 @@ pub fn validate_audio_mixer(source: &AudioMixer) -> Result<(), String> {
             {
                 return Err(format!("Cue {id} has invalid asset/duration/weight/gain"));
             }
+        }
+        if let Some(config) = cue.spatial.as_ref().and_then(|s| s.physics.as_ref())
+            && (!config.gain.is_finite()
+                || !(0. ..=1.).contains(&config.gain)
+                || !config.low_pass_hz.is_finite()
+                || !(20. ..=20000.).contains(&config.low_pass_hz))
+        {
+            return Err("Physics audio gain/cutoff exceed bounds".into());
         }
         if let Some(s) = &cue.spatial
             && (!s.min_distance.is_finite()
@@ -114,9 +155,11 @@ pub fn validate_audio_mixer(source: &AudioMixer) -> Result<(), String> {
                 || cue.variants.len() != 1
                 || cue.spatial.is_some()
                 || cue.gain != [1.; 2]
+                || cue.pitch != [1.; 2]
+                || cue.speed.is_some()
             {
                 return Err(
-                    "Music layer cues require one nonspatial looping variant and fixed gain [1,1]"
+                    "Music layer cues require one nonspatial looping variant, fixed gain [1,1] and pitch [1,1]"
                         .into(),
                 );
             }
@@ -186,6 +229,7 @@ pub fn validate_audio_mixer_state(state: &AudioMixerState) -> Result<(), String>
             || voice.request > state.request_counter
             || !gain(voice.play_gain)
             || !gain(voice.random_gain)
+            || !(128..=512).contains(&voice.pitch_q8)
             || voice.position_ticks >= MAX_AUDIO_DURATION
             || voice.started_clock > state.clock
             || !position(&voice.position)
@@ -271,6 +315,8 @@ pub(super) fn validate_pair(source: &AudioMixer, state: &AudioMixerState) -> Res
                 || voice.variant != 0
                 || voice.play_gain != 1.
                 || voice.random_gain != 1.
+                || voice.pitch_q8 != 256
+                || voice.position_fraction != 0
                 || voice.position.is_some()
                 || voice.position_ticks != (state.clock % variant.duration_ticks as u64) as u32
             {
@@ -283,13 +329,29 @@ pub(super) fn validate_pair(source: &AudioMixer, state: &AudioMixerState) -> Res
             {
                 return Err("Cue voice request/spatial contract invalid".into());
             }
+            if cue.spatial.as_ref().is_some_and(|s| s.physics.is_some())
+                && voice
+                    .position
+                    .is_some_and(|p| p.iter().any(|v| v.abs() > 100000.))
+            {
+                return Err("Physics audio position exceeds100000m".into());
+            }
             let (index, random_gain) = runtime::variation(source.seed, voice.request, cue);
-            if voice.variant != index || voice.random_gain != random_gain {
+            if voice.variant != index
+                || voice.random_gain != random_gain
+                || voice.pitch_q8 != runtime::pitch(source.seed, voice.request, cue)
+            {
                 return Err("Cue voice variation differs from private request sampler".into());
             }
             let age = state.clock - voice.started_clock;
-            if (!cue.looped && age >= variant.duration_ticks as u64)
-                || voice.position_ticks != (age % variant.duration_ticks as u64) as u32
+            let (ticks, fraction, finished) = runtime::phase(
+                age,
+                runtime::transport_rate(cue, voice.pitch_q8),
+                variant.duration_ticks,
+            );
+            if (!cue.looped && finished)
+                || voice.position_ticks != ticks
+                || voice.position_fraction != fraction
             {
                 return Err("Cue voice birth clock and transport disagree".into());
             }
@@ -336,6 +398,7 @@ pub(super) fn validate_pair(source: &AudioMixer, state: &AudioMixerState) -> Res
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    environment::validate_world(world)?;
     let ids = world.query::<AudioMixer>();
     if ids.len() > 1 {
         return Err("A scene supports one audio mixer".into());

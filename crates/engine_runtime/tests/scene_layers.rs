@@ -316,3 +316,17 @@ fn dormant_navigation_layers_admit_into_the_default_world_factory_at_a_nonzero_t
     );
     session.save_game("loaded navigation").unwrap();
 }
+
+#[test]
+fn prefetch_includes_eligible_unloaded_layers_without_composition() {
+    let mut session = WorldSession::from_builder(bundle(), 1, builder().unwrap()).unwrap();
+    let before = session.snapshot().unwrap();
+    let plan = session.preload_plan().unwrap();
+    assert!(plan.scenes.contains(LAYER));
+    assert_eq!(session.snapshot().unwrap(), before);
+    assert!(session.loaded_layers().is_empty());
+    let ticket = session.prepare_layers(request(true), 0).unwrap();
+    session.activate_pending().unwrap();
+    assert!(!session.preload_plan().unwrap().scenes.contains(LAYER));
+    assert!(ticket.epoch < session.status().epoch);
+}

@@ -65,7 +65,19 @@ pub(super) fn frame<'a>(
             continue;
         }
         let position = Vec3::from_array(particle.position);
-        if !position.is_finite()
+        if !particle.soft_distance.is_finite()
+            || !(0. ..=100.).contains(&particle.soft_distance)
+            || (particle.soft_distance > 0. && particle.dimension != ParticleDimension::Billboard)
+            || particle.mesh.as_ref().is_some_and(|id| {
+                id.len() != 64
+                    || !id
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    || particle.texture.is_some()
+                    || particle.soft_distance != 0.
+                    || particle.blend != ParticleBlend::Alpha
+            })
+            || !position.is_finite()
             || position.abs().max_element() > 10_000_000.
             || !particle.size.is_finite()
             || !(0. ..=100.).contains(&particle.size)
@@ -89,6 +101,9 @@ pub(super) fn frame<'a>(
         {
             return Err("Particle presentation contains invalid geometry or color".into());
         }
+        if particle.mesh.is_some() {
+            continue;
+        }
         let basis = match particle.dimension {
             ParticleDimension::Xy => Mat4::IDENTITY,
             ParticleDimension::Billboard => billboard_basis,
@@ -104,6 +119,7 @@ pub(super) fn frame<'a>(
         }
         let quad = sprites::Quad {
             surface: None,
+            normal_texture: None,
             entity: &particle.emitter,
             texture: particle.texture.as_deref(),
             additive: particle.blend == ParticleBlend::Additive,
@@ -112,10 +128,12 @@ pub(super) fn frame<'a>(
             depth: particle.position[2],
             index: particle.serial as usize,
             instance: sprites::Instance {
+                triangle_uv01: [0.; 4],
+                triangle_uv2: [0.; 4],
                 model: model.to_cols_array_2d(),
                 uv_rect: particle.uv_rect,
                 tint: particle.color,
-                lighting: [0.; 4],
+                lighting: [0., 0., 0., -particle.soft_distance],
             },
         };
         match particle.dimension {
@@ -162,4 +180,17 @@ fn transparent_kind(item: TransparentItem) -> u8 {
         TransparentItem::Particle(_) => 1,
         TransparentItem::Trail(_) => 2,
     }
+}
+
+/// Synthetic mesh presentation never enters the world, picking or checkpoints.
+pub(super) fn meshes(
+    particles: &[ParticleRenderInstance],
+    hidden: &BTreeSet<&str>,
+) -> Result<Vec<engine_core::RenderEntity>, String> {
+    if particles.iter().filter(|p| p.mesh.is_some()).count() > 256 {
+        return Err("At most 256 mesh particles per frame".into());
+    }
+    particles.iter().filter(|p| p.mesh.is_some() && !hidden.contains(p.emitter.as_str()) && p.size>0. && p.color[3]>0.).map(|p| {
+        serde_json::from_value(serde_json::json!({"id":format!("{}:particle:{}",p.emitter,p.serial),"label":"Mesh particle","kind":"mesh","translation":p.position,"rotation":glam::Quat::from_rotation_z(p.rotation).to_array(),"scale":([p.size;3]),"color":[p.color[0],p.color[1],p.color[2]],"role":"particle","active":true,"mesh_id":p.mesh,"material_override":true,"roughness":0.65,"metallic":0,"material_features":engine_model::MaterialFeatures{opacity:p.color[3],alpha_mode:engine_model::AlphaMode::Blend,..Default::default()}})).map_err(|e|e.to_string())
+    }).collect()
 }

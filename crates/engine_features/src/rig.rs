@@ -582,6 +582,13 @@ pub fn seek_rig(world: &mut EngineWorld, id: &str, tick: u32) -> Result<(), Stri
     state.blend = None;
     sample_rig_state(world, id, state)
 }
+/// Admit one standalone rig without advancing time or replacing an existing sample.
+/// Physics bridges may call this before their bodies are initialized; ordinary rigs
+/// remain admitted by FeaturesPlugin after grounding has sampled its targets.
+pub fn initialize_rig(world: &mut EngineWorld, id: &str) -> Result<(), String> {
+    ensure_state(world, id)?;
+    behavior_animation::ensure_stream(world, id, AnimationProducer::Rig)
+}
 pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
     for id in world.query::<Rig>() {
         if world.get::<crate::AnimationBlendGraph>(&id).is_some()
@@ -589,8 +596,7 @@ pub(crate) fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(),
         {
             continue;
         }
-        ensure_state(world, &id)?;
-        behavior_animation::ensure_stream(world, &id, AnimationProducer::Rig)?;
+        initialize_rig(world, &id)?;
     }
     Ok(())
 }
@@ -608,7 +614,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         // including while paused; do not accidentally heal invalid fade state.
         validate_rig_state(&state)?;
         validate_rig(world.get::<Rig>(&id).ok_or("Rig state requires Rig")?)?;
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             continue;
         }
         let rig = world.get::<Rig>(&id).unwrap();
@@ -680,7 +686,7 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
             )?;
             world.emit("rig.looped", &id, None, state.clip.as_deref().unwrap());
         }
-        if !state.playing {
+        if !state.playing || !world.is_entity_active(&id) {
             behavior_animation::record(
                 world,
                 &id,

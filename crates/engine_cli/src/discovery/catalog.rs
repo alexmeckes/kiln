@@ -44,10 +44,25 @@ impl Catalog {
         let validation_catalog = crate::store::digest(
             &serde_json::to_vec(&authoring).map_err(crate::serialization_error)?,
         );
+        let recipes = BTreeMap::from([
+            (
+                engine_runtime::recipes::GAME_FLOW_RECIPE.to_owned(),
+                engine_runtime::recipes::game_flow_recipe_descriptor(&runtime),
+            ),
+            (
+                engine_runtime::recipes::CHARACTER_RECIPE.to_owned(),
+                engine_runtime::recipes::character_recipe_descriptor(&runtime),
+            ),
+            (
+                engine_runtime::recipes::INTERACTION_RECIPE.to_owned(),
+                engine_runtime::recipes::interaction_recipe_descriptor(&runtime),
+            ),
+        ]);
         Self::from_values(
             validation_catalog,
             runtime,
             crate::schema::operation_schemas(),
+            recipes,
         )
     }
 
@@ -55,6 +70,7 @@ impl Catalog {
         validation_catalog: String,
         mut runtime: Value,
         operations: BTreeMap<String, Value>,
+        recipes: BTreeMap<String, Value>,
     ) -> Result<Self, CliError> {
         // The runtime identity includes all metadata, including fields that do
         // not become discovery entries. Hash before taking owned declarations.
@@ -112,6 +128,9 @@ impl Catalog {
                 descriptor,
                 None,
             )?;
+        }
+        for (name, descriptor) in recipes {
+            insert(&mut entries, DiscoveryKind::Recipe, &name, descriptor, None)?;
         }
         // Schema changes can occur without changing the application's runtime
         // catalog. Include operation contracts and the discovery protocol itself
@@ -189,7 +208,7 @@ mod tests {
     }
 
     fn observe(runtime: Value) -> Result<Catalog, CliError> {
-        Catalog::from_values("a".repeat(64), runtime, BTreeMap::new())
+        Catalog::from_values("a".repeat(64), runtime, BTreeMap::new(), BTreeMap::new())
     }
 
     #[test]
@@ -200,6 +219,7 @@ mod tests {
             "a".repeat(64),
             runtime.clone(),
             BTreeMap::from([("tiles".into(), operation.clone())]),
+            BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(

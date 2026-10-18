@@ -8,9 +8,53 @@ use serde_json::json;
 
 pub const FOOT_PLANT: &str = "engine.foot_plant@1";
 pub const FOOT_PLANT_STATE: &str = "engine.foot_plant_state@1";
+pub const FOOT_PLANT_SURFACE: &str = "engine.foot_plant_surface@1";
+#[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FootPlantSurface {
+    pub surface: String,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FootSurfaceSample {
+    pub entity: String,
+    pub anchor_local: [f32; 3],
+    pub world: [[f32; 4]; 4],
+}
+fn surface_id(s: &FootPlantSurface) -> Result<(), String> {
+    if uuid::Uuid::parse_str(&s.surface).is_ok_and(|v| v.to_string() == s.surface) {
+        Ok(())
+    } else {
+        Err("Foot surface requires canonical external transform UUID".into())
+    }
+}
+fn surface_matrix(world: &EngineWorld, id: &str, rig: &str) -> Result<Mat4, String> {
+    let mut current = Some(id);
+    let mut count = 0;
+    while let Some(id) = current {
+        count += 1;
+        if count > 256 || id == rig || world.get::<crate::Joint>(id).is_some() {
+            return Err(
+                "Foot surface must be outside the planted rig and all animated joint hierarchies"
+                    .into(),
+            );
+        }
+        crate::ik::uniform(
+            world
+                .get::<engine_core::Transform>(id)
+                .ok_or("Foot surface hierarchy requires Transform")?,
+        )?;
+        current = world.parent(id);
+    }
+    world.world_matrix(id)
+}
+
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FootPlant {
+    /// Accept a producer-resolved world anchor each sample without restarting fade.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tracking: bool,
     /// None releases the foot. A fresh contact captures this world-space point;
     /// subsequent contact motion does not slide the locked foot.
     pub contact: Option<[f32; 3]>,
@@ -24,6 +68,8 @@ pub struct FootPlant {
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FootPlantState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<FootSurfaceSample>,
     pub sampled: FootPlant,
     pub sampled_tick: u64,
     pub anchor_world: Option<[f32; 3]>,
@@ -73,8 +119,37 @@ fn validate_state(state: &FootPlantState) -> Result<(), String> {
         || state.blend_weight != weight
         || (state.anchor_world.is_none() && state.blend_position != 0)
         || (state.sampled.contact.is_some() && state.anchor_world.is_none())
+        || (state.sampled.tracking
+            && state.sampled.contact.is_some()
+            && state.anchor_world != state.sampled.contact)
+        || (state.sampled.tracking && state.surface.is_some())
     {
         return Err("Foot lock and blend observations disagree".into());
+    }
+    if let Some(surface) = &state.surface {
+        surface_id(&FootPlantSurface {
+            surface: surface.entity.clone(),
+        })?;
+        let frame = Mat4::from_cols_array_2d(&surface.world);
+        crate::root_motion::uniform_frame(frame)?;
+        if !bounded(&surface.anchor_local)
+            || !frame.is_finite()
+            || frame.determinant() <= 0.
+            || frame.x_axis.w != 0.
+            || frame.y_axis.w != 0.
+            || frame.z_axis.w != 0.
+            || frame.w_axis.w != 1.
+            || state.anchor_world
+                != Some(
+                    frame
+                        .transform_point3(Vec3::from_array(surface.anchor_local))
+                        .to_array(),
+                )
+        {
+            return Err(
+                "Foot surface local anchor/frame disagree with captured world point".into(),
+            );
+        }
     }
     if let Some(anchor) = state.anchor_world {
         let expected = matrix
@@ -97,11 +172,20 @@ pub(crate) fn prepare(
     };
     validate(definition)?;
     let previous = world.get::<FootPlantState>(id);
+    let surface = world.get::<FootPlantSurface>(id);
+    if let Some(surface) = surface {
+        if definition.tracking {
+            return Err("Tracked foot contact cannot also own a FootPlantSurface".into());
+        }
+        surface_id(surface)?;
+    }
     if let Some(previous) = previous {
         validate_state(previous)?;
     }
     let fresh = previous.is_none_or(|p| {
-        p.sampled.generation != definition.generation
+        p.surface.as_ref().map(|s| &s.entity) != surface.map(|s| &s.surface)
+            || p.sampled.tracking != definition.tracking
+            || p.sampled.generation != definition.generation
             || p.sampled.blend_ticks != definition.blend_ticks
     });
     let mut anchor = if fresh {
@@ -116,7 +200,7 @@ pub(crate) fn prepare(
     };
     let advance = fresh || previous.is_none_or(|p| p.sampled_tick != world.tick());
     if let Some(contact) = definition.contact {
-        if anchor.is_none() {
+        if anchor.is_none() || definition.tracking {
             anchor = Some(contact);
         }
         if advance {
@@ -130,6 +214,34 @@ pub(crate) fn prepare(
             anchor = None;
         }
     }
+    let surface = if let (Some(surface), Some(anchor_world)) = (surface, anchor) {
+        let frame = surface_matrix(world, &surface.surface, &ik.sampled.rig)?;
+        let anchor_local = if fresh {
+            None
+        } else {
+            previous
+                .and_then(|p| p.surface.as_ref())
+                .map(|s| s.anchor_local)
+        }
+        .unwrap_or_else(|| {
+            frame
+                .inverse()
+                .transform_point3(Vec3::from_array(anchor_world))
+                .to_array()
+        });
+        anchor = Some(
+            frame
+                .transform_point3(Vec3::from_array(anchor_local))
+                .to_array(),
+        );
+        Some(FootSurfaceSample {
+            entity: surface.surface.clone(),
+            anchor_local,
+            world: frame.to_cols_array_2d(),
+        })
+    } else {
+        None
+    };
     let matrix = world.world_matrix(&ik.sampled.rig)?;
     let target = anchor.map_or(ik.target_in_rig, |p| {
         matrix
@@ -143,6 +255,7 @@ pub(crate) fn prepare(
         position as f32 / definition.blend_ticks as f32
     };
     let state = FootPlantState {
+        surface,
         sampled: definition.clone(),
         sampled_tick: world.tick(),
         anchor_world: anchor,
@@ -180,6 +293,19 @@ pub(crate) fn validate_sample(
     Ok(())
 }
 pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
+    for id in world.query::<FootPlantSurface>() {
+        let ik = world
+            .get::<TwoBoneIk>(&id)
+            .ok_or("Foot surface requires TwoBoneIk")?;
+        if world.get::<FootPlant>(&id).is_none() {
+            return Err("Foot surface requires FootPlant".into());
+        }
+        surface_matrix(
+            world,
+            &world.get::<FootPlantSurface>(&id).unwrap().surface,
+            &ik.rig,
+        )?;
+    }
     for id in world.query::<FootPlant>() {
         if world.get::<TwoBoneIk>(&id).is_none() {
             return Err("Foot planting requires TwoBoneIk on the same modifier entity".into());
@@ -193,10 +319,63 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<FootPlantSurface>(FOOT_PLANT_SURFACE,json!({"requires":[FOOT_PLANT],"entity_references":["/surface"],"description":"Explicit translating/rotating external surface frame for a sampled foot lock. Capture contact in surface-local space; no automatic ground queries. Positive uniform nonanimated hierarchy.","fields":{"surface":"external Transform UUID"}}),surface_id)?;
+    builder.model_registry_mut().register_scene_validator(
+        "engine.foot_surface.scene@1",
+        |scene| {
+            let mut errors = Vec::new();
+            for (id, e) in &scene.entities {
+                let Some(value) = e.components.get(FOOT_PLANT_SURFACE) else {
+                    continue;
+                };
+                let result = (|| -> Result<(), String> {
+                    let surface: FootPlantSurface =
+                        serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+                    let ik: TwoBoneIk = serde_json::from_value(
+                        e.components
+                            .get(TWO_BONE_IK)
+                            .ok_or("Foot surface requires IK")?
+                            .clone(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    let mut current = Some(surface.surface.as_str());
+                    let mut seen = std::collections::BTreeSet::new();
+                    while let Some(id) = current {
+                        if !seen.insert(id) || seen.len() > 256 || id == ik.rig {
+                            return Err("Foot surface hierarchy is cyclic or inside its rig".into());
+                        }
+                        let e = scene.entities.get(id).ok_or("Foot surface missing")?;
+                        if e.components.contains_key(crate::JOINT) {
+                            return Err("Foot surface cannot descend from animated joint".into());
+                        }
+                        let t: engine_core::Transform = serde_json::from_value(
+                            e.components
+                                .get("engine.transform3d@1")
+                                .ok_or("Foot surface Transform missing")?
+                                .clone(),
+                        )
+                        .map_err(|e| e.to_string())?;
+                        crate::ik::uniform(&t)?;
+                        current = e.parent.as_deref();
+                    }
+                    Ok(())
+                })();
+                if let Err(error) = result {
+                    errors.push(engine_model::Diagnostic::new(
+                        "foot_surface",
+                        format!("/entities/{id}"),
+                        error,
+                    ));
+                }
+            }
+            errors
+        },
+    )?;
+
     builder.register_component::<FootPlant>(FOOT_PLANT,json!({
         "requires":[TWO_BONE_IK],
         "description":"Opt-in sampled world-space foot lock over TwoBoneIk. Supply contact intent before rig sampling. Captures contact on entry; generation reacquires; null releases. No automatic ground query, collision authority or pelvis warping.",
-        "fields":{"contact":"[x,y,z] finite world point +/-100000 or null","generation":{"type":"integer","minimum":0,"maximum":u32::MAX},"blend_ticks":{"type":"integer","minimum":0,"maximum":3600}}
+        "fields":{"tracking":"bool, default false; producer resolves world anchor; mutually exclusive with FootPlantSurface","contact":"[x,y,z] finite world point +/-100000 or null","generation":{"type":"integer","minimum":0,"maximum":u32::MAX},"blend_ticks":{"type":"integer","minimum":0,"maximum":3600}}
     }),validate)?;
     builder.register_component::<FootPlantState>(FOOT_PLANT_STATE,json!({"scope":"runtime","requires":[FOOT_PLANT],"description":"Captured anchor, integer fade and sampled rig frame. Restore derives rig target exactly from anchor/frame and replays IK.","fields":{"sampled":"FootPlant used at sample","sampled_tick":"world tick","anchor_world":"locked point or null","blend_position":"integer strength clock","blend_weight":"derived 0..1","rig_world":"captured frame","target_in_rig":"resolved rig-space target"}}),validate_state).map(|_|())
 }

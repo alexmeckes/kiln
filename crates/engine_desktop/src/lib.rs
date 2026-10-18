@@ -2,10 +2,20 @@
 //!
 //! Platform window dependencies belong to the binary. These contracts remain
 //! testable on SDK hosts without WebKit, WebView2 or a display server.
+#[cfg(feature = "player")]
+pub mod native;
+#[cfg(feature = "player")]
+pub mod native_audio;
+#[cfg(feature = "player")]
+pub mod native_input;
+#[cfg(feature = "player")]
+pub mod native_ui;
 mod package;
 mod server;
 mod storage;
 
+#[cfg(feature = "player")]
+pub use package::verify_native_package;
 pub use package::{
     DesktopConfig, DesktopPayload, RendererBackend, VerifiedPackage, verify_package,
 };

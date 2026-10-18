@@ -1,0 +1,328 @@
+//! Bounded typed next-boundary messages. Channels retain data until every live
+//! subscriber acknowledges it; the diagnostic GameEvent ring is unrelated.
+use super::*;
+use crate::deferred_commands::EntityLifetime;
+
+pub const MAX_CHANNELS: usize = 16;
+pub const MAX_MESSAGES: usize = 128;
+pub const MAX_SUBSCRIPTIONS: usize = 64;
+pub const MAX_PAYLOAD_BYTES: usize = 4096;
+const MAX_CHANNEL_BYTES: usize = 512 * 1024;
+
+/// Version NAME whenever payload semantics change. Payload entity IDs are
+/// provenance; only explicit subscription owners participate in lifetime cleanup.
+pub trait Message: Clone + Serialize + DeserializeOwned + Send + Sync + 'static {
+    const NAME: &'static str;
+    fn validate(&self) -> Result<(), String>;
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SubscriptionId(u64);
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Delivery<T> {
+    pub sequence: u64,
+    pub payload: T,
+    boundary: u64,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Subscription {
+    owner: Option<EntityLifetime>,
+    cursor: u64,
+    paused: bool,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Channel<T> {
+    boundary: u64,
+    serial: u64,
+    subscription_serial: u64,
+    messages: Vec<Delivery<T>>,
+    subscriptions: BTreeMap<SubscriptionId, Subscription>,
+}
+impl<T> Default for Channel<T> {
+    fn default() -> Self {
+        Self {
+            boundary: 0,
+            serial: 0,
+            subscription_serial: 0,
+            messages: vec![],
+            subscriptions: BTreeMap::new(),
+        }
+    }
+}
+fn payload<T: Message>(value: &T) -> Result<T, String> {
+    value.validate()?;
+    let wire = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    validate_wire_numbers(&wire)?;
+    if serde_json::to_vec(&wire).map_err(|e| e.to_string())?.len() > MAX_PAYLOAD_BYTES {
+        return Err("Message payload exceeds 4 KiB".into());
+    }
+    let normalized = serde_json::from_value::<T>(wire).map_err(|e| e.to_string())?;
+    normalized.validate()?;
+    Ok(normalized)
+}
+fn validate<T: Message>(c: &Channel<T>) -> Result<(), String> {
+    if c.boundary > MAX_TICK
+        || c.serial > MAX_TICK
+        || c.subscription_serial > MAX_TICK
+        || c.messages.len() > MAX_MESSAGES
+        || c.subscriptions.len() > MAX_SUBSCRIPTIONS
+        || serde_json::to_vec(c).map_err(|e| e.to_string())?.len() > MAX_CHANNEL_BYTES
+    {
+        return Err("Message channel exceeds bounds".into());
+    }
+    let mut previous = 0;
+    let mut previous_boundary = 0;
+    for m in &c.messages {
+        if m.sequence == 0
+            || m.sequence <= previous
+            || m.sequence > c.serial
+            || m.boundary == 0
+            || m.boundary > MAX_TICK
+            || m.boundary > c.boundary.saturating_add(1)
+            || m.boundary < previous_boundary
+        {
+            return Err("Invalid message sequence or delivery boundary".into());
+        }
+        payload(&m.payload)?;
+        previous = m.sequence;
+        previous_boundary = m.boundary;
+    }
+    for (id, s) in &c.subscriptions {
+        if id.0 == 0
+            || id.0 > c.subscription_serial
+            || s.cursor > c.serial
+            || s.owner.as_ref().is_some_and(|o| {
+                o.generation > MAX_TICK
+                    || !uuid::Uuid::parse_str(&o.entity_id)
+                        .is_ok_and(|u| u.to_string() == o.entity_id)
+            })
+        {
+            return Err("Invalid message subscription".into());
+        }
+    }
+    let first = c
+        .subscriptions
+        .values()
+        .map(|s| s.cursor)
+        .min()
+        .unwrap_or(c.serial);
+    // Retention is an exact suffix, including pending messages. Forged saves
+    // cannot silently erase an unread delivery or invent a hole in its sequence.
+    if c.messages.len() as u64 != c.serial - first
+        || c.messages
+            .iter()
+            .enumerate()
+            .any(|(i, m)| m.sequence != first + 1 + i as u64)
+    {
+        return Err("Message retention does not match subscriber cursors".into());
+    }
+    Ok(())
+}
+fn validate_world<T: Message>(w: &EngineWorld) -> Result<(), String> {
+    let c = w
+        .resource::<Channel<T>>()
+        .ok_or("Missing message channel")?;
+    validate(c)?;
+    let generation = w
+        .resource::<entity_lifecycle::EntityLifecycle>()
+        .unwrap()
+        .serial;
+    if c.subscriptions
+        .values()
+        .any(|s| s.owner.as_ref().is_some_and(|o| o.generation > generation))
+    {
+        return Err("Subscription owner exceeds lifetime history".into());
+    }
+    Ok(())
+}
+fn prune<T>(c: &mut Channel<T>) {
+    let consumed = c
+        .subscriptions
+        .values()
+        .map(|s| s.cursor)
+        .min()
+        .unwrap_or(c.serial);
+    c.messages.retain(|m| m.sequence > consumed);
+}
+fn boundary<T: Message>(w: &mut EngineWorld) -> Result<(), String> {
+    validate_world::<T>(w)?;
+    let expired: Vec<_> = w
+        .resource::<Channel<T>>()
+        .unwrap()
+        .subscriptions
+        .iter()
+        .filter(|(_, s)| {
+            s.owner
+                .as_ref()
+                .is_some_and(|o| w.entity_lifetime(&o.entity_id).as_ref() != Some(o))
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    let c = w.resource_mut::<Channel<T>>().unwrap();
+    let next = c
+        .boundary
+        .checked_add(1)
+        .filter(|n| *n <= MAX_TICK)
+        .ok_or("Message boundary exhausted")?;
+    c.boundary = next;
+    for id in expired {
+        c.subscriptions.remove(&id);
+    }
+    prune(c);
+    Ok(())
+}
+impl EngineBuilder {
+    pub fn register_message<T: Message>(&mut self) -> Result<&mut Self, String> {
+        if self.registry.message_boundaries.len() >= MAX_CHANNELS
+            || T::NAME.is_empty()
+            || T::NAME.len() > 96
+        {
+            return Err("Invalid message channel registration".into());
+        }
+        self.register_resource(T::NAME, Channel::<T>::default(), validate::<T>)?;
+        self.registry.message_boundaries.push(boundary::<T>);
+        self.add_restore_validator(validate_world::<T>);
+        // Delivery semantics participate in catalog identity alongside the type.
+        self.registry.resources.get_mut(T::NAME).unwrap().descriptor["message_contract"] = json!({
+            "version": 1,
+            "delivery": "next_step_boundary",
+            "max_messages": MAX_MESSAGES,
+            "max_subscriptions": MAX_SUBSCRIPTIONS,
+            "payload_bytes": MAX_PAYLOAD_BYTES,
+        });
+        Ok(self)
+    }
+}
+impl EngineWorld {
+    pub fn subscribe_messages<T: Message>(
+        &mut self,
+        owner: Option<&EntityLifetime>,
+    ) -> Result<SubscriptionId, String> {
+        if owner.is_some_and(|o| self.entity_lifetime(&o.entity_id).as_ref() != Some(o)) {
+            return Err("Subscription owner expired".into());
+        }
+        let c = self
+            .resource_mut::<Channel<T>>()
+            .ok_or("Unregistered message type")?;
+        if c.subscriptions.len() >= MAX_SUBSCRIPTIONS {
+            return Err("Subscription capacity reached".into());
+        }
+        let next = c
+            .subscription_serial
+            .checked_add(1)
+            .filter(|n| *n <= MAX_TICK)
+            .ok_or("Subscription serial exhausted")?;
+        let id = SubscriptionId(next);
+        c.subscriptions.insert(
+            id,
+            Subscription {
+                owner: owner.cloned(),
+                cursor: c.serial,
+                paused: false,
+            },
+        );
+        c.subscription_serial = next;
+        Ok(id)
+    }
+    pub fn publish_message<T: Message>(&mut self, value: T) -> Result<u64, String> {
+        let value = payload(&value)?;
+        let c = self
+            .resource::<Channel<T>>()
+            .ok_or("Unregistered message type")?;
+        if c.subscriptions.is_empty() {
+            return Err("Message has no subscribers".into());
+        }
+        let mut candidate = c.clone();
+        prune(&mut candidate);
+        if candidate.messages.len() >= MAX_MESSAGES {
+            return Err("Message channel full; acknowledge or unsubscribe".into());
+        }
+        let serial = c
+            .serial
+            .checked_add(1)
+            .filter(|n| *n <= MAX_TICK)
+            .ok_or("Message sequence exhausted")?;
+        let due = c
+            .boundary
+            .checked_add(1)
+            .filter(|n| *n <= MAX_TICK)
+            .ok_or("Message boundary exhausted")?;
+        candidate.serial = serial;
+        candidate.messages.push(Delivery {
+            sequence: serial,
+            payload: value,
+            boundary: due,
+        });
+        validate(&candidate)?;
+        *self.resource_mut::<Channel<T>>().unwrap() = candidate;
+        Ok(serial)
+    }
+    pub fn read_messages<T: Message>(
+        &self,
+        id: SubscriptionId,
+        limit: usize,
+    ) -> Result<Vec<Delivery<T>>, String> {
+        if limit == 0 || limit > MAX_MESSAGES {
+            return Err("Message read limit must be 1..128".into());
+        }
+        let c = self
+            .resource::<Channel<T>>()
+            .ok_or("Unregistered message type")?;
+        let s = c.subscriptions.get(&id).ok_or("Unknown subscription")?;
+        if s.owner
+            .as_ref()
+            .is_some_and(|o| self.entity_lifetime(&o.entity_id).as_ref() != Some(o))
+        {
+            return Err("Subscription owner expired".into());
+        }
+        if s.paused {
+            return Ok(vec![]);
+        }
+        Ok(c.messages
+            .iter()
+            .filter(|m| m.sequence > s.cursor && m.boundary <= c.boundary)
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+    pub fn acknowledge_messages<T: Message>(
+        &mut self,
+        id: SubscriptionId,
+        through: u64,
+    ) -> Result<(), String> {
+        let available = self.read_messages::<T>(id, MAX_MESSAGES)?;
+        let c = self.resource_mut::<Channel<T>>().unwrap();
+        let s = c.subscriptions.get_mut(&id).unwrap();
+        if through <= s.cursor {
+            return Ok(());
+        }
+        if !available.iter().any(|m| m.sequence == through) {
+            return Err("Cannot acknowledge an undelivered message".into());
+        }
+        s.cursor = through;
+        prune(c);
+        Ok(())
+    }
+    pub fn pause_subscription<T: Message>(
+        &mut self,
+        id: SubscriptionId,
+        paused: bool,
+    ) -> Result<(), String> {
+        self.resource_mut::<Channel<T>>()
+            .and_then(|c| c.subscriptions.get_mut(&id))
+            .ok_or("Unknown subscription")?
+            .paused = paused;
+        Ok(())
+    }
+    pub fn unsubscribe_messages<T: Message>(&mut self, id: SubscriptionId) -> bool {
+        let Some(c) = self.resource_mut::<Channel<T>>() else {
+            return false;
+        };
+        let removed = c.subscriptions.remove(&id).is_some();
+        prune(c);
+        removed
+    }
+}

@@ -17,6 +17,7 @@ pub enum RendererBackend {
     #[default]
     Webgl,
     Webgpu,
+    Native,
 }
 impl RendererBackend {
     pub fn as_str(self) -> &'static str {
@@ -24,6 +25,7 @@ impl RendererBackend {
             Self::Auto => "auto",
             Self::Webgl => "webgl",
             Self::Webgpu => "webgpu",
+            Self::Native => "native",
         }
     }
 }
@@ -90,6 +92,13 @@ impl DesktopConfig {
         if !(320..=8192).contains(&self.width) || !(240..=8192).contains(&self.height) {
             return Err("Window width must be 320..8192 and height 240..8192".into());
         }
+        if self.backend == RendererBackend::Native
+            && (self.width > 2896
+                || self.height > 2896
+                || u64::from(self.width) * u64::from(self.height) * 4 > 32 * 1024 * 1024)
+        {
+            return Err("Native window exceeds 2896 logical pixels per axis or 32 MiB RGBA".into());
+        }
         Ok(())
     }
 
@@ -117,23 +126,28 @@ impl DesktopConfig {
         if total > MAX_PACKAGE_BYTES {
             return Err("Desktop player exceeds 256 MiB".into());
         }
-        for required in [
-            "index.html",
-            "player.js",
-            "player.css",
-            "player-runtime.js",
-            "game-host.js",
-            "game-host-audio.js",
-            "game-host-ui.js",
-            "desktop-storage.js",
-            "progress-storage.js",
-            "progress-panel.js",
-            "pkg/engine_web.js",
-            "pkg/engine_web_bg.wasm",
-            "export-manifest.json",
-            "scene.json",
-            "assets.index.json",
-        ] {
+        let required: &[&str] = if self.backend == RendererBackend::Native {
+            &["export-manifest.json", "scene.json", "assets.index.json"]
+        } else {
+            &[
+                "index.html",
+                "player.js",
+                "player.css",
+                "player-runtime.js",
+                "game-host.js",
+                "game-host-audio.js",
+                "game-host-ui.js",
+                "desktop-storage.js",
+                "progress-storage.js",
+                "progress-panel.js",
+                "pkg/engine_web.js",
+                "pkg/engine_web_bg.wasm",
+                "export-manifest.json",
+                "scene.json",
+                "assets.index.json",
+            ]
+        };
+        for required in required {
             if !paths.contains_key(&required.to_string()) {
                 return Err(format!("Missing desktop payload: {required}"));
             }
@@ -186,11 +200,17 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
             | "player-runtime.js"
             | "game-host.js"
             | "game-host-audio.js"
+            | "audio-reverb.js"
+            | "audio-stretch.js"
             | "game-host-ui.js"
             | "game-host-widgets.js"
             | "desktop-storage.js"
             | "progress-storage.js"
             | "progress-panel.js"
+            | "progress-cloud.js"
+            | "progress-cloud-panel.js"
+            | "network-host.js"
+            | "network-view-runtime.js"
             | "package.json"
             | "pkg/engine_web.js"
             | "pkg/engine_web_bg.wasm"
@@ -206,7 +226,23 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
         return false;
     };
     let (hash, extension) = asset.split_once('.').unwrap_or((asset, ""));
-    is_hash(hash) && matches!(extension, "" | "wav" | "glb" | "png" | "jpg" | "jpeg")
+    is_hash(hash)
+        && matches!(
+            extension,
+            "" | "wav"
+                | "flac"
+                | "mp3"
+                | "aac"
+                | "opus"
+                | "audio"
+                | "glb"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "material"
+                | "tile"
+                | "terrain"
+        )
 }
 
 /// Refuse links at every component, including the caller's parent directories.
@@ -261,9 +297,45 @@ pub(crate) fn read_regular(path: &Path, maximum: u64) -> Result<Vec<u8>> {
 pub struct VerifiedPackage {
     pub config: DesktopConfig,
     pub(crate) files: BTreeMap<String, Arc<[u8]>>,
+    asset_root: Option<std::path::PathBuf>,
 }
 
 pub fn verify_package(config_path: &Path, player_root: &Path) -> Result<VerifiedPackage> {
+    verify_package_storage(config_path, player_root, false)
+}
+/// Verify every packaged byte, retaining only documents. Asset workers recheck
+/// the original payload size/hash on every read; changed files cannot enter play.
+#[cfg(feature = "player")]
+pub fn verify_native_package(config_path: &Path, player_root: &Path) -> Result<VerifiedPackage> {
+    verify_package_storage(config_path, player_root, true)
+}
+impl VerifiedPackage {
+    pub fn read_payload(&self, path: &str) -> Result<Arc<[u8]>> {
+        if let Some(bytes) = self.files.get(path) {
+            return Ok(bytes.clone());
+        }
+        let payload = self
+            .config
+            .payloads
+            .iter()
+            .find(|p| p.path == path)
+            .ok_or("Unknown package payload")?;
+        let root = self
+            .asset_root
+            .as_ref()
+            .ok_or("Missing package asset source")?;
+        let bytes = read_regular(&root.join(path), payload.bytes)?;
+        if bytes.len() as u64 != payload.bytes || digest(&bytes) != payload.sha256 {
+            return Err(format!("Packaged asset changed: {path}"));
+        }
+        Ok(Arc::from(bytes))
+    }
+}
+fn verify_package_storage(
+    config_path: &Path,
+    player_root: &Path,
+    lazy_assets: bool,
+) -> Result<VerifiedPackage> {
     let config: DesktopConfig = serde_json::from_slice(&read_regular(config_path, 1024 * 1024)?)
         .map_err(|e| format!("Invalid desktop config: {e}"))?;
     config.validate()?;
@@ -277,9 +349,19 @@ pub fn verify_package(config_path: &Path, player_root: &Path) -> Result<Verified
                 payload.path
             ));
         }
-        files.insert(payload.path.clone(), Arc::from(bytes));
+        if !lazy_assets || !payload.path.starts_with("assets/") {
+            files.insert(payload.path.clone(), Arc::from(bytes));
+        }
     }
-    Ok(VerifiedPackage { config, files })
+    Ok(VerifiedPackage {
+        config,
+        files,
+        asset_root: if lazy_assets {
+            Some(fs::canonicalize(player_root).map_err(|e| e.to_string())?)
+        } else {
+            None
+        },
+    })
 }
 
 #[cfg(test)]
@@ -343,6 +425,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lazy_assets_recheck_original_bytes_without_retaining_payloads() {
+        let (_temp, root, package) = test_package();
+        let player = root.join("player");
+        fs::create_dir(player.join("assets")).unwrap();
+        let original = b"immutable encoded asset";
+        let path = format!("assets/{}.png", digest(original));
+        fs::write(player.join(&path), original).unwrap();
+        let mut config = package.config;
+        config.payloads.push(DesktopPayload {
+            path: path.clone(),
+            sha256: digest(original),
+            bytes: original.len() as u64,
+        });
+        fs::write(
+            root.join("desktop.json"),
+            serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let lazy = verify_package_storage(&root.join("desktop.json"), &player, true).unwrap();
+        assert!(!lazy.files.contains_key(&path));
+        assert_eq!(&*lazy.read_payload(&path).unwrap(), original);
+        assert!(lazy.read_payload("../outside").is_err());
+        fs::write(player.join(&path), b"changed after admission").unwrap();
+        assert!(lazy.read_payload(&path).unwrap_err().contains("changed"));
+        assert!(verify_package_storage(&root.join("desktop.json"), &player, true).is_err());
+    }
+
+    #[test]
     fn version_one_packages_may_omit_widget_module_when_unused() {
         let (_temp, _root, package) = test_package();
         let mut config = package.config;
@@ -352,6 +462,32 @@ mod tests {
             .payloads
             .retain(|payload| payload.path != "game-host-widgets.js");
         config.validate().unwrap();
+    }
+
+    #[test]
+    fn native_payload_requires_content_without_a_browser_runtime() {
+        let (_temp, _root, package) = test_package();
+        let mut config = package.config;
+        config.backend = RendererBackend::Native;
+        config.payloads.retain(|payload| {
+            matches!(
+                payload.path.as_str(),
+                "scene.json" | "assets.index.json" | "export-manifest.json"
+            )
+        });
+        config.validate().unwrap();
+        config.backend = RendererBackend::Webgl;
+        assert!(config.validate().is_err());
+        config.backend = RendererBackend::Native;
+        config.width = 4096;
+        config.height = 4096;
+        assert!(config.validate_metadata().is_err());
+        config.width = 640;
+        config.height = 360;
+        config
+            .payloads
+            .retain(|payload| payload.path != "scene.json");
+        assert!(config.validate().is_err());
     }
 
     #[test]
@@ -410,5 +546,23 @@ mod tests {
         assert!(verify_package(&root.join("desktop.json"), &player).is_err());
         symlink(&player, root.join("linked-player")).unwrap();
         assert!(verify_package(&root.join("desktop.json"), &root.join("linked-player")).is_err());
+    }
+}
+#[test]
+fn payload_allowlist_covers_exported_asset_formats_without_arbitrary_paths() {
+    let id = "a".repeat(64);
+    for extension in [
+        "wav", "flac", "mp3", "aac", "opus", "audio", "glb", "png", "jpg", "jpeg", "material",
+        "tile", "terrain",
+    ] {
+        assert!(allowed_payload(&format!("assets/{id}.{extension}")));
+    }
+    for path in [
+        format!("assets/{id}.js"),
+        format!("assets/{id}.png/other"),
+        format!("assets/{id}.png.exe"),
+        format!("assets/../{id}.wav"),
+    ] {
+        assert!(!allowed_payload(&path), "{path}");
     }
 }

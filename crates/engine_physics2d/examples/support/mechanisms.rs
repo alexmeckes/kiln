@@ -71,6 +71,9 @@ pub fn scene(kind: JointKind2d) -> Scene {
             config["spring"] =
                 json!({"rest_length":1.5,"stiffness":35.,"damping":5.,"max_force":100.});
         }
+        JointKind2d::Rope => {
+            config["rope"] = json!({"max_length":1.5});
+        }
         JointKind2d::Fixed => {}
     }
     entities.insert(

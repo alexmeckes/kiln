@@ -688,8 +688,14 @@ fn incomplete_terrain_lookup_rejects_without_writes_and_schema_describes_complet
         before
     );
     let schema = engine_cli::tiles::request_schema();
-    let rule = &schema["oneOf"][1]["properties"]["candidate"]["properties"]["tileset"]["properties"]
-        ["tiles"]["additionalProperties"]["properties"]["terrain"]["oneOf"][1];
+    let prepare_schema = schema["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["properties"]["action"]["const"] == "prepare")
+        .unwrap();
+    let rule = &prepare_schema["properties"]["candidate"]["properties"]["tileset"]["properties"]["tiles"]
+        ["additionalProperties"]["properties"]["terrain"]["oneOf"][1];
     assert_eq!(
         rule["oneOf"][0]["properties"]["frames"]["required"]
             .as_array()
@@ -712,4 +718,162 @@ fn incomplete_terrain_lookup_rejects_without_writes_and_schema_describes_complet
         schema["x-response"]["prepare"]["changes"]["properties"]["cells"]["maxItems"],
         8192
     );
+}
+
+#[test]
+fn chunk_preparation_pins_complete_source_and_returns_detached_preview() {
+    let (directory, project, base) = fixture();
+    let observed = project.inspect("scene.json").unwrap();
+    let candidate = json!({"tileset":base["tileset"],"chunk_size":[2,2],"cell_size":[1,1],"chunks":{"-1,0":[null,null,"wall","wall"],"0,0":[null,null,"wall","wall"],"1,0":[null,null,"wall","wall"]},"origin":[0,0],"initial_center":[0,0],"focus":null,"load_radius":0,"keep_radius":1,"max_resident":1,"layer":0,"tint":[1,1,1,1],"filter":"nearest","animation_autoplay":true});
+    let request = json!({"action":"chunk_prepare","scene":"scene.json","map":MAP,"document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"],"candidate":candidate});
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    let prepared = project
+        .tiles(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(prepared["summary"]["chunk_count"], 3);
+    assert_eq!(prepared["preview"]["detached"], true);
+    assert_eq!(prepared["preview"]["persistable"], false);
+    assert_eq!(http(directory.path(), &request)["result"], prepared);
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+    apply(
+        &project,
+        &prepared,
+        prepared["operations"].clone(),
+        "chunk-source",
+    )
+    .unwrap();
+    let current = project.inspect("scene.json").unwrap();
+    assert_eq!(current["scene"]["entities"].as_object().unwrap().len(), 1);
+    assert!(
+        current["scene"]["entities"][MAP]["components"]
+            .get(engine_features::CHUNK_STREAM_STATE)
+            .is_none()
+    );
+    let result = project
+        .tiles(
+            serde_json::from_value(
+                json!({"action":"chunk_inspect","scene":"scene.json","map":MAP,"center":[1,0]}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(result["summary"]["selected"], json!([[1, 0]]));
+    assert_eq!(
+        project
+            .tiles(serde_json::from_value(request).unwrap())
+            .unwrap_err()
+            .code,
+        "tiles_conflict"
+    );
+}
+
+#[test]
+fn external_chunk_assets_validate_prepare_export_and_run_through_scenarios() {
+    let (directory, project, base) = fixture();
+    let page = json!({"format":"engine-tile-chunk","version":1,"size":[2,2],"cells":[null,null,"wall","wall"]});
+    let asset = project
+        .import_asset(&serde_json::to_vec(&page).unwrap())
+        .unwrap();
+    assert_eq!(asset["kind"], "tile_chunk");
+    let id = asset["asset_id"].as_str().unwrap();
+    let dormant_bytes = format!("{} ", page);
+    let dormant = project.import_asset(dormant_bytes.as_bytes()).unwrap();
+    let dormant_id = dormant["asset_id"].as_str().unwrap();
+    let observed = project.inspect("scene.json").unwrap();
+    let candidate = json!({"tileset":base["tileset"],"chunk_size":[2,2],"cell_size":[1,1],"chunks":{},"chunk_assets":{"0,0":id,"1,0":id,"5,0":dormant_id},"origin":[0,0],"initial_center":[0,0],"focus":null,"load_radius":0,"keep_radius":1,"max_resident":1,"layer":0,"tint":[1,1,1,1],"filter":"nearest","animation_autoplay":true});
+    let request = json!({"action":"chunk_prepare","scene":"scene.json","map":MAP,"document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"],"candidate":candidate});
+    let prepared = project
+        .tiles(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(
+        prepared["preview"]["scene"]["entities"]
+            .as_object()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        prepared["summary"]["source_residency"],
+        "on_demand_with_terrain_halo"
+    );
+    apply(
+        &project,
+        &prepared,
+        prepared["operations"].clone(),
+        "paged-source",
+    )
+    .unwrap();
+    let generated = engine_features::chunk_entity_id(MAP, [0, 0]).unwrap();
+    let result=project.scenario(serde_json::from_value(json!({"path":"scene.json","ticks":3,"checkpoint_at":1,"assertions":[{"path":format!("/scene/entities/{generated}"),"op":"exists"}]})).unwrap()).unwrap();
+    assert_eq!(result["passed"], true, "{result}");
+    assert!(
+        project
+            .tiles(serde_json::from_value(request).unwrap())
+            .is_err()
+    );
+    let catalog = project.inspect("scene.json").unwrap();
+    assert!(catalog.to_string().contains(id));
+    // Dormant source pages are declared dependencies even when not resident.
+    let registry = engine_runtime::application_registry().unwrap();
+    let scene: engine_model::Scene = serde_json::from_value(catalog["scene"].clone()).unwrap();
+    let references = registry.entity_asset_references(&scene.entities[MAP]);
+    assert!(
+        references
+            .unwrap()
+            .iter()
+            .any(|r| r.kind == engine_model::AssetKind::TileChunk && r.asset_id == id)
+    );
+    assert!(
+        directory
+            .path()
+            .join(asset["path"].as_str().unwrap())
+            .exists()
+    );
+    let web = tempfile::tempdir().unwrap();
+    fs::create_dir(web.path().join("pkg")).unwrap();
+    for name in [
+        "player.html",
+        "player.js",
+        "player.css",
+        "player-runtime.js",
+        "game-host.js",
+        "game-host-audio.js",
+        "audio-reverb.js",
+        "audio-stretch.js",
+        "game-host-ui.js",
+        "game-host-widgets.js",
+        "desktop-storage.js",
+        "progress-storage.js",
+        "progress-panel.js",
+        "progress-cloud.js",
+        "progress-cloud-panel.js",
+        "package.json",
+        "pkg/engine_web.js",
+    ] {
+        fs::write(web.path().join(name), "fixture").unwrap();
+    }
+    fs::write(
+        web.path().join("pkg/engine_web_bg.wasm"),
+        b"\0asm\x01\0\0\0",
+    )
+    .unwrap();
+    let output = directory.path().join("export");
+    let exported = project.export("scene.json", web.path(), &output).unwrap();
+    assert!(
+        exported["manifest"]["assets"]
+            .as_array()
+            .unwrap()
+            .contains(&dormant["asset_id"])
+    );
+    assert_eq!(
+        fs::read(output.join("assets").join(dormant_id)).unwrap(),
+        dormant_bytes.as_bytes()
+    );
+    fs::remove_file(directory.path().join(dormant["path"].as_str().unwrap())).unwrap();
+    let rejected = directory.path().join("rejected-export");
+    assert!(project.export("scene.json", web.path(), &rejected).is_err());
+    assert!(!rejected.exists());
 }

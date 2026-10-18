@@ -144,7 +144,9 @@ those fields do not conflict with generated changes. Generated baselines are
 recomputed from the pinned old content; hand-editing one does not bypass ownership.
 Overlapping bindings within or across recipes are rejected.
 
-The copy importer supports bounded PNG/JPEG/WAV and legacy static GLB content.
+The copy importer supports bounded PNG/JPEG, WAV/FLAC/MP3/AAC-LC ADTS/Ogg Opus audio, immutable audio-stream manifests and legacy static GLB content.
+Audio stream updates still require all referenced segments to be imported and
+validated; chunk hashes are dependencies rather than mutable scene bindings.
 Textures fully decode during preparation and preserve dimensions; atlas layout
 changes require separate authoring. Textures additionally require 8-bit channels,
 at most 16 MiB encoded, 4096 pixels per axis and 4,194,304 total pixels.

@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/engine_assets", "crates/engine_model", "crates/engine_core", "crates/engine_features", "crates/engine_physics", "crates/engine_physics2d", "crates/game_arena", "crates/engine_runtime", "crates/engine_cli", "crates/engine_web", "crates/engine_render", "crates/engine_desktop"]
+members = ["crates/engine_assets", "crates/engine_model", "crates/engine_core", "crates/engine_features", "crates/engine_physics", "crates/engine_physics2d", "crates/game_arena", "crates/engine_runtime", "crates/engine_cli", "crates/engine_web", "crates/engine_render", "crates/engine_desktop", "crates/engine_android", "crates/engine_ios"]
 # Nested dependencies inside an explicit member are auto-enrolled by Cargo.
 # Keep patched upstream sources as excluded siblings of engine-owned crates.
 exclude = ["crates/vendor"]
@@ -50,6 +50,17 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = "debuginfo"
+
+# Keep useful backtrace locations without full variable/type debug information
+# in every statically linked integration-test executable. Test inherits dev.
+# Opt into full symbols with CARGO_PROFILE_DEV_DEBUG=2 when debugging needs them.
+# SDK dependencies remain cached; repeated incremental engine graphs previously
+# accumulated gigabytes between proofs. Independent game workspaces choose their
+# own profiles and keep their per-project caches until proof teardown.
+[profile.dev]
+incremental = false
+debug = "line-tables-only"
+split-debuginfo = "off"
 
 [profile.dev.package."*"]
 opt-level = 1

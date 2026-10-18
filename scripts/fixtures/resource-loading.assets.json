@@ -1,0 +1,26 @@
+{
+  "3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134": {
+    "kind": "texture",
+    "source": "assets/3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134.png"
+  },
+  "12eafa2628f1b2c81aa49b0be88a4940eac59e438bc0b9eb3059d47d8a988de7": {
+    "kind": "audio",
+    "source": "scripts/fixtures/resource-tone.wav"
+  },
+  "812dfab1c066f89f1c9b72f3324504e56d74f93e732364429113fef91046a018": {
+    "kind": "texture",
+    "source": "assets/812dfab1c066f89f1c9b72f3324504e56d74f93e732364429113fef91046a018.png"
+  },
+  "775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79": {
+    "kind": "mesh",
+    "source": "assets/775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79.glb"
+  },
+  "40ee64bb906ce800adef8f3a29facec80974a6fb0810342cefb6ccb5792c5242": {
+    "kind": "material_program",
+    "source": "scripts/fixtures/world-preload.material.json"
+  },
+  "9bf03372946a397bbabdc5fab90cc2fc38e9421342cab2b0cb11528d4b8da37f": {
+    "kind": "texture",
+    "source": "scripts/fixtures/resource-green.png"
+  }
+}

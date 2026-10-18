@@ -4,6 +4,502 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Direct typed validation — 2026-10-18
+
+The component validation loop already borrows each component's name and JSON
+value. Typed callbacks now decode that value directly through the existing
+per-validation cache, avoiding a component-presence search and redundant entity
+and component lookups. Public scene-validator lookups keep their missing-value
+behavior and use the same cache. Every semantic callback still runs in its
+original order; malformed-value errors, identical-value sharing and typed cache
+isolation are unchanged. No state persists across validation calls.
+
+Five alternating release-Wasm pairs against the preserved `8c124d4` export
+improve on the same 165-entity stress fixture: the median within-pair reduction
+is **2.1% in world validation** and **1.5% in complete tick time**. Whole-tick
+reductions range from 1.0% to 2.4%. Both sides warm 240 ticks and measure 240 in
+alternating 12-tick batches. This small improvement is specific to the measured
+workload; it does not establish native CPU or browser frame-rate gains.
+
+All complete final snapshots match. Current native saves restore and continue
+exactly in baseline and candidate Wasm. The 43 focused model/animation tests,
+model all-target Clippy, formatting and 13-frame sprite conformance pass.
+Three current headless Chromium runs per backend pass with zero dropped
+simulation time. These candidate-only checks establish no browser speedup.
+SDK cache reuse kept `target` at 4.6 GiB (3.9 GiB before the checks), below the
+8 GiB maintenance trigger; the offline fixture cleanup plan has no removals.
+The [evidence record](validation-direct-decode-performance.json) binds the source,
+artifacts, individual timing pairs, browser checks and storage scope. No new
+game, public API, catalog identity or checkpoint format was introduced.
+
+## Validation decode lookup — 2026-10-18
+
+An exploratory Wasm CPU sample identified repeated UUID/component-name
+comparisons in the typed-validation decode cache. After resolving a component
+from the immutable scene, the cache now keys its decoded result by that value's
+stable address and the requested Rust type. The address is private to this one
+borrowed validation context: it is never dereferenced through the key, serialized,
+used as entity identity or used to order validator callbacks. Every validator
+still runs; explicit identical-value sharing and exact numeric comparisons retain
+their existing behavior. No cache survives into another validation call.
+
+Five alternating Node/V8 pairs compare the preserved pre-change export against
+the optimized release Wasm on the same 165-entity fixture. Each side warms 240
+ticks and measures 240 in alternating 12-tick batches. All five pairs improve:
+the median within-pair reduction is **4.6% in world validation** and **3.7% in
+complete tick time**. Whole-tick reductions range from 0.6% to 4.4%; this is a
+modest workload-specific gain, not a universal engine or native frame-rate claim.
+The exploratory CPU-profile run is excluded from these timings.
+
+Complete final snapshots match in every pair. Current native state and saves
+also restore and continue exactly in both baseline and candidate Wasm. Focused
+model and active animation tests cover diagnostic order, malformed values,
+per-entity/type isolation, explicit sharing, signed zero and changed sources.
+All 43 focused tests and the 13-frame sprite conformance check pass. Three current
+browser runs per backend report zero dropped simulation time; these candidate-only
+checks do not establish a paired browser frame-rate gain. SDK cache maintenance
+removed the unused host release and accumulated dev profiles, then rebuilt only
+the CLI: final `target` is 3.9 GiB, down from 7.5 GiB at the start.
+The [evidence record](validation-decode-lookup-performance.json) retains individual
+pairs, conformance results, current browser checks and storage cleanup. No game,
+checkpoint format, catalog identity or validation rule was changed.
+
+## Current stress check — 2026-10-18
+
+The existing 165-entity fixture was exported again with the current CLI and
+release Wasm. Exact native/Wasm state, checkpoint restore and saved continuation
+pass. A README build-command check found an unconditional re-export of a
+native-only API that broke the default CLI build; the re-export now carries the
+same feature guard as its implementation. Default and native/shell Clippy pass,
+along with all 19 default desktop tests. No simulation optimization was made.
+
+Ten current-build Node/V8 samples, each warming 240 ticks and measuring 240,
+give a median **4.58 ms per tick** (4.55–4.64 ms across samples). World validation
+accounts for **3.05 ms**, roughly 67% of the profiled tick; restore validation adds
+0.48 ms. Validation remains the largest measured optimization opportunity. The
+same-build runs establish repeatability, not improvement over another version.
+
+Real headless Chromium runs use a 960 × 640 viewport, three fresh browser
+processes per backend, 120 warmup frames and 240 measured frames per run:
+
+| Observation, median across runs | WebGL2 | WebGPU |
+| --- | ---: | ---: |
+| CPU frame median | 7.0 ms | 6.9 ms |
+| CPU frame p95 | 7.7 ms | 7.6 ms |
+| Render submission p95 | 1.0 ms | 0.9 ms |
+| Animation-frame interval p95 | 16.7 ms | 16.7 ms |
+| Navigation to first submission | 434.5 ms | 217.8 ms |
+| Final Wasm linear memory, each run | 17,104,896 bytes | 12,779,520 bytes |
+
+All six browser runs report zero dropped simulation time and no runtime/browser
+errors. Submission timing excludes GPU completion. Startup uses precompressed
+loopback content and shared OS/driver caches; memory is Wasm linear capacity,
+not total process/GPU residency. The mostly settled physics workload does not
+measure sustained collision, streaming, gameplay input or physical display latency.
+No builds or other task-owned benchmarks ran alongside these measurements.
+
+The attempted comparison with the October 16 validation-allocation export was
+rejected by exact-state checks: the old package records physics checkpoint
+version 13 while current state records version 14 with activation support.
+That failure is retained without stripping identity fields or asserting a
+cross-version speedup. Native window acceptance remains blocked by the locked Mac.
+The [evidence record](readme-performance-check.json) binds current artifacts,
+individual samples, commands, the rejected comparison and storage scope.
+
+## Validation allocation — 2026-10-16
+
+Component validation remained the largest measured part of the stress fixture's
+world validation after decode sharing. This pass removes two sources of temporary
+allocation. Sprite animation frames use the same borrowed geometry validator as
+Sprite, without constructing a Sprite with a dummy texture and filter for each
+frame. Texture, tint, layer and filter validation still runs on the owning Sprite;
+frame size, pivot and UV bounds retain their error precedence and messages.
+
+Scene validation also reuses one component-path buffer per call. Ordinary JSON
+pointer segments borrow their source text; names containing `~` or `/` still
+escape correctly. Raw callbacks receive the same complete paths, and diagnostics
+own their strings before the buffer is reused. No result persists between calls,
+and all registered validators still run in their original order.
+
+Five controlled Node/V8 pairs compare the exported Wasm against `faa2d7d`, using
+the existing 165-entity fixture and alternating 12-tick batches. Every pair was
+faster: validation time fell **4.2%** and complete simulation time **2.4%** (median
+within-pair changes). This is a modest further gain on top of decode sharing,
+not a cumulative percentage or a universal game speedup. Each side warms 240 ticks
+and measures 240; complete final snapshots match across all runs.
+
+Exact native/packaged-Wasm snapshots and save continuation pass, as does the
+13-frame sprite conformance check. Thirty focused model/feature tests, library
+Clippy and formatting pass; the CLI and Wasm were rebuilt together.
+
+Four candidate macOS WKWebView runs passed across two attempts, but both full
+comparisons remain incomplete: the baseline stalled once during module startup
+and once during frame warmup. The cause is not established. Both failures remain
+in the evidence; no macOS frame-time improvement or passing native regression
+gate is claimed. Shell sources and the packaged native executable are unchanged.
+
+Use the controlled measurement command below to repeat the comparison.
+[The evidence record](validation-allocation-performance.json) contains all five
+pairs, source/package/report hashes and both native attempt outcomes. Owned shell
+caches were removed in `finally` on both attempts; offline fixture inspection
+found no remaining cleanup candidates. SDK `target` is 7.3 GiB, below the 8 GiB
+maintenance threshold, and retained `test-results` is 3.9 GiB. No new game or CI
+run was needed. These measurements establish neither memory nor startup gains.
+
+## Identical animation decoding — 2026-10-16
+
+This pass reduces repeated decoding of identical animation data. `ComponentRegistry::share_identical_component_decode` explicitly opts a
+registered Rust type into reuse of its last identical JSON value during one
+immutable scene validation. Sprite animation sources, playback state and producer
+observation frames use this path. Observation dependency checks also reuse the component decode instead of
+cloning and parsing its JSON again. Every entity's semantic validator, dependency checks and source/state checks still execute in
+order; ordinary registrations keep their previous per-entity behavior.
+
+The contract requires deterministic deserialization and immutable decoded values.
+The memo stores at most one borrowed JSON value and decoded result per opted-in
+component/type, alongside the existing per-entity cache. Recursive equality retains
+numeric representation and signed-zero bits. It shares neither values nor errors
+across validation invocations, and changes no catalog or checkpoint format.
+
+The same 165-entity stress fixture was compared against `c47c70c`. Three real
+macOS WKWebView pairs passed the existing regression gate: median frame CPU
+**16 → 15 ms**, p95 **27 → 26 ms**. Per-tick validation medians were effectively
+unchanged in that cohort, with substantial timing variation between runs. These
+frame numbers alone do not isolate the optimization's CPU benefit.
+
+A separate Node/V8 comparison runs the exact exported Wasm modules in alternating
+12-tick batches, with 240 warmup and 240 measured ticks per side. Across five pairs,
+validation fell **5.1%** and complete simulation time **3.6%** (median within-pair
+changes); every pair improved. An earlier interleaved cohort measured **5.3%** and
+**3.8%**, respectively. This is simulation-only evidence, not a browser/GPU timing.
+The initial long sequential Node cohort was noisy and is also retained.
+
+All complete final snapshots match. The package check also verifies exact native
+and both packaged-Wasm saves and continuation; the separate behavior integration
+proof covers sprite, rig and controller events, navigation and physics observations.
+Forty focused model/feature tests and library Clippy pass. Signed zeros, numeric
+representation, malformed data, per-owner dependencies and changed sources are
+covered. No memory or startup improvement is claimed. Repeated identical data
+benefits from reuse; this fixture does not measure diverse unique animations.
+
+Repeat the controlled measurement after exporting and verifying both packages:
+
+```sh
+node --expose-gc scripts/benchmark-packaged-simulation.mjs \
+  BASELINE_PACKAGE CANDIDATE_PACKAGE NEW_REPORT.json
+```
+
+The report's parent directory must exist. Existing reports are refused. A passing
+report confirms matching state and valid samples; inspect all paired timings for
+the performance decision. Both standalone web exports and desktop WebView export
+directories are accepted; a native Rust package has no Wasm to measure here.
+It compiles nothing and creates no build cache.
+[The evidence record](animation-decode-performance.json) retains all pairs,
+source/package hashes and limits. The owned shell cache was removed in `finally`;
+offline inspection found no remaining cleanup candidates. SDK `target` is 7.2 GiB,
+below its 8 GiB maintenance threshold. No new game or CI run was needed.
+
+## Packaged macOS stress fixture — 2026-10-16
+
+A real exported macOS application now has a repeatable performance check, using
+WKWebView and Apple GPU/WebGL2 at a fixed 960 × 640 logical window size. The
+165-entity scene contains 128 animated sprites, 32 falling physics boxes, a floor,
+two particle emitters and a camera. It uses existing components, with no game
+project. Each fresh process warms 60 rendered frames and measures at least 180.
+Three baseline/candidate pairs alternate launch order; no builds run during timing.
+
+Simulation validation dominated frame work. Terrain restore validation serialized
+the complete world every tick even when no streamed terrain existed. It now
+avoids that projection when both terrain owners and generated chunks are absent.
+The ordinary world validation still executes, active terrain keeps its complete
+checks, and orphan chunks and forbidden children still fail validation.
+
+The final cohort's median of three per-run results is:
+
+| Observation | Before | After |
+| --- | ---: | ---: |
+| Frame CPU p50 | 16 ms | 14 ms |
+| Frame CPU p95 | 31 ms | 15 ms |
+| Animation-frame interval p50 / p95 | 19 / 33 ms | 17 / 18 ms |
+| Complete tick mean | 10.97 ms | 9.06 ms |
+| Restore-validation mean | 3.11 ms | 0.95 ms |
+| Render submission p50 | 2 ms | 2 ms |
+
+An earlier three-pair cohort measured frame CPU p50 **17 → 15 ms** and p95
+**28 → 26 ms**; restore validation fell from **3.20 → 1.05 ms**. Both cohorts
+are retained. Tail gains vary with fixed-step catch-up and scheduling; the final
+p95 reduction is not a universal speedup. General world validation remains the
+largest measured engine phase. CPU spans include preemption and instrumentation;
+these are not GPU completion or physical display timings. The WebView's observed
+millisecond-scale clock also limits interpretation of short spans.
+
+Wasm linear memory stayed at 17,104,896 bytes during every final interval. Median
+navigation-to-first-submission startup was 1,183 ms before and 1,251 ms after;
+this pass establishes no startup or memory improvement. Process startup, GPU
+memory, cold caches, active sustained collisions, world travel and skinned rigs
+need separate measurements.
+
+The command also checks complete native and both packaged-Wasm snapshots at
+240 ticks, with native/Wasm save continuation from tick 120 and native saves
+loaded in Wasm. All match exactly. Separate native acceptance passed actual
+save/relaunch on a new origin, relocation, output collision and payload corruption
+rejection. Terrain paging/deformation continuation remains exactly equal between
+native and Wasm; focused Rust tests, shell Clippy and the host suite pass.
+
+Run `python3 scripts/check-desktop-performance.py --output NEW_DIRECTORY`.
+[The desktop guide](desktop-exports.md#packaged-performance-on-macos) covers
+baseline comparisons, the 10% relative regression gate and automatic cache
+teardown. [The evidence record](desktop-performance.json) binds source, Wasm,
+packages and reports. The owned 274 MiB shell cache was removed; idle SDK dev/test
+cleanup removed 5 GiB and rebuilding only the CLI left `target` at 5.4 GiB.
+Reports, saves, fixtures and packages remain. No new game or CI run was needed.
+
+## Validation lookup and diagnostic allocation — 2026-10-16
+
+A third pass reduces successful-validation overhead. Each immutable validation
+context indexes the component names present in the source scene, so typed lookups
+for entirely absent component types avoid repeated entity searches. Decode cache
+keys borrow the source's entity/component names instead of allocating strings.
+The index and decoded values expire with that one validation call; every registered
+validator still executes in its original order. Unregistered authored values remain
+visible to context lookups, and malformed values keep their original serde errors.
+
+Numeric bounds checks and entity asset-reference resolution now construct diagnostic
+paths only when reporting an error. The checks, shared asset expansion budgets,
+error text, escaping and ordering remain unchanged. No validation result persists
+between ticks, and catalog/checkpoint formats are unchanged.
+
+Three alternating native release pairs compare the retained `7ec3396` executables
+against this pass, using identical benchmark sources. Values are the median of
+three per-run medians, in milliseconds:
+
+| Workload / operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| 1,000 flat entities: world validation | 2.674 | 1.909 | 28.6% |
+| 1,000 nested entities: world validation | 3.117 | 2.259 | 27.5% |
+| 1,000 flat entities: complete tick | 3.796 | 2.997 | 21.1% |
+| 1,000 nested entities: complete tick | 5.416 | 4.445 | 17.9% |
+| 1,000 flat entities: checkpoint | 5.805 | 5.121 | 11.8% |
+| 1,000 flat entities: isolated structural edit | 26.417 | 22.148 | 16.2% |
+| 100 static sprites: complete profiled tick | 0.581 | 0.487 | 16.2% |
+| 100 animated sprites: complete profiled tick | 3.005 | 2.806 | 6.6% |
+| 100 animated sprites with per-tick controls | 7.739 | 7.459 | 3.6% |
+
+Complete snapshots/checkpoints and edited results match byte-for-byte in every
+pair. [Portable evidence](validation-performance.json) retains all workload arms,
+operation samples, phase summaries, source/executable hashes and state hashes.
+Full reports, executables and a separate exploratory CPU sample are under
+`test-results/validation-performance/`. The sampled run is excluded from the paired
+cohorts. The benchmark commands below remain unchanged; no compiler or test suite
+ran alongside measurements. These are native CPU fixtures, not browser/GPU or mobile
+performance guarantees; desktop scheduling and thermal state were uncontrolled.
+Small sprite-control differences are less decisive than the validation improvement.
+
+Regression coverage checks exact numeric diagnostic order/text/paths, escaped asset
+error prefixes, absent-to-present-to-absent components, malformed and unregistered
+authored values, repeated decoding, typed aliases, and unchanged callback execution.
+Model, core and active animation tests cover the callers. Native/Wasm motion,
+rig/camera, sprite animation and entity-lifecycle fixtures check complete state and
+save continuation. Validation remains a material cost; broader active physics and
+behavior workloads and actual browser frame budgets remain useful next measurements.
+
+## Presentation and hierarchy traversal — 2026-10-16
+
+A second pass resolves each presentation entity once for its component reads,
+computes its world matrix once for both decomposition and exact geometry, and
+borrows ancestor IDs/transforms during traversal instead of cloning UUIDs and
+looking them up again. It preserves root-to-leaf multiplication, transform-less
+anchors, finite-value checks, stable entity ordering and presentation modifiers.
+There is no persistent transform cache, validation shortcut or checkpoint change.
+
+Three alternating native release pairs compare baseline `5984404` with the new
+implementation, using identical updated benchmark sources on both sides. The
+median of three per-run medians, in milliseconds:
+
+| Workload / operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| 1,000 flat entities: presentation | 1.803 | 0.660 | 63.4% |
+| 1,000 flat entities: complete tick | 4.922 | 3.861 | 21.6% |
+| 1,000 nested entities: presentation | 3.849 | 1.337 | 65.3% |
+| 1,000 nested entities: complete tick | 7.456 | 5.016 | 32.7% |
+| 1,000 nested entities: isolated structural edit | 35.953 | 30.695 | 14.6% |
+| 100 static sprites: complete profiled tick | 0.644 | 0.554 | 14.0% |
+| 100 animated sprites: complete profiled tick | 3.054 | 2.928 | 4.1% |
+| 100 animated sprites with per-tick controls | 7.740 | 7.596 | 1.9% |
+
+The updated runtime fixture measures presentation directly (10 warm calls, 100
+samples) and adds sixteen-node chains with child UUIDs ordered before parents.
+The 1,000-entity hierarchy has 62 full chains and one eight-node chain. All runtime
+arms now use rotation and nonuniform scale as well as translation; do not combine
+these cohorts with the earlier sparse-transform measurements below. Remaining
+workload counts, timers and comparison procedure are unchanged. Complete snapshots,
+checkpoints and edited checkpoints match byte-for-byte in all three pairs. The
+one-entity and 100-entity arms, plus unaffected scene/checkpoint costs, remain in
+[portable evidence](presentation-performance.json), including samples, source and
+executable hashes, phase summaries and state hashes. Full reports and retained
+executables are in `test-results/presentation-performance/`.
+
+These are native CPU fixtures, not browser frame-rate or GPU measurements. No
+builds or tests overlapped timing; desktop scheduling and thermal state were
+uncontrolled. Small differences in unaffected operations and the heavily controlled
+sprite arm should not be treated as established improvements. At the end of this pass, profiled
+world validation was about 2.65 ms for 1,000 flat entities and 3.15 ms for the
+hierarchy, while presentation is about 0.66 ms and 1.35 ms respectively. Active
+physics/behavior workloads and browser frame budgets still need measurement before
+choosing broader changes.
+
+Use the commands below with **both binaries rebuilt from the same current benchmark
+source**. The comparison script now includes direct presentation and the hierarchy
+arm; older retained benchmarks do not contain those measurements. Existing exact
+arithmetic, skin, modifier and lifecycle tests cover the changed path, with an added
+regression for repeated reads after mutation/removal/reparenting and invalid-transform
+diagnostics. Native/Wasm motion, sprite animation and entity-lifecycle fixtures
+check complete presentation and save continuation without claiming device evidence.
+
+## Runtime projection and dormant features — 2026-10-16
+
+Scene projection previously tried every registered component codec on every entity.
+It now resolves registered ECS component IDs once, then reuses the relevant codec
+list for each archetype (entities with the same component membership) within that
+one immutable call. Component values and validation results are never cached.
+Codec/error ordering stays in registered-name order, including sparse and
+implicitly required components. Insertion, removal, restore and atomic ECS swaps
+are observed on the next call.
+
+Queries for component types that have never entered the current ECS return empty
+without scanning all entity UUIDs. Behavior-machine/tree restore validators only
+project a scene when there are actual owners to validate. Pending signal delivery
+and orphan tree state are still checked with no owners, and ordinary whole-world
+validation remains unchanged. Core/catalog/checkpoint formats remain unchanged;
+compiled projects still apply their source-based build identity checks.
+
+Three alternating baseline/candidate pairs used retained native release executables
+on arm64 macOS. Both sides used identical benchmark source and workload settings.
+The table is the median of three per-run medians, in milliseconds:
+
+| Workload / operation | Before | After | Reduction |
+| --- | ---: | ---: | ---: |
+| 1,000 sparse entities: complete tick | 12.269 | 4.959 | 59.6% |
+| 1,000 sparse entities: scene projection | 1.681 | 0.383 | 77.2% |
+| 1,000 sparse entities: checkpoint | 14.552 | 6.129 | 57.9% |
+| 1,000 sparse entities: isolated structural edit | 61.568 | 28.799 | 53.2% |
+| 100 static sprites: complete profiled tick | 1.465 | 0.648 | 55.7% |
+| 100 animated sprites: complete profiled tick | 5.360 | 3.251 | 39.3% |
+| 100 animated sprites with per-tick controls | 10.631 | 7.847 | 26.2% |
+
+The sparse fixture installs all 112 FeaturesPlugin component types, with only a
+Transform on each of 1, 100 or 1,000 entities. Scene projection and ordinary ticks
+warm 10 calls and measure 100; checkpoint and isolated edit warm 3 and measure 20.
+The edit includes candidate restoration, a validated entity replacement,
+zero-time reconciliation and final validation; it is not CLI transaction latency.
+Thirty subsequent profiled ticks locate remaining costs. The sprite fixture warms
+30 ticks and measures 240, including eight frames and two clips for animated actors.
+Timers exclude report serialization and disk writes. All complete snapshots and
+checkpoints, including the edited result, compare byte-for-byte across each pair.
+
+No compiler, test suite or other benchmark ran alongside these cohorts; unrelated
+desktop work, scheduling and thermal state were uncontrolled. These are native CPU
+fixture timings, not game FPS, browser/GPU measurements or mobile guarantees.
+The first exploratory cohort is retained separately and is not mixed into the
+three-pair summary. [Portable evidence](runtime-performance.json) records all paired
+operation samples, phase summaries, source/executable hashes and exact-state hashes.
+Local full evidence is under `test-results/runtime-performance/`.
+
+At the end of this first pass, the remaining 1,000-entity profiled cost was mostly
+world validation (2.71 ms) and presentation (1.73 ms). The second pass above measures
+and reduces presentation overhead; per-actor sprite control validation remains
+material.
+
+Build each version separately using the same benchmark source, retain just the
+two executables in BASELINE_DIR/CANDIDATE_DIR, and stop compilation before pairing:
+
+```sh
+cargo build -p engine_features --release --locked \
+  --example runtime_hotpaths_bench --example sprite_animation_bench
+python3 scripts/compare-runtime-performance.py --baseline BASELINE_DIR \
+  --candidate CANDIDATE_DIR --output NEW_DIRECTORY
+```
+
+The comparison runner performs no builds, rejects reused output directories and
+requires exact state equality. Keep at least 12 GiB free before release builds and
+follow [SDK cache retention](build-storage.md). No new game, independent target or
+export is needed. Regression coverage includes required/sparse components, changing
+archetypes, codec error order, resource queues, active behaviors, save continuation
+and the existing native/Wasm motion, behavior-composition and lifecycle fixtures.
+
+## Sprite and tile camera culling — 2026-10-11
+
+The renderer already batched the large fixture into one draw. The missing
+optimization was camera visibility: it expanded, sorted and uploaded every tile
+and sprite, including offscreen geometry. Each view now conservatively rejects
+sprite bounds and 16×16 tile chunks before expansion, then tests individual cells
+in intersecting chunks. Wholly contained maps/chunks bypass per-tile clipping;
+wholly outside maps skip all cells. Painter order and geometric picking are preserved.
+
+The immutable fixture contains three occupied 128×128 maps, 1,000 sprites spread
+offscreen and five translucent overlapping edge sprites: 50,157 source quads.
+The centered view emits 201 quads, visits 1,024 of 49,152 tile slots and uploads
+22,512 instance bytes instead of 5,617,584 (99.6% less). A fully empty view visits
+zero tile slots and emits zero quads. Complete source limits and asset admission
+still apply; this does not add streaming or unload textures.
+
+| Backend / view | Before CPU median | After CPU median |
+| --- | ---: | ---: |
+| WebGL / centered | 6.4 ms | 2.3 ms |
+| WebGL / panned | 6.4 ms | 2.1 ms |
+| WebGL / perspective | 6.5 ms | 2.4 ms |
+| WebGL / empty | 6.4 ms | 1.7 ms |
+| WebGL / all visible | 6.4 ms | 6.2 ms |
+| WebGPU / centered | 6.1 ms | 2.0 ms |
+| WebGPU / panned | 6.1 ms | 1.9 ms |
+| WebGPU / perspective | 6.1 ms | 1.9 ms |
+| WebGPU / empty | 6.0 ms | 1.6 ms |
+| WebGPU / all visible | 6.1 ms | 5.7 ms |
+
+These are medians of three local per-run medians on an Apple M5 Pro desktop
+running Chromium 155.0.8059.39,
+with alternating baseline/candidate order. Each camera warms 15 draws, then
+measures 50 draws separated by animation frames. The timer surrounds the public
+`ArenaRenderer.draw` call: it includes the Wasm presentation adapter, CPU draw
+preparation and command submission, but does not wait for GPU completion or step
+simulation. No compilation or other acceptance run overlapped these timings;
+desktop scheduling and thermal state remained uncontrolled. These figures are
+not game FPS, GPU timings or mobile performance promises.
+
+An initial implementation tested every occupied tile, even inside wholly visible
+maps. The overview exposed a regression (about 6.1–6.4 ms to 10.2–10.7 ms), so that
+version was replaced with the containment fast path before the final three pairs.
+The all-visible result is comparable to baseline; small differences should not be
+treated as a general speedup. The focused views reduced CPU submission by 63–73%.
+
+All paired screenshots and complete state/checkpoint hashes match exactly on
+each backend. Additional checks cover an independently sized secondary view,
+offscreen missing textures/programs, clipping boundaries, composed transforms,
+large translations, sparse/partial tile rows, source capacity and unculled picking.
+[Portable evidence](sprite-culling-performance.json) retains raw samples, binary
+hashes, counters and verification scope. Full local captures are under
+`test-results/sprite-culling/`; they describe the recorded build only.
+
+Retain a baseline package before rebuilding and use fresh output directories:
+
+```sh
+mkdir -p test-results/culling-baseline-web
+cp -R web/pkg test-results/culling-baseline-web/pkg
+node scripts/check-sprite-culling-browser.mjs --web test-results/culling-baseline-web \
+  --output test-results/culling-before
+# Make the renderer change, then rebuild outside all timing runs.
+./scripts/build-web.sh
+node scripts/check-sprite-culling-browser.mjs --output test-results/culling-after \
+  --reference test-results/culling-before
+```
+
+The harness also includes an all-visible overview to expose culling overhead.
+`--cases center,pan,perspective,empty` selects the four focused camera workloads;
+`--cases overview` isolates the all-visible case. Reference reports must contain
+every selected case. Source snapshots and checkpoints are compared exactly;
+the existing sprite color acceptance uses fixed expected ACES display values
+at exposure 1 (255→232 and 128→154), retaining its three-byte tolerance.
+
 ## Agent discovery — 2026-10-09
 
 Discovery now moves owned catalog descriptors instead of cloning them, and hashes
@@ -500,3 +996,25 @@ cargo run -p engine_features --example sprite_animation_bench --release --locked
 The output directory must be new. It contains phase timings and complete final
 snapshot/checkpoint pairs for the static, animated, and controlled arms. Asset
 loading, texture upload, browser observation and rendering are outside this probe.
+
+## Budgeted resource transfers — 2026-10-18
+
+Native image color/data mip preparation, environment analysis and mesh bounds now
+run on decode workers. The shared renderer stages GPU transfers privately and
+publishes an entire asset only after completion. The native host caps transfers
+at 2 MiB/32 steps per turn and yields between steps after a 2 ms soft target.
+Allocation, final binding creation and material compilation are nonpreemptible;
+this does not establish a hard frame deadline or eliminate the earlier 28 ms
+native admission observation.
+
+The existing three-scene browser helper adds a procedural 1024² image (11,184,808
+transfer bytes across both mip encodings) and a 40,401-vertex grid (4,192,080 bytes).
+They span six and three bounded turns respectively, with identical staged versus
+synchronous pixels on WebGPU and WebGL. Removing either asset changes the image;
+partial cancellation preserves prior live resources and simulation checkpoints.
+[The acceptance record](gpu-upload-acceptance.json) retains per-backend timings,
+source hashes and the complete scope. Transfer-only timings compare the same
+prepared path drained in one turn against bounded turns; synchronous decode plus
+upload is reported separately. These single browser CPU-submission samples are
+not a native speedup, GPU-completion benchmark or throughput guarantee. Native
+window/performance/save-relaunch acceptance is still blocked by the locked Mac.

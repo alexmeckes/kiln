@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Package a selected native library and verified content as a development APK.
+
+No Gradle cache or Java application is needed: Android's NativeActivity loads
+one Rust cdylib. Signing identity persists in the explicitly selected project.
+This is not an AAB or Play Store publishing workflow.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import zipfile
+from xml.sax.saxutils import quoteattr
+
+
+def run(*args):
+    subprocess.run([str(v) for v in args], check=True, timeout=180)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('resources', 'library', 'output', 'keystore'):
+        parser.add_argument('--' + name, required=True, type=Path)
+    args = parser.parse_args()
+    if args.output.exists():
+        raise ValueError('APK output must be new')
+    sdk = Path(os.environ['ANDROID_HOME'])
+    java = Path(os.environ['JAVA_HOME']) / 'bin'
+    tools = sdk / 'build-tools/35.0.0'
+    platform = sdk / 'platforms/android-35/android.jar'
+    for path in [tools / 'aapt', tools / 'zipalign', tools / 'apksigner', platform, java / 'keytool', args.library]:
+        if not path.is_file():
+            raise ValueError(f'Missing Android build prerequisite: {path}')
+    config = json.loads((args.resources / 'desktop.json').read_text())
+    with tempfile.TemporaryDirectory(prefix='engine-apk-', dir=args.output.parent) as temp:
+        work = Path(temp)
+        res = work / 'res/values'
+        res.mkdir(parents=True)
+        (res / 'styles.xml').write_text('''<resources><style name="EngineTheme" parent="android:style/Theme.Material.NoActionBar">
+<item name="android:windowOptOutEdgeToEdgeEnforcement">true</item>
+<item name="android:windowLayoutInDisplayCutoutMode">never</item>
+<item name="android:windowActionModeOverlay">true</item>
+</style></resources>''')
+        (work / 'AndroidManifest.xml').write_text(f'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package={quoteattr(config['app_id'])} android:versionCode="1" android:versionName={quoteattr(config['app_version'])}>
+<uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35"/>
+<uses-feature android:name="android.hardware.vulkan.version" android:version="4198400" android:required="true"/>
+<application android:label={quoteattr(config['app_name'])} android:hasCode="false" android:debuggable="true" android:allowBackup="false" android:extractNativeLibs="true" android:theme="@style/EngineTheme">
+<activity android:name="android.app.NativeActivity" android:exported="true" android:configChanges="orientation|keyboardHidden|screenSize|smallestScreenSize|screenLayout|density|uiMode" android:resizeableActivity="true">
+<meta-data android:name="android.app.lib_name" android:value="engine_android"/>
+<intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+</activity></application></manifest>''')
+        unsigned = work / 'unsigned.apk'
+        run(tools / 'aapt', 'package', '-f', '-M', work / 'AndroidManifest.xml', '-S', work / 'res', '-I', platform, '-A', args.resources, '-F', unsigned)
+        with zipfile.ZipFile(unsigned, 'a', compression=zipfile.ZIP_DEFLATED) as apk:
+            apk.write(args.library, 'lib/arm64-v8a/libengine_android.so')
+        aligned = work / 'aligned.apk'
+        run(tools / 'zipalign', '-P', '16', '-f', '4', unsigned, aligned)
+        if not args.keystore.exists():
+            args.keystore.parent.mkdir(parents=True, exist_ok=True)
+            run(java / 'keytool', '-genkeypair', '-keystore', args.keystore, '-storepass', 'android', '-keypass', 'android', '-alias', 'androiddebugkey', '-keyalg', 'RSA', '-keysize', '2048', '-validity', '3650', '-dname', 'CN=Engine Development,O=Development,C=US')
+            args.keystore.chmod(0o600)
+        run(tools / 'apksigner', 'sign', '--ks', args.keystore, '--ks-pass', 'pass:android', '--key-pass', 'pass:android', '--out', args.output, aligned)
+        run(tools / 'apksigner', 'verify', '--verbose', args.output)
+        run(tools / 'zipalign', '-c', '-P', '16', '4', args.output)
+
+
+if __name__ == '__main__':
+    main()

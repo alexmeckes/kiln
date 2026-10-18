@@ -3,7 +3,8 @@
 //! Authoring components are engine-owned. Backend state is a version-pinned,
 //! lossless binary resource so checkpoints retain contacts, sleeping and solver state.
 use engine_core::{
-    Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, TickContext, Transform,
+    Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, Terrain, TickContext,
+    Transform,
 };
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -18,8 +19,50 @@ pub use behavior_interaction::{
     PhysicsInteractionFrame, inspect_physics_interactions, register_physics_behaviors,
 };
 pub use behavior_navigation::register_navigation_behaviors;
+mod balance;
+mod grounding;
+pub use balance::{
+    BalanceOutput, BalanceSample, CHARACTER_BALANCE, CHARACTER_BALANCE_STATE, CharacterBalance,
+    CharacterBalanceState,
+};
+pub use grounding::{
+    GROUND_PROBE, GROUND_PROBE_STATE, GroundAnchor, GroundProbe, GroundProbeState,
+    PhysicsCharacterEnvironmentPlugin,
+};
 mod character;
+mod character_frame;
+mod character_push;
+pub use character_frame::{CHARACTER_FRAME, CharacterFrame};
+pub use character_push::{
+    CHARACTER_PUSH, CHARACTER_PUSH_STATE, CharacterPush, CharacterPushHit, CharacterPushSample,
+    CharacterPushState,
+};
 mod character_motion;
+mod platform;
+mod ragdoll;
+mod ragdoll_balance;
+mod ragdoll_fit;
+pub use ragdoll_fit::{RagdollFit, RagdollFitBody, RagdollFitOptions, prepare_ragdoll_fit};
+mod ragdoll_recovery;
+pub use ragdoll::{
+    PhysicsRagdollPlugin, PhysicsRagdollTypesPlugin, RAGDOLL, RAGDOLL_STATE, Ragdoll, RagdollBone,
+    RagdollMode, RagdollRequest, RagdollState, request_ragdoll,
+};
+pub use ragdoll_balance::{
+    RAGDOLL_BALANCE, RAGDOLL_BALANCE_STATE, RagdollBalance, RagdollBalanceSample,
+    RagdollBalanceState, RagdollSupport,
+};
+pub use ragdoll_recovery::{
+    RAGDOLL_RECOVERY, RAGDOLL_RECOVERY_STATE, RagdollRecovery, RagdollRecoverySample,
+    RagdollRecoveryState,
+};
+mod vehicle;
+pub use platform::{CHARACTER_PLATFORM, CharacterPlatform};
+pub use vehicle::{
+    VEHICLE, VEHICLE_CONTROL, VEHICLE_STATE, Vehicle, VehicleControl, VehicleDifferential,
+    VehicleDriveFrame, VehicleDrivetrain, VehicleState, VehicleWheel, WheelContact, WheelDynamics,
+    WheelReceipt,
+};
 mod collision_prepare;
 mod geometry;
 pub use collision_prepare::{
@@ -32,9 +75,12 @@ pub use convex::{
     CompoundCollider, ConvexCollider, ConvexShape3d, MAX_COLLISION_POINTS, MAX_COMPOUND_PARTS,
     MAX_CONVEX_VERTICES,
 };
+mod audio;
 mod joints;
 mod joints_backend;
 mod navigation;
+mod particles;
+mod perception;
 mod queries;
 mod root_motion;
 pub use camera::PhysicsCameraPlugin;
@@ -45,12 +91,14 @@ pub use character_motion::{
 };
 pub use geometry::{TRIMESH_COLLIDER, TriMeshCollider};
 pub use joints::{
-    JOINT_STATE, JointFrame, JointKind, JointMotor, JointState, MAX_PHYSICS_JOINTS, PHYSICS_JOINT,
-    PhysicsJoint,
+    JOINT_STATE, JointBreak, JointFrame, JointKind, JointMotor, JointRope, JointState,
+    MAX_PHYSICS_JOINTS, PHYSICS_JOINT, PhysicsJoint, repair_joint,
 };
 pub use navigation::{
     MAX_NAVIGATION_AGENTS, MAX_NAVIGATION_OBSTACLES, NAV_AGENT, NAVIGATION_AGENT_STATE,
-    NAVIGATION_OBSTACLE, NavigationAgent, NavigationAgentState, NavigationAvoidance,
+    NAVIGATION_CARRIERS, NAVIGATION_OBSTACLE, NavigationAgent, NavigationAgentState,
+    NavigationAvoidance, NavigationCarrierBinding, NavigationCarrierDecision,
+    NavigationCarrierFrame, NavigationCarrierPhase, NavigationCarrierSample, NavigationCarriers,
     NavigationNeighbor, NavigationObstacle, NavigationObstacleSample, NavigationRequestKind,
     NavigationRequestObservation, NavigationRequestState, NavigationSample, NavigationStatus,
     NavigationSteeringSample, NavigationTraversalState, PhysicsNavigationPlugin, cancel_navigation,
@@ -72,7 +120,7 @@ pub const PHYSICS_STATE: &str = "engine.physics.state@1";
 pub const PHYSICS_SETTINGS: &str = "engine.physics.settings@1";
 const MAX_BODIES: usize = 2048;
 const BACKEND: &str =
-    "rapier3d-0.36.0-f32-enhanced-determinism-postcard8-convex-compound-groups-noop-reconcile";
+    "rapier3d-0.36.0-f32-enhanced-determinism-postcard14-heightfields-lifecycle-activation";
 
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -114,18 +162,30 @@ impl Default for PhysicsSettings {
         }
     }
 }
+fn default_enabled() -> bool {
+    true
+}
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BodyLink {
+    #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
+    enabled: bool,
+    generation: u64,
     body: RigidBodyHandle,
     collider: ColliderHandle,
     config: RigidBody,
     collider_config: Collider,
     mesh_config: Option<TriMeshCollider>,
+    terrain_config: Option<engine_model::TerrainDefinition>,
     convex_config: Option<ConvexCollider>,
     compound_config: Option<CompoundCollider>,
     groups_config: Option<CollisionGroups>,
     character: bool,
+    platform: bool,
+    platform_policy: Option<CharacterPlatform>,
     last_transform: Transform,
     last_local: Transform,
     parent_matrix: Option<[[f32; 4]; 4]>,
@@ -214,6 +274,7 @@ fn validate_collider(value: &Collider) -> Result<(), String> {
         "sphere",
         "capsule",
         "trimesh",
+        "heightfield",
         "convex_hull",
         "compound",
     ]
@@ -221,7 +282,7 @@ fn validate_collider(value: &Collider) -> Result<(), String> {
     {
         Ok(())
     } else {
-        Err("Collider shape must be box, sphere, capsule, trimesh, convex_hull, or compound".into())
+        Err("Collider shape must be box, sphere, capsule, trimesh, heightfield, convex_hull, or compound".into())
     }
 }
 fn validate_settings(value: &PhysicsSettings) -> Result<(), String> {
@@ -266,7 +327,9 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             .colliders
             .get(link.collider)
             .ok_or("Missing physics collider handle")?;
-        if collider.parent() != Some(link.body)
+        if body.is_enabled() != link.enabled
+            || collider.is_enabled() != link.enabled
+            || collider.parent() != Some(link.body)
             // Every authored body owns one centered collider. Rapier serializes the
             // collider's local and world poses independently: validating only the body
             // would allow a re-signed checkpoint to move invisible collision geometry.
@@ -294,6 +357,24 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
         }
         validate_body(&link.config)?;
         validate_collider(&link.collider_config)?;
+        if link.platform {
+            if link.character {
+                return Err("Checkpoint body cannot be character and platform".into());
+            }
+            platform::validate(
+                link.platform_policy
+                    .as_ref()
+                    .ok_or("Missing cached platform policy")?,
+                &link.config,
+                &link.collider_config,
+                &link.last_transform,
+            )?;
+            if body.angvel().to_array()
+                != [0., link.platform_policy.as_ref().unwrap().yaw_speed, 0.]
+            {
+                return Err("Platform backend angular intent differs from cached policy".into());
+            }
+        }
         geometry::validate_shape(
             &link.config,
             &link.collider_config,
@@ -301,9 +382,14 @@ fn validate_state(value: &PhysicsState) -> Result<(), String> {
             link.mesh_config.as_ref(),
             link.convex_config.as_ref(),
             link.compound_config.as_ref(),
+            link.terrain_config.as_ref(),
         )?;
+        if link.platform != link.platform_policy.is_some() {
+            return Err("Platform policy membership mismatch".into());
+        }
         let expected_kind = match link.config.kind.as_str() {
             "fixed" => RigidBodyType::Fixed,
+            "kinematic" if link.platform => RigidBodyType::KinematicVelocityBased,
             "kinematic" => RigidBodyType::KinematicPositionBased,
             _ => RigidBodyType::Dynamic,
         };
@@ -377,7 +463,7 @@ impl Plugin for PhysicsTypesPlugin {
                 "fields": {
                     "shape": {
                         "type": "string",
-                        "enum": ["box", "sphere", "capsule", "trimesh", "convex_hull", "compound"]
+                        "enum": ["box", "sphere", "capsule", "trimesh", "heightfield", "convex_hull", "compound"]
                     },
                     "sensor": {
                         "type": "boolean"
@@ -388,7 +474,12 @@ impl Plugin for PhysicsTypesPlugin {
         )?;
         geometry::register(builder)?;
         character::register(builder)?;
+        character_frame::register(builder)?;
+        character_push::register(builder)?;
+        platform::register(builder)?;
+        vehicle::register(builder)?;
         character_motion::register(builder)?;
+        grounding::register_types(builder)?;
         navigation::register(builder)?;
         joints::register(builder)?;
         builder.model_registry_mut().register_scene_validator("engine.physics.scene@1",|scene|{
@@ -423,7 +514,14 @@ pub struct PhysicsPlugin;
 impl Plugin for PhysicsPlugin {
     fn build(&self, builder: &mut EngineBuilder) -> Result<(), String> {
         PhysicsTypesPlugin.build(builder)?;
+        audio::register(builder)?;
+        perception::register(builder)?;
+        particles::register(builder)?;
         builder.register_resource(PHYSICS_STATE, PhysicsState::default(), validate_state)?;
+        builder.register_resource_clock_fields::<PhysicsState>(
+            PHYSICS_STATE,
+            engine_core::ClockFields::new(&["/links/*/motion_receipt/tick"]),
+        )?;
         builder.register_resource(
             PHYSICS_SETTINGS,
             PhysicsSettings::default(),
@@ -482,6 +580,12 @@ impl Plugin for PhysicsPlugin {
         {
             step_descriptor = step_descriptor.before("features.trails");
         }
+        if builder.catalog()["systems"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s["name"] == "features.particles"))
+        {
+            step_descriptor = step_descriptor.before("features.particles");
+        }
         builder.add_system(step_descriptor, step)?;
         builder.add_reconcile_system(
             SystemDescriptor::new("physics.reconcile")
@@ -501,8 +605,11 @@ impl Plugin for PhysicsPlugin {
     }
 }
 fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
+    vehicle::validate_restored(world)?;
+    vehicle::validate_world(world)?;
     geometry::validate_world(world)?;
     character::validate_world(world)?;
+    platform::validate_world(world)?;
     character_motion::validate_restored(world)?;
     joints_backend::validate_restored(world)?;
     let physics = world
@@ -527,7 +634,9 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
             .get::<Collider>(&id)
             .ok_or("Physics collider component missing")?;
         let parent = physical_parent(world, &id)?;
-        if transform != &link.last_local
+        if world.is_entity_active(&id) != link.enabled
+            || world.entity_generation(&id) != Some(link.generation)
+            || transform != &link.last_local
             || parent != link.parent_matrix
             || !pose_near(
                 &physical_world_transform(transform, parent)?,
@@ -536,10 +645,12 @@ fn validate_restored_world(world: &EngineWorld) -> Result<(), String> {
             || body != &link.config
             || collider != &link.collider_config
             || world.get::<TriMeshCollider>(&id) != link.mesh_config.as_ref()
+            || world.get::<Terrain>(&id).map(|t| &t.0) != link.terrain_config.as_ref()
             || world.get::<ConvexCollider>(&id) != link.convex_config.as_ref()
             || world.get::<CompoundCollider>(&id) != link.compound_config.as_ref()
             || world.get::<CollisionGroups>(&id) != link.groups_config.as_ref()
             || world.get::<CharacterController>(&id).is_some() != link.character
+            || world.get::<CharacterPlatform>(&id) != link.platform_policy.as_ref()
         {
             return Err("Physics checkpoint components disagree with backend state".into());
         }
@@ -663,8 +774,10 @@ fn observed_physical_transform(
 }
 
 fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
+    vehicle::validate_world(world)?;
     geometry::validate_world(world)?;
     character::validate_world(world)?;
+    platform::validate_world(world)?;
     joints::validate_world(world)?;
     let mut desired = Vec::new();
     for id in world.query::<RigidBody>() {
@@ -676,6 +789,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         let transform = observed_physical_transform(world, &id, &local, parent)?;
         desired.push((
             id.clone(),
+            world.entity_generation(&id).unwrap(),
             transform,
             local,
             parent,
@@ -685,6 +799,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 .ok_or("Rigid body missing collider")?
                 .clone(),
             world.get::<TriMeshCollider>(&id).cloned(),
+            world.get::<Terrain>(&id).map(|t| t.0.clone()),
             world.get::<ConvexCollider>(&id).cloned(),
             world.get::<CompoundCollider>(&id).cloned(),
             world.get::<CollisionGroups>(&id).cloned(),
@@ -692,6 +807,15 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
         ));
     }
     let ids: BTreeSet<_> = desired.iter().map(|(id, ..)| id.clone()).collect();
+    let platform_policies: BTreeMap<_, _> = world
+        .query::<CharacterPlatform>()
+        .into_iter()
+        .map(|id| {
+            let p = world.get::<CharacterPlatform>(&id).unwrap().clone();
+            (id, p)
+        })
+        .collect();
+    let platform_ids: BTreeSet<_> = platform_policies.keys().cloned().collect();
     let physics = world
         .resource_mut::<PhysicsState>()
         .ok_or("Physics plugin resource missing")?;
@@ -708,20 +832,36 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
     }
     for (
         id,
+        generation,
         transform,
         local,
         parent,
         config,
         collider,
         mesh,
+        terrain,
         convex,
         compound,
         groups,
         character,
     ) in desired
     {
+        // A new incarnation must not inherit the previous entity's contact identity.
+        // Zero-time reconciliation emits no events; the next completed step observes
+        // fresh starts/enters for the replacement body.
+        if physics
+            .links
+            .get(&id)
+            .is_some_and(|l| l.generation != generation)
+        {
+            physics.contacts.retain(|(a, b)| a != &id && b != &id);
+            physics.sensors.retain(|(a, b)| a != &id && b != &id);
+        }
+        let platform = platform_ids.contains(&id);
+        let platform_policy = platform_policies.get(&id).cloned();
         let rebuild = physics.links.get(&id).is_none_or(|link| {
-            link.last_transform.scale != transform.scale
+            link.generation != generation
+                || link.last_transform.scale != transform.scale
                 || link.config.kind != config.kind
                 || link.config.mass != config.mass
                 || link.config.restitution != config.restitution
@@ -729,10 +869,12 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 || link.config.gravity_scale != config.gravity_scale
                 || link.collider_config != collider
                 || link.mesh_config != mesh
+                || link.terrain_config != terrain
                 || link.convex_config != convex
                 || link.compound_config != compound
                 || link.groups_config != groups
                 || link.character != character
+                || link.platform != platform
         });
         if rebuild {
             let angular_velocity = if let Some(old) = physics.links.remove(&id) {
@@ -740,7 +882,10 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 // the body's motion. Preserve angular velocity for dynamic to
                 // dynamic replacement, just as the component carries linvel.
                 // A change of authority starts with zero angular velocity.
-                let velocity = if old.config.kind == "dynamic" && config.kind == "dynamic" {
+                let velocity = if old.generation == generation
+                    && old.config.kind == "dynamic"
+                    && config.kind == "dynamic"
+                {
                     physics.world.bodies[old.body].angvel()
                 } else {
                     Vector::ZERO
@@ -750,8 +895,12 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             } else {
                 Vector::ZERO
             };
+            let angular_velocity = platform_policy
+                .as_ref()
+                .map_or(angular_velocity, |p| Vector::new(0., p.yaw_speed, 0.));
             let body = match config.kind.as_str() {
                 "fixed" => RigidBodyBuilder::fixed(),
+                "kinematic" if platform => RigidBodyBuilder::kinematic_velocity_based(),
                 "kinematic" => RigidBodyBuilder::kinematic_position_based(),
                 _ => RigidBodyBuilder::dynamic(),
             }
@@ -766,6 +915,7 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 mesh.as_ref(),
                 convex.as_ref(),
                 compound.as_ref(),
+                terrain.as_ref(),
             )?;
             if character {
                 // Position-based characters must still produce fixed sensor events.
@@ -787,15 +937,20 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             physics.links.insert(
                 id,
                 BodyLink {
+                    enabled: true,
+                    generation,
                     body,
                     collider: collider_handle,
                     config,
                     collider_config: collider,
                     mesh_config: mesh,
+                    terrain_config: terrain,
                     convex_config: convex,
                     compound_config: compound,
                     groups_config: groups,
                     character,
+                    platform,
+                    platform_policy,
                     last_transform: transform,
                     last_local: local,
                     parent_matrix: parent,
@@ -806,30 +961,43 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
             let link = physics.links.get_mut(&id).unwrap();
             // Rapier's mutable indexing queues a body as modified even when no
             // setter runs. Preserve complete solver state during a no-op edit.
-            if transform != link.last_transform || config.velocity != link.config.velocity {
+            if transform != link.last_transform
+                || config.velocity != link.config.velocity
+                || platform_policy != link.platform_policy
+            {
                 let body = &mut physics.world.bodies[link.body];
                 if transform != link.last_transform {
-                    if config.kind == "kinematic" && !character {
+                    if config.kind == "kinematic" && !character && !platform_ids.contains(&id) {
                         body.set_next_kinematic_position(pose(&transform));
                     } else {
                         body.set_position(pose(&transform), true);
                     }
+                }
+                if platform_policy != link.platform_policy {
+                    body.set_angvel(
+                        Vector::new(0., platform_policy.as_ref().map_or(0., |p| p.yaw_speed), 0.),
+                        true,
+                    );
                 }
                 if config.velocity != link.config.velocity {
                     body.set_linvel(Vector::from_array(config.velocity), true);
                 }
             }
             link.config = config;
+            link.platform_policy = platform_policy;
             link.last_transform = transform;
             link.last_local = local;
             link.parent_matrix = parent;
         }
     }
+    apply_activation(world);
     joints_backend::reconcile(world)
 }
 /// Synchronize an atomic scene-layer edit without running startup or a physics
 /// tick. Persistent solver clocks, surviving contacts and motion receipts remain.
 fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    vehicle::initialize(world)?;
+    character_push::initialize(world)?;
     reconcile(world)?;
     let physics = world
         .resource_mut::<PhysicsState>()
@@ -848,11 +1016,15 @@ fn reconcile_layers(world: &mut EngineWorld, _: &TickContext) -> Result<(), Stri
 }
 
 fn initialize(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
+    vehicle::initialize(world)?;
+    character_push::initialize(world)?;
     reconcile(world)?;
     joints_backend::publish_status(world)
 }
 fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     reconcile(world)?;
+    ragdoll_balance::apply(world, context)?;
+    vehicle::apply(world, context)?;
     let motion = character::step(world, context)?;
     let gravity = world
         .resource::<PhysicsSettings>()
@@ -863,6 +1035,7 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
         physics.world.gravity = Vector::from_array(gravity);
         physics.world.integration_parameters.dt = context.dt;
+        joints_backend::begin_step(physics);
         physics.world.step();
         let reverse: BTreeMap<_, _> = physics
             .links
@@ -917,7 +1090,9 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         world.insert(&id, transform)?;
         world.insert(&id, config)?;
     }
+    vehicle::complete(world)?;
     character_motion::publish(world, motion)?;
+    joints_backend::complete(world)?;
     joints_backend::publish_status(world)?;
     for (kind, (a, b)) in events {
         world.emit(kind, &a, Some(&b), kind);
@@ -1353,5 +1528,34 @@ mod tests {
             assert_eq!(run.snapshot().unwrap(), from_raw.snapshot().unwrap());
             assert_eq!(run.snapshot().unwrap(), from_value.snapshot().unwrap());
         }
+    }
+}
+
+fn apply_activation(world: &mut EngineWorld) {
+    let activity: Vec<_> = world
+        .resource::<PhysicsState>()
+        .unwrap()
+        .links
+        .keys()
+        .map(|id| (id.clone(), world.is_entity_active(id)))
+        .collect();
+    let state = world.resource_mut::<PhysicsState>().unwrap();
+    for (id, enabled) in activity {
+        let link = state.links.get_mut(&id).unwrap();
+        let changed = state.world.bodies[link.body].is_enabled() != enabled
+            || state.world.colliders[link.collider].is_enabled() != enabled;
+        if state.world.bodies[link.body].is_enabled() != enabled {
+            state.world.bodies[link.body].set_enabled(enabled);
+        }
+        if state.world.colliders[link.collider].is_enabled() != enabled {
+            state.world.colliders[link.collider].set_enabled(enabled);
+        }
+        if changed {
+            // Collider activation changes solver mass participation. Complete
+            // this update at zero delta too, so saves have one canonical state.
+            state.world.bodies[link.body]
+                .recompute_mass_properties_from_colliders(&state.world.colliders);
+        }
+        link.enabled = enabled;
     }
 }

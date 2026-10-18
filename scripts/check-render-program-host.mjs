@@ -326,6 +326,7 @@ const operationRenderer = {
   },
 };
 const operationContext = vm.createContext({
+  worldPreloader: { cancel() {}, refresh() {} },
   operationBusy: false,
   loadingAssets: true,
   transitionLoading: true,

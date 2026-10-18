@@ -96,7 +96,9 @@ revision or apply a device draft.
 
 The browser coalesces one latest completed value per entity per fixed tick and
 bounds its queue to 32 entities/48 KiB, reserving transport space for actions.
-Overflow is reported without growing the queue. IME composition submits only its
+When [input contexts](input-contexts.md) request a capture reset, the host sends
+at most 31 widget edits alongside it and retains the remaining edit for the next
+sample. Overflow is reported without growing the queue. IME composition submits only its
 completed value; duplicate `input`/`change` notifications coalesce. Ordinary blur preserves completed edits until the next tick and cancels active
 composition. Explicit cancel, hidden/disabled/read-only changes, host disable and scene replacement discard
 unsubmitted drafts. Detached nodes cannot submit to a replacement control.
@@ -159,12 +161,7 @@ updates intrinsic widths, wrapping and browser text immediately. Ordinary guarde
 scene operations author controls and dictionaries; their original document and
 catalog guards remain required.
 
-Current limits are explicit: no plural/gender rule language, date/number locale
-formatting, automatic key extraction, localized option labels, virtualized lists,
-password/secure-entry contract or rich text editing. Localization does not add
-complex-script shaping or bidi to the existing scalar-glyph measured text system.
-Native editable inputs use browser text rendering and IME while editing; this
-may differ from measured static label glyph layout.
+[Cardinal plural messages](text-shaping.md#cardinal-plural-messages) extend literal templates with a named integer count and explicit category forms. Reports retain the chosen category, form and rule locale. Opt-in authored-font shaping provides bidi and complex-script glyph placement. Gender expressions and date/number formatting remain unsupported.
 
 ## Verification
 

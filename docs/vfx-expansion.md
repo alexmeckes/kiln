@@ -129,5 +129,6 @@ complete native/Wasm catalogs, snapshots, checkpoints and detached previews,
 including four shaped schedule cases. Passing those checks establishes simulation
 and presentation-data parity; it does not establish new GPU/browser evidence.
 
-This slice retains the existing quad renderer. Particle collisions, ribbons,
-sub-emitters, mesh particles, soft depth fading and GPU simulation remain gaps.
+For collisions, sub-emitters, mesh particles, decals and soft fading, see
+[expanded effects](effects-expansion.md). Ribbons have a separate
+[trail contract](trails.md); GPU simulation is not implemented.

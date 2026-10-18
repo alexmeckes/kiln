@@ -10,6 +10,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 mod asset_references;
+mod entity_references;
+pub use entity_references::EntityReference;
 mod convex2d;
 mod tile_collision;
 pub use asset_references::{
@@ -26,23 +28,37 @@ pub use lighting2d::{
     LIGHT2D, LIGHT2D_ENVIRONMENT, LIGHT2D_OCCLUDER, LIGHT2D_RECEIVER, Light2dDefinition,
     Light2dEnvironment, Light2dOccluder, Light2dReceiver, MAX_LIGHTS2D, MAX_OCCLUDER_EDGES2D,
     MAX_OCCLUDERS2D, lighting2d_occluder_vertices, validate_lighting2d_matrix,
+    validate_lighting2d_scene,
 };
 mod presentation2d;
 pub use material::{
     AlphaMode, LightDefinition, LightKind, MaterialFeatures, MaterialTextureTransforms,
     TextureTransform,
 };
+mod decals;
+mod environment;
+pub use decals::{DECAL, DecalDefinition, MAX_DECALS};
+pub use environment::{
+    ENVIRONMENT_LIGHTING, EnvironmentLighting, LIGHTMAP, Lightmap, MAX_REFLECTION_PROBES,
+    REFLECTION_PROBE, ReflectionProbe,
+};
+mod terrain;
+pub use terrain::{
+    MAX_TERRAIN_SAMPLES, MAX_TERRAINS, TERRAIN, TerrainBrush, TerrainDefinition, TerrainLayer,
+    TerrainMesh, TerrainProjection, TerrainTexture, TerrainVertex,
+};
 mod render_detail;
 mod render_extension_validation;
-pub use render_detail::LodDefinition;
+pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
 mod render_pipeline;
 pub use render_pipeline::{
     BloomSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS, MAX_SURFACE_PARAMETERS,
     PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera, SurfaceDefinition,
-    ViewProjection,
+    TransparencyMode, ViewProjection,
 };
+mod physics_authoring;
 mod validation;
-pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap};
+pub use presentation2d::{Camera2d, MAX_2D_QUADS, Sprite, Tilemap, validate_sprite_geometry};
 pub use validation::ValidationContext;
 
 pub const TRANSFORM: &str = "engine.transform3d@1";
@@ -171,7 +187,10 @@ impl Scene {
             ));
             return diagnostics;
         }
-        let context = ValidationContext::new(self);
+        let context = ValidationContext::new(self, registry);
+        // Callbacks borrow the path only for this invocation; diagnostics own
+        // their strings. Reuse capacity without retaining any validation result.
+        let mut component_path = String::new();
         for (id, entity) in &self.entities {
             let path = format!("/entities/{}", pointer_segment(id));
             validate_id(id, &path, &mut diagnostics);
@@ -202,7 +221,10 @@ impl Scene {
                 continue;
             }
             for (kind, value) in &entity.components {
-                let component_path = format!("{path}/components/{}", pointer_segment(kind));
+                component_path.clear();
+                component_path.push_str(&path);
+                component_path.push_str("/components/");
+                component_path.push_str(&pointer_segment(kind));
                 match registry.components.get(kind) {
                     Some(spec) => {
                         if spec.cache_decode {
@@ -212,8 +234,8 @@ impl Scene {
                                 .expect("Only typed components can opt in");
                             diagnostics.extend((typed.validate)(
                                 &context,
-                                id,
                                 kind,
+                                value,
                                 &component_path,
                             ));
                         } else {
@@ -229,7 +251,7 @@ impl Scene {
                     }
                     None => diagnostics.push(Diagnostic::new(
                         "unknown_component",
-                        component_path,
+                        &component_path,
                         format!("Component {kind} is not registered."),
                     )),
                 }
@@ -301,8 +323,12 @@ impl Scene {
     }
 }
 
-fn pointer_segment(segment: &str) -> String {
-    segment.replace('~', "~0").replace('/', "~1")
+fn pointer_segment(segment: &str) -> std::borrow::Cow<'_, str> {
+    if segment.contains(['~', '/']) {
+        std::borrow::Cow::Owned(segment.replace('~', "~0").replace('/', "~1"))
+    } else {
+        std::borrow::Cow::Borrowed(segment)
+    }
 }
 
 fn validate_id(id: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
@@ -325,21 +351,33 @@ fn validate_label(label: &str, path: &str, diagnostics: &mut Vec<Diagnostic>) {
     }
 }
 
-fn check_number(value: f64, min: f64, max: f64, path: &str, diagnostics: &mut Vec<Diagnostic>) {
+fn check_number(
+    value: f64,
+    min: f64,
+    max: f64,
+    path: std::fmt::Arguments<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     if !value.is_finite() || value < min || value > max {
         diagnostics.push(Diagnostic::new(
             "number_out_of_range",
-            path,
+            path.to_string(),
             format!("Expected a finite number in [{min}, {max}]."),
         ));
     }
 }
 
-fn check_integer(value: u32, min: u32, max: u32, path: &str, diagnostics: &mut Vec<Diagnostic>) {
+fn check_integer(
+    value: u32,
+    min: u32,
+    max: u32,
+    path: std::fmt::Arguments<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     if value < min || value > max {
         diagnostics.push(Diagnostic::new(
             "integer_out_of_range",
-            path,
+            path.to_string(),
             format!("Expected an integer in [{min}, {max}]."),
         ));
     }
@@ -558,7 +596,14 @@ type SceneValidator = std::sync::Arc<dyn Fn(&Scene) -> Vec<Diagnostic> + Send + 
 type ContextSceneValidator =
     std::sync::Arc<dyn Fn(&ValidationContext<'_>) -> Vec<Diagnostic> + Send + Sync>;
 type ContextComponentValidator = std::sync::Arc<
-    dyn Fn(&ValidationContext<'_>, &str, &str, &str) -> Vec<Diagnostic> + Send + Sync,
+    dyn for<'scene> Fn(
+            &ValidationContext<'scene>,
+            &'scene str,
+            &'scene Value,
+            &str,
+        ) -> Vec<Diagnostic>
+        + Send
+        + Sync,
 >;
 
 #[derive(Clone)]
@@ -579,6 +624,7 @@ struct ComponentSpec {
     validate: ComponentValidator,
     typed: Option<TypedComponentValidation>,
     cache_decode: bool,
+    share_identical_decode: bool,
     asset_references: Option<Vec<AssetReferenceDeclaration>>,
 }
 
@@ -620,6 +666,7 @@ impl ComponentRegistry {
                 validate: std::sync::Arc::new(validate),
                 typed: None,
                 cache_decode: false,
+                share_identical_decode: false,
                 asset_references: None,
             },
         );
@@ -646,13 +693,12 @@ impl ComponentRegistry {
         })?;
         self.components.get_mut(name).unwrap().typed = Some(TypedComponentValidation {
             type_id: std::any::TypeId::of::<T>(),
-            validate: std::sync::Arc::new(move |context, entity, name, path| {
-                match context.decode::<T>(entity, name) {
-                    Ok(Some(component)) => validate(&component)
+            validate: std::sync::Arc::new(move |context, name, value, path| {
+                match context.decode_value::<T>(name, value) {
+                    Ok(component) => validate(&component)
                         .err()
                         .map(|error| vec![Diagnostic::new("invalid_component", path, error)])
                         .unwrap_or_default(),
-                    Ok(None) => unreachable!("Component validation visits existing values"),
                     Err(error) => vec![Diagnostic::new("invalid_component", path, error)],
                 }
             }),
@@ -680,6 +726,25 @@ impl ComponentRegistry {
         spec.cache_decode = true;
         Ok(())
     }
+    /// Also reuse the last identical value decoded for this component across
+    /// entities during one immutable scene validation. This is an explicit
+    /// promise that `T` deserializes deterministically from JSON alone and that
+    /// consumers treat its decoded value as immutable (including interior state).
+    /// Semantic validators still execute for every entity in their original order.
+    /// Numeric representation and signed-zero bits must match; nothing is retained
+    /// across validation calls. Raw and differently typed registrations cannot opt in.
+    pub fn share_identical_component_decode<T: 'static>(
+        &mut self,
+        name: &str,
+    ) -> Result<(), String> {
+        self.cache_component_decode::<T>(name)?;
+        self.components
+            .get_mut(name)
+            .unwrap()
+            .share_identical_decode = true;
+        Ok(())
+    }
+
     pub fn register_scene_validator(
         &mut self,
         name: &str,
@@ -758,7 +823,7 @@ fn validate_legacy_component(
                         *v,
                         -100_000.0,
                         100_000.0,
-                        &format!("{path}/translation/{index}"),
+                        format_args!("{path}/translation/{index}"),
                         diagnostics,
                     );
                 }
@@ -767,7 +832,7 @@ fn validate_legacy_component(
                         *v,
                         0.001,
                         1000.0,
-                        &format!("{path}/scale/{index}"),
+                        format_args!("{path}/scale/{index}"),
                         diagnostics,
                     );
                 }
@@ -782,7 +847,13 @@ fn validate_legacy_component(
         SHAPE => {
             if let Some(component) = parse_component::<Shape>(value, path, diagnostics) {
                 for (index, v) in component.color.iter().enumerate() {
-                    check_number(*v, 0.0, 1.0, &format!("{path}/color/{index}"), diagnostics);
+                    check_number(
+                        *v,
+                        0.0,
+                        1.0,
+                        format_args!("{path}/color/{index}"),
+                        diagnostics,
+                    );
                 }
             }
         }
@@ -795,14 +866,14 @@ fn validate_legacy_component(
                     component.speed,
                     0.001,
                     100.0,
-                    &format!("{path}/speed"),
+                    format_args!("{path}/speed"),
                     diagnostics,
                 );
                 check_number(
                     component.dash_speed,
                     0.001,
                     100.0,
-                    &format!("{path}/dash_speed"),
+                    format_args!("{path}/dash_speed"),
                     diagnostics,
                 );
                 if component.dash_speed < component.speed {
@@ -816,21 +887,21 @@ fn validate_legacy_component(
                     component.dash_ticks,
                     1,
                     600,
-                    &format!("{path}/dash_ticks"),
+                    format_args!("{path}/dash_ticks"),
                     diagnostics,
                 );
                 check_integer(
                     component.cooldown_ticks,
                     1,
                     36_000,
-                    &format!("{path}/cooldown_ticks"),
+                    format_args!("{path}/cooldown_ticks"),
                     diagnostics,
                 );
                 check_integer(
                     component.health,
                     1,
                     10_000,
-                    &format!("{path}/health"),
+                    format_args!("{path}/health"),
                     diagnostics,
                 );
                 if component.cooldown_ticks < component.dash_ticks {
@@ -848,14 +919,14 @@ fn validate_legacy_component(
                     component.amount,
                     1,
                     10_000,
-                    &format!("{path}/amount"),
+                    format_args!("{path}/amount"),
                     diagnostics,
                 );
                 check_integer(
                     component.respawn_ticks,
                     0,
                     36_000,
-                    &format!("{path}/respawn_ticks"),
+                    format_args!("{path}/respawn_ticks"),
                     diagnostics,
                 );
             }
@@ -866,14 +937,14 @@ fn validate_legacy_component(
                     component.speed,
                     0.001,
                     100.0,
-                    &format!("{path}/speed"),
+                    format_args!("{path}/speed"),
                     diagnostics,
                 );
                 check_integer(
                     component.damage,
                     1,
                     10_000,
-                    &format!("{path}/damage"),
+                    format_args!("{path}/damage"),
                     diagnostics,
                 );
             }
@@ -937,6 +1008,10 @@ pub fn builtin_registry() -> ComponentRegistry {
         .unwrap();
     material::register(&mut registry);
     render_detail::register(&mut registry);
+    render_detail::register_mesh_lod(&mut registry);
+    terrain::register(&mut registry);
+    environment::register(&mut registry);
+    decals::register(&mut registry);
     render_pipeline::register(&mut registry);
     render_extension_validation::register(&mut registry);
     presentation2d::register(&mut registry);
@@ -957,6 +1032,15 @@ pub fn builtin_registry() -> ComponentRegistry {
             )
             .expect("builtin asset declaration");
     }
+    registry
+        .register_component_asset_references(
+            "engine.light2d_receiver@1",
+            vec![AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                [AssetPathSegment::optional_field("normal_texture")],
+            )],
+        )
+        .expect("builtin2D normal asset");
     registry
         .register_component_asset_references(
             "engine.material@1",
@@ -1001,60 +1085,8 @@ pub fn default_registry() -> ComponentRegistry {
     registry
         .register_scene_validator("game.arena.rules@1", arena_scene_rules)
         .unwrap();
-    register_physics_authoring(&mut registry);
+    physics_authoring::register(&mut registry);
     registry
-}
-
-fn register_physics_authoring(registry: &mut ComponentRegistry) {
-    registry.register_raw("engine.rigid_body@1",json!({"requires":[TRANSFORM,"engine.collider@1"],"fields":{"kind":{"type":"string","enum":["dynamic","fixed","kinematic"]},"mass":{"type":"number","minimum":0.001,"maximum":100000},"restitution":{"type":"number","minimum":0,"maximum":1},"friction":{"type":"number","minimum":0,"maximum":10},"velocity":{"type":"number_array","length":3,"minimum":-1000,"maximum":1000},"gravity_scale":{"type":"number","minimum":-10,"maximum":10}}}),|value,path| {
-        #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Rigid {kind:String,mass:f64,restitution:f64,friction:f64,velocity:[f64;3],gravity_scale:f64}
-        let mut diagnostics=Vec::new();
-        if let Some(v)=parse_component::<Rigid>(value,path,&mut diagnostics) {
-            if !["dynamic","fixed","kinematic"].contains(&v.kind.as_str()){diagnostics.push(Diagnostic::new("invalid_component",format!("{path}/kind"),"Expected dynamic, fixed, or kinematic."));}
-            check_number(v.mass,0.001,100000.,&format!("{path}/mass"),&mut diagnostics);
-            check_number(v.restitution,0.,1.,&format!("{path}/restitution"),&mut diagnostics);
-            check_number(v.friction,0.,10.,&format!("{path}/friction"),&mut diagnostics);
-            check_number(v.gravity_scale,-10.,10.,&format!("{path}/gravity_scale"),&mut diagnostics);
-            for(i,speed)in v.velocity.iter().enumerate(){check_number(*speed,-1000.,1000.,&format!("{path}/velocity/{i}"),&mut diagnostics);}
-        } diagnostics
-    }).unwrap();
-    registry.register_raw("engine.collider@1",json!({"requires":[TRANSFORM,"engine.rigid_body@1"],"fields":{"shape":{"type":"string","enum":["box","sphere"]},"sensor":{"type":"boolean"}}}),|value,path| {
-        #[derive(Deserialize)] #[serde(deny_unknown_fields)] struct Collider {shape:String,#[serde(rename="sensor")]_sensor:bool}
-        match serde_json::from_value::<Collider>(value.clone()) {Ok(v) if ["box","sphere"].contains(&v.shape.as_str())=>Vec::new(),_=>vec![Diagnostic::new("invalid_component",path,"Collider requires box/sphere shape and boolean sensor.")]}
-    }).unwrap();
-    registry
-        .register_scene_validator("engine.physics.authoring@1", |scene| {
-            let mut diagnostics = Vec::new();
-            let mut count = 0;
-            for (id, entity) in &scene.entities {
-                if entity.components.contains_key("engine.rigid_body@1") {
-                    count += 1;
-                    if entity.components.contains_key(BODY) {
-                        diagnostics.push(Diagnostic::new("physics_authority_conflict", format!("/entities/{id}/components"), "An entity cannot use both engine.body@1 and engine.rigid_body@1 simulation authorities."));
-                    }
-                    let mut current = entity.parent.as_deref();
-                    let mut visited = BTreeSet::new();
-                    while let Some(parent) = current {
-                        if !visited.insert(parent) { break; }
-                        let Some(ancestor) = scene.entities.get(parent) else { break; };
-                        if ancestor.components.contains_key("engine.rigid_body@1") {
-                            diagnostics.push(Diagnostic::new("invalid_physics_parent", format!("/entities/{id}/parent"), "Rigid bodies may have nonphysical parents but cannot be descendants of another rigid body."));
-                            break;
-                        }
-                        current = ancestor.parent.as_deref();
-                    }
-                }
-            }
-            if count > 2048 {
-                diagnostics.push(Diagnostic::new(
-                    "physics_body_limit",
-                    "/entities",
-                    "At most2048 rigid bodies are supported.",
-                ));
-            }
-            diagnostics
-        })
-        .unwrap();
 }
 
 pub fn arena_scene_rules(scene: &Scene) -> Vec<Diagnostic> {

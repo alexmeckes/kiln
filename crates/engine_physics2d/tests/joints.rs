@@ -25,6 +25,7 @@ fn joint_types_constrain_motion_and_restore_exact_solver_continuation() {
         run.advance(240, InputState::default()).unwrap();
         let status = run.world().get::<JointState2d>(JOINT).unwrap();
         match kind {
+            JointKind2d::Rope => assert!(status.position.unwrap() <= 1.52),
             JointKind2d::Fixed => {
                 assert_eq!(status.position, None);
                 assert_eq!(status.velocity, None);
@@ -441,4 +442,39 @@ fn sleeping_motor_retargets_without_replacing_handle_and_restores_exactly() {
             .abs()
             < 0.03
     );
+}
+
+#[test]
+fn same_uuid_joint_recreation_allocates_a_fresh_constraint() {
+    let mut b = builder().unwrap();
+    b.register_action("recycle_joint", "Recycle joint", 0., 1.)
+        .unwrap();
+    b.add_system(
+        SystemDescriptor::new("test.recycle_joint").before("physics2d.step"),
+        |w, c| {
+            if c.input.action("recycle_joint") > 0. {
+                let mut old = w.scene()?.entities[JOINT].clone();
+                old.components.remove(JOINT_STATE2D);
+                w.despawn(JOINT)?;
+                w.spawn(JOINT, old)?;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let mut e = b.build(scene(JointKind2d::Fixed), 17).unwrap();
+    e.step(InputState::default()).unwrap();
+    let before =
+        e.world().resource_json(PHYSICS2D_STATE).unwrap()["joints"][JOINT]["handle"].clone();
+    e.step(InputState {
+        actions: std::collections::BTreeMap::from([("recycle_joint".into(), 1.)]),
+        ..Default::default()
+    })
+    .unwrap();
+    let after =
+        e.world().resource_json(PHYSICS2D_STATE).unwrap()["joints"][JOINT]["handle"].clone();
+    assert_ne!(before, after);
+    let cp = e.checkpoint().unwrap();
+    e.restore(cp.clone()).unwrap();
+    assert_eq!(e.checkpoint().unwrap(), cp);
 }

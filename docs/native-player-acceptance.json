@@ -1,0 +1,299 @@
+{
+  "date": "2026-10-17",
+  "status": "macOS arm64 native Rust player verified; Windows execution remains unverified",
+  "base_commit": "24f941413498a7fece884de7c6eaae6df1e6bc09",
+  "host": {
+    "os": "macOS",
+    "version": "26.6.2",
+    "architecture": "arm64"
+  },
+  "scope": "Shared Rust application/runtime and wgpu renderer with native input, bounded shared UI, CPAL clip audio and exact disk saves; small engine fixtures, no new game",
+  "revision_scope": "Working-tree evidence before the native-player commit. Runtime/renderer code was unchanged after final fixture acceptance. The public custom export verifies host filtering and dependency preservation. The final change permits normal Cargo network policy; separate metadata evidence confirms its macOS graph exactly matches the verified package, and focused CLI checks pass. Formatting afterward changes no behavior. No full historical workspace rerun or CI claim.",
+  "source_inventory": {
+    "path": "test-results/native-player-validation/source-inventory.json",
+    "sha256": "9c1a30df1b8ec1f29fddeea5d13175481fd4f19959df6fc136cc64c33c64a871",
+    "files": 74
+  },
+  "fixture": {
+    "passed": true,
+    "report": "test-results/native-player-complete/report.json",
+    "report_sha256": "7e50e896450731755dfc3d007f178b53389276bbc59870ec632c52021d953886",
+    "build_ran": true,
+    "authoritative_states_compared": 26,
+    "comparison": "Exact complete checkpoints, snapshots and session data, including save/relaunch continuation",
+    "renderer_backend": "Metal",
+    "adapter": "Apple M5 Pro",
+    "presented_frames": 64,
+    "audio": {
+      "callbacks": 139,
+      "nonzero_samples": 97116,
+      "device_errors": 0,
+      "sample_rate": 48000,
+      "channels": 2
+    },
+    "corrupt_package_rejected": true,
+    "artifacts": {
+      "native_player": {
+        "bytes": 131172144,
+        "sha256": "4056ef403b3f37fa6b92752b0ab2593f13ed289db62d0a6d039ede53a269c1bc"
+      },
+      "native_replay": {
+        "bytes": 78175776,
+        "sha256": "02f87baa1bfacf0f92e4b7a14c3f1e61563122efbf0d699203c87419ea5a7619"
+      },
+      "wasm_source": {
+        "bytes": 18031931,
+        "sha256": "096b001dd4ad2e738b4b1fda3c2fab4117d930aaa4d8c2f9be960c5287f5e1b8"
+      },
+      "wasm_bound": {
+        "bytes": 18532557,
+        "sha256": "e2571e2a937ef6dc07b2722bcfd9183ba6e5407b25ce9133200f667fa0573c5f"
+      }
+    }
+  },
+  "os_input_and_visual_check": {
+    "passed": true,
+    "report": "test-results/native-player-physical-final/acceptance.json",
+    "report_sha256": "db932886c969d7014d438b6bc0b7c8c8b20784900d3589cdf464baed83c02f67",
+    "scope": "Real OS keyboard and pointer via native UI automation; visual camera/pause verification, no physical controller or acoustic measurement",
+    "physical_key_events": 18,
+    "physical_mouse_events": 2,
+    "missing_save_rejections": 1,
+    "save_load_scene_equal": true,
+    "confirmations": 1,
+    "visible_camera_preserved": true,
+    "pause_resume_title_observed": true,
+    "initial_cube_x": -1,
+    "saved_cube_x": -0.6000003814697266,
+    "runtime_report_sha256": "7d8ac16e884ec37fe19a10083ddabccd5153136ae45dbe5b2c5ed19a24e97298",
+    "screenshots": [
+      {
+        "path": "test-results/native-player-physical-final/saved.png",
+        "sha256": "57d7df5c079d06dc5f3bd50dbfb6d3c0ceb51082adc9d037b60c8478be46cf6d"
+      },
+      {
+        "path": "test-results/native-player-physical-final/loaded-paused.png",
+        "sha256": "7ca95d4b15adc0be0c64e5049bee90b288ee55487fc7f29811dc4da7bb0dbd8e"
+      }
+    ]
+  },
+  "public_exports": [
+    {
+      "passed": true,
+      "report": "test-results/native-export-builtin-20261017/report.json",
+      "report_sha256": "c3d02d9afda2186302b011df0c360197ca070c593d3a54474cd5bb756520fd11",
+      "kind": "bundled_native",
+      "backend": "native",
+      "checks": [
+        "public export produces a native package",
+        "receipt hashes account for every delivered file",
+        "existing output is never replaced",
+        "moved application verifies all packaged content",
+        "actual native Rust player presents the shared renderer on the OS GPU backend",
+        "native quick save survives process exit and relaunch from the moved package",
+        "load restores the exact complete paused checkpoint, snapshot and session",
+        "a third process resumes exactly one tick without overwriting the source save",
+        "corrupt packaged content is rejected before gameplay"
+      ],
+      "executable_sha256": "32eca8b5f581560df37c53841adfa96c1f0a050deb46a79aff183a050cbb4217"
+    },
+    {
+      "passed": true,
+      "report": "test-results/native-export-custom-verified/report.json",
+      "report_sha256": "af17e965ac9287d42d22cc6951842d1db31f23a7aed6ef2d2d7dcffd7a115b37",
+      "kind": "custom_native",
+      "backend": "native",
+      "checks": [
+        "public export produces a native package",
+        "receipt hashes account for every delivered file",
+        "existing output is never replaced",
+        "moved application verifies all packaged content",
+        "actual native Rust player presents the shared renderer on the OS GPU backend",
+        "native quick save survives process exit and relaunch from the moved package",
+        "load restores the exact complete paused checkpoint, snapshot and session",
+        "a third process resumes exactly one tick without overwriting the source save",
+        "corrupt packaged content is rejected before gameplay"
+      ],
+      "executable_sha256": "c22a295b4d915747c8d1a88a1fbd291d2b6d747f0f81eebe0be1cdab47a371d7",
+      "application_build": {
+        "build_id": "b30fc02e89edbbbc4768d4ad5afe2983e687195410a37e233636489a7c70810f",
+        "source_hash": "45f1fcb0f833570c21dd94098642d8840abfe4f862edea28d378338dc43c0af5"
+      }
+    },
+    {
+      "passed": true,
+      "report": "test-results/native-player-webview-regression/report.json",
+      "report_sha256": "8de7ec313dadfc13802dbf8b8cc02d0063c2de0426e4ffcfd4602b17e427540c",
+      "kind": "webview_regression",
+      "backend": "webgl",
+      "checks": [
+        "public export produces a native package",
+        "receipt hashes account for every delivered file",
+        "existing output is never replaced",
+        "moved application verifies all packaged content",
+        "actual native WebView renders and advances the packaged Wasm game",
+        "native save survives process exit and relaunch on a different origin",
+        "load restores the exact complete saved state",
+        "corrupt packaged content is rejected before gameplay"
+      ],
+      "executable_sha256": "ef673a1b6f0df3c4405cfbf01d742653985eb6ab9c70ca742277a08ae47b204a"
+    }
+  ],
+  "shared_renderer_browser_regression": {
+    "passed": true,
+    "report": "test-results/native-renderer-browser/report.json",
+    "report_sha256": "66a9dd0a2298d6fca985db02cf4367dce832477aaf1a4128fdf00a3422b7dc5a",
+    "backends": [
+      "webgpu",
+      "webgl"
+    ],
+    "browser": "155.0.8059.80",
+    "wasm_sha256": "7f3d7d023255259aa52bd0585a9e804505908ef40d5885341e52f3c454c18e0f",
+    "scope": "Actual GPU pixels and exact unchanged authoritative states. Ephemeral scene variants use the public Wasm constructor, with no project mutations. Primitive transparency, directional mask shadows, map roles, skinning and bounded local lights; not physical photometry or a performance benchmark."
+  },
+  "cargo_network_policy": {
+    "passed": true,
+    "report": "test-results/native-player-validation/network-policy.json",
+    "report_sha256": "0567a4bcce57701ab625db84cad848eaccd6e4137109bfd9c9da1c738078d744"
+  },
+  "focused_validation": [
+    {
+      "check": "Desktop native library tests",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-desktop-tests-complete.log",
+      "log_sha256": "e7c6914a42aa08958d5e959c1c62b51770a199dd6cb5eaf417231c7fb9b3209e",
+      "cases": 51
+    },
+    {
+      "check": "Native fixture save rejection/restoration test",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-fixture-test-complete.log",
+      "log_sha256": "51263c40a2689b715078bbeb927f5a5bd6c7ee4c44c8d9eb5353c1a39a08b9d2",
+      "cases": 1
+    },
+    {
+      "check": "Shared renderer tests and shader validation",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-renderer-tests-final.log",
+      "log_sha256": "d33423b7abd85bd9d887018d3ea9aa79393b9d845276a8e84f867ec9d72bc24c",
+      "cases": 74
+    },
+    {
+      "check": "Native wrapper build and dependency guard tests",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-wrapper-tests-complete.log",
+      "log_sha256": "77402d40f87a42659cfacb62035e0833e1ccbeab1a05f2a180ed40e4925d1e6e",
+      "cases": 8
+    },
+    {
+      "check": "Export tests, including bounded native verifier processes",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-cli-export-tests-final.log",
+      "log_sha256": "0575d732bd19082573c956c0dcd1baf4035e161dadf31b8c0113b8f59fe012cc",
+      "cases": 7
+    },
+    {
+      "check": "Export tests repeated after host-lock fix",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-cli-export-tests-complete.log",
+      "log_sha256": "4280a7956e01d46971edd26134165fc8a6f39c8fec655c2f2fd13f82a485ac48",
+      "cases": 6
+    },
+    {
+      "check": "Desktop native and shell Clippy",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-desktop-clippy-complete.log",
+      "log_sha256": "a93a825df29738fc8138828ac1949a1183a04c7cf33efc386fcde068f6bc18f9"
+    },
+    {
+      "check": "Renderer native Clippy",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-renderer-clippy.log",
+      "log_sha256": "03b2b444159657f4251354121952e4fae7e6c35e2562f59789da82a0e99d65f5"
+    },
+    {
+      "check": "Wasm renderer/binding Clippy",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-renderer-wasm-clippy.log",
+      "log_sha256": "105a4147f91a8beef3b44d7fe9dafffaf0da07b48b61bf8b30cca921f212208e"
+    },
+    {
+      "check": "CLI Clippy after host-lock fix",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-cli-clippy-complete.log",
+      "log_sha256": "ea015f239d4ffd58116a5652ea4fc7e9dcfc2baef95fbe06916a70c2c9cbfcfd"
+    },
+    {
+      "check": "Browser host checks",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-host-js-tests.log",
+      "log_sha256": "0f212d3114069e90e54ffdc026c05d034c762b63d3b5d4a700b65c84df7c6ccb",
+      "cases": 36
+    },
+    {
+      "check": "Formatting",
+      "passed": true,
+      "log": "test-results/native-player-validation/logs/native-format-complete.log",
+      "log_sha256": "f6f523fd6869aecb7fee709100df2ce7d06c56ca90d5d8481458d4e755aa1bbb"
+    }
+  ],
+  "fixes_verified_during_acceptance": [
+    "Input capture releases without losing the next fresh key press; short focus changes and accumulated scrolling remain ordered.",
+    "Same-scene load preserves fallback camera framing; pause state and nonfatal save errors remain visible in the title.",
+    "New audio sources await producer initialization; audio callback errors are bounded diagnostics.",
+    "Custom native wrappers filter metadata to the actual host and permit host-only dependency versions without rebinding game dependencies.",
+    "Verification and export helper subprocess groups are stopped from finally on success, failure and timeout."
+  ],
+  "storage": {
+    "sdk_target_allocated_bytes": 5448638464,
+    "retained_test_results_allocated_bytes": 5243039744,
+    "free_bytes": 540401164288,
+    "custom_fixture_cleanup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/player-controls/starter",
+      "apply": true,
+      "remove": [
+        {
+          "path": ".engine/target",
+          "allocated_bytes": 1139957760
+        },
+        {
+          "path": ".engine/desktop-target",
+          "allocated_bytes": 1481302016
+        }
+      ],
+      "retained_builds": [
+        "7196fd743bfb06309c0113d9bf84733cedf2bf4bb5218fe110f365c0549277fd",
+        "b30fc02e89edbbbc4768d4ad5afe2983e687195410a37e233636489a7c70810f"
+      ],
+      "warnings": [],
+      "estimated_reclaim_bytes": 2621259776,
+      "removed": [
+        ".engine/target",
+        ".engine/desktop-target"
+      ]
+    },
+    "sdk_release_cache_cleanup": {
+      "scope": "Finished SDK release compiler caches; retained dev CLI, fixtures, reports, bindings, saves and exports",
+      "removed": [
+        {
+          "path": "target/wasm32-unknown-unknown/release",
+          "allocated_bytes_before": 1724776448
+        },
+        {
+          "path": "target/aarch64-apple-darwin/release",
+          "allocated_bytes_before": 1235042304
+        }
+      ]
+    },
+    "policy": "Retain sources, reports, saves, bindings and exported packages; remove only idle owned compiler caches. No target directory copied into evidence."
+  },
+  "limits": [
+    "Actual execution verified only on macOS arm64; Windows source support is not Windows device acceptance.",
+    "No GPU pixel or device audio sample parity, acoustic measurement, controller coverage or speedup claim.",
+    "Native gamepads/touch, typed form widgets/IME, authored-font shaping, segmented audio streams, independent audio speed and DSP/rooms/occlusion are unsupported and rejected at admission.",
+    "Paged tile/terrain assets are unsupported in native admission; world assets are preloaded.",
+    "Native export currently needs the matching web build for shared content staging; delivered native payload contains no JavaScript/Wasm runtime.",
+    "Unsigned host-architecture packages; no signing, notarization, installer or cross-compilation claim.",
+    "Raw local reports and generated exports are ignored; this compact record pins their hashes and recorded scope."
+  ]
+}

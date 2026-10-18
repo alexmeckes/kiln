@@ -3,6 +3,7 @@
 use super::{
     BuildProfile,
     output::{CaptureBuffer, CaptureMetadata, CapturedOutput},
+    progress::{PhaseProgress, emit},
     target_directory,
 };
 use crate::CliError;
@@ -30,6 +31,15 @@ pub(super) enum CargoPhase {
 }
 
 impl CargoPhase {
+    fn name(self) -> &'static str {
+        match self {
+            Self::NativeBuild => "native_build",
+            Self::WasmBuild => "wasm_build",
+            Self::DesktopBuild => "desktop_build",
+            Self::RustTests => "rust_tests",
+        }
+    }
+
     fn failure(self) -> (&'static str, &'static str) {
         match self {
             Self::NativeBuild | Self::WasmBuild | Self::DesktopBuild => {
@@ -42,6 +52,8 @@ impl CargoPhase {
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct CargoMessageStats {
+    pub fresh_artifacts: u64,
+    pub compiled_artifacts: u64,
     pub oversized_lines: u64,
     pub invalid_utf8_lines: u64,
     pub malformed_json_lines: u64,
@@ -80,6 +92,8 @@ pub(super) struct CargoArtifacts {
     pub native: Option<PathBuf>,
     pub wasm: Option<PathBuf>,
     pub desktop: Option<PathBuf>,
+    pub android: Option<PathBuf>,
+    pub ios: Option<PathBuf>,
     pub report: CargoReport,
 }
 
@@ -90,16 +104,35 @@ impl CargoArtifacts {
         if message["reason"] != "compiler-artifact" {
             return;
         }
+        if message["fresh"] == true {
+            self.report.messages.fresh_artifacts += 1;
+        } else if message["fresh"] == false {
+            self.report.messages.compiled_artifacts += 1;
+        }
         match message["target"]["name"].as_str() {
             Some("engine_project") => {
                 if let Some(path) = message["executable"].as_str() {
                     self.native = Some(path.into());
                 }
             }
-            Some("engine-game") => {
+            Some("engine-game" | "engine-native") => {
                 if let Some(path) = message["executable"].as_str() {
                     self.desktop = Some(path.into());
                 }
+            }
+            Some("engine-ios") => {
+                if let Some(path) = message["executable"].as_str() {
+                    self.ios = Some(path.into());
+                }
+            }
+            Some("engine_android") => {
+                self.android = message["filenames"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(PathBuf::from)
+                    .find(|path| path.extension().is_some_and(|extension| extension == "so"));
             }
             Some("engine_project_web") => {
                 self.wasm = message["filenames"]
@@ -159,6 +192,7 @@ fn run_command_with_reader(
     phase: CargoPhase,
     start_stderr: impl FnOnce(ChildStderr) -> std::io::Result<JoinHandle<CapturedOutput>>,
 ) -> Result<CargoArtifacts, CliError> {
+    let _progress = PhaseProgress::start(phase.name());
     let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -201,6 +235,10 @@ fn run_command_with_reader(
     artifacts.report.stderr = stderr_thread.join().unwrap_or_else(|_| {
         CaptureBuffer::new(CAPTURE_BYTES).finish(Some("Cargo stderr reader panicked".into()))
     });
+    emit(
+        json!({"phase":phase,"status":"artifacts", "fresh_artifacts":artifacts.report.messages.fresh_artifacts,
+        "compiled_artifacts":artifacts.report.messages.compiled_artifacts}),
+    );
     let status = status.map_err(|error| {
         CliError::new(
             "cargo_wait",
@@ -365,6 +403,18 @@ fn parse_line(bytes: &[u8], artifacts: &mut CargoArtifacts, diagnostics: &mut Ve
 mod tests {
     use super::*;
     use std::{fs, io::Cursor};
+
+    #[test]
+    fn compiler_records_distinguish_reused_and_compiled_artifacts() {
+        let mut artifacts = CargoArtifacts::default();
+        for fresh in [true, true, false] {
+            artifacts.observe(&json!({"reason":"compiler-artifact","fresh":fresh}));
+        }
+        artifacts.observe(&json!({"reason":"build-finished","fresh":false}));
+        artifacts.observe(&json!({"reason":"compiler-artifact"}));
+        assert_eq!(artifacts.report.messages.fresh_artifacts, 2);
+        assert_eq!(artifacts.report.messages.compiled_artifacts, 1);
+    }
 
     fn fixture(source: &str) -> tempfile::TempDir {
         let project = tempfile::tempdir().unwrap();

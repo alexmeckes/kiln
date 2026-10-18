@@ -34,6 +34,8 @@ pub struct JointConstraint {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum JointConstraintKind {
+    /// Minimal world-normal tilt preserving the animated heading.
+    AlignNormal { normal: [f32; 3], axis: [f32; 3] },
     /// Rotate a joint-local unit axis toward an external world target point.
     Aim { target: String, axis: [f32; 3] },
     /// Copy the external target's world orientation, converted to joint-local.
@@ -77,7 +79,13 @@ fn validate(value: &JointConstraint) -> Result<(), String> {
         return Err("Constraint requires canonical rig/joint/target UUIDs and weight 0..1".into());
     }
     match &value.kind {
-        JointConstraintKind::Aim { axis, .. }
+        JointConstraintKind::AlignNormal { normal, .. }
+            if !Vec3::from_array(*normal).is_finite()
+                || (Vec3::from_array(*normal).length_squared() - 1.).abs() > 0.0001 =>
+        {
+            return Err("Normal must be a finite unit world vector".into());
+        }
+        JointConstraintKind::Aim { axis, .. } | JointConstraintKind::AlignNormal { axis, .. }
             if !Vec3::from_array(*axis).is_finite()
                 || (Vec3::from_array(*axis).length_squared() - 1.).abs() > 0.0001 =>
         {
@@ -123,12 +131,22 @@ fn validate_state(value: &JointConstraintState) -> Result<(), String> {
             "Constraint state requires bounded targets, tick and normalized rotations".into(),
         );
     }
+    if let JointConstraintKind::AlignNormal { normal, .. } = value.sampled.kind
+        && value.target_in_rig
+            != (Quat::from_array(value.target_rotation_in_rig) * Vec3::from_array(normal))
+                .to_array()
+    {
+        return Err(
+            "Normal constraint target disagrees with its sampled inverse rig rotation".into(),
+        );
+    }
     Ok(())
 }
 fn bindings(
     nodes: &Nodes,
     constraints: &[(String, JointConstraint)],
     ik: &[TwoBoneIk],
+    body: &[crate::FullBodyIk],
 ) -> Result<(), String> {
     if constraints.len() > 128 {
         return Err("At most 128 joint constraints per scene".into());
@@ -184,6 +202,14 @@ fn bindings(
         }
         // Applying an orientation constraint above the end effector would undo
         // the positional solver and invalidate its reach/error observations.
+        for modifier in body.iter().filter(|i| i.rig == c.rig) {
+            for effector in &modifier.effectors {
+                let tip = effector.chain.last().ok_or("Empty full-body chain")?;
+                if ancestors(nodes, tip)?.iter().skip(1).any(|a| *a == c.joint) {
+                    return Err("Orientation constraints cannot move ancestors of full-body effectors; tip orientation is supported".into());
+                }
+            }
+        }
         for chain in ik.iter().filter(|i| i.rig == c.rig) {
             if ancestors(nodes, &chain.middle_joint)?.contains(&c.joint.as_str()) {
                 return Err("Orientation constraints cannot move an IK root/middle or their ancestors; tip orientation is supported".into());
@@ -209,7 +235,12 @@ fn definitions(world: &EngineWorld) -> Result<Vec<(String, JointConstraint)>, St
         .iter()
         .map(|id| world.get::<TwoBoneIk>(id).unwrap().clone())
         .collect();
-    bindings(&world_nodes(world), &result, &ik)?;
+    let body: Vec<_> = world
+        .query::<crate::FullBodyIk>()
+        .iter()
+        .map(|id| world.get::<crate::FullBodyIk>(id).unwrap().clone())
+        .collect();
+    bindings(&world_nodes(world), &result, &ik, &body)?;
     result.sort_by(|a, b| (a.1.order, &a.0).cmp(&(b.1.order, &b.0)));
     Ok(result)
 }
@@ -238,6 +269,13 @@ fn solve(
         .rotation
     };
     let rotation = match &c.kind {
+        JointConstraintKind::AlignNormal { axis, .. } => (parent_rotation.inverse()
+            * crate::ik::rotation_between(
+                current.rotation * Vec3::from_array(*axis),
+                Vec3::from_array(state.target_in_rig),
+            )
+            * current.rotation)
+            .normalize(),
         JointConstraintKind::Aim { axis, .. } => {
             let delta = Vec3::from_array(state.target_in_rig) - current.position;
             if delta.length_squared() < 1e-12 {
@@ -305,6 +343,12 @@ pub(crate) fn prepare(
                     .transform_point3(matrix.transform_point3(Vec3::ZERO))
                     .to_array(),
                 (rig_rotation * rotation).normalize().to_array(),
+            )
+        } else if let JointConstraintKind::AlignNormal { normal, .. } = c.kind {
+            let rotation = rig_rotation.normalize();
+            (
+                (rotation * Vec3::from_array(normal)).to_array(),
+                rotation.to_array(),
             )
         } else {
             ([0.; 3], Quat::IDENTITY.to_array())
@@ -394,6 +438,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
         let mut nodes = Nodes::new();
         let mut constraints = Vec::new();
         let mut ik = Vec::new();
+        let mut body = Vec::new();
         for (id, e) in &scene.entities {
             let decode = |key: &str| e.components.get(key).cloned();
             if let Some(value) = decode(JOINT_CONSTRAINT) {
@@ -401,6 +446,9 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                     id.clone(),
                     serde_json::from_value(value).map_err(|e| e.to_string())?,
                 ));
+            }
+            if let Some(value) = decode(crate::FULL_BODY_IK) {
+                body.push(serde_json::from_value(value).map_err(|e| e.to_string())?);
             }
             if let Some(value) = decode(crate::TWO_BONE_IK) {
                 ik.push(serde_json::from_value(value).map_err(|e| e.to_string())?);
@@ -421,7 +469,7 @@ fn validate_scene(scene: &Scene) -> Vec<Diagnostic> {
                 },
             );
         }
-        bindings(&nodes, &constraints, &ik)
+        bindings(&nodes, &constraints, &ik, &body)
     };
     read()
         .err()
@@ -432,7 +480,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<JointConstraint>(JOINT_CONSTRAINT,json!({
         "entity_references":["/rig","/joint","/kind/target"],
         "description":"Post-IK joint orientation constraints in (order, UUID) order. Aim unit axis, copy external orientation, or rest-relative XYZ Euler limits. External nonanimated targets; cannot move IK chain roots/middles/ancestors. Max 128 per scene,32 per rig.",
-        "fields":{"rig":"UUID","joint":"UUID","order":"u16, stable sorting key","kind":{"tag":"kind","variants":{"aim":{"target":"UUID","axis":"unit local vector"},"copy_rotation":{"target":"UUID"},"rotation_limit":{"minimum":"XYZ radians [-pi,pi]","maximum":"XYZ radians [-pi,pi]"}}},"weight":"0..1, default1","enabled":"bool, defaulttrue"}
+        "fields":{"rig":"UUID","joint":"UUID","order":"u16, stable sorting key","kind":{"tag":"kind","variants":{"align_normal":{"normal":"unit world vector","axis":"unit local axis; shortest tilt preserves heading"},"aim":{"target":"UUID","axis":"unit local vector"},"copy_rotation":{"target":"UUID"},"rotation_limit":{"minimum":"XYZ radians [-pi,pi]","maximum":"XYZ radians [-pi,pi]"}}},"weight":"0..1, default1","enabled":"bool, defaulttrue"}
     }),validate)?;
     builder.register_component::<JointConstraintState>(JOINT_CONSTRAINT_STATE,json!({"scope":"runtime","requires":[JOINT_CONSTRAINT],"description":"Captured external targets and reconstructed input/output local rotations; exact replay validates solved poses."}),validate_state)?;
     builder

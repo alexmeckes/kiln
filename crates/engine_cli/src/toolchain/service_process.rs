@@ -160,6 +160,35 @@ impl ServiceChild {
         Self::spawn_command(command, mode, io::stderr())
     }
 
+    pub(super) fn spawn_network(
+        request: ServiceRequest<'_>,
+        scene: &str,
+        tickets: &Path,
+        view: Option<&Path>,
+        proxy: Option<&Path>,
+    ) -> Result<Self, CliError> {
+        let mut command = Command::new(request.native);
+        command
+            .args(["network-serve", "--project"])
+            .arg(request.project)
+            .args([
+                "--scene",
+                scene,
+                "--port",
+                &request.port.to_string(),
+                "--web",
+            ])
+            .arg(request.web)
+            .arg("--tickets")
+            .arg(tickets);
+        if let Some(view) = view {
+            command.arg("--view").arg(view);
+        }
+        if let Some(proxy) = proxy {
+            command.arg("--proxy").arg(proxy);
+        }
+        Self::spawn_command(command, ServiceMode::Serve, io::stderr())
+    }
     fn spawn_command<W: Write + Send + 'static>(
         mut command: Command,
         mode: ServiceMode,

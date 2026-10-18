@@ -95,7 +95,10 @@ pub(crate) fn execute_with_application(
     factory: Option<engine_runtime::ApplicationFactory>,
 ) -> Result<serde_json::Value, CliError> {
     let _attestation = ApplicationEntryAttestation::enter(factory.is_some());
-    if matches!(&cli.command, Command::ChangeJobWorker { .. }) {
+    if matches!(
+        &cli.command,
+        Command::ChangeJobWorker { .. } | Command::Verify(_) | Command::TestSuite { .. }
+    ) {
         return execute(cli);
     }
     if matches!(&cli.command, Command::DebugWorker { parent_watch: true }) {
@@ -113,6 +116,32 @@ mod tests {
 
     fn forbidden_factory() -> Result<engine_core::EngineBuilder, String> {
         panic!("Detached coordinator must not invoke the game factory");
+    }
+
+    #[test]
+    fn verification_does_not_install_the_game_factory() {
+        let temporary = tempfile::tempdir().unwrap();
+        let cli = Cli::try_parse_from([
+            "engine",
+            "verify",
+            "--project",
+            temporary.path().to_str().unwrap(),
+            "--output",
+            "unused",
+        ])
+        .unwrap();
+        assert!(execute_with_application(cli, Some(forbidden_factory)).is_err());
+        let cli = Cli::try_parse_from([
+            "engine",
+            "test-suite",
+            "--project",
+            temporary.path().to_str().unwrap(),
+        ])
+        .unwrap();
+        assert_eq!(
+            execute_with_application(cli, Some(forbidden_factory)).unwrap()["case_count"],
+            0
+        );
     }
 
     fn empty_factory() -> Result<engine_core::EngineBuilder, String> {

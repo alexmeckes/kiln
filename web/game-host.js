@@ -13,9 +13,12 @@ export class GameHost extends AudioDevice {
       onAudioError = () => {},
       assetUrl = (id) => `./assets/${id}`,
       pointerWorld = () => null,
+      inspectAudio = null,
+      decodeFlac = null,
+      decodeCompressed = null,
     } = {},
   ) {
-    super({ onError: onAudioError, assetUrl });
+    super({ onError: onAudioError, assetUrl, inspectAudio, decodeFlac, decodeCompressed });
     const audioError = (error) =>
       this.reportAudio('context_failed', error?.message || String(error));
     this.canvas = canvas;
@@ -24,6 +27,7 @@ export class GameHost extends AudioDevice {
     this.assetUrl = assetUrl;
     this.pointerWorld = pointerWorld;
     this.pointer = null;
+    this.captureResetPending = false;
     this.pointerButtons = new Set();
     this.keys = new Set();
     this.keysPressed = new Set();
@@ -45,12 +49,24 @@ export class GameHost extends AudioDevice {
       ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) ||
       event.target?.isContentEditable;
     window.addEventListener('keydown', (event) => {
-      if (!this.enabled || editing(event)) return;
+      if (editing(event)) return;
+      // The player may route a registered pause command while gameplay input is
+      // disabled. Rust still maps the physical sample to its logical action.
+      if (this.onControlSample?.({ keys: [event.code] }, event.repeat)) {
+        this.keys.delete(event.code);
+        this.keysPressed.delete(event.code);
+        event.preventDefault();
+        return;
+      }
+      if (!this.enabled) return;
       if (this.ui.keyDown(event)) {
         this.keys.delete(event.code);
         this.keysPressed.delete(event.code);
         return;
       }
+      // A repeat arriving after capture loss must not resurrect a cleared key.
+      // Only a fresh keydown can establish ownership of a held gameplay key.
+      if (event.repeat && !this.keys.has(event.code)) return;
       this.keys.add(event.code);
       if (!event.repeat) this.keysPressed.add(event.code);
       if (!event.repeat) this.unlockAudio().catch(audioError);
@@ -134,8 +150,9 @@ export class GameHost extends AudioDevice {
       this.onError(error);
     }
   }
-  configure(scene) {
-    this.configureAudio(scene);
+  configure(scene, transition = null) {
+    if (transition) this.transitionAudio(transition);
+    else this.configureAudio(scene);
     this.ui.reset();
     this.clearInput();
     this.keyboardCodes.clear();
@@ -168,6 +185,7 @@ export class GameHost extends AudioDevice {
     }
   }
   clearInput() {
+    this.captureResetPending = true;
     this.ui.clearInput();
     this.keys.clear();
     this.keysPressed.clear();
@@ -179,10 +197,11 @@ export class GameHost extends AudioDevice {
     this.pulses = {};
   }
   pulse(action, value = 1) {
+    if (this.onControlAction?.(action, value)) return;
     this.pulses[action] = value;
   }
-  sample() {
-    const pads = Array.from(navigator.getGamepads?.() || [])
+  sampleGamepads() {
+    return Array.from(navigator.getGamepads?.() || [])
       .slice(0, 8)
       .map((pad) =>
         pad
@@ -196,6 +215,9 @@ export class GameHost extends AudioDevice {
             }
           : { buttons: [], axes: [] },
       );
+  }
+  sample() {
+    const pads = this.sampleGamepads();
     this.ui.gamepads(
       pads,
       performance.now(),
@@ -235,7 +257,16 @@ export class GameHost extends AudioDevice {
     for (const [action, value] of Object.entries(this.pulses))
       result.actions[action] = clamp((result.actions[action] || 0) + value, -1, 1);
     this.pulses = {};
-    const messages = this.ui.widgets.messages();
+    const resetCapture = this.captureResetPending && simulation.has_input_contexts?.();
+    const messages = this.ui.widgets.messages(resetCapture ? 31 : 32);
+    if (resetCapture) {
+      messages.unshift({
+        channel: 'engine.input_capture_reset@1',
+        entity: '00000000-0000-0000-0000-000000000000',
+        payload: {},
+      });
+    }
+    this.captureResetPending = false;
     if (messages.length) result.messages = messages;
     return result;
   }
@@ -244,7 +275,10 @@ export class GameHost extends AudioDevice {
     this.clearInput();
     this.ui.reset();
   }
-  update(snapshot, { simulation, running = false, playing = false, camera = null } = {}) {
+  update(
+    snapshot,
+    { simulation, running = false, audioRunning = running, playing = false, camera = null } = {},
+  ) {
     this.enabled = playing && running;
     if (!playing) {
       this.layer.hidden = true;
@@ -254,7 +288,7 @@ export class GameHost extends AudioDevice {
     this.layer.hidden = false;
     this.syncInputMaps(snapshot.scene);
     this.renderUi(snapshot.scene, simulation);
-    this.updateAudio(snapshot, { running, playing, camera });
+    this.updateAudio(snapshot, { running: audioRunning, playing, camera });
   }
   renderUi(scene, simulation) {
     this.ui.render(scene, simulation);

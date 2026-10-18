@@ -24,7 +24,10 @@ pub fn platform(position: [f32; 3], scale: [f32; 3], moving: bool, one_way: bool
     entity.components.get_mut(RIGID_BODY2D).unwrap()["lock_rotation"] = json!(true);
     entity.components.insert(
         CHARACTER_PLATFORM2D.into(),
-        json!(CharacterPlatform2d { one_way }),
+        json!(CharacterPlatform2d {
+            one_way,
+            ..Default::default()
+        }),
     );
     entity
 }

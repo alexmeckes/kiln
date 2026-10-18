@@ -5,6 +5,8 @@ use engine_model::{AssetKind, AssetPathSegment, AssetReferenceDeclaration};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+#[path = "particles_dynamics.rs"]
+mod dynamics;
 #[path = "particles_presentation.rs"]
 mod presentation;
 #[path = "particles_preview.rs"]
@@ -13,9 +15,12 @@ mod preview;
 mod runtime;
 #[path = "particles_sampling.rs"]
 mod sampling;
+pub use dynamics::{
+    ParticleCollisionHit, ParticleCollisionQuery, ParticleQuery2d, ParticleQuery3d,
+};
 #[path = "particles_validation.rs"]
 mod validation;
-pub use presentation::{extract_particles, particle_texture_ids};
+pub use presentation::{extract_particles, particle_mesh_ids, particle_texture_ids};
 pub use preview::{ParticlePreview, preview_particles};
 pub use runtime::{
     emit_particles, pause_particles, play_particles, restart_particles, stop_particles,
@@ -120,6 +125,46 @@ pub struct ParticleTexture {
     pub looped: bool,
 }
 
+/// Point sweeps against completed physics geometry; VFX never applies impulses.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleCollision {
+    pub dimension: crate::PerceptionDimension,
+    pub response: ParticleCollisionResponse,
+    pub restitution: f32,
+    pub friction: f32,
+    pub max_hits: u32,
+    pub memberships: u32,
+    pub filter: u32,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleCollisionResponse {
+    Bounce,
+    Kill,
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticleTrigger {
+    Collision,
+    Death,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleSubEmitter {
+    pub trigger: ParticleTrigger,
+    pub target: String,
+    pub count: u32,
+}
+/// Historical physical observations are saved explicitly, separate from birth sampling.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleMotion {
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub hits: u32,
+}
+
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct ParticleEmitter {
@@ -143,11 +188,15 @@ pub struct ParticleEmitter {
     pub velocity_max: [f32; 3],
     /// World axes for world simulation, emitter-local axes for local simulation.
     pub acceleration: [f32; 3],
+    pub collision: Option<ParticleCollision>,
+    pub sub_emitters: Vec<ParticleSubEmitter>,
     pub size: Vec<ParticleSizeKey>,
     pub color: Vec<ParticleColorKey>,
     pub rotation: [f32; 2],
     pub angular_velocity: [f32; 2],
     pub texture: Option<ParticleTexture>,
+    pub mesh: Option<String>,
+    pub soft_distance: f32,
     pub blend: ParticleBlend,
     pub layer: i32,
 }
@@ -171,6 +220,8 @@ impl Default for ParticleEmitter {
             velocity_min: [-1., 0., -1.],
             velocity_max: [1., 2., 1.],
             acceleration: [0., -9.8, 0.],
+            collision: None,
+            sub_emitters: Vec::new(),
             size: vec![
                 ParticleSizeKey {
                     time: 0.,
@@ -194,6 +245,8 @@ impl Default for ParticleEmitter {
             rotation: [0.; 2],
             angular_velocity: [0.; 2],
             texture: None,
+            mesh: None,
+            soft_distance: 0.,
             blend: ParticleBlend::Alpha,
             layer: 0,
         }
@@ -215,6 +268,8 @@ pub struct Particle {
     pub born_elapsed_ticks: u64,
     pub age_ticks: u32,
     pub lifetime_ticks: u32,
+    #[serde(default)]
+    pub motion: Option<ParticleMotion>,
     /// Maps authored spawn position/velocity into the selected simulation space.
     pub birth_frame: [[f32; 4]; 4],
 }
@@ -234,6 +289,8 @@ pub struct ParticleState {
     pub emitted: u64,
     pub dropped: u64,
     pub expired: u64,
+    pub sub_emitted: u64,
+    pub sub_dropped: u64,
     pub particles: Vec<Particle>,
     pub pending: Vec<ParticleBurst>,
 }
@@ -251,6 +308,10 @@ pub struct ParticleRenderInstance {
     pub color: [f32; 4],
     pub uv_rect: [f32; 4],
     pub texture: Option<String>,
+    #[serde(default)]
+    pub mesh: Option<String>,
+    #[serde(default)]
+    pub soft_distance: f32,
     pub dimension: ParticleDimension,
     pub blend: ParticleBlend,
     pub layer: i32,
@@ -260,6 +321,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<ParticleEmitter>(PARTICLE_EMITTER, json!({
         "description":"Pooled fixed-tick effects; read-only render projection. Spawn distributions are emitter-local. World acceleration uses world axes. Size is world metres.",
         "requires":["engine.transform3d@1"],
+        "entity_references":["/sub_emitters/*/target"],
         "limits":{"emitters":MAX_PARTICLE_EMITTERS,"capacity_per_emitter":MAX_PARTICLES_PER_EMITTER,"sum_capacities":MAX_WORLD_PARTICLES,"pending_bursts":MAX_PARTICLE_BURSTS},
         "fields": {
             "capacity":{"type":"integer","minimum":1,"maximum":MAX_PARTICLES_PER_EMITTER,"default":256},
@@ -277,23 +339,33 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "velocity_shape":{"tag":"kind","default":{"kind":"box"},"variants":{"box":"uses velocity_min/max","cone":{"axis":"components -1..1, length at least 0.001, normalized at sampling","half_angle_radians":"0..pi","speed":"ordered 0..100 range"}},"description":"Cone requires default velocity_min/max and samples uniform solid angle independently of the position shape."},
             "velocity_min":{"type":"number_array","length":3},"velocity_max":{"type":"number_array","length":3},
             "acceleration":{"type":"number_array","length":3},
+            "collision":{"type":"object_or_null","description":"World-space point sweeps: dimension xy/xyz, response bounce/kill, restitution/friction 0..1, max_hits 1..16, memberships/filter u32. At most 512 reserved colliding particles/world. At most one sweep/hit per particle/tick; bounce discards unused tick displacement."},
+            "sub_emitters":{"type":"array","max_length":2,"items":{"trigger":"collision/death","target":"emitter UUID","count":"1..16"},"description":"Acyclic references, delivered after the complete particle update for next-tick admission. Full target queues drop requests with source receipts."},
             "size":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"0..100 world metres"}},
             "color":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"linear RGBA 0..1"}},
             "rotation":{"type":"number_array","length":2},"angular_velocity":{"type":"number_array","length":2},
             "texture":{"type":"object_or_null","fields":{"asset":"sha256 PNG/JPEG","columns":"1..64","rows":"1..64","frame_ticks":"1..3600","looped":"boolean"}},
+            "mesh":{"type":"string_or_null","format":"sha256","description":"Static GLB particle geometry, uniform world scale from size and world Z spin. Replaces quad; no skin/morph/atlas/additive/soft fade. At most 256 reserved mesh particles per world."},
+            "soft_distance":{"type":"number","minimum":0,"maximum":100,"default":0,"description":"Billboard alpha fade distance in view-depth metres from opaque surfaces."},
             "blend":{"enum":["alpha","additive"],"default":"alpha"},
             "layer":{"type":"integer","minimum":-10000,"maximum":10000,"default":0}
         }
     }),validate_particle_emitter)?;
     builder.register_component_asset_references(
         PARTICLE_EMITTER,
-        vec![AssetReferenceDeclaration::new(
-            AssetKind::Texture,
-            vec![
-                AssetPathSegment::optional_field("texture"),
-                AssetPathSegment::field("asset"),
-            ],
-        )],
+        vec![
+            AssetReferenceDeclaration::new(
+                AssetKind::Mesh,
+                vec![AssetPathSegment::optional_field("mesh")],
+            ),
+            AssetReferenceDeclaration::new(
+                AssetKind::Texture,
+                vec![
+                    AssetPathSegment::optional_field("texture"),
+                    AssetPathSegment::field("asset"),
+                ],
+            ),
+        ],
     )?;
     builder.register_component::<ParticleState>(PARTICLE_STATE,json!({
         "scope":"runtime","requires":[PARTICLE_EMITTER],

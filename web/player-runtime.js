@@ -13,6 +13,40 @@ export async function loadRenderAssets(
       throw new DOMException('The runtime installation was superseded', 'AbortError');
   };
   checkCurrent();
+  if (simulation.needs_chunk_pages?.()) {
+    const planJson = simulation.chunk_page_plan_json();
+    const plan = JSON.parse(planJson);
+    const assets = [
+      ...new Set([...plan.owners, ...(plan.terrain || [])].flatMap((owner) => owner.assets)),
+    ].sort();
+    if (assets.length > 512) throw new Error('Chunk delivery exceeds its asset bound');
+    const pages = {};
+    let total = 0;
+    for (const id of assets) {
+      if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('Invalid chunk content identity');
+      checkCurrent();
+      const response = await fetch(assetUrl(id), { signal: options.signal });
+      if (!response.ok) throw new Error(`Chunk page ${id} failed: HTTP ${response.status}`);
+      const terrainPage = (plan.terrain || []).some((owner) => owner.assets.includes(id));
+      const bytes = await readBounded(response, terrainPage ? 2 * 1024 * 1024 : 64 * 1024);
+      total += bytes.byteLength;
+      if (total > 8 * 1024 * 1024) throw new Error('Chunk delivery exceeds 8 MiB');
+      pages[id] = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    }
+    checkCurrent();
+    let candidate = simulation.chunk_pages_candidate(planJson, JSON.stringify(pages));
+    try {
+      if (candidate.needs_chunk_pages()) throw new Error('Incomplete chunk page admission');
+      await loadRenderAssets(renderer, candidate, assetUrl, options);
+      checkCurrent();
+      renderer.draw(candidate);
+      const consumed = candidate;
+      candidate = null;
+      simulation.activate_chunk_pages(consumed);
+    } finally {
+      candidate?.free();
+    }
+  }
   await prepareMeasuredUiFonts(simulation, options);
   checkCurrent();
   // Programs declare texture dependencies. Resolve textures only after program
@@ -27,7 +61,11 @@ export async function loadRenderAssets(
     for (const id of JSON.parse(renderer[missing](simulation))) {
       if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('Invalid content-addressed render asset');
       checkCurrent();
-      const bytes = await loadAssetBytes(id, assetUrl(id), options.signal);
+      const bytes = options.preloader
+        ? await options.preloader.read(id, assetUrl(id), options.signal)
+        : options.loadBytes
+          ? await options.loadBytes(id, options.signal)
+          : await loadAssetBytes(id, assetUrl(id), options.signal);
       checkCurrent();
       const metadata = JSON.parse((await renderer[method](id, new Uint8Array(bytes))) || '{}');
       checkCurrent();
@@ -45,11 +83,679 @@ export async function loadRenderAssets(
   }
 }
 
-export async function loadAssetBytes(id, url, signal) {
+// Verified encoded bytes only: prefetch must never reserve GPU resources, run
+// destination startup, or advance/freeze the active simulation. Renderer admission
+// still owns decoded/GPU limits and retains active + candidate dependencies.
+export class WorldAssetPreloader {
+  constructor({
+    assetUrl = (id) => `./assets/${id}`,
+    programDependencies,
+    maxBytes = 64 * 1024 * 1024,
+    maxAssetBytes = 32 * 1024 * 1024,
+    concurrency = 2,
+    renderContext = null,
+    createResourceLedger = null,
+  } = {}) {
+    if (
+      !Number.isSafeInteger(maxBytes) ||
+      maxBytes < 1 ||
+      maxBytes > 64 * 1024 * 1024 ||
+      !Number.isSafeInteger(maxAssetBytes) ||
+      maxAssetBytes < 1 ||
+      maxAssetBytes > 32 * 1024 * 1024 ||
+      maxAssetBytes > maxBytes ||
+      !Number.isInteger(concurrency) ||
+      concurrency < 1 ||
+      concurrency > 2
+    )
+      throw new Error('Invalid world preload budget');
+    this.createResourceLedger = createResourceLedger;
+    this.shared = null;
+    this.assetUrl = assetUrl;
+    this.programDependencies = programDependencies;
+    this.maxBytes = maxBytes;
+    this.maxAssetBytes = maxAssetBytes;
+    this.concurrency = concurrency;
+    this.renderContext = renderContext;
+    this.stager = new WorldRenderStager();
+    this.readyAssets = new Map();
+    this.cache = new Map();
+    this.pending = new Map();
+    this.bytes = 0;
+    this.reserved = 0;
+    this.generation = 0;
+    this.controller = null;
+    this.task = Promise.resolve();
+    this.report = { phase: 'idle', total: 0, ready: 0, deferred: 0, errors: [] };
+    this.hits = 0;
+  }
+  status() {
+    const resources = this.shared?.status();
+    return {
+      ...this.report,
+      errors: [...this.report.errors],
+      resident_bytes: this.bytes,
+      reserved_bytes: this.reserved,
+      max_bytes: this.maxBytes,
+      in_flight: this.pending.size,
+      cache_entries: this.cache.size,
+      cache_hits: this.hits,
+      render_staging: this.stager.status(),
+      ...(resources
+        ? {
+            resources,
+            resident_bytes: resources.resident_encoded,
+            reserved_bytes: resources.reserved_encoded,
+            in_flight: resources.in_flight,
+          }
+        : {}),
+    };
+  }
+  cancel({ clear = false } = {}) {
+    this.stager.cancel({ clear });
+    this.generation++;
+    this.shared?.cancel(clear);
+    this.controller?.abort();
+    this.controller = null;
+    this.report = { phase: 'cancelled', total: 0, ready: 0, deferred: 0, errors: [] };
+    if (clear && !this.shared) {
+      this.cache.clear();
+      this.bytes = 0;
+    }
+    // Reservations survive abort until the actual reader settles. A new run waits
+    // for that settlement, so repeated cancellation cannot multiply allocations.
+  }
+  refresh(owner) {
+    try {
+      const plan = owner?.world_preload_plan_json?.();
+      const parsed = plan ? JSON.parse(plan) : null;
+      const loading = this.start(parsed);
+      if (parsed && this.renderContext) {
+        const context = this.renderContext(owner);
+        if (context?.renderer)
+          this.stager.start(parsed, loading, this, context.renderer, [
+            owner,
+            ...(context.retained || []),
+          ]);
+      }
+      return loading;
+    } catch (error) {
+      this.cancel();
+      this.report = {
+        phase: 'failed',
+        total: 0,
+        ready: 0,
+        deferred: 0,
+        errors: [String(error).slice(0, 600)],
+      };
+      return this.task;
+    }
+  }
+  start(plan) {
+    if (this.createResourceLedger) {
+      this.shared ||= new SharedResourceLoader(this);
+      return this.shared.start(plan);
+    }
+    this.cancel();
+    if (!plan) {
+      this.stager.cancel({ clear: true });
+      this.report.phase = 'idle';
+      return this.task;
+    }
+    const validId = (id) => typeof id === 'string' && /^[0-9a-f]{64}$/.test(id);
+    if (
+      !Array.isArray(plan.assets) ||
+      plan.assets.length > 4096 ||
+      plan.assets.some(
+        (asset) =>
+          !validId(asset.id) || !['mesh', 'texture', 'material_program'].includes(asset.kind),
+      )
+    )
+      throw new Error('Invalid world preload plan');
+    const generation = this.generation;
+    const readyAssets = (this.readyAssets = new Map());
+    const controller = (this.controller = new AbortController());
+    const report = (this.report = {
+      phase: 'loading',
+      world_revision: plan.world_revision,
+      active_scene: plan.active_scene,
+      total: 0,
+      ready: 0,
+      deferred: 0,
+      errors: [],
+    });
+    const current = () => generation === this.generation && !controller.signal.aborted;
+    const queue = [],
+      seen = new Set(),
+      pinned = new Set();
+    const enqueue = (asset) => {
+      const key = `${asset.kind}:${asset.id}`;
+      if (seen.has(key)) return;
+      if (!validId(asset.id) || seen.size >= 4096)
+        throw new Error('Preload dependency limit exceeded');
+      seen.add(key);
+      pinned.add(asset.id);
+      queue.push(asset);
+      report.total++;
+    };
+    plan.assets.forEach(enqueue);
+    const reserve = () => {
+      const fits = () =>
+        this.bytes + this.reserved + this.maxAssetBytes <= this.maxBytes &&
+        this.cache.size + this.pending.size < 4096;
+      for (const [id, bytes] of this.cache) {
+        if (fits()) break;
+        if (!pinned.has(id)) {
+          this.cache.delete(id);
+          this.bytes -= bytes.byteLength;
+        }
+      }
+      if (!fits()) return false;
+      this.reserved += this.maxAssetBytes;
+      return true;
+    };
+    const worker = async () => {
+      while (current() && queue.length) {
+        const asset = queue.shift();
+        try {
+          let bytes = this.cache.get(asset.id);
+          if (!bytes) {
+            // Another kind may already be fetching this same immutable hash.
+            const existing = this.pending.get(asset.id);
+            if (existing) bytes = await existing;
+            else {
+              // A sibling reader may release a conservative reservation shortly.
+              // Wait before declaring a budget miss; otherwise the first small
+              // response could cause every queued asset to be skipped.
+              let admitted = reserve();
+              while (!admitted && current() && this.pending.size) {
+                await Promise.race(
+                  [...this.pending.values()].map((request) => request.catch(() => {})),
+                );
+                if (current()) admitted = reserve();
+              }
+              if (!current()) return;
+              if (!admitted) {
+                report.deferred++;
+                continue;
+              }
+              let loading;
+              try {
+                loading = loadAssetBytes(
+                  asset.id,
+                  this.assetUrl(asset.id),
+                  controller.signal,
+                  this.maxAssetBytes,
+                );
+                this.pending.set(asset.id, loading);
+                bytes = await loading;
+                if (!current()) return;
+                this.cache.set(asset.id, bytes);
+                this.bytes += bytes.byteLength;
+              } finally {
+                if (this.pending.get(asset.id) === loading) this.pending.delete(asset.id);
+                this.reserved -= this.maxAssetBytes;
+              }
+            }
+          }
+          if (!current()) return;
+          if (asset.kind === 'material_program') {
+            if (!this.programDependencies)
+              throw new Error('Material program dependency inspector is unavailable');
+            for (const id of this.programDependencies(new Uint8Array(bytes)))
+              enqueue({ id, kind: 'texture' });
+          }
+          report.ready++;
+          readyAssets.set(`${asset.kind}:${asset.id}`, asset);
+        } catch (error) {
+          if (!current()) return;
+          if (report.errors.length < 16)
+            report.errors.push(`${asset.id.slice(0, 12)}: ${error.message || error}`.slice(0, 600));
+          report.deferred++;
+        }
+      }
+    };
+    const previous = this.task;
+    this.task = (async () => {
+      // With no outstanding readers, publish requests synchronously so immediate
+      // foreground admission shares them. Only canceled readers holding actual
+      // reservations need a settlement barrier before a replacement can start.
+      if (this.pending.size) await previous.catch(() => {});
+      if (!current()) return;
+      await Promise.all(Array.from({ length: this.concurrency }, worker));
+      if (current()) report.phase = report.deferred ? 'partial' : 'ready';
+    })();
+    return this.task;
+  }
+  async read(id, url, signal) {
+    if (this.createResourceLedger) {
+      this.shared ||= new SharedResourceLoader(this);
+      return this.shared.read(id, url, signal);
+    }
+    signal?.throwIfAborted();
+    const pending = this.pending.get(id);
+    let bytes = this.cache.get(id);
+    if (!bytes && pending) {
+      // Foreground work shares the fetch, but cancelling a transition must not
+      // cancel other consumers. Its own generation still guards GPU admission.
+      let abort;
+      try {
+        bytes = await Promise.race([
+          pending,
+          new Promise((_, reject) => {
+            abort = () => reject(new DOMException('Superseded admission', 'AbortError'));
+            signal?.addEventListener('abort', abort, { once: true });
+            if (signal?.aborted) abort();
+          }),
+        ]);
+      } catch {
+        signal?.throwIfAborted();
+        // Speculation is optional. Foreground admission can retry a failed fetch.
+      } finally {
+        if (abort) signal?.removeEventListener('abort', abort);
+      }
+    }
+    signal?.throwIfAborted();
+    if (bytes) {
+      this.hits++;
+      return bytes;
+    }
+    return loadAssetBytes(id, url, signal);
+  }
+}
+
+// Fetches are device work. Rust owns pins, tickets, reservations and eviction;
+// no browser promise or in-flight reader is serialized into game saves.
+class SharedResourceLoader {
+  constructor(host) {
+    this.host = host;
+    this.ledger = host.createResourceLedger(host.maxBytes, 0, host.concurrency);
+    this.jobs = new Map();
+    this.urls = new Map();
+    this.readSerial = 0;
+  }
+  status() {
+    return JSON.parse(this.ledger.status_json());
+  }
+  request(id) {
+    return { id, encoded: this.host.maxAssetBytes, decoded: 0 };
+  }
+  reconcile() {
+    const retained = new Set(JSON.parse(this.ledger.retained_json()));
+    for (const id of this.host.cache.keys()) if (!retained.has(id)) this.host.cache.delete(id);
+    const status = this.status();
+    this.host.bytes = status.resident_encoded;
+    const entries = new Set(status.entries.map((entry) => entry.id));
+    for (const id of this.urls.keys()) {
+      if (!this.jobs.has(id) && !entries.has(id)) this.urls.delete(id);
+    }
+  }
+  cancel(clear) {
+    this.ledger.release('warm');
+    // Foreground readers have separate owners. A cancelled speculative plan
+    // cannot abort a fetch that an admitted foreground reader still needs.
+    if (clear) this.ledger.trim();
+    this.abortUnowned();
+    this.reconcile();
+  }
+  abortUnowned() {
+    for (const job of this.jobs.values())
+      if (this.ledger.cancelled(job.ticket)) job.controller.abort();
+  }
+  pump() {
+    for (;;) {
+      const text = this.ledger.next_json();
+      this.reconcile();
+      if (!text) break;
+      const ticket = JSON.parse(text);
+      const id = ticket.request.id;
+      const controller = new AbortController();
+      const job = { ticket: text, controller, promise: null };
+      job.promise = (async () => {
+        let bytes, failure;
+        try {
+          bytes = await loadAssetBytes(
+            id,
+            this.urls.get(id) || this.host.assetUrl(id),
+            controller.signal,
+            this.host.maxAssetBytes,
+          );
+        } catch (error) {
+          failure = String(error).slice(0, 600);
+        }
+        const accepted = this.ledger.settle(text, bytes?.byteLength || 0, 0, failure);
+        if (accepted) this.host.cache.set(id, bytes);
+        this.jobs.delete(id);
+        this.host.pending.delete(id);
+        this.reconcile();
+      })();
+      this.jobs.set(id, job);
+      this.host.pending.set(id, job.promise);
+    }
+  }
+  async progress(signal) {
+    signal?.throwIfAborted();
+    this.pump();
+    if (!this.jobs.size) return false;
+    let abort;
+    try {
+      await Promise.race([
+        ...[...this.jobs.values()].map((job) => job.promise),
+        new Promise((_, reject) => {
+          abort = () => reject(new DOMException('Superseded admission', 'AbortError'));
+          signal?.addEventListener('abort', abort, { once: true });
+          if (signal?.aborted) abort();
+        }),
+      ]);
+    } finally {
+      if (abort) signal?.removeEventListener('abort', abort);
+    }
+    return true;
+  }
+  start(plan) {
+    this.host.cancel();
+    const generation = this.host.generation;
+    const current = () => this.host.generation === generation;
+    const ready = (this.host.readyAssets = new Map());
+    const report = (this.host.report = {
+      phase: plan ? 'loading' : 'idle',
+      total: 0,
+      ready: 0,
+      deferred: 0,
+      errors: [],
+    });
+    if (!plan) return this.host.task;
+    if (!Array.isArray(plan.assets) || plan.assets.length > 4096)
+      throw new Error('Invalid world preload plan');
+    const assets = new Map();
+    const add = (asset) => {
+      if (
+        typeof asset.id !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(asset.id) ||
+        !['mesh', 'texture', 'material_program'].includes(asset.kind)
+      )
+        throw new Error('Invalid preload asset');
+      assets.set(`${asset.kind}:${asset.id}`, asset);
+      if (assets.size > 4096) throw new Error('Preload dependency capacity exceeded');
+    };
+    plan.assets.forEach(add);
+    report.world_revision = plan.world_revision;
+    report.active_scene = plan.active_scene;
+    this.host.task = (async () => {
+      try {
+        while (current()) {
+          const requested = new Set([...assets.values()].map((a) => a.id));
+          this.ledger.own('warm', JSON.stringify([...requested].map((id) => this.request(id))), 2);
+          for (const [key, asset] of assets) {
+            if (ready.has(key) || !this.host.cache.has(asset.id)) continue;
+            if (asset.kind === 'material_program') {
+              if (!this.host.programDependencies)
+                throw new Error('Material program dependency inspector is unavailable');
+              for (const id of this.host.programDependencies(
+                new Uint8Array(this.host.cache.get(asset.id)),
+              ))
+                add({ id, kind: 'texture' });
+            }
+            ready.set(key, asset);
+          }
+          report.total = assets.size;
+          report.ready = ready.size;
+          // Newly discovered program textures acquire ownership on the next pass.
+          if ([...assets.values()].some((a) => !requested.has(a.id))) continue;
+          if (ready.size === assets.size) {
+            report.phase = 'ready';
+            break;
+          }
+          if (!(await this.progress())) {
+            report.deferred = assets.size - ready.size;
+            report.errors = this.status()
+              .entries.filter(
+                (entry) => entry.error && [...assets.values()].some((a) => a.id === entry.id),
+              )
+              .slice(0, 16)
+              .map((entry) => entry.error);
+            report.phase = 'partial';
+            break;
+          }
+        }
+      } catch (error) {
+        if (current()) {
+          report.phase = 'failed';
+          report.errors = [String(error).slice(0, 600)];
+        }
+      }
+    })();
+    return this.host.task;
+  }
+  async read(id, url, signal) {
+    signal?.throwIfAborted();
+    if (this.readSerial === Number.MAX_SAFE_INTEGER)
+      throw new Error('Resource reader identity exhausted');
+    const shared = this.host.cache.has(id) || this.jobs.has(id);
+    const owner = `read:${++this.readSerial}`;
+    this.ledger.own(owner, JSON.stringify([this.request(id)]), 0);
+    this.urls.set(id, url);
+    try {
+      // A foreground retry is explicit; speculative failures never retry per frame.
+      if (this.status().entries.find((entry) => entry.id === id)?.phase === 'failed')
+        this.ledger.retry(id);
+      while (!this.ledger.ready(owner)) {
+        const failure = this.status().entries.find((entry) => entry.id === id)?.error;
+        if (failure) throw new Error(failure);
+        if (!(await this.progress(signal))) {
+          this.ledger.release('warm');
+          this.abortUnowned();
+          if (!(await this.progress(signal)))
+            throw new Error('Resource budget is pinned by other owners');
+        }
+      }
+      signal?.throwIfAborted();
+      if (shared) this.host.hits++;
+      return this.host.cache.get(id);
+    } finally {
+      this.ledger.release(owner);
+      this.abortUnowned();
+    }
+  }
+}
+
+// Staging shares the ordinary renderer's limits, while a separate reference set
+// protects both active assets and completed speculative work. One operation runs
+// per yielded browser turn. A single decoder/upload is not preemptible; timings
+// make that limit visible rather than promising a frame-time guarantee.
+const renderStaging = new WeakMap();
+const emptyReferences = () => ({ meshes: [], textures: [], programs: [] });
+function mergedReferences(base, extra) {
+  return Object.fromEntries(
+    ['meshes', 'textures', 'programs'].map((kind) => [
+      kind,
+      [...new Set([...base[kind], ...extra[kind]])],
+    ]),
+  );
+}
+function yieldRenderWork() {
+  return new Promise((resolve) => {
+    if (globalThis.requestAnimationFrame) requestAnimationFrame(() => setTimeout(resolve, 0));
+    else setTimeout(resolve, 0);
+  });
+}
+export class WorldRenderStager {
+  constructor({
+    yieldWork = yieldRenderWork,
+    maxAssets = 16,
+    maxSourceBytes = 16 * 1024 * 1024,
+  } = {}) {
+    if (
+      !Number.isInteger(maxAssets) ||
+      maxAssets < 1 ||
+      maxAssets > 16 ||
+      !Number.isSafeInteger(maxSourceBytes) ||
+      maxSourceBytes < 1 ||
+      maxSourceBytes > 16 * 1024 * 1024
+    )
+      throw new Error('Invalid render staging budget');
+    this.yieldWork = yieldWork;
+    this.maxAssets = maxAssets;
+    this.maxSourceBytes = maxSourceBytes;
+    this.generation = 0;
+    this.record = null;
+    this.renderer = null;
+    this.operation = null;
+    this.pipeline = null;
+    this.task = Promise.resolve();
+    this.report = { phase: 'idle', ready: 0, deferred: 0, errors: [] };
+  }
+  status() {
+    const assetsReady = this.record
+      ? Object.entries(this.record.warm).every(([kind, ids]) =>
+          ids.every((id) =>
+            this.renderer.has_render_asset(
+              { meshes: 'mesh', textures: 'texture', programs: 'material_program' }[kind],
+              id,
+            ),
+          ),
+        )
+      : false;
+    const pipelineReady =
+      !this.pipeline || Boolean(this.renderer.render_pipeline_hint_ready?.(this.pipeline));
+    return {
+      ...this.report,
+      errors: [...this.report.errors],
+      device_ready: this.report.phase === 'ready' && assetsReady && pipelineReady,
+    };
+  }
+  cancel({ clear = false } = {}) {
+    this.generation++;
+    this.report = { ...this.report, phase: 'cancelled' };
+    if (clear && this.record) {
+      this.pipeline = null;
+      this.record.warm = emptyReferences();
+      this.renderer.retain_render_assets(JSON.stringify(this.record.base));
+      this.renderer.discard_render_pipeline_hints?.();
+    }
+  }
+  async suspend() {
+    this.cancel();
+    // Foreground admission waits only for a currently running device operation,
+    // never all speculative downloads or future yielded work.
+    await this.operation?.catch(() => {});
+  }
+  start(plan, loading, preloader, renderer, owners) {
+    this.cancel({ clear: true });
+    this.renderer = renderer;
+    this.record = null;
+    if (!renderer.has_render_asset || !renderer.prepare_render_pipeline_hint) {
+      this.report = { phase: 'unavailable', ready: 0, deferred: 0, errors: [] };
+      return this.task;
+    }
+    const record = { base: emptyReferences(), warm: emptyReferences() };
+    this.record = record;
+    renderStaging.set(renderer, record);
+    retainRenderAssets(renderer, owners);
+    const generation = this.generation;
+    const current = () => this.generation === generation;
+    const report = (this.report = {
+      phase: 'waiting',
+      ready: 0,
+      deferred: 0,
+      errors: [],
+      source_bytes: 0,
+      total_ms: 0,
+      longest_operation_ms: 0,
+      pipelines_ready: 0,
+    });
+    const measure = async (operation) => {
+      const begin = performance.now();
+      let pending;
+      try {
+        pending = Promise.resolve(operation());
+        this.operation = pending;
+        await pending;
+      } finally {
+        if (this.operation === pending) this.operation = null;
+        const elapsed = performance.now() - begin;
+        report.total_ms += elapsed;
+        report.longest_operation_ms = Math.max(report.longest_operation_ms, elapsed);
+      }
+    };
+    const failure = (error) => {
+      report.deferred++;
+      if (report.errors.length < 16)
+        report.errors.push(String(error.message || error).slice(0, 600));
+    };
+    this.task = (async () => {
+      await loading;
+      if (!current()) return;
+      report.phase = 'preparing';
+      const assets = [...preloader.readyAssets.values()];
+      // Programs may reference textures; preload already expanded/verified them.
+      assets.sort((a, b) => a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id));
+      for (const asset of assets) {
+        await this.yieldWork();
+        if (!current()) return;
+        const bytes = preloader.cache.get(asset.id);
+        if (
+          !bytes ||
+          report.ready >= this.maxAssets ||
+          report.source_bytes + bytes.byteLength > this.maxSourceBytes
+        ) {
+          report.deferred++;
+          continue;
+        }
+        const key = { mesh: 'meshes', texture: 'textures', material_program: 'programs' }[
+          asset.kind
+        ];
+        try {
+          if (!renderer.has_render_asset(asset.kind, asset.id)) {
+            const method = {
+              mesh: 'import_glb',
+              texture: 'import_texture',
+              material_program: 'import_material_program',
+            }[asset.kind];
+            await measure(() => renderer[method](asset.id, new Uint8Array(bytes)));
+          }
+          if (!current()) return;
+          record.warm[key].push(asset.id);
+          report.source_bytes += bytes.byteLength;
+          report.ready++;
+        } catch (error) {
+          if (!current()) return;
+          failure(error);
+        }
+      }
+      const pipelines = plan.render_pipelines || [];
+      // The renderer retains active + manual + one candidate target set. Warm
+      // only one hint rather than churning or evicting the active configuration.
+      if (pipelines.length) {
+        await this.yieldWork();
+        if (!current()) return;
+        try {
+          await measure(() => renderer.prepare_render_pipeline_hint(JSON.stringify(pipelines[0])));
+          if (!current()) return;
+          this.pipeline = JSON.stringify(pipelines[0]);
+          report.pipelines_ready = 1;
+        } catch (error) {
+          if (current()) failure(error);
+        }
+        report.deferred += pipelines.length - 1;
+      }
+      if (current())
+        report.phase = report.deferred || preloader.report.deferred ? 'partial' : 'ready';
+    })().catch((error) => {
+      if (current()) {
+        failure(error);
+        report.phase = 'partial';
+      }
+    });
+    return this.task;
+  }
+}
+
+export async function loadAssetBytes(id, url, signal, maximum = 32 * 1024 * 1024) {
   if (!/^[0-9a-f]{64}$/.test(id)) throw new Error('Invalid content-addressed render asset');
   const response = await fetch(url, { signal });
   if (!response.ok) throw new Error(`Asset ${id.slice(0, 12)} failed to load (${response.status})`);
-  const bytes = await readBounded(response, 32 * 1024 * 1024);
+  const bytes = await readBounded(response, maximum);
   if (!globalThis.crypto?.subtle)
     throw new Error('Asset integrity verification requires HTTPS or localhost');
   const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
@@ -138,8 +844,11 @@ export function retainRenderAssets(renderer, simulations) {
     references.textures.forEach((id) => textures.add(id));
     (references.programs || []).forEach((id) => programs.add(id));
   }
+  const references = { meshes: [...meshes], textures: [...textures], programs: [...programs] };
+  const staged = renderStaging.get(renderer);
+  if (staged) staged.base = references;
   renderer.retain_render_assets(
-    JSON.stringify({ meshes: [...meshes], textures: [...textures], programs: [...programs] }),
+    JSON.stringify(staged ? mergedReferences(references, staged.warm) : references),
   );
 }
 
@@ -151,16 +860,19 @@ export async function admitPreparedScene({
   token,
   assetUrl,
   retained = [],
+  preloader,
   onImport,
   onActivated,
   submit = (candidate) => renderer.draw(candidate),
 }) {
   const status = sessionStatus(owner);
   if (status.phase !== 'prepared') return false;
+  if (preloader?.stager) await preloader.stager.suspend();
+  if (!token.isCurrent()) throw new DOMException('Superseded transition', 'AbortError');
   let candidate = owner.take_prepared(status.epoch);
   try {
     retainRenderAssets(renderer, [owner, candidate, ...retained]);
-    await loadRenderAssets(renderer, candidate, assetUrl, { ...token, onImport });
+    await loadRenderAssets(renderer, candidate, assetUrl, { ...token, onImport, preloader });
     if (!token.isCurrent()) throw new DOMException('Superseded transition', 'AbortError');
     configureGameCamera(renderer, candidate);
     submit(candidate);
@@ -211,8 +923,10 @@ export function configureGameCamera(renderer, simulation) {
 }
 
 export async function readBounded(response, maximum) {
-  if (Number(response.headers.get('content-length')) > maximum)
+  if (Number(response.headers.get('content-length')) > maximum) {
+    await response.body?.cancel().catch(() => {});
     throw new Error('Runtime asset exceeds its byte limit');
+  }
   if (!response.body) throw new Error('Runtime asset has no response body');
   const reader = response.body.getReader();
   const chunks = [];
@@ -481,6 +1195,7 @@ export class FixedStepAccounting {
   constructor() {
     this.accepted = 0;
     this.ticks = 0;
+    this.pausedSamples = 0;
     this.clamped = 0;
     this.overloaded = 0;
     this.resetDiscarded = 0;
@@ -492,8 +1207,9 @@ export class FixedStepAccounting {
     this.accepted += Math.max(0, acceptedSeconds);
     this.clamped += Math.max(0, elapsedSeconds - acceptedSeconds);
   }
-  consume() {
-    this.ticks++;
+  consume(paused = false) {
+    if (paused) this.pausedSamples++;
+    else this.ticks++;
   }
   exclude(seconds) {
     this.excluded += Math.max(0, seconds);
@@ -523,12 +1239,13 @@ export class FixedStepAccounting {
     }
   }
   report(accumulatorSeconds) {
-    const consumed = this.ticks / 60;
+    const consumed = (this.ticks + this.pausedSamples) / 60;
     const remainder = Math.max(0, accumulatorSeconds);
     return {
       scope: 'RAF fixed-step loop only; direct tool/manual steps are excluded',
       wall_accepted_seconds: this.accepted,
       simulated_ticks: this.ticks,
+      paused_domain_samples: this.pausedSamples,
       consumed_seconds: consumed,
       accumulator_seconds: remainder,
       clamp_discarded_seconds: this.clamped,
@@ -547,7 +1264,7 @@ export class FixedStepAccounting {
 
 // Session preparation can fail after the authoritative fixed tick succeeded.
 // Account that tick even when action_step throws; validation-only failures consume none.
-export function observeFixedTick(simulation, step, consumed) {
+export function observeFixedTick(simulation, step, consumed, pausedSample = false) {
   const before = simulation.current_tick?.();
   let succeeded = false;
   try {
@@ -557,8 +1274,85 @@ export function observeFixedTick(simulation, step, consumed) {
   } finally {
     const after = simulation.current_tick?.();
     if (
-      Number.isSafeInteger(before) && Number.isSafeInteger(after) ? after === before + 1 : succeeded
+      Number.isSafeInteger(before) && Number.isSafeInteger(after)
+        ? after === before + 1 || (pausedSample && succeeded && after === before)
+        : succeeded
     )
       consumed();
   }
+}
+
+// One bounded optional detail request per renderer. Base geometry remains drawable
+// and simulation never waits for this presentation-only work.
+const meshStreams = new WeakMap();
+export function meshStreamingStatus(renderer) {
+  const state = meshStreams.get(renderer);
+  return state
+    ? { phase: state.phase, requested: [...state.requested], error: state.error }
+    : { phase: 'idle', requested: [], error: null };
+}
+export function updateMeshStreaming(
+  renderer,
+  simulation,
+  assetUrl = (id) => `./assets/${id}`,
+  options = {},
+) {
+  if (!renderer?.streaming_mesh_assets) return;
+  let state = meshStreams.get(renderer);
+  if (!state) {
+    state = { phase: 'idle', requested: [], error: null, failed: null, owner: simulation };
+    meshStreams.set(renderer, state);
+  }
+  if (state.phase === 'loading') return;
+  if ((!options.isCurrent || options.isCurrent()) && renderer.render_asset_ids) {
+    const owners = options.simulations?.() || [simulation];
+    const signature = owners
+      .filter(Boolean)
+      .map((owner) => renderer.render_asset_ids(owner))
+      .join('|');
+    if (signature !== state.retained) {
+      retainRenderAssets(renderer, owners);
+      state.retained = signature;
+    }
+  }
+  const requested = JSON.parse(renderer.streaming_mesh_assets(simulation)).sort().slice(0, 16);
+  const signature = requested.join(',');
+  if (!requested.length || (state.owner === simulation && state.failed === signature)) return;
+  state.owner = simulation;
+  state.phase = 'loading';
+  state.requested = requested;
+  const current = () => (!options.isCurrent || options.isCurrent()) && !options.signal?.aborted;
+  const check = () => {
+    if (!current()) throw new DOMException('Mesh detail request superseded', 'AbortError');
+  };
+  state.promise = (async () => {
+    let bytes = 0;
+    for (const id of requested) {
+      check();
+      const data = options.loadBytes
+        ? await options.loadBytes(id, options.signal)
+        : await loadAssetBytes(id, assetUrl(id), options.signal);
+      bytes += data.byteLength;
+      if (bytes > 32 * 1024 * 1024) throw new Error('Mesh detail batch exceeds 32 MiB');
+      check();
+      renderer.import_glb(id, new Uint8Array(data));
+      renderer.validate_streaming_meshes?.(simulation);
+    }
+    check();
+    // The caller supplies every live/candidate owner when another admission is active.
+    retainRenderAssets(renderer, options.simulations?.() || [simulation]);
+    state.phase = 'idle';
+    state.failed = null;
+    state.error = null;
+  })().catch((error) => {
+    if (!current() || error.name === 'AbortError') {
+      state.phase = 'idle';
+      return;
+    }
+    state.phase = 'failed';
+    state.failed = signature;
+    state.error = String(error);
+    if (options.onError) options.onError(error);
+    else console.warn('Optional mesh detail failed; resident geometry retained', error);
+  });
 }

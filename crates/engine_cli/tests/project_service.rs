@@ -236,11 +236,15 @@ impl Fixture {
             "player-runtime.js",
             "game-host.js",
             "game-host-audio.js",
+            "audio-reverb.js",
+            "audio-stretch.js",
             "game-host-ui.js",
             "game-host-widgets.js",
             "desktop-storage.js",
             "progress-storage.js",
             "progress-panel.js",
+            "progress-cloud.js",
+            "progress-cloud-panel.js",
             "pkg/engine_web.js",
         ] {
             fs::write(web.join(file), "/* runtime fixture */").unwrap();
@@ -390,6 +394,8 @@ fn cli_and_project_inspect_share_runtime_catalog_and_composition_diagnostics() {
         let mut cli = engine_cli::execute(engine_cli::Cli {
             command: engine_cli::Command::Inspect {
                 scene: fixture.root.join(relative),
+                project: None,
+                source_only: false,
             },
         })
         .unwrap();
@@ -1366,4 +1372,129 @@ fn default_web_export_still_matches_http_and_mcp() {
     let rejected: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(rejected["ok"], false, "{rejected}");
     assert!(!fixture.root.join("exports/unknown").exists());
+}
+
+#[test]
+fn decals_and_dormant_mesh_particles_export_typed_assets_with_original_guards() {
+    let fixture = Fixture::new();
+    let mesh = fixture.project.import_asset(&triangle_glb()).unwrap()["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let texture = fixture
+        .project
+        .import_asset(include_bytes!("../../../test-assets/particles/atlas.png"))
+        .unwrap()["asset_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let emitter = "de000000-0000-4000-8000-000000000003";
+    let request=fixture.request("expanded-effects",vec![
+        json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Receiver","parent":null,"components":{"engine.transform3d@1":transform(),"engine.shape@1":{"kind":"box","color":[1,1,1]}}}}),
+        json!({"op":"entity.create","entity_id":CHILD,"entity":{"label":"Mark","parent":null,"components":{"engine.transform3d@1":transform(),engine_model::DECAL:{"receiver":PARENT,"texture":texture,"size":[1,1,1],"color":[1,1,1,1],"normal_cos":0.2,"offset":0.001}}}}),
+        json!({"op":"entity.create","entity_id":emitter,"entity":{"label":"Dormant mesh effect","parent":null,"components":{"engine.transform3d@1":transform(),engine_features::PARTICLE_EMITTER:{"mesh":mesh,"capacity":8,"autoplay":false}}}}),
+    ]);
+    let receipt = fixture.apply(request.clone()).unwrap();
+    assert_eq!(fixture.apply(request).unwrap(), receipt);
+    let before = fs::read(fixture.root.join("scenes/test.scene.json")).unwrap();
+    let missing=fixture.request("missing-mesh",vec![json!({"op":"component.set","entity_id":emitter,"component":engine_features::PARTICLE_EMITTER,"pointer":"/mesh","expected":mesh,"value":"f".repeat(64)})]);
+    assert_eq!(fixture.apply(missing).unwrap_err().code, "asset_not_found");
+    assert_eq!(
+        before,
+        fs::read(fixture.root.join("scenes/test.scene.json")).unwrap()
+    );
+    let output = fixture.root.join("exports/effects");
+    let exported = fixture
+        .project
+        .export("scenes/test.scene.json", &fixture.web, &output)
+        .unwrap();
+    for asset in [mesh, texture] {
+        assert!(
+            exported["manifest"]["assets"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(asset))
+        );
+        assert!(output.join("assets").join(asset).is_file());
+    }
+}
+#[allow(dead_code)]
+#[path = "../../engine_physics/examples/support/physical_characters.rs"]
+mod physical_fixture;
+#[test]
+fn physical_rig_and_vehicle_publish_as_one_guarded_closed_group() {
+    let fixture = Fixture::new();
+    let scene = physical_fixture::scene();
+    let ops = scene
+        .entities
+        .into_iter()
+        .map(|(id, entity)| json!({"op":"entity.create","entity_id":id,"entity":entity}))
+        .collect();
+    let request = fixture.request("physical-group", ops);
+    let receipt = fixture.apply(request.clone()).unwrap();
+    assert_eq!(fixture.apply(request).unwrap(), receipt);
+    let before = fs::read(fixture.root.join("scenes/test.scene.json")).unwrap();
+    let invalid=fixture.request("open-ragdoll",vec![json!({"op":"component.set","entity_id":physical_fixture::RIG_ID,"component":engine_physics::RAGDOLL,"pointer":"/constraints","expected":[physical_fixture::JOINT_ID],"value":[]})]);
+    assert!(fixture.apply(invalid).is_err());
+    assert_eq!(
+        before,
+        fs::read(fixture.root.join("scenes/test.scene.json")).unwrap()
+    );
+    let invalid=fixture.request("invalid-chassis",vec![json!({"op":"component.set","entity_id":physical_fixture::CAR,"component":engine_physics::RIGID_BODY,"pointer":"/kind","expected":"dynamic","value":"kinematic"})]);
+    assert!(fixture.apply(invalid).is_err());
+    assert_eq!(
+        before,
+        fs::read(fixture.root.join("scenes/test.scene.json")).unwrap()
+    );
+}
+#[test]
+fn network_ownership_is_guarded_and_optional_host_module_exports() {
+    let fixture = Fixture::new();
+    fs::write(
+        fixture.web.join("network-host.js"),
+        "// production network adapter fixture",
+    )
+    .unwrap();
+    fs::write(
+        fixture.web.join("network-view-runtime.js"),
+        "// authenticated view asset adapter fixture",
+    )
+    .unwrap();
+    let request=fixture.request("network-owner",vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Owned entity","components":{"engine.transform3d@1":transform(),engine_runtime::network::NETWORK_OWNER:{"peer":"alice"}}}})]);
+    let receipt = fixture.apply(request.clone()).unwrap();
+    assert_eq!(fixture.apply(request).unwrap(), receipt);
+    let before = fixture.inspected();
+    let invalid=fixture.request("invalid-peer",vec![json!({"op":"component.set","entity_id":PARENT,"component":engine_runtime::network::NETWORK_OWNER,"pointer":"/peer","expected":"alice","value":"invalid peer"})]);
+    assert!(fixture.apply(invalid).is_err());
+    assert_eq!(fixture.inspected(), before);
+    let output = fixture.root.join("exports/network");
+    fixture
+        .project
+        .export("scenes/test.scene.json", &fixture.web, &output)
+        .unwrap();
+    assert_eq!(
+        fs::read(output.join("network-host.js")).unwrap(),
+        fs::read(fixture.web.join("network-host.js")).unwrap()
+    );
+    assert_eq!(
+        fs::read(output.join("network-view-runtime.js")).unwrap(),
+        fs::read(fixture.web.join("network-view-runtime.js")).unwrap()
+    );
+}
+
+#[test]
+fn network_visibility_has_guarded_authoring_and_rejects_invalid_audiences() {
+    let fixture = Fixture::new();
+    let request=fixture.request("network-visibility",vec![json!({"op":"entity.create","entity_id":PARENT,"entity":{"label":"Private-aware entity","components":{"engine.transform3d@1":transform(),engine_runtime::network::NETWORK_OWNER:{"peer":"alice"},engine_runtime::network::NETWORK_VISIBILITY:{"audience":"owner","presentation":true,"groups":1}}}})]);
+    let receipt = fixture.apply(request.clone()).unwrap();
+    assert_eq!(fixture.apply(request.clone()).unwrap(), receipt);
+    let before = fixture.inspected();
+    let bad=fixture.request("bad-visibility",vec![json!({"op":"component.set","entity_id":PARENT,"component":engine_runtime::network::NETWORK_VISIBILITY,"pointer":"/audience","expected":"owner","value":"everyone_even_private"})]);
+    assert!(fixture.apply(bad).is_err());
+    assert_eq!(fixture.inspected(), before);
+    let changed=fixture.request("public-visibility",vec![json!({"op":"component.set","entity_id":PARENT,"component":engine_runtime::network::NETWORK_VISIBILITY,"pointer":"/audience","expected":"owner","value":"public"})]);
+    fixture.apply(changed).unwrap();
+    let mut stale = request;
+    stale["request_id"] = json!("stale-visibility");
+    assert!(fixture.apply(stale).is_err());
 }

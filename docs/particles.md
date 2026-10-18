@@ -218,9 +218,10 @@ are bounded to ±1,000, velocity/acceleration to ±100, sizes to 0–100 and RGB
 0–1. Frames must be finite invertible affine matrices bounded to ±100,000;
 presentation positions are bounded to ±10,000,000.
 
-This milestone provides CPU-simulated, GPU-batched quads. It does not add particle
-collision, trails/ribbons, mesh particles, soft depth fading, sub-emitters,
-lighting/shadows, GPU simulation or cross-build save migration.
+Collisions, sub-emitters, mesh particles, soft depth fading and surface decals
+are described in [expanded effects](effects-expansion.md). Ribbons have their
+separate [trail contract](trails.md). GPU simulation and cross-build exact-save
+migration are not provided.
 
 ## Verification
 
@@ -276,3 +277,5 @@ target/debug/engine export --project . --scene examples/particles3d.scene.json -
 
 The [acceptance record](particles-acceptance.json) retains build identities,
 guarded game publication evidence, browser/save checks and measured costs.
+
+[Weighted transparency](area-transparency.md) optionally replaces center sorting for nonadditive 3D meshes, billboard particles and billboard trails. Additive effects follow resolve; XY painter ordering is unchanged. Shared triangle, radiance, device and target-memory limits apply.

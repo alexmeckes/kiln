@@ -5,12 +5,21 @@ use rapier2d::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-top-down-once-v6";
+pub(crate) const BACKEND: &str = "rapier2d-0.36.0-parry2d-0.31.1-f32-enhanced-determinism-postcard1-geometry-joints-tile-surfaces-breakable-rope-lifecycle-activation-v9";
 type Pair = (String, String);
 
+fn default_enabled() -> bool {
+    true
+}
+fn is_enabled(value: &bool) -> bool {
+    *value
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct BodyLink {
+    #[serde(default = "default_enabled", skip_serializing_if = "is_enabled")]
+    pub enabled: bool,
+    pub generation: u64,
     pub body: RigidBodyHandle,
     pub collider: ColliderHandle,
     pub config: RigidBody2d,
@@ -172,19 +181,20 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             )?;
             crate::top_down::validate_motor(link.top_down_motor.as_ref().unwrap())?;
         }
-        if link.platform.is_some() {
+        if let Some(policy) = &link.platform {
             if link.tiles.is_some() || link.character.is_some() || link.motor.is_some() {
                 return Err(
                     "2D character platform state cannot contain tiles or characters".into(),
                 );
             }
-            crate::platform::validate_geometry(
+            crate::platform::validate_motion(
+                policy,
                 &link.config,
                 &link.collider_config,
                 &link.world_template,
             )?;
             let up = *body.rotation() * Vector::Y;
-            if (up - Vector::Y).length_squared() > 1e-8 {
+            if !policy.rotating && (up - Vector::Y).length_squared() > 1e-8 {
                 return Err(
                     "2D platform checkpoint backend rotation must remain world-upright".into(),
                 );
@@ -199,6 +209,15 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             )?;
             crate::character::validate_motor(link.motor.as_ref().unwrap())?;
             let motor = link.motor.as_ref().unwrap();
+            if let Some(pusher) = &motor.pushed_by
+                && (pusher == id
+                    || state
+                        .links
+                        .get(pusher)
+                        .is_none_or(|link| link.platform.is_none()))
+            {
+                return Err("Character push receipt requires a distinct live platform".into());
+            }
             if let Some(support) = &motor.support
                 && (support == id
                     || !state.links.contains_key(support)
@@ -287,8 +306,13 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             || body.user_force() != Vector::ZERO
             || body.user_torque() != 0.
             || body.mass_properties().additional_local_mprops.is_some()
-            || body.mass_properties().local_mprops != expected.mass_properties()
-            || !body.is_enabled()
+            || body.mass_properties().local_mprops
+                != if link.enabled {
+                    expected.mass_properties()
+                } else {
+                    MassProperties::default()
+                }
+            || body.is_enabled() != link.enabled
             || !body.is_ccd_enabled()
             || body.colliders() != [link.collider]
             || collider.parent() != Some(link.body)
@@ -305,7 +329,7 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
             || collider.active_events() != expected.active_events()
             || collider.contact_force_event_threshold() != expected.contact_force_event_threshold()
             || collider.is_sensor() != link.collider_config.sensor
-            || !collider.is_enabled()
+            || collider.is_enabled() != link.enabled
             || collider.collision_groups() != geometry::groups(&link.collider_config)
             || collider.solver_groups() != InteractionGroups::all()
             || collider.active_collision_types() != ActiveCollisionTypes::all()
@@ -316,7 +340,19 @@ pub(crate) fn validate(state: &PhysicsState) -> Result<(), String> {
                     link.parent_matrix,
                 )
         {
-            return Err("2D physics checkpoint backend disagrees with authored state".into());
+            return Err(format!(
+                "2D physics checkpoint backend disagrees with authored state: entity={id}, enabled={}, body_enabled={}, collider_enabled={}, mass_matches={}, pose_matches={}",
+                link.enabled,
+                body.is_enabled(),
+                collider.is_enabled(),
+                body.mass_properties().local_mprops
+                    == if link.enabled {
+                        expected.mass_properties()
+                    } else {
+                        MassProperties::default()
+                    },
+                collider.position() == body.position()
+            ));
         }
     }
     for (a, b) in state.contacts.iter().chain(&state.sensors) {
@@ -371,7 +407,9 @@ pub(crate) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
         {
             return Err("Top-down receipt clock or collision identity is inconsistent with the restored world".into());
         }
-        if world.get::<RigidBody2d>(&id) != Some(&link.config)
+        if world.is_entity_active(&id) != link.enabled
+            || world.entity_generation(&id) != Some(link.generation)
+            || world.get::<RigidBody2d>(&id) != Some(&link.config)
             || world.get::<Collider2d>(&id) != Some(&link.collider_config)
             || world.get::<Transform>(&id) != Some(&link.last_local)
             || world.get::<crate::TileCollider2d>(&id) != link.tiles.as_ref()

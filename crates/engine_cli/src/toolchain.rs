@@ -1,14 +1,20 @@
 //! Trusted local Rust application builds and transport-independent project dispatch.
+mod android;
 mod cargo;
 mod desktop;
+pub(crate) use android::{build_android_player, package_android_apk};
 mod identity;
+mod ios;
+pub(crate) use ios::{build_ios_player, package_ios_app};
 mod publication;
-pub(crate) use desktop::build_shell;
+pub(crate) use desktop::{build_native_player, build_shell};
 mod output;
+mod progress;
 mod service_process;
 
 use cargo::CargoArtifacts;
 use cargo::{CargoPhase, run_cargo};
+use progress::{PhaseProgress, emit};
 use service_process::{ServiceChild, ServiceMode, ServiceRequest};
 
 use crate::{
@@ -107,7 +113,15 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
     if matches!(cli.command, Command::ChangeJobWorker { .. }) {
         return None;
     }
-    if engine_runtime::has_application() {
+    if engine_runtime::has_application()
+        || matches!(
+            cli.command,
+            Command::Inspect {
+                project: Some(_),
+                ..
+            }
+        )
+    {
         return None;
     }
     if matches!(cli.command, Command::Schema)
@@ -117,7 +131,7 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
         return Some(Project::open(&root).and_then(|project| project.schema()));
     }
     let scene = match &cli.command {
-        Command::Inspect { scene }
+        Command::Inspect { scene, .. }
         | Command::Check { scene }
         | Command::Simulate { scene, .. }
         | Command::Apply {
@@ -139,6 +153,9 @@ pub fn dispatch_cli(cli: &Cli) -> Option<Result<Value, CliError>> {
     Some((|| {
         let project = Project::open(root)?;
         match &cli.command {
+            Command::Inspect {
+                source_only: true, ..
+            } => project.inspect_source(&relative),
             Command::Inspect { .. } => project.inspect(&relative),
             Command::Check { .. } => {
                 let value = project.inspect(&relative)?;
@@ -221,8 +238,8 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
             json!({}),
         ));
     }
-    confined_path(&root, &manifest.entry_scene, false)?;
-    confined_path(&root, &manifest.game_crate, false)?;
+    manifest_input(&root, "entry_scene", &manifest.entry_scene)?;
+    manifest_input(&root, "game_crate", &manifest.game_crate)?;
     if manifest.game_crate != "game" {
         return Err(CliError::new(
             "invalid_manifest",
@@ -230,8 +247,8 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
             json!({"game_crate":manifest.game_crate}),
         ));
     }
-    for test in &manifest.tests {
-        confined_path(&root, test, false)?;
+    for (index, test) in manifest.tests.iter().enumerate() {
+        manifest_input(&root, &format!("tests[{index}]"), test)?;
     }
     let sdk = if manifest.engine_path.is_absolute() {
         manifest.engine_path.clone()
@@ -240,6 +257,22 @@ pub fn manifest(root: &Path) -> Result<(PathBuf, Manifest), CliError> {
     };
     manifest.engine_path = fs::canonicalize(&sdk).map_err(|e| CliError::io(&sdk, e))?;
     Ok((root, manifest))
+}
+
+fn manifest_input(root: &Path, field: &str, relative: &str) -> Result<PathBuf, CliError> {
+    confined_path(root, relative, false).map_err(|error| {
+        // Preserve confinement/security errors. Attach context only to an absent
+        // declared input; this validation happens before any Cargo invocation.
+        if error.code == "io_error" && matches!(root.join(relative).try_exists(), Ok(false)) {
+            CliError::new(
+                "manifest_input_missing",
+                "Create the declared input before building, or correct its engine.toml entry",
+                json!({"manifest":"engine.toml","field":field,"path":relative,"cause":error}),
+            )
+        } else {
+            error
+        }
+    })
 }
 
 fn source_files(
@@ -416,14 +449,23 @@ fn save_failed_status(
     Ok(())
 }
 
-fn refresh_status(root: &Path, manifest: &Manifest, mut value: Value) -> Result<Value, CliError> {
+fn refresh_status(root: &Path, manifest: &Manifest, value: Value) -> Result<Value, CliError> {
     let profile = selected_profile(&value);
     let current = identity::observe(root, manifest, profile)?;
+    refresh_status_from_inputs(root, value, &current)
+}
+
+fn refresh_status_from_inputs(
+    root: &Path,
+    mut value: Value,
+    current: &identity::BuildInputs,
+) -> Result<Value, CliError> {
+    let profile = selected_profile(&value);
     value["profile"] = json!(profile);
     value["current_source_hash"] = json!(current.source_hash);
     value["current_identities"] = json!(current.identities);
     value["stale"] = json!(value["source_hash"].as_str() != Some(&current.source_hash));
-    value["rebuild_plan"] = identity::rebuild_plan(&value, &current);
+    value["rebuild_plan"] = identity::rebuild_plan(&value, current);
     value["stale_domains"] = json!(
         [
             "simulation",
@@ -437,7 +479,7 @@ fn refresh_status(root: &Path, manifest: &Manifest, mut value: Value) -> Result<
         .filter(|domain| value["identities"][*domain] != value["current_identities"][*domain])
         .collect::<Vec<_>>()
     );
-    value["invalidation"] = input_changes(root, &value, &current)?;
+    value["invalidation"] = input_changes(root, &value, current)?;
 
     if value["stale"] == true && value["status"] == "ready" {
         value["status"] = json!("stale");
@@ -497,13 +539,23 @@ fn input_changes(
 /// Use this for observation; `ensure_current_build` may execute trusted Cargo code.
 pub fn status(path: &Path) -> Result<Value, CliError> {
     let (root, manifest) = manifest(path)?;
-    let mut value = refresh_status(&root, &manifest, saved_status(&root))?;
+    let sources = identity::observe_sources(&root, &manifest)?;
+    let dev = sources.for_profile(BuildProfile::Dev);
+    let release = sources.for_profile(BuildProfile::Release);
+    let refresh = |value: Value| {
+        let inputs = match selected_profile(&value) {
+            BuildProfile::Dev => &dev,
+            BuildProfile::Release => &release,
+        };
+        refresh_status_from_inputs(&root, value, inputs)
+    };
+    let mut value = refresh(saved_status(&root))?;
     // Export preserves the selected preview. Check each retained profile against
     // its own build environment so callers can verify a release without selecting
     // it or accidentally treating an older publication as current source.
     value["retained_profiles"] = json!({
-        "dev": refresh_status(&root, &manifest, saved_profile_status(&root, BuildProfile::Dev))?,
-        "release": refresh_status(&root, &manifest, saved_profile_status(&root, BuildProfile::Release))?
+        "dev": refresh(saved_profile_status(&root, BuildProfile::Dev))?,
+        "release": refresh(saved_profile_status(&root, BuildProfile::Release))?
     });
     Ok(value)
 }
@@ -608,14 +660,18 @@ pub(crate) fn guard_build_selection(root: &Path) -> Result<BuildSelectionGuard, 
 
 fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Value, CliError> {
     let (root, manifest) = manifest(path)?;
+    let waiting = PhaseProgress::start("build_lock");
     let _build_guard = guard_build_selection(&root)?;
+    drop(waiting);
     fs::create_dir_all(root.join(".engine/builds")).map_err(|e| CliError::io(&root, e))?;
+    let resolving = PhaseProgress::start("dependency_resolution");
     let metadata = Process::new("cargo")
         .arg("+1.98.1")
         .args(["metadata", "--format-version", "1"])
         .current_dir(&root)
         .output()
         .map_err(|e| CliError::new("cargo_metadata", e.to_string(), json!({})))?;
+    drop(resolving);
     if !metadata.status.success() {
         let error = CliError::new(
             "build_failed",
@@ -649,11 +705,15 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             }
         }
     }
+    let observing = PhaseProgress::start("source_observation");
     let inputs = identity::observe(&root, &manifest, profile)?;
+    drop(observing);
     let previous = saved_profile_status(&root, profile);
+    let verifying = PhaseProgress::start("retained_artifact_verification");
     let reusable = verified_build(&root, &previous)
         .ok()
         .filter(|_| previous["provenance"]["format_version"] == 2);
+    drop(verifying);
     if previous["status"] == "ready"
         && previous["source_hash"] == inputs.source_hash
         && reusable.is_some()
@@ -670,6 +730,12 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         current["build_reused"] = json!(true);
         current["successful_build_timings_ms"] =
             json!({"native_cargo":0,"wasm_cargo":0,"bindgen_and_staging":0});
+        // Stored Cargo reports describe the original compile, not this reuse.
+        current["cargo_output"] = json!({"native":null,"wasm":null});
+        emit(
+            json!({"phase":"build_plan","profile":profile,"status":"reused",
+            "reason":["unchanged_inputs_and_verified_payloads"],"artifact_actions":current["artifact_actions"]}),
+        );
         if select {
             save_status(&root, &current)?;
         }
@@ -687,6 +753,10 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     }
     let compile_native = reusable.is_none() || plan["native"] == true;
     let compile_wasm = reusable.is_none() || plan["wasm"] == true;
+    emit(
+        json!({"phase":"build_plan","profile":profile,"status":"planned","plan":plan,
+        "invalidation":input_changes(&root, &previous, &inputs)?}),
+    );
     let mut diagnostics = Vec::new();
     let attempt = (|| {
         let native_started = Instant::now();
@@ -746,6 +816,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         };
         require_unchanged_inputs(&root, &manifest, profile, &inputs.source_hash)?;
         let staging_started = Instant::now();
+        let _staging_progress = PhaseProgress::start("bindgen_and_staging");
         let staging = root.join(format!(".engine/builds/.staging-{}", Uuid::new_v4()));
         fs::create_dir(&staging).map_err(|error| CliError::io(&staging, error))?;
         let result: Result<Value, CliError> = (|| {
@@ -1273,6 +1344,7 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
         }),
         "project" => project.describe(),
         "inspect" => project.inspect(text("path")?),
+        "inspect_source" => project.inspect_source(text("path")?),
         "transaction" => {
             let _guard = project.authored_guard()?;
             crate::store::SceneStore::open(&project.scene_path(text("path")?)?)?
@@ -1324,6 +1396,7 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
     let (root, manifest) = manifest(root)?;
     let build = ensure_current_build(&root)?;
     let mut diagnostics = Vec::new();
+    let rust_started = Instant::now();
     let rust_tests = run_cargo(
         &root,
         &["test", "--locked", "-p", "game"],
@@ -1333,19 +1406,34 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
         selected_profile(&build),
         CargoPhase::RustTests,
     )?;
+    let rust_seconds = rust_started.elapsed().as_secs_f64();
+    let scenario_started = Instant::now();
+    let _scenarios_progress = PhaseProgress::start("scenarios");
     let project = Project::open(&root)?;
     let mut reports = Vec::new();
-    for file in manifest.tests {
+    let total = manifest.tests.len();
+    for (index, file) in manifest.tests.into_iter().enumerate() {
+        let started = Instant::now();
+        progress::emit(
+            json!({"phase":"scenario","status":"started","path":file,"index":index+1,"total":total}),
+        );
         let path = confined_path(&root, &file, false)?;
         let request = serde_json::from_slice(&read_bounded(&path, MAX_SOURCE_BYTES)?)
             .map_err(crate::serialization_error)?;
-        reports.push(json!({"path":file,"result":project.scenario(request)?}));
+        let result = project.scenario(request);
+        let seconds = started.elapsed().as_secs_f64();
+        progress::emit(
+            json!({"phase":"scenario","status":"finished","path":file,"index":index+1,"total":total,
+            "seconds":seconds,"passed":result.as_ref().is_ok_and(|value| value["passed"] == true)}),
+        );
+        reports.push(json!({"path":file,"seconds":seconds,"result":result?}));
     }
     Ok(json!({
         "passed": !reports.is_empty() && reports.iter().all(|r| r["result"]["passed"] == true),
         "build_id": build["build_id"],
         "rust_tests": "passed",
         "rust_test_output": rust_tests.report.summary(),
+        "test_timings_seconds": {"rust":rust_seconds,"scenarios":scenario_started.elapsed().as_secs_f64()},
         "diagnostics": diagnostics,
         "tests": reports,
     }))
@@ -1361,6 +1449,60 @@ pub fn reload_status(root: &Path) -> Result<Value, CliError> {
     source_files(root, root, &mut files, "content", true)?;
     result["content_revision"] = json!(digest(&serde_json::to_vec(&files).unwrap()));
     Ok(result)
+}
+
+pub fn serve_network_project(
+    root: &Path,
+    scene: &str,
+    port: u16,
+    tickets: &Path,
+    view: Option<&Path>,
+    proxy: Option<&Path>,
+    public_web: &Path,
+) -> Result<Value, CliError> {
+    let tickets = fs::canonicalize(tickets).map_err(|error| CliError::io(tickets, error))?;
+    let view = view
+        .map(|p| fs::canonicalize(p).map_err(|e| CliError::io(p, e)))
+        .transpose()?;
+    let proxy = proxy
+        .map(|p| fs::canonicalize(p).map_err(|e| CliError::io(p, e)))
+        .transpose()?;
+    let build = ensure_current_build(root)?;
+    // Private views must not silently serve the game-linked Wasm publication:
+    // it can contain private game resource defaults and source constants.
+    let web = if view.is_some() {
+        let public = fs::canonicalize(public_web).map_err(|e| CliError::io(public_web, e))?;
+        let selected = fs::canonicalize(build["web"].as_str().unwrap())
+            .map_err(|e| CliError::io(public_web, e))?;
+        if public == selected {
+            return Err(CliError::new(
+                "network_private_web",
+                "Private views require a separate reviewed public client bundle, not the game-linked Wasm publication",
+                json!({}),
+            ));
+        }
+        public
+    } else {
+        PathBuf::from(build["web"].as_str().unwrap())
+    };
+    let mut child = ServiceChild::spawn_network(
+        ServiceRequest {
+            native: Path::new(build["native"].as_str().unwrap()),
+            project: root,
+            web: &web,
+            port,
+        },
+        scene,
+        &tickets,
+        view.as_deref(),
+        proxy.as_deref(),
+    )?;
+    let exit = child.wait()?;
+    if exit.success() {
+        Ok(Value::Null)
+    } else {
+        Err(exit.error(ServiceMode::Serve))
+    }
 }
 
 pub fn serve_project(root: &Path, port: u16) -> Result<Value, CliError> {
@@ -1507,6 +1649,7 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         sdk_crate("engine_web")
     );
     let mut files = BTreeMap::from([
+        ("README.md", "# Game project\n\nBuild with `engine build --project .`, then author scenes through guarded project operations.\n\nImport source art with `engine asset-import --project . --path sources/asset.png`; use `result.asset_id` in components. `engine sprites --project . --request REQUEST.json` supports guarded pixel-based setup.\n\nAfter edits finish, run `engine verify --project . --output .engine/evidence/acceptance-01` (use a fresh output directory each time). This builds, tests, checks authored/live UI, compares native/Wasm simulation and save continuation, exports, and checks WebGL/WebGPU. Requires Python 3.9+, Node 22+, the SDK npm dependencies and Chromium.\n\nFor development, add `--mode iteration` to run dev build/tests/authored UI/native-Wasm parity/save checks without release export or a browser. Reports mark skipped coverage and `full_acceptance:false`. Full mode remains the default and requires both backends for full acceptance.\n\nOptional `verification.json` selects a project browser hook and UI viewports/explicit allowances. See the SDK's `docs/game-verification.md`, `docs/sprites.md`, and `docs/agent-quickstart.md`. The default browser check proves startup; write a project hook to exercise gameplay.\n".into()),
         ("engine.toml", toml::to_string_pretty(&manifest).unwrap()),
         ("Cargo.toml", workspace.into()),
         ("game/Cargo.toml", game),
@@ -1577,7 +1720,9 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
                                 "code": "ArrowRight",
                                 "action": "advance",
                                 "value": 1.0
-                            }
+                            },
+                            {"kind":"keyboard", "code":"KeyP", "action":"pause", "value":1.0},
+                            {"kind":"keyboard", "code":"Escape", "action":"pause", "value":1.0}
                         ]
                     }
                 }
@@ -1622,13 +1767,41 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         atomic_write_new(&target, text.as_bytes())?;
     }
     Ok(
-        json!({"project":root,"manifest":manifest,"next":"engine build --project <path>","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
+        json!({"project":root,"manifest":manifest,"next":"engine build --project <path>","verify":"engine verify --project <path> --output <path>/.engine/evidence/acceptance-01","trusted_code":"Building executes this project's Rust code and Cargo build scripts on this computer"}),
     )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_manifest_input_identifies_the_field_without_weakening_confinement() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path().canonicalize().unwrap();
+        let error = manifest_input(&root, "tests[0]", "tests/title.scenario.json").unwrap_err();
+        assert_eq!(error.code, "manifest_input_missing");
+        assert_eq!(error.details["field"], "tests[0]");
+        assert_eq!(error.details["path"], "tests/title.scenario.json");
+        assert_eq!(error.details["cause"]["code"], "io_error");
+        assert_eq!(
+            manifest_input(&root, "tests[0]", "../outside.json")
+                .unwrap_err()
+                .code,
+            "path_outside_project"
+        );
+        assert_eq!(
+            manifest_input(&root, "tests[0]", ".hidden/test.json")
+                .unwrap_err()
+                .code,
+            "reserved_path"
+        );
+        fs::write(root.join("present.json"), "{}").unwrap();
+        assert_eq!(
+            manifest_input(&root, "entry_scene", "present.json").unwrap(),
+            root.join("present.json")
+        );
+    }
 
     #[test]
     fn publication_guard_defers_concurrent_build_selection_until_after_release() {

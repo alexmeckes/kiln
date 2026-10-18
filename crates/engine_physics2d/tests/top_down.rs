@@ -8,6 +8,53 @@ use serde_json::json;
 
 const OTHER: &str = "d2d00000-0000-4000-8000-000000000004";
 
+#[test]
+fn restart_teleports_and_stops_a_moving_motor_without_writing_solver_velocity() {
+    let mut app = builder().unwrap();
+    app.register_action("restart", "Reset the actor", 0., 1.)
+        .unwrap();
+    app.add_system(
+        SystemDescriptor::new("test.restart")
+            .after("top_down_fixture.controls")
+            .before("physics2d.step"),
+        |world, context| {
+            if context.input.action("restart") > 0. {
+                let pose = world.get_mut::<Transform>(PLAYER).unwrap();
+                pose.translation[0] = -3.;
+                pose.translation[1] = -2.;
+                set_top_down_velocity(world, PLAYER, [0.; 2])?;
+            }
+            Ok(())
+        },
+    )
+    .unwrap();
+    let mut run = app.build(scene(), 1).unwrap();
+    run.step(input([6., 0.])).unwrap();
+    assert_ne!(
+        run.world().get::<RigidBody2d>(PLAYER).unwrap().velocity,
+        [0.; 2]
+    );
+    let mut restart = InputState::default();
+    restart.actions.insert("restart".into(), 1.);
+    run.step(restart).unwrap();
+    assert_eq!(
+        run.world().get::<Transform>(PLAYER).unwrap().translation,
+        [-3., -2., 2.]
+    );
+    assert_eq!(receipt(&run).applied_translation, [0.; 2]);
+    assert_eq!(
+        run.world().get::<RigidBody2d>(PLAYER).unwrap().velocity,
+        [0.; 2]
+    );
+    let checkpoint = run.checkpoint().unwrap();
+    // An uninterrupted reference and a restored copy must continue identically.
+    run.advance(10, InputState::default()).unwrap();
+    let expected = run.checkpoint().unwrap();
+    run.restore(checkpoint).unwrap();
+    run.advance(10, InputState::default()).unwrap();
+    assert_eq!(run.checkpoint().unwrap(), expected);
+}
+
 fn resign(checkpoint: &mut Checkpoint) {
     checkpoint.checksum = engine_core::canonical_hash(&(
         checkpoint.format,
@@ -371,4 +418,55 @@ fn queued_once_can_be_cancelled_before_the_physical_tick() {
     stopped.step(InputState::default()).unwrap();
     assert_eq!(receipt(&stopped).requested_translation, [0.; 2]);
     assert_eq!(receipt(&stopped).end_position, [0.; 2]);
+}
+
+#[test]
+fn pause_save_and_single_resume_preserve_a_moving_solver() {
+    let mut app = builder().unwrap();
+    app.enable_player_controls("pause").unwrap();
+    let mut run = app.clone().build(scene(), 1).unwrap();
+    run.step(input([6., 0.])).unwrap();
+    let moving = receipt(&run).clone();
+    let tick = run.tick();
+    run.set_player_paused(true).unwrap();
+    let paused = run.checkpoint().unwrap();
+    run.advance(20, input([6., 0.])).unwrap();
+    assert_eq!(run.tick(), tick);
+    assert_eq!(receipt(&run), &moving);
+    assert_eq!(run.checkpoint().unwrap(), paused);
+    let json = serde_json::to_string(&paused).unwrap();
+    let mut restored = app
+        .restore_checkpoint(scene(), serde_json::from_str(&json).unwrap())
+        .unwrap();
+    for runtime in [&mut run, &mut restored] {
+        runtime.set_player_paused(false).unwrap();
+        runtime.advance(10, input([-6., 0.])).unwrap();
+    }
+    assert_eq!(run.tick(), tick + 10);
+    assert_eq!(run.checkpoint().unwrap(), restored.checkpoint().unwrap());
+}
+
+#[test]
+fn inactive_motor_keeps_pose_and_restores_before_resuming() {
+    let mut app = builder().unwrap();
+    app.add_plugin(engine_core::activation::ActivationPlugin)
+        .unwrap();
+    let mut run = app.build(scene(), 1).unwrap();
+    run.step(input([3., 0.])).unwrap();
+    run = run
+        .edited_candidate(|w| w.set_entity_active(PLAYER, false))
+        .unwrap();
+    let pose = run.world().get::<Transform>(PLAYER).unwrap().clone();
+    let saved = run.checkpoint().unwrap();
+    run.advance(4, input([3., 0.])).unwrap();
+    assert_eq!(&pose, run.world().get::<Transform>(PLAYER).unwrap());
+    let expected = run.checkpoint().unwrap();
+    run.restore(saved).unwrap();
+    run.advance(4, input([3., 0.])).unwrap();
+    assert_eq!(expected, run.checkpoint().unwrap());
+    run = run
+        .edited_candidate(|w| w.set_entity_active(PLAYER, true))
+        .unwrap();
+    run.step(input([3., 0.])).unwrap();
+    assert_ne!(&pose, run.world().get::<Transform>(PLAYER).unwrap());
 }

@@ -134,6 +134,9 @@ impl ProjectService {
                     | "stale_query_cursor"
                     | "stale_discovery_cursor"
                     | "stale_discovery_catalog"
+                    | "character_recipe_conflict"
+                    | "game_flow_recipe_conflict"
+                    | "interaction_recipe_conflict"
                     | "change_build_conflict"
                     | "change_suite_conflict"
                     | "change_job_conflict"
@@ -280,7 +283,28 @@ impl ProjectService {
                         .prefab_operation(operation, read_json(request)?)?,
                 ))
             }
-            ("GET", "/api/scene") => Ok(Reply::Json(self.project.inspect(&query_path(query)?)?)),
+            ("GET", "/api/scene") => {
+                let options: Vec<_> = form_urlencoded::parse(query.as_bytes())
+                    .filter(|(key, _)| key == "source_only")
+                    .map(|(_, value)| value.into_owned())
+                    .collect();
+                if options.len() > 1 || options.first().is_some_and(|v| v != "true" && v != "false")
+                {
+                    return Err(CliError::new(
+                        "invalid_query",
+                        "source_only requires one true/false value",
+                        json!({}),
+                    ));
+                }
+                let path = query_path(query)?;
+                Ok(Reply::Json(
+                    if options.first().is_some_and(|v| v == "true") {
+                        self.project.inspect_source(&path)?
+                    } else {
+                        self.project.inspect(&path)?
+                    },
+                ))
+            }
             ("GET", "/api/assets") => Ok(Reply::Json(json!(self.project.assets()?))),
             ("POST", "/api/tiles") => Ok(Reply::Json(self.project.tiles(read_json(request)?)?)),
             ("POST", "/api/audio") => Ok(Reply::Json(self.project.audio(read_json(request)?)?)),
@@ -398,6 +422,11 @@ impl ProjectService {
                         | "image/png"
                         | "image/jpeg"
                         | "audio/wav"
+                        | "audio/flac"
+                        | "audio/mpeg"
+                        | "audio/aac"
+                        | "audio/ogg"
+                        | "audio/opus"
                         | "audio/x-wav"
                         | "application/json"
                 ) {
@@ -527,7 +556,7 @@ fn read_body(request: &mut Request, maximum: u64) -> Result<Vec<u8>, CliError> {
 fn read_json<T: serde::de::DeserializeOwned>(request: &mut Request) -> Result<T, CliError> {
     read_json_bounded(request, MAX_DOCUMENT_BYTES)
 }
-fn read_json_bounded<T: serde::de::DeserializeOwned>(
+pub(crate) fn read_json_bounded<T: serde::de::DeserializeOwned>(
     request: &mut Request,
     maximum: u64,
 ) -> Result<T, CliError> {

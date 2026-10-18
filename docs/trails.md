@@ -26,8 +26,14 @@ to discover, prepare and preview a complete source before publishing it.
   "min_distance": 0.01,
   "break_distance": 10,
   "lifetime_ticks": 90,
-  "width": [{"time": 0, "value": 0.08}, {"time": 1, "value": 0}],
-  "color": [{"time": 0, "value": [1, 1, 1, 1]}, {"time": 1, "value": [1, 1, 1, 0]}],
+  "width": [
+    { "time": 0, "value": 0.08 },
+    { "time": 1, "value": 0 }
+  ],
+  "color": [
+    { "time": 0, "value": [1, 1, 1, 1] },
+    { "time": 1, "value": [1, 1, 1, 0] }
+  ],
   "texture": null,
   "blend": "alpha",
   "layer": 0
@@ -48,20 +54,20 @@ emitter removed.
 when no target is given. `texture` is an optional content-addressed image ID, using
 the whole PNG/JPEG. Dormant texture dependencies still ship in exports.
 
-| Quantity | Bound |
-| --- | --- |
-| Emitters | 32 per complete world |
-| Reserved history | 2–128 points per emitter; 4,096 total |
-| Lifetime | 2–3,600 playing ticks |
-| Sample interval | 1–60 emitting ticks, strictly less than lifetime |
-| Minimum distance | 0–1,000 world metres |
-| Automatic break | Greater than minimum distance, at most 100,000 metres |
-| Offset | Each coordinate within ±1,000 |
-| Width/color curves | 2–16 increasing keys, required endpoints 0 and 1 |
-| Width | 0–100 world metres, independent of owner scale |
-| Linear RGBA | Each channel 0–1 |
-| Layer | −10,000–10,000 |
-| Stored/presented points | Finite coordinates within ±10,000,000 |
+| Quantity                | Bound                                                 |
+| ----------------------- | ----------------------------------------------------- |
+| Emitters                | 32 per complete world                                 |
+| Reserved history        | 2–128 points per emitter; 4,096 total                 |
+| Lifetime                | 2–3,600 playing ticks                                 |
+| Sample interval         | 1–60 emitting ticks, strictly less than lifetime      |
+| Minimum distance        | 0–1,000 world metres                                  |
+| Automatic break         | Greater than minimum distance, at most 100,000 metres |
+| Offset                  | Each coordinate within ±1,000                         |
+| Width/color curves      | 2–16 increasing keys, required endpoints 0 and 1      |
+| Width                   | 0–100 world metres, independent of owner scale        |
+| Linear RGBA             | Each channel 0–1                                      |
+| Layer                   | −10,000–10,000                                        |
+| Stored/presented points | Finite coordinates within ±10,000,000                 |
 
 Frames must be finite, bounded, affine and invertible, even while dormant. These
 checks apply to both owner and target; nonuniform affine scale is supported.
@@ -105,13 +111,13 @@ The builtin [behavior commands](behaviors.md) below take no arguments. Omit
 explicit entity table; a raw UUID is not a call target. Controls change state only;
 they never sample or change a transform.
 
-| Control | Behavior capability | Effect |
-| --- | --- | --- |
-| Play | `trails.play` | Resume playing and emitting, preserving both clocks/history; resume from pause/stop starts a new strip. Already active play is idempotent. |
-| Pause | `trails.pause` | Freeze ages and emission phase; preserve emission intent and mark the next sample as a new strip. Local points still follow the owner. |
-| Stop | `trails.stop` | Start or continue aging/draining existing points, including from pause; freeze emission phase and mark the next sample as a new strip. |
-| Break | `trails.break` | Mark the next accepted sample as a new strip without enabling playback or consuming a serial. |
-| Restart | `trails.restart` | Validate the complete current source/frames, bind its hash, clear history/counters/clocks, and begin playing/emitting. First admission uses generation 0; restarting an existing state increments its generation. |
+| Control | Behavior capability | Effect                                                                                                                                                                                                            |
+| ------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Play    | `trails.play`       | Resume playing and emitting, preserving both clocks/history; resume from pause/stop starts a new strip. Already active play is idempotent.                                                                        |
+| Pause   | `trails.pause`      | Freeze ages and emission phase; preserve emission intent and mark the next sample as a new strip. Local points still follow the owner.                                                                            |
+| Stop    | `trails.stop`       | Start or continue aging/draining existing points, including from pause; freeze emission phase and mark the next sample as a new strip.                                                                            |
+| Break   | `trails.break`      | Mark the next accepted sample as a new strip without enabling playback or consuming a serial.                                                                                                                     |
+| Restart | `trails.restart`    | Validate the complete current source/frames, bind its hash, clear history/counters/clocks, and begin playing/emitting. First admission uses generation 0; restarting an existing state increments its generation. |
 
 Source changes require restart. Reconciliation initializes new emitters but does
 not advance time, record samples or silently reset existing history. A complete
@@ -172,7 +178,7 @@ scene/catalog guards. Discover their contract with
 `engine discover --project ROOT --request REQUEST.json` using:
 
 ```json
-{"operation":"get","kind":"operation","name":"trails"}
+{ "operation": "get", "kind": "operation", "name": "trails" }
 ```
 
 Prepare returns a complete candidate and exact publication operations; preview
@@ -211,3 +217,5 @@ The helper builds matching native/Wasm fixtures, compares complete results and
 writes `target/trails-{native,wasm,conformance}.json`. It includes a shared Rust
 browser fixture and ordinary sequence-driven live scene. Browser/GPU checks must
 run separately; native snapshots alone do not establish rendered correctness.
+
+[Weighted transparency](area-transparency.md) optionally replaces center sorting for nonadditive 3D meshes, billboard particles and billboard trails. Additive effects follow resolve; XY painter ordering is unchanged. Shared triangle, radiance, device and target-memory limits apply.

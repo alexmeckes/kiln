@@ -15,6 +15,7 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
+from build_storage import finish_proof, require_build_space
 import subprocess
 import time
 import uuid
@@ -327,11 +328,13 @@ def main():
     parser.add_argument("--output", type=Path,
                         default=ROOT / "test-results/navigation2d-project" / f"{timestamp}-{uuid.uuid4().hex[:8]}")
     parser.add_argument("--keep", action="store_true", help="Keep the isolated project after success")
+    parser.add_argument("--keep-build-cache", action="store_true", help="Keep compiler caches when retaining the project")
     parser.add_argument("--timeout", type=int, default=1800, help="Maximum seconds per CLI/Node process, including the cold build")
     args = parser.parse_args()
     require(args.timeout > 0, "Timeout must be positive")
     harness = Harness(args)
     try:
+        require_build_space(harness.output)
         harness.run()
     except Exception as error:
         harness.report["error"] = f"{type(error).__name__}: {error}"
@@ -339,6 +342,8 @@ def main():
     finally:
         if harness.report["passed"] and not args.keep:
             shutil.rmtree(harness.project)
+        else:
+            harness.report['storage_cleanup'] = finish_proof(harness.project, keep_cache=args.keep_build_cache)
         harness.report["project_retained"] = harness.project.exists()
         harness.report["seconds"] = round(time.monotonic() - harness.started, 2)
         save(harness.output / "report.json", harness.report)

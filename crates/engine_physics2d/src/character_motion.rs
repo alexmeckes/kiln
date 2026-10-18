@@ -52,6 +52,97 @@ fn retained_blocked(
         .then(|| id.clone())
 }
 
+/// Relative continuous cast catches a prescribed platform crossing an airborne
+/// capsule between query frames. Stable UUID order resolves equal impact times.
+struct PlatformSweep<'a> {
+    id: &'a str,
+    position: &'a Pose,
+    velocity: Vector,
+    config: &'a CharacterController2d,
+    dt: f32,
+}
+
+fn swept_push(
+    physics: &PhysicsState,
+    sweep: PlatformSweep<'_>,
+    excluded: &std::collections::BTreeSet<(u32, u32)>,
+    carrier: Option<ColliderHandle>,
+) -> Result<Option<(String, Vector)>, String> {
+    let PlatformSweep {
+        id,
+        position,
+        velocity,
+        config,
+        dt,
+    } = sweep;
+    let shape = physics.world.colliders[physics.links[id].collider].shape();
+    use rapier2d::parry::query::{NonlinearRigidMotion, cast_shapes_nonlinear};
+    let character = NonlinearRigidMotion::new(*position, Vector::ZERO, velocity, 0.);
+    let character_groups = physics.world.colliders[physics.links[id].collider].collision_groups();
+    let mut nearest: Option<(f32, String, Vector)> = None;
+    for (platform_id, link) in &physics.links {
+        let Some(policy) = &link.platform else {
+            continue;
+        };
+        let body = &physics.world.bodies[link.body];
+        let collider = &physics.world.colliders[link.collider];
+        if carrier == Some(link.collider)
+            || excluded.contains(&link.collider.into_raw_parts())
+            || !body.is_kinematic()
+            || (body.linvel() == Vector::ZERO && body.angvel() == 0.)
+            || !collider.collision_groups().test(character_groups)
+        {
+            continue;
+        }
+        // Bound a rotating box by its circumcircle swept along the centre
+        // path. Endpoint AABBs alone would omit part of the rotating arc.
+        let end_position = body.predict_position_using_velocity(dt).translation;
+        let radius = glam::Vec2::new(link.world_template.scale[0], link.world_template.scale[1])
+            .length()
+            * 0.5;
+        let min = body.position().translation.min(end_position) - Vector::splat(radius);
+        let max = body.position().translation.max(end_position) + Vector::splat(radius);
+        let start_bounds = shape.compute_aabb(position);
+        let end_bounds = shape.compute_aabb(&(Pose::from_translation(velocity * dt) * *position));
+        if start_bounds.mins.min(end_bounds.mins).cmpgt(max).any()
+            || start_bounds.maxs.max(end_bounds.maxs).cmplt(min).any()
+        {
+            continue;
+        }
+        let motion =
+            NonlinearRigidMotion::new(*body.position(), Vector::ZERO, body.linvel(), body.angvel());
+        let Some(hit) =
+            cast_shapes_nonlinear(&motion, collider.shape(), &character, shape, 0., dt, false)
+                .map_err(|_| "Unsupported platform relative cast")?
+        else {
+            continue;
+        };
+        let hit_pose = motion.position_at_time(hit.time_of_impact);
+        let normal = hit_pose.rotation * hit.normal1;
+        if policy.one_way
+            && normal.y < (glam::Quat::from_rotation_z(config.max_slope_angle) * glam::Vec3::Y).y
+        {
+            continue;
+        }
+        let end = body.predict_position_using_velocity(dt);
+        let point = position.translation + velocity * hit.time_of_impact;
+        let carried = end * (hit_pose.inverse() * point);
+        let end_normal = end.rotation * hit.normal1;
+        let correction = (carried - (position.translation + velocity * dt)).dot(end_normal);
+        if correction <= 0. {
+            continue;
+        }
+        let requested = end_normal * (correction + config.skin_width);
+        if nearest
+            .as_ref()
+            .is_none_or(|old| hit.time_of_impact < old.0)
+        {
+            nearest = Some((hit.time_of_impact, platform_id.clone(), requested));
+        }
+    }
+    Ok(nearest.map(|(_, id, push)| (id, push)))
+}
+
 struct Movement {
     translation: Vector,
     support: Option<Support>,
@@ -67,7 +158,7 @@ fn move_character(
     config: &CharacterController2d,
     motor: &mut CharacterMotor2d,
     dt: f32,
-) -> Movement {
+) -> Result<Movement, String> {
     let link = &physics.links[id];
     let shape = physics.world.colliders[link.collider].shape();
     let start = physics.world.bodies[link.body].position();
@@ -125,12 +216,37 @@ fn move_character(
         .filter(|_| !jumped && !dropped && motor.vertical_velocity <= 0.)
         .and_then(|ground| physics.links.get(&ground.id))
         .filter(|link| link.platform.is_some());
-    let requested = carrier.map_or(Vector::ZERO, |link| {
-        physics.world.bodies[link.body].linvel() * dt
+    let velocity = Vector::new(
+        motor
+            .desired_velocity
+            .clamp(-config.max_speed, config.max_speed),
+        motor.vertical_velocity,
+    );
+    let support_request = carrier.map_or(Vector::ZERO, |link| {
+        let body = &physics.world.bodies[link.body];
+        body.predict_position_using_velocity(dt)
+            * (body.position().inverse() * position.translation)
+            - position.translation
     });
+    let push = swept_push(
+        physics,
+        PlatformSweep {
+            id,
+            position: &position,
+            velocity: velocity + support_request / dt,
+            config,
+            dt,
+        },
+        &excluded,
+        carrier.map(|link| link.collider),
+    )?;
+    motor.pushed_by = push.as_ref().map(|(id, _)| id.clone());
+    let push_link = push.as_ref().map(|(id, _)| &physics.links[id]);
+    let requested = support_request + push.as_ref().map_or(Vector::ZERO, |(_, push)| *push);
     let carry_filter = |handle: ColliderHandle, _: &Collider| {
         !excluded.contains(&handle.into_raw_parts())
             && carrier.is_none_or(|link| link.collider != handle)
+            && push_link.is_none_or(|link| link.collider != handle)
     };
     let carry_queries = before.queries(physics, id, &carry_filter);
     let mut carry_control = control;
@@ -139,21 +255,74 @@ fn move_character(
     let carry = if requested == Vector::ZERO {
         Vector::ZERO
     } else {
-        carry_control
-            .move_shape(dt, &carry_queries, shape, &position, requested, |_| {})
-            .translation
+        let body = carrier.map(|link| &physics.world.bodies[link.body]);
+        let angle = if push.is_none() {
+            body.map_or(0., |body| body.angvel().abs() * dt)
+        } else {
+            0.
+        };
+        // Bound arc/chord sagitta to a quarter of the character skin. The
+        // skin margin makes straight segment sweeps conservative for the arc.
+        let radius = body.map_or(0., |body| {
+            (position.translation - body.position().translation).length()
+        });
+        let max_angle = if radius > 0. {
+            (2. * config.skin_width / radius).sqrt().min(0.01)
+        } else {
+            0.01
+        };
+        let segments = (angle / max_angle).ceil().max(1.) as u32;
+        if segments > 32 {
+            return Err("Rotating platform carry exceeds32 arc segments per tick".into());
+        }
+        let mut carried = Vector::ZERO;
+        for segment in 1..=segments {
+            let desired = if segments == 1 {
+                requested
+            } else {
+                let body = body.unwrap();
+                body.predict_position_using_velocity(dt * segment as f32 / segments as f32)
+                    * (body.position().inverse() * position.translation)
+                    - position.translation
+            };
+            let pose = Pose::from_translation(carried) * position;
+            let remaining = desired - carried;
+            let moved = carry_control
+                .move_shape(
+                    dt / segments as f32,
+                    &carry_queries,
+                    shape,
+                    &pose,
+                    remaining,
+                    |_| {},
+                )
+                .translation;
+            carried += moved;
+            if (remaining - moved).length_squared() > 1e-8 {
+                break;
+            }
+        }
+        carried
     };
     motor.requested_carry = requested.to_array();
     motor.applied_carry = carry.to_array();
     motor.carry_blocked = (requested - carry).length_squared() > 1e-8;
-    if motor.carry_blocked && requested.y > 0. && requested.y > carry.y {
+    if motor.carry_blocked
+        && ((requested.y > 0. && requested.y > carry.y)
+            || push.is_some()
+            || carrier.is_some_and(|link| link.platform.as_ref().unwrap().rotating))
+    {
         // A prescribed lift keeps moving when its rider hits a ceiling. Do not
         // let end-pose depenetration undo the safe carry sweep, now or next tick.
         // The marked carrier passes through this rider until they separate;
         // games may use this persistent receipt to implement crush damage.
-        if let Some(ground) = &initial_support {
-            motor.blocked_platform = Some(ground.id.clone());
-            excluded.insert(physics.links[&ground.id].collider.into_raw_parts());
+        if let Some(platform) = motor
+            .pushed_by
+            .as_ref()
+            .or_else(|| initial_support.as_ref().map(|ground| &ground.id))
+        {
+            motor.blocked_platform = Some(platform.clone());
+            excluded.insert(physics.links[platform].collider.into_raw_parts());
         }
     }
     let carried = Pose::from_translation(carry) * position;
@@ -189,17 +358,17 @@ fn move_character(
     if ground.is_some() || (ceiling && motor.vertical_velocity > 0.) {
         motor.vertical_velocity = 0.;
     }
-    Movement {
+    Ok(Movement {
         translation: unpenetrated.translation + carry + moved.translation,
         support: ground,
         jumped,
         dropped,
-    }
+    })
 }
 
 pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
     let inputs: Vec<_> = world
-        .query::<CharacterController2d>()
+        .query_active::<CharacterController2d>()
         .into_iter()
         .map(|id| {
             let config = world.get::<CharacterController2d>(&id).unwrap().clone();
@@ -222,7 +391,7 @@ pub(crate) fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(),
         for (id, config, mut motor) in inputs {
             let movement = move_character(
                 physics, &before, &after, &id, &config, &mut motor, context.dt,
-            );
+            )?;
             let landed = !motor.grounded && movement.support.is_some();
             motor.jump = false;
             motor.drop_through = false;

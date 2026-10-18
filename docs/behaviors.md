@@ -6,6 +6,9 @@ deterministic gameplay state machines. It works with both XY and XYZ scenes.
 `FeaturesTypesPlugin` can opt into the scheduler separately with `BehaviorPlugin`.
 The existing logical input-action registry remains a separate contract.
 
+For game-owned hold progress with proximity, interruption policies and saved
+continuation, use the complementary [interaction pattern](interaction-patterns.md).
+
 ## Author a behavior
 
 A behavior owns an initial state, typed scalar parameters, named entity bindings
@@ -337,9 +340,9 @@ inspecting authored data never executes registered commands.
 | Distinct animation occurrences per frame  | 256     |
 | Transitions per owner per tick           | 1       |
 
-Flat state machines are implemented. Hierarchical/parallel statecharts, behavior
-trees, scripts, planners, async capability callbacks and automatic checkpoint
-migration are not part of this contract.
+Flat and hierarchical state machines and bounded behavior trees are implemented;
+see the composition contracts below. Parallel statechart regions, scripts, planners,
+async capability callbacks and automatic checkpoint migration remain unsupported.
 
 ## Verification
 
@@ -365,3 +368,139 @@ writes its reports under `target/`; it does not run a browser or render audio.
 trail commands through named bindings and verifies exact restored continuation.
 The [2D follower checks](navigation2d-following.md#behavior-capabilities-and-checks)
 and [trail checks](trails.md#verification) cover their separate native/Wasm fixtures.
+
+## Hierarchical states
+
+A state can declare `parent` and a composite state must declare `initial`, naming
+one direct child. The behavior's top-level `initial` names a root. There are at
+most eight states in an active path; the existing 32-state/128-transition bounds
+still apply. Cycles, missing defaults and initial children outside their parent
+are rejected. Flat graphs retain their existing semantics and serialized defaults.
+
+```json
+{"initial":"alive","states":[
+  {"name":"alive","initial":"patrol","transitions":[
+    {"to":"dead","priority":100,"trigger":{"kind":"signal","name":"killed"}}
+  ]},
+  {"name":"patrol","parent":"alive"},
+  {"name":"chase","parent":"alive"},
+  {"name":"dead"}
+]}
+```
+
+`BehaviorState.state` is the active leaf. `hierarchy` records root-to-leaf frames
+with independent entry and elapsed clocks. Parent timers continue through sibling
+transitions and freeze while paused. All active states contribute transitions:
+descending explicit priority first, deeper source second, authored index third.
+This lets a high-priority ancestor interrupt its descendants. Decisions identify
+the source state; at most one transition occurs per tick.
+
+Initial entry commands run root-to-leaf on the first unpaused tick. A transition
+exits leaf-to-ancestor, retains the common prefix outside the transition's source,
+and enters toward the destination, following initial children to a leaf. Ancestor
+and self transitions are external: their source exits/reenters even when the target
+is inside it. Retained ancestor clocks advance; new states start at zero. Entry
+and exit commands retain trusted callback/error quarantine semantics. There are no
+parallel regions, history pseudo-states or implicit same-tick transition loops.
+
+Restore validates active paths, retained clock ordering, transition ownership,
+destination descent and decision order. Dormant worlds rebase each entry timestamp
+without advancing elapsed timers. `prepare` accepts these fields through the same
+original-guard authoring operation.
+
+## Behavior trees
+
+`engine.behavior_tree@1` is a separate owner, exclusive with an FSM on the same
+entity. It uses the same typed scalar parameters, named UUID bindings and registered
+command/condition descriptors. The tree has 1..32 named nodes, a `root`, maximum
+depth eight, and exactly one parent for every non-root node. Cycles, sharing and
+unreachable nodes are rejected; at most 128 tree owners are admitted.
+
+Nodes are explicit tagged objects:
+
+- `sequence` / `selector`: 1..16 ordered `children`. These are memory composites:
+  saved cursors resume a running child without reevaluating earlier siblings.
+- `reactive_selector`: 1..16 ordered `branches`, each with `conditions` (0..16
+  registered pure condition calls, combined with AND) and a `child`. Every running
+  tick picks the first eligible branch before any command runs. Empty conditions
+  provide an unconditional fallback. A changed choice cancels the displaced subtree
+  in authored child order and resets its memory before starting the replacement.
+  An unchanged choice retains task clocks. No eligible branch cancels active work
+  and returns failure; child failure propagates without trying another branch.
+- `reactive_sequence`: a pure prefix of 1..16 `conditions` (AND) and a `child`
+  subtree. Rechecks the prefix each tick before resuming the child. A failed prefix
+  cancels and resets the running child and returns failure. Use a normal sequence
+  as its child for multiple memory tasks after the reactive guards.
+- `parallel`: 1..16 ordered `children` and `success:"all"|"any"`. These are
+  cooperative serial visits, not threads. Completed children latch. All-policy
+  fails on the first failure; any-policy succeeds on the first success, stopping
+  that tick's traversal. Otherwise all-policy needs every success and any-policy
+  needs every failure to finish. Terminal decisions cancel and reset remaining
+  running subtrees before returning; unvisited children remain idle.
+- `condition`: one read-only registered `call`; returns success or failure.
+- `wait`: a normal behavior `trigger`; returns running until its timer, input,
+  signal or prior-tick sequence marker matches.
+- `task`: `start`, `tick` and `cancel` command arrays (up to16 each), optional
+  `success` and `failure` condition calls, and required `timeout_ticks` (1..216000).
+  Start executes once; tick executes on each admitted task sample. Failure takes
+  precedence over success. No success condition means immediate success after the
+  commands. A waiting task times out with cancellation before another tick command.
+- `invert`: one `child`; swaps success/failure and preserves running.
+- `repeat`: one `child` and `count` (1..256). Successful iterations reset the child;
+  the next iteration begins on the next fixed tick. Failure propagates.
+
+```json
+{"root":"work","nodes":{
+  "work":{"kind":"sequence","children":["delay","notify"]},
+  "delay":{"kind":"wait","trigger":{"kind":"after","ticks":
+    {"kind":"literal","value":{"type":"integer","value":30}}}},
+  "notify":{"kind":"task","timeout_ticks":1,"start":[
+    {"capability":"signal.broadcast","arguments":{"name":
+      {"kind":"literal","value":{"type":"text","value":"ready"}}}}
+  ]}
+}}
+```
+
+The scheduler evaluates FSM owners first, then tree owners, each in stable UUID
+order, against one shared signal-delivery frame. Commands still queue next-tick
+signals. Every node is visited at most once per tick. Completed trees remain
+terminal until `restart_behavior_tree`; they do not repeat implicitly.
+
+`inspect_behavior_tree` returns statuses, cursors, task/wait timers, parameters,
+input observations and the visited-node trace. `pause_behavior_tree` freezes task
+execution while consuming input edges/deliveries. `stop_behavior_tree(world,id,
+context)` requires the current fixed-tick context and runs each running task's
+cancel list once. Restarting a running tree is rejected until it is stopped.
+Parameter changes use `set_behavior_tree_parameter` with complete capability
+validation. Existing `behavior.set_*` commands remain FSM controls; project
+commands may call the typed tree helper. Callbacks may update tree parameters or
+pause; stop/restart cannot reenter evaluation. Errors quarantine the runtime.
+Task failure predicates are normal completion; cleanup for interrupted work belongs
+in `cancel`. Reactive guards use a single pre-command decision per selector visit;
+parameter writes in cancellation cannot retroactively change that decision. Up to
+32 unique nodes and 8192 pure guard calls are possible per owner per tick; no loops
+revisit a node. Use prior-tick producer conditions for observations.
+
+Tree state is source-bound and fully checkpointed. Restore verifies that parent
+cursors and child statuses form a coherent execution frontier, and rejects an
+in-progress callback. This establishes state consistency, not proof that arbitrary
+trusted callbacks historically ran. Explicit cancellation and timeout are preserved
+across saves. Dormancy freezes relative task clocks and rebases producer stamps.
+
+Inspection includes both owner types. Use `action:"prepare_tree"` with the same
+scene/entity/document/catalog fields and a complete tree `candidate`; publication
+uses the returned ordinary operations. Preparation executes no commands. Replace
+an FSM with a tree using an explicit guarded removal/addition transaction; preparation
+never silently removes the other authority.
+
+```sh
+cargo test -p engine_features --test behavior_hierarchy --test behavior_tree --test behavior --locked
+cargo test -p engine_cli --test behavior --locked
+node scripts/check-behavior-composition.mjs test-results/NEW-COMPOSITION-PROOF
+node scripts/check-behavior-reactive.mjs test-results/NEW-REACTIVE-PROOF
+```
+
+The engine-only proof compares complete native/Wasm snapshots and checkpoints for
+hierarchies, completion, cancellation, timeout, pause, signals and dormant saves.
+It uses existing SDK native-dev/release-Wasm caches and writes fresh reports/bindings;
+no new game workspace or independent build cache is created.

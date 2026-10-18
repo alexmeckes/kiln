@@ -1,0 +1,345 @@
+{
+  "format": "engine-world",
+  "version": 1,
+  "root_scene": "be000000-0000-4000-8000-000000000001",
+  "scenes": {
+    "be000000-0000-4000-8000-000000000001": {
+      "schema_version": 1,
+      "id": "be000000-0000-4000-8000-000000000001",
+      "label": "A",
+      "entities": {
+        "be000000-0000-4000-8000-000000000004": {
+          "label": "Preload fixture",
+          "parent": null,
+          "components": {
+            "engine.world@1": {
+              "entry_scene": "be000000-0000-4000-8000-000000000001",
+              "scenes": {
+                "be000000-0000-4000-8000-000000000001": {
+                  "path": "a.scene.json"
+                },
+                "be000000-0000-4000-8000-000000000002": {
+                  "path": "b.scene.json"
+                },
+                "be000000-0000-4000-8000-000000000003": {
+                  "path": "c.scene.json"
+                }
+              },
+              "transitions": {
+                "be000000-0000-4000-8000-000000000005": {
+                  "label": "2",
+                  "from": "be000000-0000-4000-8000-000000000001",
+                  "to": "be000000-0000-4000-8000-000000000002"
+                },
+                "be000000-0000-4000-8000-000000000006": {
+                  "label": "3",
+                  "from": "be000000-0000-4000-8000-000000000002",
+                  "to": "be000000-0000-4000-8000-000000000003"
+                },
+                "be000000-0000-4000-8000-000000000007": {
+                  "label": "1",
+                  "from": "be000000-0000-4000-8000-000000000003",
+                  "to": "be000000-0000-4000-8000-000000000001"
+                }
+              }
+            }
+          }
+        },
+        "be000000-0000-4000-8000-000000000010": {
+          "label": "Preload fixture",
+          "parent": null,
+          "components": {
+            "engine.transform3d@1": {
+              "translation": [
+                0,
+                0,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            },
+            "engine.sprite@1": {
+              "texture": "3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134",
+              "size": [
+                2,
+                2
+              ]
+            }
+          }
+        },
+        "be000000-0000-4000-8000-000000000020": {
+          "label": "Preload fixture",
+          "parent": null,
+          "components": {
+            "engine.transform3d@1": {
+              "translation": [
+                -3,
+                0,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            },
+            "engine.sprite@1": {
+              "texture": "3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134",
+              "size": [
+                2,
+                2
+              ]
+            }
+          }
+        },
+        "be000000-0000-4000-8000-000000000021": {
+          "label": "Shared clip",
+          "parent": null,
+          "components": {
+            "engine.audio_source@1": {
+              "asset": "12eafa2628f1b2c81aa49b0be88a4940eac59e438bc0b9eb3059d47d8a988de7",
+              "gain": 0.03,
+              "looped": true,
+              "spatial": false,
+              "autoplay": true,
+              "duration_ticks": 60
+            }
+          }
+        }
+      }
+    },
+    "be000000-0000-4000-8000-000000000002": {
+      "schema_version": 1,
+      "id": "be000000-0000-4000-8000-000000000002",
+      "label": "B",
+      "entities": {
+        "be000000-0000-4000-8000-000000000011": {
+          "label": "Preload fixture",
+          "parent": null,
+          "components": {
+            "engine.transform3d@1": {
+              "translation": [
+                -1,
+                0,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            },
+            "engine.sprite@1": {
+              "texture": "812dfab1c066f89f1c9b72f3324504e56d74f93e732364429113fef91046a018",
+              "size": [
+                2,
+                2
+              ]
+            },
+            "engine.render_pipeline@1": {
+              "hdr": "off",
+              "post": {
+                "exposure": 0.9
+              },
+              "views": [
+                {
+                  "id": "staged",
+                  "size": [
+                    64,
+                    64
+                  ],
+                  "rect": [
+                    0.75,
+                    0,
+                    0.25,
+                    0.25
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "be000000-0000-4000-8000-000000000012": {
+          "label": "Preload fixture",
+          "parent": null,
+          "components": {
+            "engine.transform3d@1": {
+              "translation": [
+                2,
+                0,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            },
+            "engine.mesh@1": {
+              "asset": "775e4782601308d3727fa42c96802fefd184f1d64a4910381eb8dd3f8f2a6b79"
+            },
+            "engine.surface@1": {
+              "program": "40ee64bb906ce800adef8f3a29facec80974a6fb0810342cefb6ccb5792c5242",
+              "parameters": {}
+            }
+          }
+        },
+        "be000000-0000-4000-8000-000000000020": {
+          "label": "Preload fixture",
+          "parent": null,
+          "components": {
+            "engine.transform3d@1": {
+              "translation": [
+                -3,
+                0,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            },
+            "engine.sprite@1": {
+              "texture": "3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134",
+              "size": [
+                2,
+                2
+              ]
+            }
+          }
+        },
+        "be000000-0000-4000-8000-000000000021": {
+          "label": "Shared clip",
+          "parent": null,
+          "components": {
+            "engine.audio_source@1": {
+              "asset": "12eafa2628f1b2c81aa49b0be88a4940eac59e438bc0b9eb3059d47d8a988de7",
+              "gain": 0.03,
+              "looped": true,
+              "spatial": false,
+              "autoplay": true,
+              "duration_ticks": 60
+            }
+          }
+        }
+      }
+    },
+    "be000000-0000-4000-8000-000000000003": {
+      "schema_version": 1,
+      "id": "be000000-0000-4000-8000-000000000003",
+      "label": "C",
+      "entities": {
+        "be000000-0000-4000-8000-000000000013": {
+          "label": "Preload fixture",
+          "parent": null,
+          "components": {
+            "engine.transform3d@1": {
+              "translation": [
+                4,
+                0,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            },
+            "engine.sprite@1": {
+              "texture": "9bf03372946a397bbabdc5fab90cc2fc38e9421342cab2b0cb11528d4b8da37f",
+              "size": [
+                2,
+                2
+              ]
+            }
+          }
+        },
+        "be000000-0000-4000-8000-000000000020": {
+          "label": "Preload fixture",
+          "parent": null,
+          "components": {
+            "engine.transform3d@1": {
+              "translation": [
+                -3,
+                0,
+                0
+              ],
+              "rotation": [
+                0,
+                0,
+                0,
+                1
+              ],
+              "scale": [
+                1,
+                1,
+                1
+              ]
+            },
+            "engine.sprite@1": {
+              "texture": "3c834a669532b23e92a60a4782e0f37d8fd961b4e346ccb7650b10c3025a0134",
+              "size": [
+                2,
+                2
+              ]
+            }
+          }
+        },
+        "be000000-0000-4000-8000-000000000021": {
+          "label": "Shared clip",
+          "parent": null,
+          "components": {
+            "engine.audio_source@1": {
+              "asset": "12eafa2628f1b2c81aa49b0be88a4940eac59e438bc0b9eb3059d47d8a988de7",
+              "gain": 0.03,
+              "looped": true,
+              "spatial": false,
+              "autoplay": true,
+              "duration_ticks": 60
+            }
+          }
+        }
+      }
+    }
+  }
+}

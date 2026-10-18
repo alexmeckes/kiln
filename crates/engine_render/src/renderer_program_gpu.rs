@@ -1,6 +1,6 @@
 //! Candidate programs compile against real mesh, shadow and sprite interfaces.
 //! Only the owned promise commits them; a failed candidate leaves prior handles live.
-use super::{geometry_pipeline, program_shader, sprites_gpu};
+use super::{geometry_pipeline, geometry_pipeline_kind, program_shader, sprites_gpu};
 use engine_assets::{CompiledMaterialProgram, MaterialProgram};
 use std::collections::BTreeMap;
 pub(super) const MAX_PROGRAMS: usize = 32;
@@ -18,7 +18,9 @@ pub(super) struct Program {
     pub compiled: CompiledMaterialProgram,
     pub ldr: ColorPipelines,
     pub hdr: Option<ColorPipelines>,
+    pub oit: Option<super::oit::Pair>,
     pub shadow: wgpu::RenderPipeline,
+    pub soft_depth: wgpu::RenderPipeline,
     pub bytes: usize,
     pub metadata: String,
 }
@@ -26,6 +28,7 @@ pub(super) struct Pending {
     pub id: String,
     pub epoch: u64,
     pub bytes: usize,
+    #[cfg(target_arch = "wasm32")]
     pub promise: Option<js_sys::Promise>,
 }
 #[derive(Default)]
@@ -41,6 +44,7 @@ pub(super) struct Layouts<'a> {
     pub material: &'a wgpu::BindGroupLayout,
     pub skin: &'a wgpu::BindGroupLayout,
     pub texture: &'a wgpu::BindGroupLayout,
+    pub soft: &'a wgpu::BindGroupLayout,
 }
 pub(super) fn prepare(
     device: &wgpu::Device,
@@ -84,8 +88,10 @@ pub(super) fn prepare(
                 camera: layouts.camera,
                 texture: layouts.texture,
                 material: layouts.material,
+                soft: layouts.soft,
             },
             sprites_gpu::Configuration {
+                oit: None,
                 depth_test: false,
                 additive: false,
                 format,
@@ -98,8 +104,10 @@ pub(super) fn prepare(
                 camera: layouts.camera,
                 texture: layouts.texture,
                 material: layouts.material,
+                soft: layouts.soft,
             },
             sprites_gpu::Configuration {
+                oit: None,
                 depth_test: false,
                 additive: true,
                 format,
@@ -118,6 +126,31 @@ pub(super) fn prepare(
         "vertex_deformation": false,
     }).to_string();
     Program {
+        oit: hdr.then(|| super::oit::Pair {
+            accumulation: super::geometry_pipeline_mode(
+                device,
+                &shader,
+                &layout,
+                wgpu::TextureFormat::Rgba16Float,
+                super::GeometryPass::Oit(super::oit::Phase::Accumulation),
+            ),
+            revealage: super::geometry_pipeline_mode(
+                device,
+                &shader,
+                &layout,
+                wgpu::TextureFormat::Rgba8Unorm,
+                super::GeometryPass::Oit(super::oit::Phase::Revealage),
+            ),
+        }),
+        soft_depth: geometry_pipeline_kind(
+            device,
+            &shader,
+            &layout,
+            wgpu::TextureFormat::Rgba8Unorm,
+            false,
+            false,
+            true,
+        ),
         ldr: color(wgpu::TextureFormat::Rgba8Unorm),
         hdr: hdr.then(|| color(wgpu::TextureFormat::Rgba16Float)),
         shadow: geometry_pipeline(

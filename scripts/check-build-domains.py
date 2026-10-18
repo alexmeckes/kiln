@@ -15,6 +15,7 @@ import shutil
 import signal
 import subprocess
 import time
+from build_storage import finish_proof, require_build_space
 
 ROOT = Path(__file__).resolve().parent.parent
 DOMAINS = ("simulation", "authoring", "presentation", "editor", "native", "wasm")
@@ -109,6 +110,7 @@ class Harness:
         self.output = args.output.resolve()
         require(not self.output.exists(), "Choose a fresh output directory")
         self.output.mkdir(parents=True)
+        require_build_space(self.output)
         self.sdk = self.output / "sdk"
         self.project = self.output / "game"
         self.sequence = 0
@@ -157,7 +159,7 @@ class Harness:
             require(prior_root.is_relative_to(ROOT / "test-results"), "Cache must come from an owned test-results fixture")
             prior = json.loads((prior_root / "report.json").read_text())
             require(prior.get("passed") is True, "Cache fixture must have passed")
-            prior_target = prior_root / "project/.engine/target"
+            prior_target = prior_root / "game/.engine/target"
             require(prior_target.is_dir() and not prior_target.is_symlink(), "Cache target must be an owned directory")
             target = self.project / ".engine/target"
             target.parent.mkdir()
@@ -447,6 +449,8 @@ def main():
     parser.add_argument("--engine", type=Path, default=ROOT / "target/debug/engine")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--timeout", type=int, default=1200)
+    parser.add_argument("--keep-build-cache", action="store_true",
+                        help="Retain the private cache/publications, e.g. for a later --cache-from run")
     parser.add_argument("--cache-from", type=Path,
                         help="Passed test-results fixture whose project-private target may be APFS-copied")
     args = parser.parse_args()
@@ -460,6 +464,8 @@ def main():
         raise
     finally:
         harness.close()
+        harness.report['storage_cleanup'] = finish_proof(harness.project, keep_cache=args.keep_build_cache)
+        harness.write_report()
     print(json.dumps({"passed":True, "report":str(harness.output / "report.json")}), flush=True)
 
 

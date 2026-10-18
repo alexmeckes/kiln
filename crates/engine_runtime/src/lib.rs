@@ -11,7 +11,9 @@ pub use engine_physics2d::{NavigationAgent2d, NavigationAgentState2d};
 pub use game_arena::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
+pub mod network;
 pub mod progress;
+pub mod recipes;
 pub mod session;
 pub const RUNTIME_VERSION: &str = engine_core::CORE_VERSION;
 
@@ -80,10 +82,12 @@ pub fn application_registry() -> Result<ComponentRegistry, String> {
 
 fn builtin_type_builder() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
+    network::NetworkPlugin.build(&mut builder)?;
     engine_physics::PhysicsTypesPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dTypesPlugin.build(&mut builder)?;
     gameplay_behavior_registry()?.install(&mut builder)?;
     engine_features::FeaturesTypesPlugin.build(&mut builder)?;
+    engine_physics::PhysicsRagdollTypesPlugin.build(&mut builder)?;
     engine_physics::PhysicsBehaviorTypesPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dBehaviorTypesPlugin.build(&mut builder)?;
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
@@ -157,14 +161,19 @@ pub fn application_catalog() -> Result<serde_json::Value, String> {
         return Ok(builder.catalog());
     }
     let mut builder = EngineBuilder::new();
+    network::NetworkPlugin.build(&mut builder)?;
     engine_physics::PhysicsPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dPlugin.build(&mut builder)?;
     gameplay_behavior_registry()?.install(&mut builder)?;
     engine_features::FeaturesPlugin.build(&mut builder)?;
+    engine_features::PerceptionPlugin.build(&mut builder)?;
     engine_physics::PhysicsBehaviorPlugin.build(&mut builder)?;
+    engine_physics::PhysicsCharacterEnvironmentPlugin.build(&mut builder)?;
+    engine_physics::PhysicsRagdollPlugin.build(&mut builder)?;
     engine_physics2d::Physics2dBehaviorPlugin.build(&mut builder)?;
     engine_physics::PhysicsNavigationPlugin.build(&mut builder)?;
     engine_physics2d::PhysicsNavigation2dPlugin.build(&mut builder)?;
+    engine_physics2d::PhysicsPlatformerNavigation2dPlugin.build(&mut builder)?;
     game_arena::ArenaTypesPlugin.build(&mut builder)?;
     Ok(builder.catalog())
 }
@@ -221,19 +230,62 @@ impl Simulation {
         if let Some(builder) = application_builder()? {
             return Ok(builder);
         }
+        let needs_audio_physics = |dimension| {
+            scene
+                .entities
+                .values()
+                .filter_map(|entity| entity.components.get(engine_features::AUDIO_MIXER))
+                .filter_map(|value| {
+                    serde_json::from_value::<engine_features::AudioMixer>(value.clone()).ok()
+                })
+                .any(|mixer| {
+                    mixer.cues.values().any(|cue| {
+                        cue.spatial
+                            .as_ref()
+                            .and_then(|s| s.physics.as_ref())
+                            .is_some_and(|p| p.dimension == dimension)
+                    })
+                })
+        };
+        let needs_perception_physics = |dimension| {
+            scene
+                .entities
+                .values()
+                .filter_map(|e| e.components.get(engine_features::PERCEPTION))
+                .filter_map(|v| {
+                    serde_json::from_value::<engine_features::Perception>(v.clone()).ok()
+                })
+                .any(|s| s.occlusion && s.dimension == dimension)
+        };
         let mut builder = EngineBuilder::new();
-        if scene
-            .entities
-            .values()
-            .any(|e| e.components.contains_key(engine_physics::RIGID_BODY))
+        network::NetworkPlugin.build(&mut builder)?;
+        if needs_perception_physics(engine_features::PerceptionDimension::Xyz)
+            || needs_audio_physics(engine_features::AudioPhysicsDimension::Xyz)
+            || scene.entities.values().any(|e| {
+                e.components.contains_key(engine_physics::RIGID_BODY)
+                    || e.components
+                        .get(engine_features::terrain::stream::TERRAIN_STREAM)
+                        .and_then(|v| v.get("physics"))
+                        .and_then(|v| v.as_bool())
+                        == Some(true)
+            })
         {
             engine_physics::PhysicsPlugin.build(&mut builder)?;
         }
-        if scene.entities.values().any(|entity| {
-            entity
-                .components
-                .contains_key(engine_physics2d::RIGID_BODY2D)
-        }) {
+        if needs_perception_physics(engine_features::PerceptionDimension::Xy)
+            || needs_audio_physics(engine_features::AudioPhysicsDimension::Xy)
+            || scene.entities.values().any(|entity| {
+                entity
+                    .components
+                    .contains_key(engine_physics2d::RIGID_BODY2D)
+                    || entity
+                        .components
+                        .contains_key(engine_features::CHUNKED_LEVEL_MAP)
+                    || entity
+                        .components
+                        .contains_key(engine_physics2d::NAVIGATION_OBSTACLE2D)
+            })
+        {
             engine_physics2d::Physics2dPlugin.build(&mut builder)?;
         }
         if scene
@@ -247,11 +299,14 @@ impl Simulation {
         }
         gameplay_behavior_registry()?.install(&mut builder)?;
         engine_features::FeaturesPlugin.build(&mut builder)?;
+        engine_features::PerceptionPlugin.build(&mut builder)?;
         if builder
             .resource_scope(engine_physics::PHYSICS_STATE)
             .is_some()
         {
             engine_physics::PhysicsBehaviorPlugin.build(&mut builder)?;
+            engine_physics::PhysicsCharacterEnvironmentPlugin.build(&mut builder)?;
+            engine_physics::PhysicsRagdollPlugin.build(&mut builder)?;
         }
         if builder
             .resource_scope(engine_physics2d::PHYSICS2D_STATE)
@@ -270,8 +325,17 @@ impl Simulation {
             entity
                 .components
                 .contains_key(engine_physics2d::NAVIGATION_AGENT2D)
+                || entity
+                    .components
+                    .contains_key(engine_physics2d::NAVIGATION_OBSTACLE2D)
         }) {
             engine_physics2d::PhysicsNavigation2dPlugin.build(&mut builder)?;
+        }
+        if scene.entities.values().any(|e| {
+            e.components
+                .contains_key(engine_physics2d::PLATFORMER_AGENT2D)
+        }) {
+            engine_physics2d::PhysicsPlatformerNavigation2dPlugin.build(&mut builder)?;
         }
         Ok(builder)
     }
@@ -312,6 +376,15 @@ impl Simulation {
     pub fn from_builder(builder: EngineBuilder, scene: Scene, seed: u64) -> Result<Self, String> {
         Ok(Self {
             engine: builder.build(scene, seed)?,
+        })
+    }
+    pub fn chunk_page_candidate(
+        &self,
+        plan: &engine_features::ChunkPagePlan,
+        pages: &std::collections::BTreeMap<String, String>,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            engine: engine_features::prepare_chunk_pages(&self.engine, plan, pages)?,
         })
     }
     pub fn engine(&self) -> &Engine {

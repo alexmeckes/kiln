@@ -301,7 +301,8 @@ pub fn run_obstacles() -> Result<Value, String> {
                     json!(NavigationObstacle {
                         mesh: MESH.into(),
                         half_extents: [0.5; 3],
-                        enabled: true
+                        enabled: true,
+                        carve: false
                     }),
                 ),
             ]),
@@ -369,4 +370,393 @@ pub fn triangle_preparation() -> Result<Value, String> {
     })
     .map_err(|e| e.to_string())?;
     serde_json::to_value(prepared).map_err(|e| e.to_string())
+}
+
+/// One wide floor must remain routable around a moving carving box. Pending
+/// live edits do not replace the last sampled obstacle geometry during restore.
+#[allow(dead_code)] // Used by a dedicated conformance binary.
+pub fn run_carving() -> Result<Value, String> {
+    let mut source = scene(false);
+    source.entities.remove(RIGHT);
+    source.entities.get_mut(LEFT).unwrap().components.insert(
+        "engine.transform3d@1".into(),
+        json!(Transform {
+            translation: [0., -0.5, 0.],
+            scale: [12., 1., 8.],
+            ..Default::default()
+        }),
+    );
+    source.entities.get_mut(MESH).unwrap().components.insert(
+        NAVIGATION_MESH.into(),
+        json!(NavigationMesh {
+            regions: BTreeMap::from([(LEFT.into(), region(-5., 5., 0.))]),
+            portals: Default::default(),
+            links: Default::default()
+        }),
+    );
+    source
+        .entities
+        .get_mut(ACTOR)
+        .unwrap()
+        .components
+        .get_mut("engine.transform3d@1")
+        .unwrap()["translation"] = json!([-4., 0.95, 0.]);
+    source
+        .entities
+        .get_mut(ACTOR)
+        .unwrap()
+        .components
+        .get_mut(NAV_AGENT)
+        .unwrap()["destination"] = json!([4., 0., 0.]);
+    let mut obstacle = body([0., 1., 0.], [1., 2., 1.], "fixed", "box");
+    obstacle.components.insert(
+        NAVIGATION_OBSTACLE.into(),
+        json!(NavigationObstacle {
+            mesh: MESH.into(),
+            half_extents: [0.5; 3],
+            enabled: true,
+            carve: true
+        }),
+    );
+    source.entities.insert(OBSTACLE.into(), obstacle);
+    let create = || {
+        let mut b = builder()?;
+        b.add_system(
+            engine_core::SystemDescriptor::new("fixture.carve_edit").after("navigation.complete"),
+            |world, context| {
+                if context.tick == 30 {
+                    world
+                        .get_mut::<NavigationObstacle>(OBSTACLE)
+                        .unwrap()
+                        .enabled = false;
+                }
+                Ok(())
+            },
+        )?;
+        b.add_system(
+            engine_core::SystemDescriptor::new("fixture.move_carve_body")
+                .before("navigation.follow"),
+            |world, context| {
+                if context.tick == 31 {
+                    world.get_mut::<Transform>(OBSTACLE).unwrap().translation[2] = 10.;
+                }
+                Ok(())
+            },
+        )?;
+        Ok::<_, String>(b)
+    };
+    let mut live = create()?.build(source.clone(), 19)?;
+    let mut resumed = create()?.build(source, 23)?;
+    live.advance(30, InputState::default())?;
+    let state = live.world().get::<NavigationAgentState>(ACTOR).unwrap();
+    if state.status != NavigationStatus::Following
+        || state.route.as_ref().unwrap().waypoints.len() < 4
+    {
+        return Err("Carving did not retain a route around the obstacle".into());
+    }
+    let mut frames = vec![live.snapshot()?];
+    resumed.restore(live.checkpoint()?)?;
+    for tick in 0..240 {
+        live.step(InputState::default())?;
+        resumed.step(InputState::default())?;
+        if live.checkpoint()? != resumed.checkpoint()? {
+            return Err("Carving save continuation diverged".into());
+        }
+        if [0, 80, 239].contains(&tick) {
+            frames.push(live.snapshot()?);
+        }
+    }
+    if live
+        .world()
+        .get::<NavigationAgentState>(ACTOR)
+        .unwrap()
+        .status
+        != NavigationStatus::Arrived
+    {
+        return Err("Carving follower did not arrive".into());
+    }
+    Ok(json!({"frames":frames,"checkpoint":live.checkpoint()?}))
+}
+
+#[allow(dead_code)] // Used by a dedicated conformance binary.
+pub fn run_carrier(blocked: bool) -> Result<Value, String> {
+    run_carrier_case(blocked, false)
+}
+#[allow(dead_code)] // Used by a dedicated conformance binary.
+pub fn run_carrier_case(blocked: bool, horizontal: bool) -> Result<Value, String> {
+    run_carrier_options(blocked, horizontal, false)
+}
+#[allow(dead_code)] // Also shared by the rotating-carrier fixture.
+pub fn run_carrier_yaw() -> Result<Value, String> {
+    run_carrier_options(false, false, true)
+}
+fn run_carrier_options(blocked: bool, horizontal: bool, rotating: bool) -> Result<Value, String> {
+    let mut source = scene(false);
+    source.entities.get_mut(LEFT).unwrap().components.insert(
+        "engine.transform3d@1".into(),
+        json!(Transform {
+            translation: [-3., -0.2, 0.],
+            scale: [4., 0.4, 4.],
+            ..Default::default()
+        }),
+    );
+    source.entities.get_mut(RIGHT).unwrap().components.insert(
+        "engine.transform3d@1".into(),
+        json!(Transform {
+            translation: [3., 2.8, 0.],
+            scale: [4., 0.4, 4.],
+            ..Default::default()
+        }),
+    );
+    source.entities.insert(
+        OBSTACLE.into(),
+        body([0., -0.2, 0.], [2., 0.4, 3.], "kinematic", "box"),
+    );
+    for id in [LEFT, RIGHT, OBSTACLE] {
+        source
+            .entities
+            .get_mut(id)
+            .unwrap()
+            .components
+            .insert(CHARACTER_PLATFORM.into(), json!({}));
+    }
+    if rotating {
+        source
+            .entities
+            .get_mut(OBSTACLE)
+            .unwrap()
+            .components
+            .insert(
+                CHARACTER_PLATFORM.into(),
+                json!({"rotating":true,"yaw_speed":0.}),
+            );
+    }
+    let mesh = NavigationMesh {
+        regions: BTreeMap::from([
+            (LEFT.into(), region(-4.5, -1.55, 0.)),
+            (RIGHT.into(), region(1.55, 4.5, 3.)),
+        ]),
+        portals: Default::default(),
+        links: BTreeMap::from([(
+            LINK.into(),
+            NavigationLink {
+                from: LEFT.into(),
+                to: RIGHT.into(),
+                entry: [-1.55, 0., 0.],
+                exit: [1.55, 3., 0.],
+                kind: NavigationLinkKind::Ride,
+                clearance: NavigationClearance {
+                    radius: 0.5,
+                    height: 2.,
+                },
+                enabled: true,
+                extra_cost: 0.,
+            },
+        )]),
+    };
+    source
+        .entities
+        .get_mut(MESH)
+        .unwrap()
+        .components
+        .insert(NAVIGATION_MESH.into(), json!(mesh));
+    source.entities.get_mut(MESH).unwrap().components.insert(
+        NAVIGATION_CARRIERS.into(),
+        json!(NavigationCarriers {
+            entities: vec![OBSTACLE.into(), LEFT.into(), RIGHT.into()],
+            links: BTreeMap::from([(
+                LINK.into(),
+                NavigationCarrierBinding {
+                    carrier: 0,
+                    entry_support: 1,
+                    exit_support: 2
+                }
+            )])
+        }),
+    );
+    source
+        .entities
+        .get_mut(ACTOR)
+        .unwrap()
+        .components
+        .get_mut(NAV_AGENT)
+        .unwrap()["destination"] = json!([3., 3., 0.]);
+    if horizontal {
+        source
+            .entities
+            .get_mut(RIGHT)
+            .unwrap()
+            .components
+            .get_mut("engine.transform3d@1")
+            .unwrap()["translation"] = json!([7., -0.2, 0.]);
+        let mesh = source
+            .entities
+            .get_mut(MESH)
+            .unwrap()
+            .components
+            .get_mut(NAVIGATION_MESH)
+            .unwrap();
+        mesh["regions"][RIGHT] = json!(region(5.55, 8.5, 0.));
+        mesh["links"][LINK]["exit"] = json!([5.55, 0., 0.]);
+        source
+            .entities
+            .get_mut(ACTOR)
+            .unwrap()
+            .components
+            .get_mut(NAV_AGENT)
+            .unwrap()["destination"] = json!([7., 0., 0.]);
+    }
+    if blocked {
+        source.entities.insert(
+            "e7200000-0000-4000-8000-000000000099".into(),
+            body([0., 2.3, 0.], [1., 0.3, 3.], "fixed", "box"),
+        );
+    }
+    let create = || {
+        let mut b = builder()?;
+        b.add_system(
+            engine_core::SystemDescriptor::new("fixture.lift").before("navigation.follow"),
+            |world, context| {
+                let horizontal = world.get::<Transform>(RIGHT).unwrap().translation[1] < 0.;
+                world.get_mut::<RigidBody>(OBSTACLE).unwrap().velocity =
+                    if horizontal && (120..360).contains(&context.tick) {
+                        [1., 0., 0.]
+                    } else if !horizontal && (120..300).contains(&context.tick) {
+                        [0., 1., 0.]
+                    } else {
+                        [0.; 3]
+                    };
+                let policy = world.get_mut::<CharacterPlatform>(OBSTACLE).unwrap();
+                if policy.rotating {
+                    policy.yaw_speed = if (140..200).contains(&context.tick) {
+                        0.4
+                    } else if (200..260).contains(&context.tick) {
+                        -0.4
+                    } else {
+                        0.
+                    };
+                }
+                Ok(())
+            },
+        )?;
+        Ok::<_, String>(b)
+    };
+    let mut live = create()?.build(source.clone(), 7)?;
+    let mut resumed = create()?.build(source, 3)?;
+    let mut saved = false;
+    let mut phases = Vec::new();
+    let mut frames = Vec::new();
+    for tick in 0..600 {
+        live.step(InputState::default())?;
+        if saved {
+            resumed.step(InputState::default())?;
+            if resumed.checkpoint()? != live.checkpoint()? {
+                return Err("Carrier exact continuation diverged".into());
+            }
+        }
+        let state = live.world().get::<NavigationAgentState>(ACTOR).unwrap();
+        if rotating && state.status == NavigationStatus::Blocked {
+            return Err(format!(
+                "Yaw blocked at{tick}, motor{:?}, platform{:?}, sample{:?}",
+                live.world().get::<CharacterMotor>(ACTOR),
+                live.world().get::<Transform>(OBSTACLE),
+                state.sample
+            ));
+        }
+
+        if let Some(phase) = state.traversal.as_ref().and_then(|t| t.carrier_phase) {
+            if phases.last() != Some(&phase) {
+                phases.push(phase);
+            }
+            if !saved
+                && phase == NavigationCarrierPhase::Riding
+                && tick > if rotating { 165 } else { 125 }
+            {
+                let original = live.checkpoint()?;
+                let mut invalid = original.clone();
+                invalid
+                    .scene
+                    .entities
+                    .get_mut(ACTOR)
+                    .unwrap()
+                    .components
+                    .get_mut(NAVIGATION_AGENT_STATE)
+                    .unwrap()["sample"]["carrier"]["decision"]["target"] = json!([99., 0., 0.]);
+                invalid.checksum = engine_core::canonical_hash(&(
+                    &invalid.format,
+                    &invalid.engine,
+                    &invalid.catalog_hash,
+                    &invalid.scene_revision,
+                    invalid.tick,
+                    invalid.seed,
+                    &invalid.scene,
+                    &invalid.resources,
+                    &invalid.events,
+                ))?;
+                if live.restore(invalid).is_ok() || live.checkpoint()? != original {
+                    return Err(
+                        "Corrupt carrier decision was accepted or mutated live state".into(),
+                    );
+                }
+                resumed.restore(original)?;
+                saved = true;
+                frames.push(live.snapshot()?);
+            }
+        }
+        if [0, 80, 180, 320, 449].contains(&tick) {
+            frames.push(live.snapshot()?);
+        }
+    }
+    let state = live.world().get::<NavigationAgentState>(ACTOR).unwrap();
+    let expected = if blocked {
+        NavigationStatus::Blocked
+    } else {
+        NavigationStatus::Arrived
+    };
+    if !saved || state.status != expected {
+        return Err(format!(
+            "Carrier failed: expected{expected:?},saved{saved},phases{phases:?},state{state:?}"
+        ));
+    }
+    Ok(json!({"blocked":blocked,"phases":phases,"frames":frames,"checkpoint":live.checkpoint()?}))
+}
+
+#[allow(dead_code)] // Used by a dedicated conformance binary.
+pub fn run_carrier_velocity_edit() -> Result<Value, String> {
+    let mut source = scene(false);
+    source.entities.clear();
+    let mut platform = body([0., 0., 0.], [2., 0.4, 2.], "kinematic", "box");
+    platform
+        .components
+        .insert(CHARACTER_PLATFORM.into(), json!({}));
+    source.entities.insert(OBSTACLE.into(), platform);
+    let original = builder()?.build(source.clone(), 19)?;
+    let mut edited = original.edited_candidate(|world| {
+        world.get_mut::<RigidBody>(OBSTACLE).unwrap().velocity = [1., 0., 0.];
+        Ok(())
+    })?;
+    if edited.world().tick() != original.world().tick()
+        || edited.world().get::<Transform>(OBSTACLE) != original.world().get::<Transform>(OBSTACLE)
+    {
+        return Err("Zero-delta carrier edit advanced movement".into());
+    }
+    let checkpoint = edited.checkpoint()?;
+    let mut resumed = builder()?.restore_checkpoint(source, checkpoint)?;
+    for _ in 0..20 {
+        edited.step(InputState::default())?;
+        resumed.step(InputState::default())?;
+        if edited.checkpoint()? != resumed.checkpoint()? {
+            return Err("Edited carrier continuation diverged".into());
+        }
+    }
+    if edited
+        .world()
+        .get::<Transform>(OBSTACLE)
+        .unwrap()
+        .translation[0]
+        < 0.3
+    {
+        return Err("Velocity-edited carrier did not move".into());
+    }
+    Ok(json!({"checkpoint":edited.checkpoint()?}))
 }

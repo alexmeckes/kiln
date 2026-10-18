@@ -106,6 +106,11 @@ pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), Str
         ensure_state(world, &id)?;
         let source = world.get::<TrailEmitter>(&id).unwrap().clone();
         let mut state = world.get::<TrailState>(&id).unwrap().clone();
+        if !world.is_entity_active(&id) {
+            state.break_pending = true;
+            world.insert(&id, state)?;
+            continue;
+        }
         if !state.playing {
             continue;
         }

@@ -85,8 +85,14 @@ pub(crate) fn observe(engine: &Engine) -> GameHostState<'_> {
             ui_layout: world.get::<UiLayout>(&id),
             ui_control: world.get::<UiControl>(&id),
             ui_widget: world.get::<UiWidget>(&id),
-            audio_source: world.get::<AudioSource>(&id),
-            audio_state: world.get::<AudioState>(&id),
+            audio_source: world
+                .is_entity_active(&id)
+                .then(|| world.get::<AudioSource>(&id))
+                .flatten(),
+            audio_state: world
+                .is_entity_active(&id)
+                .then(|| world.get::<AudioState>(&id))
+                .flatten(),
         };
         if !components.is_empty() {
             entities.insert(id, GameHostEntity { components });
@@ -221,6 +227,59 @@ mod tests {
         let view = serde_json::to_value(observe(&engine)).unwrap();
         assert!(view["scene"]["entities"].as_object().unwrap().is_empty());
     }
+    #[test]
+    fn inactive_source_retains_saved_transport_but_leaves_device_projection() {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(FeaturesTypesPlugin).unwrap();
+        builder
+            .add_plugin(engine_core::activation::ActivationPlugin)
+            .unwrap();
+        builder
+            .register_action("test.hold", "Test virtual control", -1.0, 1.0)
+            .unwrap();
+        let mut scene = mixer_scene();
+        scene.entities.clear();
+        let mut engine = builder.build(scene, 17).unwrap();
+        engine = engine
+            .edited_candidate(|world| {
+                device_lifecycle(
+                    world,
+                    &TickContext {
+                        tick: 0,
+                        dt: 0.,
+                        input: InputState::default(),
+                    },
+                )?;
+                world.set_entity_active(ID, false)
+            })
+            .unwrap();
+        let saved = engine.checkpoint().unwrap();
+        let view = serde_json::to_value(observe(&engine)).unwrap();
+        assert!(
+            view["scene"]["entities"][ID]["components"]
+                .get(AUDIO_SOURCE)
+                .is_none()
+        );
+        assert!(
+            view["scene"]["entities"][ID]["components"]
+                .get(AUDIO_STATE)
+                .is_none()
+        );
+        assert_eq!(
+            engine.world().get::<AudioState>(ID).unwrap().position_ticks,
+            7
+        );
+        assert_eq!(saved, engine.checkpoint().unwrap());
+        engine = engine
+            .edited_candidate(|world| world.set_entity_active(ID, true))
+            .unwrap();
+        let resumed = serde_json::to_value(observe(&engine)).unwrap();
+        assert_eq!(
+            resumed["scene"]["entities"][ID]["components"][AUDIO_STATE]["position_ticks"],
+            7
+        );
+    }
+
     fn mixer_scene() -> Scene {
         serde_json::from_value(json!({
             "schema_version":1,"id":"50000000-0000-4000-8000-000000000000",

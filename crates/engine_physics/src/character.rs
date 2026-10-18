@@ -54,6 +54,13 @@ pub struct CharacterMotor {
     pub ground_normal: [f32; 3],
     /// Actual world-space displacement/dt, including stepping and collision sliding.
     pub applied_velocity: [f32; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub support: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked_platform: Option<String>,
+    pub requested_carry: [f32; 3],
+    pub applied_carry: [f32; 3],
+    pub carry_blocked: bool,
 }
 
 fn validate_controller(config: &CharacterController) -> Result<(), String> {
@@ -71,10 +78,29 @@ fn validate_controller(config: &CharacterController) -> Result<(), String> {
     Ok(())
 }
 fn validate_motor(motor: &CharacterMotor) -> Result<(), String> {
-    if !motor
-        .desired_velocity
-        .iter()
-        .all(|v| finite_range(*v, -1000., 1000.))
+    if motor
+        .support
+        .as_ref()
+        .is_some_and(|id| !crate::navigation::canonical_id(id))
+        || motor
+            .blocked_platform
+            .as_ref()
+            .is_some_and(|id| !crate::navigation::canonical_id(id))
+        || (!motor.grounded && motor.support.is_some())
+        || motor
+            .requested_carry
+            .iter()
+            .chain(&motor.applied_carry)
+            .any(|v| !v.is_finite() || v.abs() > 1.)
+        || motor.carry_blocked
+            != ((glam::Vec3::from_array(motor.requested_carry)
+                - glam::Vec3::from_array(motor.applied_carry))
+            .length()
+                > 0.001)
+        || !motor
+            .desired_velocity
+            .iter()
+            .all(|v| finite_range(*v, -1000., 1000.))
         || !finite_range(motor.vertical_velocity, -1000., 1000.)
         || !motor
             .applied_velocity
@@ -97,6 +123,7 @@ fn validate_character(
     body: &RigidBody,
     collider: &Collider,
     transform: &Transform,
+    frame: Option<&CharacterFrame>,
 ) -> Result<(), String> {
     validate_controller(config)?;
     if body.kind != "kinematic" || collider.shape != "capsule" || collider.sensor {
@@ -105,8 +132,8 @@ fn validate_character(
         );
     }
     let up = glam::Quat::from_array(transform.rotation) * glam::Vec3::Y;
-    if (up - glam::Vec3::Y).length_squared() > 1e-8 {
-        return Err("Characters must stay upright in world Y; yaw and positive uniform parent scale are supported".into());
+    if (up - frame.map_or(glam::Vec3::Y, CharacterFrame::up)).length_squared() > 1e-8 {
+        return Err("Characters must align capsule up with their declared gravity frame (world Y by default)".into());
     }
     if config.skin_width > transform.scale[0] * 0.25
         || config.step_height > transform.scale[1] * 0.5
@@ -118,6 +145,8 @@ fn validate_character(
 
 pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     character_motion::validate_live(world)?;
+    character_frame::validate_world(world)?;
+    character_push::validate_world(world)?;
     let characters = world.query::<CharacterController>();
     if characters.len() > MAX_CHARACTERS {
         return Err(format!("At most {MAX_CHARACTERS} characters are supported"));
@@ -136,12 +165,28 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
                 .get::<Collider>(&id)
                 .ok_or("Character missing collider")?,
             &transform,
+            world.get::<CharacterFrame>(&id),
         )?;
         validate_motor(
             world
                 .get::<CharacterMotor>(&id)
                 .ok_or("Character missing motor")?,
         )?;
+        let motor = world.get::<CharacterMotor>(&id).unwrap();
+        if let Some(support) = &motor.support
+            && (support == &id
+                || world.get::<RigidBody>(support).is_none()
+                || world.get::<Collider>(support).is_none_or(|c| c.sensor))
+        {
+            return Err(
+                "Character support must name a distinct nonsensor physical collider".into(),
+            );
+        }
+        if let Some(blocked) = &motor.blocked_platform
+            && (blocked == &id || world.get::<CharacterPlatform>(blocked).is_none())
+        {
+            return Err("Blocked character platform reference is invalid".into());
+        }
     }
     if world
         .query::<CharacterMotor>()
@@ -153,9 +198,13 @@ pub(super) fn validate_world(world: &EngineWorld) -> Result<(), String> {
     Ok(())
 }
 
-fn controller(config: &CharacterController, diameter: f32) -> KinematicCharacterController {
+fn controller(
+    config: &CharacterController,
+    diameter: f32,
+    up: Vector,
+) -> KinematicCharacterController {
     KinematicCharacterController {
-        up: Vector::Y,
+        up,
         offset: CharacterLength::Absolute(config.skin_width),
         max_slope_climb_angle: config.max_slope_angle,
         min_slope_slide_angle: config.max_slope_angle,
@@ -177,11 +226,12 @@ fn support_normal(
     shape: &dyn Shape,
     position: &Pose,
     config: &CharacterController,
-) -> Option<Vector> {
+    up: Vector,
+) -> Option<(ColliderHandle, Vector)> {
     queries
         .cast_shape(
             position,
-            -Vector::Y,
+            -up,
             shape,
             ShapeCastOptions {
                 max_time_of_impact: config.skin_width + 0.05,
@@ -190,9 +240,10 @@ fn support_normal(
                 compute_impact_geometry_on_penetration: true,
             },
         )
-        .and_then(|(_, hit)| {
+        .and_then(|(handle, hit)| {
             // Shape-cast normal1 is the obstacle's normal in world coordinates.
-            (hit.normal1.y >= angle_cos(config.max_slope_angle)).then_some(hit.normal1)
+            (hit.normal1.dot(up) >= angle_cos(config.max_slope_angle))
+                .then_some((handle, hit.normal1))
         })
 }
 
@@ -205,13 +256,19 @@ pub(super) fn step(
     world: &mut EngineWorld,
     context: &TickContext,
 ) -> Result<Vec<character_motion::PendingMotion>, String> {
+    let platforms: BTreeSet<_> = world
+        .query_active::<CharacterPlatform>()
+        .into_iter()
+        .collect();
     let mut inputs = Vec::new();
-    for id in world.query::<CharacterController>() {
+    for id in world.query_active::<CharacterController>() {
         inputs.push((
             id.clone(),
             world.get::<CharacterController>(&id).unwrap().clone(),
             world.get::<CharacterMotor>(&id).unwrap().clone(),
             character_motion::request_for_step(world, &id),
+            world.get::<CharacterFrame>(&id).cloned(),
+            world.get::<CharacterPush>(&id).cloned(),
         ));
     }
     if inputs.is_empty() {
@@ -219,6 +276,7 @@ pub(super) fn step(
     }
     let mut updates = Vec::new();
     let mut motion_receipts = Vec::new();
+    let mut push_receipts = Vec::new();
     {
         let physics = world.resource_mut::<PhysicsState>().unwrap();
         physics.world.integration_parameters.dt = context.dt;
@@ -236,28 +294,82 @@ pub(super) fn step(
         // controller otherwise applies their previous-tick kinematic velocity
         // as contact friction and can carry/push the next character through its
         // own requested direction. Keep ordinary kinematic platform velocities.
-        for link in physics.links.values().filter(|link| link.character) {
+        for (id, link) in &physics.links {
+            if !link.character && !platforms.contains(id) {
+                continue;
+            }
             query_bodies[link.body].set_body_type(RigidBodyType::Fixed, false);
         }
         let mut query_bvh = Bvh::from_iter(
             BvhBuildStrategy::Binned,
-            physics.links.values().map(|link| {
-                let collider = &query_colliders[link.collider];
-                (
-                    link.collider.into_raw_parts().0 as usize,
-                    collider.compute_aabb(),
-                )
-            }),
+            physics
+                .links
+                .values()
+                .filter(|link| link.enabled)
+                .map(|link| {
+                    let collider = &query_colliders[link.collider];
+                    (
+                        link.collider.into_raw_parts().0 as usize,
+                        collider.compute_aabb(),
+                    )
+                }),
         );
-        for (id, config, mut motor, motion) in inputs {
+        let mut end_colliders = query_colliders.clone();
+        for id in &platforms {
+            let link = &physics.links[id];
+            let body = &physics.world.bodies[link.body];
+            let end = if link.platform_policy.as_ref().is_some_and(|p| p.rotating) {
+                body.predict_position_using_velocity(context.dt)
+            } else {
+                Pose::from_translation(Vector::from_array(link.config.velocity) * context.dt)
+                    * *body.position()
+            };
+            end_colliders[link.collider].set_position(end);
+        }
+        let mut end_bvh = Bvh::from_iter(
+            BvhBuildStrategy::Binned,
+            physics
+                .links
+                .values()
+                .filter(|link| link.enabled)
+                .map(|link| {
+                    (
+                        link.collider.into_raw_parts().0 as usize,
+                        end_colliders[link.collider].compute_aabb(),
+                    )
+                }),
+        );
+        for (id, config, mut motor, motion, frame, push) in inputs {
             let link = &physics.links[&id];
             let handle = link.body;
             let shape = physics.world.colliders[link.collider]
                 .shared_shape()
                 .clone();
             let start = *physics.world.bodies[handle].position();
-            let mut controller = controller(&config, link.last_transform.scale[0]);
+            let up = frame
+                .as_ref()
+                .map_or(Vector::Y, |frame| Vector::from_array(frame.up().to_array()));
+            let mut controller = controller(&config, link.last_transform.scale[0], up);
+            let mut excluded = motor
+                .blocked_platform
+                .as_ref()
+                .and_then(|id| physics.links.get(id))
+                .map(|l| l.collider);
+            if let Some(handle) = excluded
+                && !query_colliders[handle]
+                    .compute_aabb()
+                    .intersects(&shape.compute_aabb(&start))
+            {
+                excluded = None;
+                motor.blocked_platform = None;
+            }
+            motor.requested_carry = [0.; 3];
+            motor.applied_carry = [0.; 3];
+            motor.carry_blocked = false;
+            let mut push_collisions = Vec::new();
+            let mut push_velocity = Vector::ZERO;
             let (translation, normal, ceiling, jumped) = {
+                let not_blocked = move |h, _: &rapier3d::prelude::Collider| Some(h) != excluded;
                 let queries = QueryPipeline {
                     dispatcher: physics.world.narrow_phase.query_dispatcher(),
                     bvh: &query_bvh,
@@ -266,7 +378,8 @@ pub(super) fn step(
                     filter: QueryFilter::default()
                         .groups(physics.world.colliders[link.collider].collision_groups())
                         .exclude_rigid_body(handle)
-                        .exclude_sensors(),
+                        .exclude_sensors()
+                        .predicate(&not_blocked),
                 };
                 let unpenetrated = controller.move_shape(
                     context.dt,
@@ -276,9 +389,9 @@ pub(super) fn step(
                     Vector::ZERO,
                     |_| {},
                 );
-                let position = Pose::from_translation(unpenetrated.translation) * start;
-                let supported =
-                    support_normal(&queries, shape.as_ref(), &position, &config).is_some();
+                let mut position = Pose::from_translation(unpenetrated.translation) * start;
+                let support = support_normal(&queries, shape.as_ref(), &position, &config, up);
+                let supported = support.is_some();
                 let jumped = motor.jump && supported && motor.vertical_velocity <= 0.;
                 if jumped {
                     motor.vertical_velocity = config.jump_speed;
@@ -295,6 +408,82 @@ pub(super) fn step(
                         - config.gravity * context.dt)
                         .max(-config.max_fall_speed);
                 }
+                let mut carry = Vector::ZERO;
+                if !jumped
+                    && motor.vertical_velocity <= 0.
+                    && let Some((support_handle, _)) = support
+                    && let Some((platform_id, platform_link)) = physics
+                        .links
+                        .iter()
+                        .find(|(id, l)| platforms.contains(*id) && l.collider == support_handle)
+                {
+                    let platform_body = &physics.world.bodies[platform_link.body];
+                    let policy = platform_link
+                        .platform_policy
+                        .as_ref()
+                        .ok_or("Platform policy missing")?;
+                    let requested = if policy.rotating && policy.yaw_speed != 0. {
+                        // Carry the capsule's current anchor through the same Rapier
+                        // velocity integration as the platform. Yaw affects position,
+                        // not capsule orientation. Bound tip speed limits chord error.
+                        let local = platform_body
+                            .position()
+                            .inverse_transform_point(position.translation);
+                        platform_body
+                            .predict_position_using_velocity(context.dt)
+                            .transform_point(local)
+                            - position.translation
+                    } else {
+                        Vector::from_array(platform_link.config.velocity) * context.dt
+                    };
+                    motor.requested_carry = requested.to_array();
+                    let not_support = move |h, _: &rapier3d::prelude::Collider| {
+                        h != support_handle && Some(h) != excluded
+                    };
+                    let carry_queries = QueryPipeline {
+                        filter: queries.filter.predicate(&not_support),
+                        ..queries
+                    };
+                    let mut carry_controller = controller;
+                    if policy.rotating {
+                        // Carry is a swept support displacement, not another walking
+                        // step. Snapping/stepping here can manufacture a carry error.
+                        carry_controller.snap_to_ground = None;
+                        carry_controller.autostep = None;
+                    }
+                    carry = if requested == Vector::ZERO {
+                        Vector::ZERO
+                    } else {
+                        carry_controller
+                            .move_shape(
+                                context.dt,
+                                &carry_queries,
+                                shape.as_ref(),
+                                &position,
+                                requested,
+                                |_| {},
+                            )
+                            .translation
+                    };
+                    motor.applied_carry = carry.to_array();
+                    motor.carry_blocked = (requested - carry).length() > 0.001;
+                    if motor.carry_blocked {
+                        motor.blocked_platform = Some(platform_id.clone());
+                        excluded = Some(support_handle);
+                    }
+                    position = Pose::from_translation(carry) * position;
+                }
+                let not_blocked_end = |h, _: &rapier3d::prelude::Collider| Some(h) != excluded;
+                let queries = QueryPipeline {
+                    bvh: &end_bvh,
+                    colliders: &end_colliders,
+                    filter: QueryFilter::default()
+                        .groups(physics.world.colliders[link.collider].collision_groups())
+                        .exclude_rigid_body(handle)
+                        .exclude_sensors()
+                        .predicate(&not_blocked_end),
+                    ..queries
+                };
                 if motor.vertical_velocity > 0. {
                     controller.snap_to_ground = None;
                 }
@@ -310,8 +499,14 @@ pub(super) fn step(
                     let planar = glam::Vec2::from_array(motor.desired_velocity)
                         .clamp_length_max(config.max_speed);
                     let velocity = Vector::new(planar.x, motor.vertical_velocity, planar.y);
-                    velocity * context.dt
+                    frame
+                        .as_ref()
+                        .map_or(velocity, |frame| frame.vector(velocity))
+                        * context.dt
                 };
+                if push.is_some() {
+                    push_velocity = desired_translation / context.dt;
+                }
                 let mut ceiling = false;
                 let moved = controller.move_shape(
                     context.dt,
@@ -320,19 +515,22 @@ pub(super) fn step(
                     &position,
                     desired_translation,
                     |collision| {
-                        if collision.hit.normal1.y < -0.1 {
+                        if push.is_some() {
+                            push_collisions.push(collision);
+                        }
+                        if collision.hit.normal1.dot(up) < -0.1 {
                             ceiling = true;
                         }
                     },
                 );
                 let end = Pose::from_translation(moved.translation) * position;
                 let normal = if motor.vertical_velocity <= 0. {
-                    support_normal(&queries, shape.as_ref(), &end, &config)
+                    support_normal(&queries, shape.as_ref(), &end, &config, up)
                 } else {
                     None
                 };
                 (
-                    unpenetrated.translation + moved.translation,
+                    unpenetrated.translation + carry + moved.translation,
                     normal,
                     ceiling,
                     jumped,
@@ -341,7 +539,23 @@ pub(super) fn step(
             let landed = !motor.grounded && normal.is_some();
             motor.jump = false;
             motor.grounded = normal.is_some();
-            motor.ground_normal = normal.map_or([0.; 3], |normal| normal.to_array());
+            // Rotated Rapier collider frames can return a support normal a few
+            // ulps outside [-1,1]. Publish a normalized producer observation;
+            // retain strict authored/checkpoint validation instead of weakening it.
+            motor.ground_normal = match normal {
+                Some((_, normal)) => glam::Vec3::from_array(normal.to_array())
+                    .try_normalize()
+                    .ok_or("Invalid physical support normal")?
+                    .to_array(),
+                None => [0.; 3],
+            };
+            motor.support = normal.and_then(|(handle, _)| {
+                physics
+                    .links
+                    .iter()
+                    .find(|(_, l)| l.collider == handle)
+                    .map(|(id, _)| id.clone())
+            });
             if motor.grounded || (ceiling && motor.vertical_velocity > 0.) {
                 motor.vertical_velocity = 0.;
             }
@@ -368,8 +582,28 @@ pub(super) fn step(
                 query_colliders[link.collider].compute_aabb(),
                 link.collider.into_raw_parts().0,
             );
+            end_colliders[link.collider].set_position(destination);
+            end_bvh.insert(
+                end_colliders[link.collider].compute_aabb(),
+                link.collider.into_raw_parts().0,
+            );
+            if let Some(source) = push {
+                push_receipts.push((
+                    id.clone(),
+                    character_push::solve(
+                        physics,
+                        source,
+                        context.tick,
+                        push_velocity,
+                        push_collisions,
+                    )?,
+                ));
+            }
             updates.push((id, motor, jumped, landed));
         }
+    }
+    for (id, state) in push_receipts {
+        world.insert(&id, state)?;
     }
     for (id, motor, jumped, landed) in updates {
         world.insert(&id, motor)?;
@@ -396,7 +630,7 @@ pub(super) fn step(
 pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<CharacterController>(CHARACTER_CONTROLLER, json!({
         "requires":["engine.transform3d@1",RIGID_BODY,COLLIDER,CHARACTER_MOTOR],
-        "description":"World-Y-up kinematic capsule with swept collision, walkable slopes, fixed-obstacle autostep, gravity and ground snap. All distances use world meters.",
+        "description":"Kinematic capsule with explicit optional gravity frame (world Y by default), swept collision, walkable slopes, fixed-obstacle autostep, gravity and ground snap. All distances use world meters.",
         "fields":{
             "max_speed":{"type":"number","minimum":0,"maximum":100,"default":12},
             "jump_speed":{"type":"number","minimum":0,"maximum":100,"default":7},
@@ -410,13 +644,19 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     }), validate_controller)?;
     builder.register_component::<CharacterMotor>(CHARACTER_MOTOR, json!({
         "requires":[CHARACTER_CONTROLLER],
-        "description":"Games write desired_velocity [world X,Z] and jump before physics.step. Jump is consumed once; button-edge policy belongs to the game. With CharacterMotion present desired_velocity must be zero. Remaining fields are checkpointed physics output. Grounded means walkable support, not a steep wall.",
+        "entity_references":["/support","/blocked_platform"],
+        "description":"Games write desired_velocity [frame X,Z; world X,Z without CharacterFrame] and jump before physics.step. Jump is consumed once; button-edge policy belongs to the game. With CharacterMotion present desired_velocity must be zero. Remaining fields are checkpointed physics output. Grounded means walkable support, not a steep wall.",
         "fields":{
             "desired_velocity":{"type":"number_array","length":2,"minimum":-1000,"maximum":1000,"default":[0,0]},
             "jump":{"type":"boolean","default":false},
             "vertical_velocity":{"type":"number","minimum":-1000,"maximum":1000,"default":0},
             "grounded":{"type":"boolean","default":false},
             "ground_normal":{"type":"number_array","length":3,"minimum":-1,"maximum":1,"default":[0,0,0]},
+            "support":"completed supporting collider entity or null",
+            "blocked_platform":"obstructed carrier ignored until separation or null",
+            "requested_carry":"float3; sampled platform translation this tick",
+            "applied_carry":"float3; physically swept carry",
+            "carry_blocked":"boolean",
             "applied_velocity":{"type":"number_array","length":3,"minimum":-1000,"maximum":1000,"default":[0,0,0]}
         }
     }), validate_motor)?;
@@ -448,8 +688,13 @@ pub(super) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 else {
                     continue;
                 };
+                let frame = entity
+                    .components
+                    .get(CHARACTER_FRAME)
+                    .and_then(|v| serde_json::from_value::<CharacterFrame>(v.clone()).ok());
                 if let Some(pose) = geometry::scene_pose(scene, id)
-                    && let Err(message) = validate_character(&config, &body, &collider, &pose)
+                    && let Err(message) =
+                        validate_character(&config, &body, &collider, &pose, frame.as_ref())
                 {
                     errors.push(engine_model::Diagnostic::new(
                         "physics_character",

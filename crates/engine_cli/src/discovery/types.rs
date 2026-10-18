@@ -11,6 +11,7 @@ pub enum DiscoveryKind {
     System,
     Startup,
     Operation,
+    Recipe,
 }
 
 /// Page position in one exact catalog and selection. This is not a scene guard.

@@ -121,6 +121,43 @@ fn previous(inputs: &BuildInputs) -> Value {
 }
 
 #[test]
+fn one_source_observation_derives_profiles_but_next_observation_reads_edits() {
+    let fixture = Fixture::new();
+    let manifest = Manifest {
+        format_version: 1,
+        name: "fixture".into(),
+        entry_scene: "scene.json".into(),
+        game_crate: "game".into(),
+        engine_path: fixture.sdk.clone(),
+        tests: vec![],
+    };
+    let sources = observe_sources(&fixture.root, &manifest).unwrap();
+    let dev = sources.with_environment(BuildProfile::Dev, BTreeMap::new());
+    let release = sources.with_environment(BuildProfile::Release, BTreeMap::new());
+    assert_eq!(previous(&dev), previous(&fixture.observe()));
+    assert_eq!(
+        previous(&release),
+        previous(
+            &fixture
+                .with(BuildProfile::Release, BTreeMap::new())
+                .unwrap()
+        )
+    );
+    assert_eq!(dev.files, release.files);
+    assert_ne!(dev.identities.simulation, release.identities.simulation);
+
+    fixture.project("game/src/lib.rs", "pub fn changed_game() {}");
+    assert_eq!(
+        previous(&dev),
+        previous(&sources.with_environment(BuildProfile::Dev, BTreeMap::new()))
+    );
+    assert_ne!(
+        dev.identities.simulation,
+        fixture.observe().identities.simulation
+    );
+}
+
+#[test]
 fn editor_renderer_authoring_and_common_edits_have_distinct_effects() {
     let fixture = Fixture::new();
     let before = fixture.observe();

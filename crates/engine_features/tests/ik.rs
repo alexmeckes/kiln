@@ -330,6 +330,7 @@ fn graph_root_motion_is_extracted_before_ik_and_still_validated() {
     source.entities.get_mut(RIG_ID).unwrap().components.insert(
         ROOT_MOTION.into(),
         json!(RootMotion {
+            rotation: false,
             source_joint: UPPER.into(),
             axes: [true, false, false],
             yaw: false,

@@ -241,7 +241,7 @@ impl BehaviorRegistry {
         }
         Ok(())
     }
-    fn validate_call(
+    pub(super) fn validate_call(
         &self,
         scene: &Scene,
         owner: &str,
@@ -280,6 +280,45 @@ impl BehaviorRegistry {
         let arguments = arguments(call, source, parameters, descriptor)?;
         validate(&arguments)?;
         scene_validate(scene, &target, &arguments)
+    }
+    pub(super) fn execute_bound(
+        &self,
+        world: &mut EngineWorld,
+        owner: &str,
+        call: &BoundBehaviorCall,
+        context: &TickContext,
+    ) -> Result<(), String> {
+        let source = call.source()?;
+        let command = self
+            .commands
+            .get(&call.call.capability)
+            .ok_or("Unknown behavior command")?;
+        let target = resolve_target(owner, &source, call.call.target.as_deref())?;
+        let args = arguments(&call.call, &source, &source.parameters, &command.descriptor)?;
+        (command.validate)(&args)?;
+        (command.execute)(world, &target, &args, context)
+    }
+    pub(super) fn evaluate_bound(
+        &self,
+        world: &EngineWorld,
+        owner: &str,
+        call: &BoundBehaviorCall,
+        context: &TickContext,
+    ) -> Result<bool, String> {
+        let source = call.source()?;
+        let condition = self
+            .conditions
+            .get(&call.call.capability)
+            .ok_or("Unknown behavior condition")?;
+        let target = resolve_target(owner, &source, call.call.target.as_deref())?;
+        let args = arguments(
+            &call.call,
+            &source,
+            &source.parameters,
+            &condition.descriptor,
+        )?;
+        (condition.validate)(&args)?;
+        (condition.evaluate)(world, &target, &args, context)
     }
     pub(super) fn execute(
         &self,

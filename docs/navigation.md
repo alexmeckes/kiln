@@ -23,7 +23,7 @@ A `NavigationPortal` contains `from`, `to`, two `endpoints`, and optional
 `bidirectional` (default true). Both endpoints must lie on one boundary edge of
 each incident region. The incident regions must be on opposite sides of that edge
 in XZ. This admits adjoining slopes and partial shared edges, with continuous walking only. Directed `links` separately connect disconnected
-surfaces by explicit jumps and drops. Elevators and teleport links remain unsupported.
+surfaces by explicit jumps and drops. Explicit carrier bindings support elevators and ferries; teleport links remain unsupported.
 
 Geometry admission uses a `0.0001` metre distance tolerance. Every walking segment
 lies within one declared convex region under that tolerance; explicit jump/drop
@@ -290,7 +290,7 @@ startup or persistence. Apply with those guards through ordinary public operatio
 The follower samples their transformed world AABBs before movement and closes
 intersecting navigation regions for its capsule profile. Authored region closures
 are unioned with this derived set; changes trigger replanning without editing the
-mesh. This is conservative whole-region closure, not runtime mesh carving. Physical
+mesh. This default mode conservatively closes whole regions. Opt-in carving is described below. Physical
 colliders alone do not silently become navigation obstacles.
 
 Optional `NavigationAgent.avoidance` supplies `neighbor_distance` (0.1–100 meters),
@@ -321,3 +321,62 @@ These are engine-only fixtures: physical jump/drop and head-on avoidance, dynami
 obstacle closure/reopening, rejected capability/availability, source-frame asset
 preparation and exact midair/crowd checkpoint continuation. They exercise no game
 rules and do not establish general crowd throughput or arbitrary mesh bake quality.
+
+## Runtime carving
+
+Set `engine.navigation_obstacle@1.carve: true` to subtract its sampled world
+AABB from the original walkable polygons. Omitted/false preserves whole-region
+closure. Subtraction expands XZ bounds by the actual capsule radius plus skin;
+vertical overlap uses capsule height and conservative floor extrema on slopes.
+It retains convex fragments and reconnects their shared boundaries. Connections
+between different authored regions remain restricted to the original portal
+intervals and direction. Blocked link endpoints disappear from the derived mesh.
+Original region exclusions map to all surviving descendants; link exclusions
+still name original links. Fully covered meshes report no eligible start.
+
+The authored mesh remains immutable. Up to128 boxes,512 resulting regions and1024
+portals are admitted atomically. Capacity or unsupported fragment geometry is an
+error, not a partial carve. Derived envelopes only certify the profile used to
+carve them; this is an AABB subtraction, not arbitrary dynamic collider baking.
+`carve_navigation` exposes the same pure operation and descendant/link report.
+Private per-agent caches are bounded by the64-agent limit and absent from saves.
+Checkpoints retain sampled obstacle bounds and mode; restore reconstructs the
+same geometry even when a live obstacle enable/transform edit is pending.
+
+## Physical3D carriers
+
+A `ride` link uses the existing static entry/exit anchors and declared clearance.
+On the mesh owner, add `engine.navigation_carriers@1`:
+
+```json
+{
+  "entities": ["CARRIER_UUID", "ENTRY_SUPPORT_UUID", "EXIT_SUPPORT_UUID"],
+  "links": {"LINK_UUID": {"carrier": 0, "entry_support": 1, "exit_support": 2}}
+}
+```
+
+These are explicit entity bindings; prefab/world remapping preserves their
+indices. All three bodies require `engine.character_platform@1: {}`. Stations
+are fixed, unrotated solid boxes. Carriers are fixed/kinematic boxes with velocity intent within +/-10m/s per axis;
+128 marked bodies maximum. Optional bounded world-Y yaw, swept anchor carry and
+aligned docking are described in [navigation expansion](navigation-expansion.md).
+Marked kinematics use velocity-driven Rapier bodies and advance from
+`RigidBody.velocity` once per fixed tick. Zero-delta velocity edits retain their
+new intent without moving the body; complete checkpoints bind this authority. Transform edits are teleports. Legacy unmarked kinematics retain
+their existing pose-driven contract. Game policy supplies travel paths and dock
+dwell time; navigation does not move the carrier.
+
+Ride phases wait, board to the carrier center, confirm support, ride, and leave
+at a level adjacent destination dock. The complete traversal has a30-second
+budget. The character controller sweeps carry independently, suppresses duplicate
+Rapier friction carry, and reports `support`, `requested_carry`, `applied_carry`,
+`carry_blocked` and `blocked_platform`. An obstructed carrier is ignored by that
+rider until separation; this prevents subsequent depenetration through a ceiling.
+This is bounded character support, including opt-in yaw; it is not a crushing-body
+or arbitrary-axis attachment solver. Navigation submits only planar intent. Lost support, obstruction and
+expired docking budgets produce a blocked result. Midride saves retain phase,
+sampled frames, decision and physical receipts; restore replays the reducer.
+
+`node scripts/check-navigation-expansion.mjs NEW_OUTPUT` exercises carving with a
+pending edit, generated2D platformer execution,3D lifts/ferries, blocked carry and
+exact native/Wasm saved continuation. See the scripts guide for cache discipline.

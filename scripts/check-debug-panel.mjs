@@ -180,6 +180,7 @@ function previewFixture() {
     project: {},
   };
   const context = vm.createContext({
+    worldPreloader: { refresh() {}, cancel() {}, status: () => ({ phase: 'idle' }) },
     mountDebugger: (value) => {
       config = value;
     },
