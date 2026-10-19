@@ -309,8 +309,150 @@
   "mobile": {
     "ios_cross_target_clippy": "passed",
     "android_cross_target_clippy": "passed",
-    "touch_lifecycle_save_regression": "not_run: no booted iOS Simulator or Android device; boot/start request pending",
-    "complete": false
+    "touch_lifecycle_save_regression": "passed: iOS Simulator XCTest and Android emulator touch, suspension/resume, save/relaunch and exact Wasm replay",
+    "complete": true,
+    "source_commit": "7fe39a0085a7241565c692db146cf425c0f9a5e6",
+    "scope": "Existing Arena touch fixture on both mobile hosts; does not establish all new UI widget/image/shaping behavior on mobile or physical-phone performance",
+    "ios": {
+      "evidence": "test-results/ui-vfx-ios-20261019",
+      "device_check": {
+        "passed": true,
+        "simulator": "70B05E4D-23D8-4249-A17D-870A93AE1DDB",
+        "scope": "Native iOS Metal presentation, XCTest touch, OS suspension/resume, save/relaunch and exact replay trace; not physical-phone performance",
+        "device": {
+          "dataPath": "/Users/alexmeckes/Library/Developer/CoreSimulator/Devices/70B05E4D-23D8-4249-A17D-870A93AE1DDB/data",
+          "dataPathSize": 2087624704,
+          "logPath": "/Users/alexmeckes/Library/Logs/CoreSimulator/70B05E4D-23D8-4249-A17D-870A93AE1DDB",
+          "udid": "70B05E4D-23D8-4249-A17D-870A93AE1DDB",
+          "lastUsedAt": "2026-10-19T17:55:06Z",
+          "isAvailable": true,
+          "logPathSize": 73728,
+          "deviceTypeIdentifier": "com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro",
+          "state": "Booted",
+          "name": "iPhone 17 Pro"
+        },
+        "driver": "XCTest",
+        "touch_events": 2,
+        "action_samples": 29,
+        "background_tick": 159,
+        "resumed_tick": 189,
+        "saved_tick": 210,
+        "restored_checkpoint_hash": "1acebb2f566c56e93597c2a12955c84535813b71b2c4156ef6f4002cbdbbc59b",
+        "xctest_evidence": "uitest-o15jxjoy",
+        "derived_data_removed": true,
+        "storage": {
+          "skipped": "Project was not created"
+        }
+      },
+      "parity": {
+        "passed": true,
+        "reports": [
+          {
+            "name": "background",
+            "input_frames": 159,
+            "exact_checkpoint": true,
+            "exact_snapshot": true
+          },
+          {
+            "name": "resumed",
+            "input_frames": 189,
+            "exact_checkpoint": true,
+            "exact_snapshot": true
+          },
+          {
+            "name": "relaunched",
+            "input_frames": 61,
+            "exact_checkpoint": true,
+            "exact_snapshot": true
+          }
+        ]
+      },
+      "renderer": {
+        "backend": "Metal",
+        "adapter": "Apple iOS simulator GPU"
+      },
+      "evidence_sha256": {
+        "ios-report.json": "1d22f624a3d11548aab051528ae9fd6b652bfd22fbc71b74fcfb120761a501c3",
+        "parity.json": "cdc482532e955f0eb7c8bf689636696d2ed905defcc0da6e6a1385296ed6a98a",
+        "export/export-manifest.json": "f1cbac84ce006337770e60391533d0ee08e77fb7c00dee24109085ffb41bbe5a",
+        "initial.json": "61b545b4bac6bbff0e92acf177e8a937a768220c35eb354f12e8f249ac325595",
+        "touched.json": "729fbc000c991127335e9b2e7942e7524eee636e71a294923822a849a077bd5a",
+        "background.json": "07c94a48395d8a6319eb31928638ca60d0331cda3065d8953a8498825159c3d3",
+        "resumed.json": "9a72e06b4eb54c2425c6a00373320a5e63d68f1b555357f16b001007ddd2da12",
+        "saved.json": "6019488d4dc474d0ffcc019e3eca922fae2eb66da3d12dd268e58c3f004dfa6f",
+        "relaunched.json": "674805ba368a6173a06f0fada233b16d691f00b2ad7726d7b1014c464b3ddaa1"
+      }
+    },
+    "android": {
+      "evidence": "test-results/ui-vfx-android-20261019",
+      "device_check": {
+        "passed": true,
+        "device": "emulator-5554",
+        "scope": "Android lifecycle, input and save behavior; no physical GPU or audible-output performance claim",
+        "device_model": "sdk_gphone64_arm64",
+        "emulator": true,
+        "surface_origin": [
+          0,
+          136
+        ],
+        "initial_tick": 56,
+        "background_tick": 153,
+        "resumed_tick": 155,
+        "saved_tick": 176,
+        "restored_checkpoint_hash": "95d90c5bc6b00d5693688d1e0836955947afe29137841479e232d7240a5c5526",
+        "touch_events": 23,
+        "action_samples": 40,
+        "storage": {
+          "skipped": "Project was not created"
+        }
+      },
+      "parity": {
+        "passed": true,
+        "reports": [
+          {
+            "name": "background",
+            "input_frames": 153,
+            "exact_checkpoint": true,
+            "exact_snapshot": true
+          },
+          {
+            "name": "resumed",
+            "input_frames": 155,
+            "exact_checkpoint": true,
+            "exact_snapshot": true
+          },
+          {
+            "name": "relaunched",
+            "input_frames": 42,
+            "exact_checkpoint": true,
+            "exact_snapshot": true
+          }
+        ]
+      },
+      "renderer": {
+        "backend": "Vulkan",
+        "adapter": "llvmpipe (LLVM 21.1.4, 128 bits)"
+      },
+      "evidence_sha256": {
+        "mobile-report.json": "388962d1f4d360727b057b94a29d8c29e0f8c208643dec5394b05b4b54ffa86c",
+        "parity.json": "db71ed74d1c27b2d69f6cb2197bbe59f0b82eb306a648fcb5acf7dc82344787b",
+        "export/export-manifest.json": "c95e8063140a479872cfa07fc518c51e2305989e19e388410ec23caae33d3303",
+        "initial.json": "a0ac2392f460b09473b81f394a2d6afd61b2a55c7428958c2ecf19155322969a",
+        "touched.json": "2d4f3222d2d96e65e1375519c2aa818408556fff0c3a984d7b7c1192f2c3bf66",
+        "background.json": "41a34f1017281871349e559f30cc3bcef50a1dad5d03914f79aafa53e2f070c6",
+        "resumed.json": "28a8653630f37e1548f039a058310805e98f114b7e50bdc8396a1a4eb0403c62",
+        "saved.json": "97cb9757c9c98174375b4714cc81ee33090d1d9d7387e27e527dc4cdf8e9e706",
+        "relaunched.json": "90570c4d96f8b534d32f727e2d5188ca0c94821a26106aeee8cf6f6e51d01fa4"
+      }
+    },
+    "wasm_sha256": "992ecae5c21d2d4d68974ed75e6ec295dc2463c348533aa174468e84a7e5efa2",
+    "helpers_sha256": {
+      "scripts/prepare-mobile-fixture.py": "eb80af4263e46a1f3514ae0cf61fcbb8429d15f418cf570726aab7d94cef1671",
+      "scripts/check-ios-player.py": "42d0deb8fe3f93caa2a5196431722266d601e0d0f34a81ad131a552258da9b81",
+      "scripts/fixtures/ios-player/Driver.swift": "9e63e6b32e8f41cc6b8539a8e15fb52cfec08a537bb11f163bcf850379cc9d42",
+      "scripts/check-mobile-player.py": "65d0190b7b372671956af32ef969b7034b2b23848d535bc7462498ebcb934ead",
+      "scripts/check-mobile-replay.mjs": "1d88932d18bc75a9a128aa654b21e60ddfb2ede4d4fb0f55fd62b61adeb1908d"
+    }
   },
   "limitations": [
     "Scripted macOS input is not physical keyboard/IME compatibility evidence.",
@@ -318,7 +460,7 @@
     "Mobile software-keyboard text entry remains unsupported and rejected.",
     "CPU submission/frame cadence are not GPU elapsed time, fragment counts, phone or thermal measurements.",
     "Browser combined VFX audio cue intent is compared; no browser audible-output claim.",
-    "Live mobile regression remains pending; earlier mobile acceptance is not relabeled for these changes."
+    "Mobile regression covers the existing touch-control fixture; new image/theme/shaping and typed-widget behavior is proven on browser/macOS, not exhaustively on mobile. No physical-phone or audible mobile-output claim."
   ],
   "storage": {
     "removed": [
@@ -333,10 +475,22 @@
       {
         "path": "target/wasm32-unknown-unknown/debug",
         "allocated_bytes": 230486016
+      },
+      {
+        "path": "target/debug/deps",
+        "allocated_bytes": 4769148928
+      },
+      {
+        "path": "target/debug/build",
+        "allocated_bytes": 103510016
+      },
+      {
+        "path": "target/debug/.fingerprint",
+        "allocated_bytes": 14442496
       }
     ],
-    "sdk_target_allocated_bytes": 7726592000,
+    "sdk_target_allocated_bytes": 5308596224,
     "observed_peak_gib": 9.1,
-    "retained": "CLI, native fixture, release Wasm, reports, scenes, saves and exported package"
+    "retained": "CLI, native fixture, release Wasm, mobile release caches, reports, scenes, saves and exported packages; XCTest temporary DerivedData removed"
   }
 }

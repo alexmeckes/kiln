@@ -119,5 +119,7 @@ execution; `--skip-build` requires current matching artifacts. Reports retain
 source/artifact identities, screenshots, complete comparison evidence and limits.
 
 [Recorded acceptance](ui-vfx-acceptance.json) covers macOS and both browser
-backends. The mobile adapter cross-compiles, but this change still needs live
-Android/iOS touch, suspension and save regression; no emulator was running.
+backends. The shared mobile host also passes the existing Arena touch-control
+fixture on iOS Simulator and Android emulator: touch input, suspension/resume,
+save/relaunch and exact complete Wasm replay. This regression does not establish
+all new widget/image/shaping behavior on mobile or physical-phone performance.

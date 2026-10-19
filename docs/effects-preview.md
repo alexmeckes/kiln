@@ -73,5 +73,6 @@ renderer capabilities accompany the raw samples. The fixture's audio cue state
 is compared; browser VFX sound is not an audible-output claim.
 
 [Recorded UI/VFX acceptance](ui-vfx-acceptance.json) includes measured reference
-budgets, the negative budget control, native desktop replay and explicit pending
-mobile device coverage.
+budgets, the negative budget control, native desktop replay and the shared-host
+iOS/Android touch, lifecycle and save regression. The mobile regression uses the
+existing Arena fixture; combined VFX performance remains browser evidence.
