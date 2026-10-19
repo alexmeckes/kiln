@@ -146,3 +146,53 @@ fn codec_failures_keep_registered_name_order_after_archetype_changes() {
     .unwrap();
     b.build(scene(), 0).unwrap();
 }
+
+#[test]
+fn projected_mutations_are_validated_before_publication_and_restore_recovers() {
+    let mut b = EngineBuilder::new();
+    b.register_component::<Required>("test.required@1", json!({}), |value| {
+        if value.value > 10 {
+            Err("Value exceeds ten".into())
+        } else {
+            Ok(())
+        }
+    })
+    .unwrap();
+    let mut source = scene();
+    for definition in source.entities.values_mut() {
+        definition
+            .components
+            .insert("test.required@1".into(), json!({"value":0}));
+    }
+    b.add_system(SystemDescriptor::new("test.invalid_mutation"), |w, _| {
+        // Mutable typed access bypasses insertion validation. The next complete
+        // projection must still validate both actors in stable entity order.
+        w.get_mut::<Required>(B).unwrap().value = 12;
+        w.get_mut::<Required>(A).unwrap().value = 11;
+        Ok(())
+    })
+    .unwrap();
+    let mut engine = b.build(source, 0).unwrap();
+    let checkpoint = engine.checkpoint().unwrap();
+    let before = engine.snapshot().unwrap();
+    let error = engine.step(Default::default()).unwrap_err();
+    let diagnostics: Vec<engine_model::Diagnostic> = serde_json::from_str(&error).unwrap();
+    assert_eq!(diagnostics.len(), 2);
+    for (diagnostic, id) in diagnostics.iter().zip([A, B]) {
+        assert_eq!(diagnostic.code, "invalid_component");
+        assert_eq!(
+            diagnostic.path,
+            format!("/entities/{id}/components/test.required@1")
+        );
+        assert_eq!(diagnostic.message, "Value exceeds ten");
+    }
+    assert!(engine.checkpoint().is_err());
+    assert!(
+        engine
+            .step(Default::default())
+            .unwrap_err()
+            .contains("faulted")
+    );
+    engine.restore(checkpoint).unwrap();
+    assert_eq!(engine.snapshot().unwrap(), before);
+}

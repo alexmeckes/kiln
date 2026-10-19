@@ -117,7 +117,8 @@ fn reused_paths_preserve_raw_callback_inputs_and_owned_errors() {
     use std::sync::{Arc, Mutex};
     let received = Arc::new(Mutex::new(Vec::new()));
     let mut registry = ComponentRegistry::new();
-    for name in ["a.long~/component@1", "z@1"] {
+    // Registration/storage order must not determine callback or error order.
+    for name in ["z@1", "a.long~/component@1"] {
         let received = received.clone();
         registry
             .register_raw(name, json!({}), move |_, path| {

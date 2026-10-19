@@ -8,6 +8,17 @@ fn engine() -> engine_core::Engine {
     let scene = demo::scene(&builder).unwrap();
     builder.build(scene, 29).unwrap()
 }
+
+#[test]
+fn orphan_joints_still_receive_hierarchy_diagnostics_without_any_rig() {
+    let builder = demo::builder().unwrap();
+    let mut source = demo::scene(&builder).unwrap();
+    for entity in source.entities.values_mut() {
+        entity.components.remove(RIG);
+    }
+    let errors = source.validate_with_registry(builder.model_registry());
+    assert!(errors.iter().any(|error| error.code == "rig_hierarchy"));
+}
 #[test]
 fn blend_interruption_captures_visible_pose_and_restores_untracked_channels() {
     let mut run = engine();

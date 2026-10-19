@@ -4,6 +4,54 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Validation and projection audit — 2026-10-19
+
+Three experiments against `8cd61c9` reused the existing 165-entity stress fixture.
+**None met the performance acceptance bar; all runtime changes were reverted.**
+The prior typed-lookup optimization below remains the accepted implementation.
+
+A fresh exploratory Node/V8 CPU profile contained 5,633 samples. World validation
+appeared on 3,383 stacks, including 1,025 through temporary scene projection and
+1,787 through scene validation. These are inclusive, overlapping samples, not
+additive phase timings. JSON construction/destruction and repeated lookups remain
+visible costs. The instrumented sample is excluded from the comparisons below.
+
+| Experiment | Wasm complete tick reduction | Native tick median reduction | Decision |
+| --- | ---: | ---: | --- |
+| Bulk-build projected entity/component maps | −0.9% | Not run | Reverted; all five Wasm pairs regressed |
+| Hash-based registry and component-presence lookups | 1.8% | −0.7% | Reverted; native p95 also regressed 8.2% |
+| Reuse presence index to avoid empty animation-validation scans | −0.8% | Not run | Reverted; three of five Wasm pairs regressed |
+
+Positive reductions mean faster; negative reductions mean slower. Each result
+is the median of five within-pair reductions. Wasm uses the existing alternating
+12-tick batch helper with 240 warmup and 240 measured ticks per side. Native uses
+the public profiler comparison with 480 ticks, one warmup and three measured
+executions per side. Agent-owned compilation and benchmarks ran separately;
+external workstation load was not controlled. The variation does not establish
+that these techniques are universally slower, but it does not justify shipping
+them as improvements on the tested targets.
+
+Complete final states matched in every Wasm comparison. The hash-lookup native
+comparison also passed complete reference, catalog, schedule and workload checks.
+Patches, executable/Wasm hashes and all paired results are retained in the
+[audit evidence](validation-projection-audit.json). The final changes add
+regressions for mutable invalid-state rejection and checkpoint recovery, orphan
+joint diagnostics without any rig, and callback ordering independent of
+registration order. No validation rules were removed or results cached across
+ticks, and no game was added.
+
+After reverting, all 30 focused model/core/rig tests pass, as do the affected
+Clippy targets and workspace formatting. The rebuilt CLI and baseline-identical
+Wasm pass exact 240-tick replay and continuation from a tick-120 save, including
+loading the native save in Wasm. Removing the idle host release cache reclaimed
+1.2 GiB; SDK `target` ends at about 6.5 GiB. Local audit evidence occupies about
+162 MiB; benchmark exports, executables, reports and saves remain available.
+
+The next larger hypothesis is reducing the runtime-to-JSON conversion needed by
+scene validators. That requires a design for shared read-only validation access
+across authored scenes and live runtime data, with exact diagnostics and full
+custom-validator compatibility. It is not an implemented or measured speedup.
+
 ## Typed runtime lookups — 2026-10-19
 
 The existing 165-entity sprite/physics/particle stress fixture was measured with
