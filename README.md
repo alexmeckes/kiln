@@ -418,7 +418,10 @@ Use fresh report paths and run measurements separately from builds. These checks
 measure idle playback on this machine, including CPU frame cost, startup and
 Wasm memory; they do not exercise your game's input or establish native desktop
 performance. For a controlled simulation-only comparison, use
-[the paired Wasm benchmark](docs/performance.md#identical-animation-decoding--2026-10-16).
+[the paired Wasm benchmark](docs/performance.md#identical-animation-decoding--2026-10-16)
+or [the paired release CLI profiler](docs/performance.md#typed-runtime-lookups--2026-10-19).
+The latter compares retained native executables on a bundled fixture and rejects
+manifest projects that would dispatch both versions to the same compiled worker.
 
 ## Extend the engine in Rust
 

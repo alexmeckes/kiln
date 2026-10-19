@@ -4,6 +4,79 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Typed runtime lookups — 2026-10-19
+
+The existing 165-entity sprite/physics/particle stress fixture was measured with
+fresh release CLI and Wasm builds. Native profiling placed world validation at
+roughly 67% of complete tick time. An exploratory Wasm CPU profile also exposed
+repeated typed component/resource lookups. A first validation-cache experiment
+produced only a 1.0% median paired Wasm gain with two regressing pairs, so it was
+reverted before the retained change was built.
+
+The retained optimization indexes registered Rust types once instead of scanning
+the complete component/resource registry on each access. Dormant component reads
+check Bevy's type membership before looking up an entity UUID. These are derived
+lookup indexes: ordered catalogs, validation callbacks, system order, snapshots
+and checkpoint formats remain unchanged. No validation result or entity membership
+is cached by the engine.
+
+| Same-fixture comparison | Median within-pair reduction | Pair range |
+| --- | ---: | ---: |
+| Native release complete tick median | 3.3% | −2.0% to 10.4% |
+| Native release complete tick p95 | 3.5% | −8.9% to 8.9% |
+| Wasm complete tick wall time | 5.7% | 3.1% to 6.0% |
+
+Each native side uses the public profiler with 480 ticks, one warmup execution
+and three measured executions, across five alternating pairs. The Wasm check
+uses five pairs of 240 warmup and 240 measured ticks in alternating 12-tick
+batches. Builds and competing benchmarks were stopped during measurement.
+Complete reference state matches across every pair. These are instrumented,
+local workload measurements, not confidence intervals or universal frame-rate
+gains. Native presentation time improved by 19.0% at the median of paired
+medians; world validation did not improve consistently and remains the largest
+measured cost.
+
+Three fresh Chromium runs per backend, at 960 × 640 with 120 warmup and 240
+measured frames, give current CPU frame p95 medians of **7.9 ms on WebGL2** and
+**7.5 ms on WebGPU**, with no dropped simulation time. RAF p95 is 16.7 ms for
+both. These browser samples were not alternating version pairs and therefore
+serve as current acceptance evidence, not an isolated browser speedup claim.
+CPU render submission excludes GPU completion; no mobile or sustained thermal
+performance was measured.
+
+Exact 240-tick native/Wasm state and 120-tick saved continuation pass against
+both retained Wasm versions. Motion and sprite conformance also match complete
+native/Wasm results. The current native Metal package presents frames and passes
+three-process save/relaunch/restore/resume acceptance, retaining the original
+save unchanged. That device check establishes functionality, not native frame
+timing or physical input/audio evidence.
+
+Build and retain the baseline release CLI before editing, then build and retain
+the candidate. Compare these executables without compiling during timing:
+
+```sh
+python3 scripts/compare-profile-performance.py \
+  --baseline BASELINE_RELEASE_ENGINE --candidate CANDIDATE_RELEASE_ENGINE \
+  --project BUNDLED_FIXTURE --request PROFILE_REQUEST.json \
+  --output NEW_EVIDENCE_DIRECTORY
+```
+
+The request uses the [public profiling contract](performance-api.md). This helper
+rejects manifest projects, which would dispatch both CLIs to the same selected
+worker. It checks actual executable hashes, workload/catalog/schedule identity,
+complete reference snapshot digests and all profiler validation results. A
+passing report establishes equivalent execution and valid samples; inspect the
+individual paired results before claiming an improvement. Its four evidence
+tests run with `python3 scripts/check-profile-performance.py`.
+
+After idle-cache cleanup and rebuilding the normal CLI, SDK `target` is 6.3 GiB,
+down from 7.7 GiB at the start. Task evidence occupies about 282 MiB; reports,
+exports and saves remain. The [evidence record](runtime-lookup-performance.json)
+retains individual paired measurements, artifact hashes, checks and storage
+accounting. The next measured
+opportunity remains validation/projection; any further change must retain complete
+validation and exact save continuation.
+
 ## Direct typed validation — 2026-10-18
 
 The component validation loop already borrows each component's name and JSON

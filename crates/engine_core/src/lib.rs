@@ -391,6 +391,10 @@ struct Registry {
     model: ComponentRegistry,
     components: BTreeMap<String, ComponentBinding>,
     resources: BTreeMap<String, ResourceBinding>,
+    // Derived lookup indexes only. Catalogs, snapshots and callbacks retain the
+    // ordered name maps; a Rust type can have exactly one registered name.
+    component_names_by_type: BTreeMap<TypeId, String>,
+    resource_names_by_type: BTreeMap<TypeId, String>,
     actions: BTreeMap<String, ActionDescriptor>,
     presentation_modifiers: BTreeMap<String, PresentationModifier>,
     progress: Option<progress::ProgressContract>,
@@ -429,6 +433,8 @@ impl EngineBuilder {
                 model: engine_model::builtin_registry(),
                 components: BTreeMap::new(),
                 resources: BTreeMap::new(),
+                component_names_by_type: BTreeMap::new(),
+                resource_names_by_type: BTreeMap::new(),
                 actions: BTreeMap::new(),
                 presentation_modifiers: BTreeMap::new(),
                 progress: None,
@@ -518,6 +524,9 @@ impl EngineBuilder {
                 },
             },
         );
+        self.registry
+            .component_names_by_type
+            .insert(TypeId::of::<T>(), name.into());
         Ok(())
     }
     pub fn register_component<
@@ -629,6 +638,9 @@ impl EngineBuilder {
                 }),
             },
         );
+        self.registry
+            .resource_names_by_type
+            .insert(TypeId::of::<T>(), name.into());
         Ok(self)
     }
     /// Register a logical input action. Missing actions read as zero.
@@ -1133,11 +1145,15 @@ impl EngineWorld {
         self.entities.get(id).and_then(|m| m.parent.as_deref())
     }
     pub fn get<T: Component>(&self, id: &str) -> Option<&T> {
+        // Dormant feature types need no UUID lookup. Bevy's membership registry
+        // is authoritative across insertion, restoration and entity recycling.
+        self.ecs.components().get_id(TypeId::of::<T>())?;
         self.entities
             .get(id)
             .and_then(|m| self.ecs.get::<T>(m.entity))
     }
     pub fn get_mut<T: Component<Mutability = Mutable>>(&mut self, id: &str) -> Option<&mut T> {
+        self.ecs.components().get_id(TypeId::of::<T>())?;
         let entity = self.entities.get(id)?.entity;
         self.ecs.get_mut::<T>(entity).map(|v| v.into_inner())
     }
@@ -1183,19 +1199,15 @@ impl EngineWorld {
     pub fn resource<T: 'static>(&self) -> Option<&T> {
         let name = self
             .registry
-            .resources
-            .iter()
-            .find(|(_, b)| b.ty == TypeId::of::<T>())?
-            .0;
+            .resource_names_by_type
+            .get(&TypeId::of::<T>())?;
         self.resources.get(name)?.downcast_ref()
     }
     pub fn resource_mut<T: 'static>(&mut self) -> Option<&mut T> {
         let name = self
             .registry
-            .resources
-            .iter()
-            .find(|(_, b)| b.ty == TypeId::of::<T>())?
-            .0;
+            .resource_names_by_type
+            .get(&TypeId::of::<T>())?;
         self.resources.get_mut(name)?.downcast_mut()
     }
     pub fn tick(&self) -> u64 {
@@ -1211,13 +1223,11 @@ impl EngineWorld {
     ) -> Result<(), String> {
         let name = self
             .registry
-            .components
-            .iter()
-            .find(|(_, b)| b.ty == TypeId::of::<T>())
-            .map(|(n, _)| n.clone())
+            .component_names_by_type
+            .get(&TypeId::of::<T>())
             .ok_or("Unregistered component Rust type")?;
         let encoded = serde_json::to_value(&value).map_err(|e| e.to_string())?;
-        let errors = self.registry.model.validate_component(&name, &encoded);
+        let errors = self.registry.model.validate_component(name, &encoded);
         if !errors.is_empty() {
             return Err(serde_json::to_string(&errors).unwrap());
         }
@@ -1233,9 +1243,8 @@ impl EngineWorld {
     pub fn remove_component<T: Component>(&mut self, id: &str) -> Result<bool, String> {
         if !self
             .registry
-            .components
-            .values()
-            .any(|binding| binding.ty == TypeId::of::<T>())
+            .component_names_by_type
+            .contains_key(&TypeId::of::<T>())
         {
             return Err("Unregistered component Rust type".into());
         }

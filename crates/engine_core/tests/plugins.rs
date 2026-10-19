@@ -15,6 +15,91 @@ fn empty() -> Scene {
         entities: BTreeMap::new(),
     }
 }
+
+#[test]
+fn typed_lookup_survives_rejected_aliases_first_insertion_removal_and_restore() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(motion::MotionPlugin).unwrap();
+    assert!(
+        builder
+            .register_component::<motion::Velocity>("wrong.alias@1", json!({}), |_| Ok(()))
+            .is_err()
+    );
+    assert!(
+        builder
+            .register_resource(
+                "wrong.stats@1",
+                motion::MotionStats {
+                    steps: 99,
+                    total_x: 0.
+                },
+                |_| Ok(()),
+            )
+            .is_err()
+    );
+    let id = "f0000000-0000-4000-8000-000000000002";
+    let mut scene = empty();
+    scene.entities.insert(
+        id.into(),
+        EntityDef {
+            label: "Initially dormant component".into(),
+            parent: None,
+            components: BTreeMap::from([(
+                "engine.transform3d@1".into(),
+                json!(Transform::default()),
+            )]),
+        },
+    );
+    let original = builder.clone().build(scene, 7).unwrap();
+    assert!(original.world().get::<motion::Velocity>(id).is_none());
+    assert_eq!(
+        original
+            .world()
+            .resource::<motion::MotionStats>()
+            .unwrap()
+            .steps,
+        0
+    );
+    let mut admitted = original
+        .edited_candidate(|world| {
+            assert!(world.get_mut::<motion::Velocity>(id).is_none());
+            world.insert(
+                id,
+                motion::Velocity {
+                    per_second: [2., 0., 0.],
+                },
+            )?;
+            world.get_mut::<motion::Velocity>(id).unwrap().per_second[0] = 3.;
+            // Failed insertion must still use the original validator and keep state.
+            assert!(
+                world
+                    .insert(
+                        id,
+                        motion::Velocity {
+                            per_second: [1000., 0., 0.]
+                        }
+                    )
+                    .is_err()
+            );
+            assert_eq!(world.get::<motion::Velocity>(id).unwrap().per_second[0], 3.);
+            world.resource_mut::<motion::MotionStats>().unwrap().total_x = 5.;
+            Ok(())
+        })
+        .unwrap();
+    let checkpoint = admitted.checkpoint().unwrap();
+    let expected = admitted.snapshot().unwrap();
+    admitted = admitted
+        .edited_candidate(|world| {
+            assert!(world.remove_component::<motion::Velocity>(id)?);
+            assert!(world.get::<motion::Velocity>(id).is_none());
+            assert!(world.get_mut::<motion::Velocity>(id).is_none());
+            Ok(())
+        })
+        .unwrap();
+    admitted.restore(checkpoint).unwrap();
+    assert_eq!(admitted.snapshot().unwrap(), expected);
+    assert!(original.world().get::<motion::Velocity>(id).is_none());
+}
 #[test]
 fn independent_typed_plugin_orders_systems_and_checkpoints_all_state() {
     let mut builder = EngineBuilder::new();
