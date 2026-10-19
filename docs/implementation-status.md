@@ -98,6 +98,15 @@ Sharp/short turns narrow the join, and near reversals or camera-parallel segment
 split deterministically. These trails are unlit and have no collision, arbitrary
 material programs, soft depth fading or GPU simulation. See [trails](trails.md).
 
+[Browser playtest recording](playtest-recording.md) connects opt-in Studio/player
+input capture to ordinary scenario replay and verification. Bounded recordings
+retain original checkpoints, logical inputs/messages, ordered pause controls,
+per-boundary hashes and canvas evidence. Explicit assertion-based promotion
+supports compatible checkpoint regression or verified fresh-start cases; native/
+Wasm save continuation shares these rules. Single scenes only; no raw device
+replay, rolling history, automatic intended-behavior inference or visual proof
+from state hashes.
+
 ## Implemented architecture
 
 Multi-scene worlds now use a directed graph on an ordinary authored scene, resolved through shared project operations. A `WorldSession` owns one active engine and one optional prepared candidate. Explicitly session-scoped typed resources transfer before destination startup. Additive layers share one simulation and physics world; bounded region streaming prepares atomic membership changes with hysteresis. Explicit persistent roots and descendants carry live components across travel, and composed worlds preserve a continuous clock. Scene IDs, entry edges, source hashes and nonrestorable control epochs guard candidate activation. Failed candidate admission retains the current game. Campaign saves bind the entire world revision and restore complete active checkpoints without rerunning startup. Opt-in `engine.world_archive@1` also retains complete unloaded base scenes, including their loaded layers, with a 4 MiB aggregate budget; clock declarations rebase producer timestamps while local timers freeze. Current persistent groups and session resources win on reentry. Opt-in `engine.world_layer_archive@1` retains ordinary unloaded-layer entities, deletions and spawned descendants per base/source, with frozen component clocks and guarded, byte-bounded admission. Live shared resources and solver state remain authoritative; complete checkpoint witnesses validate the dormant records. Export packages all declared world members, including dormant additive layers, and their asset union. The [world guide](worlds.md) defines authoring, inspection, session scenarios and the current bounds; [recorded world acceptance](world-acceptance.json) covers 28 functional/content-integrity checks across Studio and the player on WebGPU/WebGL2, with raw player transport anomalies retained separately.

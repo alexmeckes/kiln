@@ -1,3 +1,4 @@
+import { PlaytestRecorder } from '../web/playtest-recorder.js';
 // Actual Studio control functions with a controlled runtime; real browser evidence is separate.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -40,6 +41,7 @@ const gameHost = {
 };
 const context = vm.createContext({
   state,
+  playtest: { recorder: new PlaytestRecorder() },
   sessionStatus: () => ({ phase: 'active' }),
   gameHost,
   keys: new Set(),

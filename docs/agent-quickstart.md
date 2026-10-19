@@ -433,3 +433,13 @@ packaging or devices. Inspect `passed`, `coverage`, `findings` and
 `full_acceptance`; a successful build/export alone is not device evidence.
 [Target-aware verification](game-verification.md#target-selection) defines the
 remaining physical-input, audio and platform limits.
+
+## Repair a reported playtest
+
+Use the [playtest-to-regression workflow](playtest-recording.md) when a human gives
+you `playtest.json` and its exact scenario. First replay against the original
+compatible project. Preserve the recording, write explicit desired assertions,
+and promote a separate fresh-start or checkpoint regression. Confirm the failure,
+repair through guarded project operations, then run the scenario and target-aware
+verification. Fresh promotion is verified with the original Wasm before the fix;
+never force an old checkpoint onto changed gameplay or silently replace its guards.

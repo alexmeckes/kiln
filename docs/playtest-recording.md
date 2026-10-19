@@ -1,0 +1,135 @@
+# Playtest recordings and regression cases
+
+Use **Playtest recording** in Studio or the exported browser player. **Start
+recording** begins from the current single-scene checkpoint. **Restart & record**
+starts from the admitted fresh game, before its first input frame; use this when
+the eventual regression must survive gameplay or authored-content changes.
+Recording is explicit and off by default. It does not enable telemetry or upload
+anything.
+
+Play normally, enter a note, and select **Report this moment**. The next submitted
+frame produces two downloads:
+
+- `playtest.json`: original scene and checkpoint, initial/final authoritative
+  snapshots, resolved logical actions and ordered widget/input messages, boundary
+  pause controls, per-boundary state hashes, sampled tick CPU timings, note and a
+  bounded canvas image with camera/viewport metadata.
+- `playtest-exact.scenario.json`: an ordinary scenario request that restores the
+  original checkpoint, checks every recorded boundary, and verifies serialized
+  save continuation. The exported player's manifest supplies `source_scene`;
+  offline Studio uses `scene.json`. Adjust only the project-relative path if the
+  original scene lives elsewhere; do not replace checkpoint or content identities.
+
+A stopped/faulted recording can still report its last valid prefix. If a recorded
+step throws, its attempted input is retained separately, and reporting also
+produces `playtest-failure.scenario.json` to rerun that attempt. A promoted
+regression includes the failed input; the promotion helper first confirms it
+still fails in the original runtime. Exact hash replay covers the valid prefix,
+never a partly written failed frame. Its reason
+is explicit, and no screenshot is claimed for a stopped capture. A replacement
+runtime or an unrecorded state mutation stops the tape rather than combining
+incompatible histories. Reporting does not step, restore or modify gameplay.
+
+## Reproduce and establish the expectation
+
+Use the original project and compatible compiled application:
+
+```sh
+engine scenario --project /absolute/game --request playtest-exact.scenario.json
+```
+
+Check `result.passed`, not just the transport's `ok`. Exact replay failures report
+`fault.code: playtest_divergence`, `input_boundary`, simulation `tick`, and the
+expected/actual hashes. The final snapshot remains available for inspection.
+Pause-only boundaries need not advance the simulation tick. Corrupt, changed-scene
+or incompatible-catalog checkpoints fail normal runtime admission; they are never
+repinned or silently restarted. The normal debugger remains useful for isolated
+stepping, queries and traces; recordings reuse scenario execution and do not
+create debugger sessions or infer a causal system from a hash mismatch.
+
+Write explicit desired assertions, for example `expected.json`:
+
+```json
+[{"path":"/resources/my_game.state@1/door_open","op":"eq","value":true}]
+```
+
+Promote the recording while the original compatible runtime is still available:
+
+```sh
+node /absolute/engine/scripts/playtest-regression.mjs \
+  --recording playtest.json --path scenes/main.scene.json \
+  --assertions expected.json --start fresh \
+  --pkg /absolute/game/.engine/builds/ORIGINAL_BUILD/web/pkg \
+  --output door.scenario.json
+```
+
+For a bundled SDK fixture, `--pkg /absolute/engine/web/pkg` selects its Wasm.
+The helper first restores and exactly replays the recording in that module.
+`--start fresh` additionally requires the recorded initial snapshot to equal a
+fresh startup of the original scene and seed. It rejects mid-session recordings,
+including tick-zero state that was edited or paused after startup. The resulting
+case omits the old checkpoint/hashes and executes current source from startup, so
+an intended gameplay change can pass without carrying old simulation authority.
+Startup runs trusted game callbacks; this helper is not a sandbox.
+
+`--start checkpoint` retains the original checkpoint but replaces observed hashes
+with your assertions. This supports bounded mid-session checks within compatible
+simulation/content identities. It does not make incompatible code or scene edits
+loadable. Neither mode guesses correct behavior from the observed buggy result.
+The output path must be new; the helper never overwrites a case.
+
+Run the case before changing anything and confirm it fails for the intended
+reason. Make the guarded repair, rerun it, and compare the assertion's actual
+value and final snapshot. Add the case path to your manifest's existing
+`tests = [...]` list to include it in `engine test` and `engine verify`.
+Verification uses the same checkpoint/startup and pause rules in native and Wasm,
+including native saves restored in Wasm and exact continuation. Focused scenario
+success does not replace full target/device acceptance.
+
+## Bounds and coverage
+
+- At most 3,600 input frames, 256 ordered pause controls and 8 MiB per capture.
+  Snapshot/input budgets can stop earlier. Limits retain a reproducible prefix;
+  this first recorder is not an always-on rolling history. Timings exclude the
+  recorder's snapshot/hash work and are observations, not a performance budget.
+- IndexedDB retains at most three recent unpinned captures (24 MiB total). Opening
+  the panel or storing/reading a capture prunes records older than seven days.
+  **Download latest report** retrieves the newest retained capture after reload.
+  Exported files are user-owned and are not deleted automatically. Immutable game
+  assets remain hash references; no build caches or asset copies are retained.
+- This version supports single scenes and records resolved engine input, not raw
+  keyboard/pointer events. Replaying tests gameplay responses; it does not retest
+  changed input bindings, OS focus, IME or device hit testing. Real browser input
+  checks remain separate. World travel, streaming/admission events, network
+  authority and arbitrary live edits are outside the tape contract.
+- Images capture the rendered canvas, including sampled presentation, not DOM UI
+  or audio. A hash match establishes simulation state, not visual equivalence.
+  Capture imports retain normal runtime validation and size limits; hashes are
+  consistency checks, not signatures or trusted provenance.
+- `engine profile` rejects playtest extensions explicitly. Use ordinary scenarios
+  for isolated performance measurements; enabled recording adds serialization
+  overhead. Player saves and existing verifier acceptance semantics are unchanged.
+
+## Repeatable proof
+
+With a current CLI, matching bundled `web/pkg`, pinned npm dependencies and Chromium:
+
+```sh
+node scripts/check-playtest-host.mjs
+node scripts/check-playtest-workflow.mjs test-results/playtest-new
+cargo test -p engine_cli --test playtest_scenarios --locked
+```
+
+The workflow adds an input map and intentionally reduces speed on a disposable
+copy of the existing Arena fixture through guarded operations. It records real
+browser keyboard input on WebGPU/WebGL, captures Studio input, replays in native,
+checks retention/expiry, exports an explicit failing fresh-start regression,
+repairs speed through a guarded edit, and compares native/Wasm and serialized save
+continuation. The obsolete exact checkpoint must reject the repaired scene.
+Reports, before/after snapshots, exports and images stay in the requested fresh
+output directory; no independent game, Cargo cache or SDK copy is created.
+
+[Recorded acceptance](playtest-acceptance.json) links the original reports and
+source/artifact hashes. The measured repair-to-verification time is a local warm
+fixture observation, not a general speedup claim. Native WebView acceptance covers
+packaging/render/save/relaunch; recorder downloads are tested in Chromium.

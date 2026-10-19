@@ -1,0 +1,172 @@
+{
+  "date": "2026-10-19",
+  "passed": true,
+  "scope": "Opt-in browser/Studio single-scene recording to ordinary scenario regression; existing Arena fixture, no new game",
+  "workflow": {
+    "passed": true,
+    "errors": [],
+    "browsers": [
+      {
+        "backend": "webgpu",
+        "passed": true,
+        "input_frames": 28,
+        "elapsed_ms": 3325.6592499999997,
+        "retention": {
+          "count": 3,
+          "expired": false
+        }
+      },
+      {
+        "backend": "webgl",
+        "passed": true,
+        "input_frames": 27,
+        "elapsed_ms": 1183.2455420000006,
+        "retention": {
+          "count": 3,
+          "expired": false
+        }
+      }
+    ],
+    "scope": "Existing Arena fixture; physical browser keyboard, recorder UI, exact state replay, guarded authored repair, native/Wasm and save continuation. No subjective game-quality or physical-device claim.",
+    "studio": {
+      "passed": true,
+      "input_frames": 19
+    },
+    "promotion_guards": {
+      "mid_session_fresh_rejected": true,
+      "compatible_checkpoint_passed": true,
+      "existing_output_preserved": true
+    },
+    "parity": {
+      "passed": true,
+      "checkpoint_at": 14,
+      "continued_input_frames": 14,
+      "exact_native_wasm": true,
+      "native_save_continuation": true,
+      "wasm_save_continuation": true,
+      "native_save_loaded_in_wasm": true,
+      "snapshot_sha256": "11c0b4163af356b1887f61cabd710e17c819360fe0391dddaf3ceae8f661a984"
+    },
+    "repair_to_verified_ms": 456.2720840000002,
+    "regression": {
+      "failed_before": true,
+      "passed_after": true,
+      "assertion": {
+        "path": "/scene/entities/a0000000-0000-4000-8000-00000000000c/components/engine.transform3d@1/translation/0",
+        "op": "gt",
+        "value": -5.199989318847656
+      }
+    },
+    "source_sha256": {
+      "web/playtest-recorder.js": "639a92dcc0b147eed1603bf47dd5a394f625fc1402c50a01d6da77b2431597a3",
+      "web/playtest-panel.js": "0403f2a3e21064f1828098a73ea218a880d922e9dc6a000e60829c1f53431808",
+      "crates/engine_cli/src/scenario.rs": "16a38b956f321e25c03a4f4353f1206c7c9f5c08db3fc8d852cbd9e085e7093a"
+    },
+    "wasm_sha256": "992ecae5c21d2d4d68974ed75e6ec295dc2463c348533aa174468e84a7e5efa2"
+  },
+  "evidence": "test-results/playtest-20261019-acceptance/report.json",
+  "desktop": {
+    "evidence": "test-results/playtest-desktop-20261019/report.json",
+    "passed": true,
+    "scope": "native-webview-save-relaunch",
+    "checks": [
+      "public export produces a native package",
+      "receipt hashes account for every delivered file",
+      "existing output is never replaced",
+      "moved application verifies all packaged content",
+      "actual native WebView renders and advances the packaged Wasm game",
+      "native save survives process exit and relaunch on a different origin",
+      "load restores the exact complete saved state",
+      "corrupt packaged content is rejected before gameplay"
+    ],
+    "storage_cleanup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/playtest-desktop-20261019/project",
+      "apply": true,
+      "remove": [
+        {
+          "path": ".engine/desktop-target",
+          "allocated_bytes": 290004992
+        }
+      ],
+      "retained_builds": [],
+      "warnings": [],
+      "estimated_reclaim_bytes": 290004992,
+      "removed": [
+        ".engine/desktop-target"
+      ]
+    }
+  },
+  "checks": {
+    "scenario_pause_checkpoint_divergence_and_admission": "passed",
+    "numeric_guard_semantics": "passed",
+    "project_service_tests": 29,
+    "export_tests": 13,
+    "host_harnesses": 37,
+    "player_controls_and_fault_recovery": "passed",
+    "recorder_bounds_and_failed_input": "passed",
+    "clippy": [
+      "engine_cli all-targets",
+      "engine_desktop shell all-targets"
+    ],
+    "format": "passed"
+  },
+  "sources_sha256": {
+    "web/playtest-recorder.js": "639a92dcc0b147eed1603bf47dd5a394f625fc1402c50a01d6da77b2431597a3",
+    "web/playtest-panel.js": "0403f2a3e21064f1828098a73ea218a880d922e9dc6a000e60829c1f53431808",
+    "web/playtest.css": "601ee8799d16d7088799faede7b51ca562aa6e83409d37ee08f7d46bd2e571ae",
+    "web/app.js": "715978dba6f63becf2fb48ca2af22e6afcef9e7faad1e6e49fb27d694b86a037",
+    "web/player.js": "d8d73ace85d5950c9cedf4c20e956002bbbf7e1d3697feb2a70467ab88f011e9",
+    "crates/engine_cli/src/scenario.rs": "16a38b956f321e25c03a4f4353f1206c7c9f5c08db3fc8d852cbd9e085e7093a",
+    "crates/engine_cli/src/store.rs": "951013341138235a01c77039d1fcc2dba4937ac990462d053265aca28c4bd26a",
+    "crates/engine_cli/src/project.rs": "45432fc52f3eb55907009b452f220d651c597fc60eed367a0001717c1a95b4b2",
+    "crates/engine_desktop/src/package.rs": "f306ac4d4e92eeead0a0578e282f5fa0f902d6a373d94a1fe8bacbbc295d921b",
+    "scripts/playtest-regression.mjs": "228f5d8badcb3e47608d12f8e7c6981e18bcfe12b731db9e78cb0452b18b6fac",
+    "scripts/verify-simulation.mjs": "dc39d3e7146f0412dac3b5226f318dd151d6f4bc53a7d092d06cb6bc218acbe9",
+    "scripts/check-playtest-workflow.mjs": "6381b5be233b7735c4e6eb056a554f7a3375c6147730e8a90b63561d2229576d"
+  },
+  "artifacts_sha256": {
+    "target/debug/engine": "2d56acdd022bfb3b4c6a96e68f22fb06048499f28b328a53924e6ad8f87e8b67",
+    "web/pkg/engine_web_bg.wasm": "992ecae5c21d2d4d68974ed75e6ec295dc2463c348533aa174468e84a7e5efa2",
+    "test-results/playtest-20261019-acceptance/player/export-manifest.json": "9a6f7363741bdab8eb71926605a36b38b908fa1c3ac412b2766fb1ab33f112ec",
+    "test-results/playtest-20261019-acceptance/webgpu-playtest.json": "a943274c7bf46c36b51edea8f867dfe3f32612cb3067cf4a23a3fab32b06cac1",
+    "test-results/playtest-20261019-acceptance/webgl-playtest.json": "7dc4334480d8936e43241faf430562995761101ee6b91dac4b63ca34152ff401",
+    "test-results/playtest-20261019-acceptance/studio-playtest.json": "e7e598d094cc84ff896a31b454b6c80eefd90365db68769ca3c551a7428d29ca",
+    "test-results/playtest-20261019-acceptance/movement.scenario.json": "784be58639a44ff37e2b0077eb961b04de658fd092d0e82d9c8a5a5507b9fa58",
+    "test-results/playtest-20261019-acceptance/before.json": "e4e658907509b0acbf90d430c1046d24226ea6591c463577ff53097951f04766",
+    "test-results/playtest-20261019-acceptance/after.json": "3763afc12cfcf0516b222fac0eb74a8280242717ed3c5107352d57f7013eda7a"
+  },
+  "storage": {
+    "sdk_target_allocated_bytes": 7780331520,
+    "independent_game_build_caches_created": false,
+    "recording_limit_bytes": 8388608,
+    "retained_recordings": 3,
+    "retention_days": 7,
+    "removed_superseded_fixture_exports": [
+      {
+        "path": "test-results/playtest-20261019-b/player",
+        "allocated_bytes": 35995648
+      },
+      {
+        "path": "test-results/playtest-20261019-c/player",
+        "allocated_bytes": 35999744
+      },
+      {
+        "path": "test-results/playtest-20261019-d/player",
+        "allocated_bytes": 35999744
+      },
+      {
+        "path": "test-results/playtest-20261019-final/player",
+        "allocated_bytes": 35999744
+      }
+    ]
+  },
+  "limitations": [
+    "Single scenes; no world/streaming/network event tape or always-on rolling history.",
+    "Resolved engine input replay does not retest physical bindings or OS/device behavior.",
+    "Canvas screenshots omit DOM UI and audio; exact state does not prove matching pixels.",
+    "Compatible checkpoint cases cannot migrate across gameplay/content identity changes; fresh promotion requires verified startup capture.",
+    "Native packaged check covers render/save/relaunch; browser recorder downloads are tested in Chromium, not native WebView download handling.",
+    "Measured repair latency is one warm local fixture observation, not a speedup claim or general benchmark.",
+    "Replay and promotion run trusted game callbacks; no sandbox or inferred intended behavior."
+  ]
+}

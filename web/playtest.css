@@ -1,0 +1,48 @@
+.playtest-panel {
+  font:
+    13px/1.4 system-ui,
+    sans-serif;
+}
+.playtest-panel summary {
+  cursor: pointer;
+  padding: 4px 8px;
+}
+.playtest-controls {
+  position: fixed;
+  z-index: 100;
+  right: 12px;
+  bottom: 52px;
+  width: min(480px, calc(100vw - 24px));
+  max-height: min(360px, calc(100vh - 80px));
+  overflow: auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 14px;
+  box-sizing: border-box;
+  border: 1px solid #3b5270;
+  border-radius: 8px;
+  background: #101925;
+  color: #e8edf5;
+  box-shadow: 0 8px 30px #0009;
+}
+.playtest-controls input,
+.playtest-controls [role='status'] {
+  grid-column: 1 / -1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.playtest-controls input {
+  padding: 8px;
+  border: 1px solid #3b5270;
+  border-radius: 4px;
+  background: #1b2b40;
+  color: inherit;
+}
+.playtest-controls button {
+  font: inherit;
+  height: auto;
+  white-space: normal;
+  padding: 8px;
+}

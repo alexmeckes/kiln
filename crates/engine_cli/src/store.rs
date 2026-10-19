@@ -458,7 +458,9 @@ fn components_mut<'a>(
 }
 
 fn expect_value(actual: &Value, expected: &Value) -> Result<(), CliError> {
-    if actual != expected {
+    // Browser JSON transport spells 5.0 as 5. Compare exact engine numeric
+    // semantics, while retaining the document revision and actual-value guard.
+    if !crate::scenario::semantic_equal(actual, expected) {
         Err(CliError::new(
             "value_conflict",
             "Value differs from the request's precondition",
@@ -1088,5 +1090,16 @@ impl SceneStore {
         fs::remove_file(&pending).map_err(|error| CliError::io(&pending, error))?;
         sync_directory(&self.history)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod numeric_guard_tests {
+    use super::*;
+    #[test]
+    fn value_guards_accept_transport_spelling_but_reject_real_changes() {
+        assert!(expect_value(&json!({"n":[5.0,-0.0]}), &json!({"n":[5,0]})).is_ok());
+        assert!(expect_value(&json!(5.000001), &json!(5)).is_err());
+        assert!(expect_value(&json!(9007199254740993_u64), &json!(9007199254740992_u64)).is_err());
     }
 }

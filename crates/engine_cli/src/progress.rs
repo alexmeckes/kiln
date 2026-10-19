@@ -379,6 +379,7 @@ impl Project {
                     mode,
                     ticks: 0,
                     checkpoint_at: None,
+                    playtest: None,
                     seed: 1,
                     actions: vec![],
                     assertions: vec![Assertion {

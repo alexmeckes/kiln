@@ -1,3 +1,4 @@
+import { PlaytestRecorder } from '../web/playtest-recorder.js';
 // Test the shipped player functions, including recovery after a runtime fault.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -167,6 +168,7 @@ const renderer = {
   capabilities_json: () => '{"backend":"WebGl"}',
 };
 const context = vm.createContext({
+  mountPlaytest: () => ({ recorder: new PlaytestRecorder(), presented() {} }),
   GameHost: FakeHost,
   RuntimeGeneration,
   WorldAssetPreloader,
@@ -186,7 +188,12 @@ const context = vm.createContext({
   TextEncoder,
   URLSearchParams,
   location: { search: '?measure=1', pathname: '/index.html' },
-  document: { getElementById: element, addEventListener() {}, hidden: false },
+  document: {
+    querySelector: () => element('nav'),
+    getElementById: element,
+    addEventListener() {},
+    hidden: false,
+  },
   performance: { now: () => 100, getEntriesByType: () => [] },
   window: {},
   requestAnimationFrame: (callback) => callbacks.push(callback),

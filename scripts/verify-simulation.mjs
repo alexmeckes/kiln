@@ -49,10 +49,22 @@ export function replayCase(Simulation, source, request, native, retain) {
   assert.equal(native.passed, true, 'Native assertions or continuation failed');
   assert.equal(native.continuation?.passed, true, 'Native continuation proof is missing or failed');
   assert.equal(native.continuation.checkpoint_at, request.checkpoint_at);
-  const simulation = new Simulation(source, request.seed ?? 1),
+  const simulation = request.playtest?.checkpoint
+      ? Simulation.from_checkpoint(source, JSON.stringify(request.playtest.checkpoint))
+      : new Simulation(source, request.seed ?? 1),
     restored = [];
   try {
     for (let frame = 0; frame <= request.ticks; frame++) {
+      for (const pause of request.playtest?.pauses ?? []) {
+        if (pause.at === frame)
+          for (const owner of [simulation, ...restored]) owner.set_player_paused(pause.paused);
+      }
+      if (request.playtest?.hashes)
+        assert.equal(
+          state(simulation).state_hash,
+          request.playtest.hashes[frame],
+          `Playtest divergence at input boundary ${frame}`,
+        );
       if (frame === request.checkpoint_at) {
         const saved = JSON.stringify(JSON.parse(simulation.save_game('Verifier continuation')));
         retain('wasm-save', JSON.parse(saved));

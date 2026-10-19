@@ -646,3 +646,16 @@ when either density/backend exceeds the selected budget. Evidence includes
 source/artifact hashes, raw samples, screenshots and explicit scope. It reuses
 the SDK target, creates no game project, and retains no copied compiler cache.
 See [combined effects](../docs/effects-preview.md) for metric limits.
+
+## Browser playtest repair loop
+
+`node scripts/check-playtest-host.mjs` checks recorder bounds and state isolation
+against the current bundled Wasm. `node scripts/check-playtest-workflow.mjs
+NEW_DIRECTORY` requires the current CLI/Wasm, pinned npm tools and Chromium. It
+uses public guarded operations on an existing Arena copy, exported WebGPU/WebGL
+players and Studio, then proves failure-before/repair-after, exact native replay,
+Wasm/save continuation and bounded IndexedDB retention. It leaves packages,
+recordings, screenshots and reports, with no independent build cache or new game.
+`node scripts/playtest-regression.mjs --recording FILE --path SCENE --assertions
+FILE --start fresh --pkg ORIGINAL_PKG --output NEW_CASE` creates an explicit
+scenario after exact original replay; see the [contract](../docs/playtest-recording.md).

@@ -20,6 +20,29 @@ pub struct ScenarioRequest {
     /// Input-frame boundary for an exact JSON save/restore continuation proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkpoint_at: Option<u32>,
+    /// Opt-in browser recording. Exact checkpoints retain normal compatibility guards.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playtest: Option<PlaytestScenario>,
+}
+
+/// A bounded action recording can become an ordinary declared regression case.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaytestScenario {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<engine_core::Checkpoint>,
+    /// Hashes after boundary controls, including the initial and final boundaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hashes: Option<Vec<String>>,
+    #[serde(default)]
+    pub pauses: Vec<PlaytestPause>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaytestPause {
+    pub at: u32,
+    pub paused: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -105,6 +128,30 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
             json!({}),
         ));
     }
+    if let Some(tape) = &request.playtest {
+        let invalid = tape
+            .checkpoint
+            .as_ref()
+            .is_some_and(|c| c.seed != request.seed)
+            || request.mode != ScenarioMode::Scene
+            || request.ticks > 3600
+            || request.actions.len() != request.ticks as usize
+            || tape.pauses.len() > 256
+            || tape.pauses.iter().any(|p| p.at > request.ticks)
+            || tape.pauses.windows(2).any(|p| p[0].at > p[1].at)
+            || tape.hashes.as_ref().is_some_and(|h| {
+                h.len() != request.ticks as usize + 1
+                    || h.iter()
+                        .any(|v| v.len() != 64 || !v.bytes().all(|c| c.is_ascii_hexdigit()))
+            });
+        if invalid {
+            return Err(CliError::new(
+                "invalid_playtest",
+                "Playtests require a single scene, at most 3600 complete input frames, 256 ordered pause controls and one hash per boundary",
+                json!({}),
+            ));
+        }
+    }
     validate_assertions(&request.assertions)?;
     for action in &request.actions {
         action
@@ -187,7 +234,18 @@ impl PreparedScenario {
     pub fn start(&self) -> Result<ScenarioRun, CliError> {
         let runtime = match &self.source {
             ScenarioSource::Scene(scene) => ScenarioRuntime::Scene(Box::new(
-                Simulation::new(scene.clone(), self.request.seed).map_err(crate::runtime_error)?,
+                match self
+                    .request
+                    .playtest
+                    .as_ref()
+                    .and_then(|t| t.checkpoint.as_ref())
+                {
+                    Some(checkpoint) => {
+                        Simulation::from_checkpoint(scene.clone(), checkpoint.clone())
+                    }
+                    None => Simulation::new(scene.clone(), self.request.seed),
+                }
+                .map_err(crate::runtime_error)?,
             )),
             ScenarioSource::Session(bundle) => ScenarioRuntime::Session(Box::new(
                 engine_runtime::session::WorldSession::new(bundle.clone(), self.request.seed)
@@ -208,9 +266,32 @@ impl PreparedScenario {
 
     pub fn execute(&self) -> Result<Value, CliError> {
         let mut run = self.start()?;
-        let mut continuation = None;
+        let mut continuation: Option<ScenarioRun> = None;
         let mut save = Value::Null;
         for boundary in 0..=self.request.ticks {
+            if let Some(tape) = &self.request.playtest {
+                for pause in tape.pauses.iter().filter(|p| p.at == boundary) {
+                    run.runtime.set_playtest_pause(pause.paused)?;
+                    if let Some(restored) = &mut continuation {
+                        restored.runtime.set_playtest_pause(pause.paused)?;
+                    }
+                }
+                if let Some(expected) = tape.hashes.as_ref().map(|h| &h[boundary as usize]) {
+                    let ScenarioRuntime::Scene(simulation) = &run.runtime else {
+                        unreachable!()
+                    };
+                    let actual = simulation
+                        .try_snapshot()
+                        .map_err(crate::runtime_error)?
+                        .state_hash;
+                    if &actual != expected {
+                        run.fault = Some(
+                            json!({"code":"playtest_divergence", "input_boundary":boundary, "tick":simulation.engine().tick(), "expected":expected, "actual":actual}),
+                        );
+                        break;
+                    }
+                }
+            }
             if self.request.checkpoint_at == Some(boundary) {
                 let (saved, runtime) = run.runtime.saved_continuation()?;
                 save = saved;
@@ -256,6 +337,20 @@ impl PreparedScenario {
 }
 
 impl ScenarioRuntime {
+    fn set_playtest_pause(&mut self, paused: bool) -> Result<(), CliError> {
+        let Self::Scene(simulation) = self else {
+            return Err(CliError::new(
+                "invalid_playtest",
+                "Playtests require a single scene",
+                json!({}),
+            ));
+        };
+        simulation
+            .engine_mut()
+            .set_player_paused(paused)
+            .map_err(crate::runtime_error)
+    }
+
     fn saved_continuation(&self) -> Result<(Value, Self), CliError> {
         // Exercise the serialized public save envelope, not an in-memory clone.
         match self {
@@ -544,6 +639,11 @@ pub fn request_schema() -> Value {
             "assertions"
         ],
         "properties": {
+            "playtest": {"type":"object","additionalProperties":false,"properties":{
+                "checkpoint":{"type":"object","description":"Optional complete compatible checkpoint; omit for fresh startup regression."},
+                "hashes":{"type":"array","maxItems":3601,"items":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"description":"Optional exact state hashes after controls at every input boundary; omit for assertion-based regression."},
+                "pauses":{"type":"array","maxItems":256,"items":{"type":"object","additionalProperties":false,"required":["at","paused"],"properties":{"at":{"type":"integer","minimum":0,"maximum":3600},"paused":{"type":"boolean"}}}}
+            }},
             "checkpoint_at": {"type":"integer","minimum":0,"maximum":100000,"description":"Optional input-frame boundary (0..ticks) for serialized native save/restore and exact continuation. Result includes continuation.save and restored_snapshot. Paused input frames need not advance the simulation clock."},
             "mode": {
                 "enum": ["scene", "session"],

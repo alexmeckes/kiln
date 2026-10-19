@@ -1,3 +1,4 @@
+import { mountPlaytest } from './playtest-panel.js';
 import { GameHost, SaveSlots } from './game-host.js';
 import { createDesktopStorage } from './desktop-storage.js';
 import { ProgressPanel } from './progress-panel.js';
@@ -53,6 +54,21 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
 });
 host.audioEnabled = false;
 let simulation, renderer, wasm, scene, manifest, WasmSimulation, WasmResourceLedger;
+const playtest = mountPlaytest({
+  container: document.querySelector('nav'),
+  simulation: () => simulation,
+  canvas,
+  metadata: () => ({
+    path: manifest?.source_scene || 'scene.json',
+    build: manifest?.application_build ?? null,
+  }),
+  restart: () => {
+    if (!simulation || operationBusy || loadingAssets)
+      throw new Error('Wait for the player to finish loading.');
+    return restart();
+  },
+  camera: () => JSON.parse(renderer.camera_json()),
+});
 const runtimeGeneration = new RuntimeGeneration();
 const presentationClock = new PresentationClock();
 const profiler = new BrowserProfiler();
@@ -103,6 +119,8 @@ function audioWarning(error) {
 }
 
 function fail(error) {
+  if (playtest.recorder.active)
+    playtest.recorder.stop(`host fault: ${String(error).slice(0, 300)}`);
   resetClock('fault');
   faulted = true;
   running = false;
@@ -134,7 +152,7 @@ function playing() {
 }
 function setPaused(paused) {
   if (operationBusy || faulted || loadingAssets || !simulation) return;
-  if (playerControls()) simulation.set_player_paused(paused);
+  if (playerControls()) playtest.recorder.pause(simulation, paused);
   running = !paused;
   host.clearInput();
   host.stopVoices();
@@ -470,7 +488,7 @@ function draw(now) {
               const input = pausedSample ? { actions: {}, messages: [] } : host.input(simulation);
               const controls = playerControls();
               if (controls) delete input.actions[controls.pause_action];
-              simulation.action_step(1, JSON.stringify(input));
+              playtest.recorder.step(simulation, input);
             },
             () => {
               frame.steps++;
@@ -560,6 +578,7 @@ function draw(now) {
       const renderStart = performance.now();
       if (renderer.draw_interpolated) renderer.draw_interpolated(simulation, alpha);
       else renderer.draw(simulation);
+      playtest.presented();
       frame.submissions++;
       frame.render_submit_ms = performance.now() - renderStart;
       if (!marks.first_frame_submitted) {

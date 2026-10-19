@@ -1,3 +1,4 @@
+import { PlaytestRecorder } from '../web/playtest-recorder.js';
 import {
   sessionStatus,
   updateMeshStreaming,
@@ -66,6 +67,7 @@ function fixture() {
     droppedSeconds: 0,
     clockAccounting: new FixedStepAccounting(),
     observeFixedTick,
+    playtest: { recorder: new PlaytestRecorder(), presented() {} },
     presentationClock: new PresentationClock(),
     profiler: new BrowserProfiler(),
     document: { hidden: false },

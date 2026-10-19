@@ -342,3 +342,13 @@ continuation rejection. All three are included in CI.
 These exercise failed assertions, source/SDK/build changes, mismatched browser
 evidence, modified Wasm output, malformed command responses and deadlines; they
 are distinct from real browser and compiler integration checks.
+
+## Recorded playtests
+
+[Playtest recordings](playtest-recording.md) promote into ordinary manifest test
+cases with an optional `playtest` extension. Native execution and Wasm parity both
+restore its compatible checkpoint (or start fresh), apply ordered pause controls
+at input-frame boundaries, and check optional exact hashes. Explicit regression
+assertions run through the existing scenario evaluator. `checkpoint_at` remains
+an input-frame boundary; save continuation covers the same control sequence.
+A recording does not grant full acceptance or bypass original scene/build guards.

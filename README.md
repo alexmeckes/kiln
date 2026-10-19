@@ -309,6 +309,12 @@ release export and WebGL/WebGPU checks. It rejects changed inputs and retains lo
 behind a compact report. The [verification guide](docs/game-verification.md) explains
 gameplay hooks and the limits of smoke checks.
 
+Browser playtests can become repeatable regressions: open **Playtest recording**
+in Studio or the player, choose **Restart & record**, play, and **Report this
+moment**. The downloads contain exact replay inputs/state and a scenario request.
+Add explicit expected assertions before promoting a recording into your declared
+suite. See [playtest recording and regression workflow](docs/playtest-recording.md).
+
 During development, add `--mode iteration` to run the dev build, tests, authored
 UI and native/Wasm parity/save checks without release export or browser checks.
 Reports mark those stages skipped and return `full_acceptance:false`. Full mode

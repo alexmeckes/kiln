@@ -1,3 +1,4 @@
+import { mountPlaytest } from './playtest-panel.js';
 import { prepareMeasuredUiFonts } from './game-host-ui.js';
 import init, {
   initialize,
@@ -110,6 +111,21 @@ const state = {
   reload: null,
   prefabs: [],
 };
+const playtest = mountPlaytest({
+  container: document.querySelector('.bottom-actions'),
+  simulation: () => (state.playing ? state.game : null),
+  canvas,
+  metadata: () => ({
+    path: state.path,
+    build_id: loadedBuildId,
+    document_revision: state.revision,
+  }),
+  restart: () => {
+    if (!state.ready || studioControlsBusy()) throw new Error('Wait for Studio to finish loading.');
+    return startGame();
+  },
+  camera: () => JSON.parse(state.renderer.camera_json()),
+});
 const gameHost = new GameHost(canvas, $('game-ui'), {
   onError: (error) => fail(error),
   inspectAudio: (bytes) => JSON.parse(WasmSimulation.inspect_audio_asset(bytes)),
@@ -1433,7 +1449,7 @@ function studioControlsBusy() {
 }
 function setStudioPaused(paused) {
   if (!state.playing || studioControlsBusy()) return;
-  if (studioControls()) state.game.set_player_paused(paused);
+  if (studioControls()) playtest.recorder.pause(state.game, paused);
   state.running = !paused;
   keys.clear();
   dash = false;
@@ -1444,6 +1460,7 @@ function setStudioPaused(paused) {
   updateTransport();
   canvas.focus();
 }
+
 function studioControlAction(action, value, repeat = false) {
   const controls = studioControls();
   if (!controls || action !== controls.pause_action || !(value > 0)) return false;
@@ -1478,11 +1495,12 @@ async function stepStudioFrame() {
   if (!state.playing || studioControlsBusy()) return;
   const paused = studioControls()?.paused;
   try {
-    if (paused) state.game.set_player_paused(false);
+    if (paused) playtest.recorder.pause(state.game, false);
     if (state.game.is_world?.()) await stepWorldTape([actionFrame()]);
-    else state.game.action_step(1, JSON.stringify(actionFrame()));
+    else playtest.recorder.step(state.game, actionFrame());
   } finally {
-    if (paused && sessionStatus(state.game).phase === 'active') state.game.set_player_paused(true);
+    if (paused && sessionStatus(state.game).phase === 'active')
+      playtest.recorder.pause(state.game, true);
   }
   syncState();
   updateTransport();
@@ -1704,7 +1722,7 @@ async function stepWorldTape(frames) {
     for (const frame of frames) {
       if (state.game !== owner) throw new Error('World step was superseded by another runtime');
       try {
-        owner.action_step(1, JSON.stringify(frame));
+        playtest.recorder.step(owner, frame);
       } catch (error) {
         const failed = sessionStatus(owner);
         if (recoverableTransition(failed)) owner.cancel_transition(failed.epoch);
@@ -2462,6 +2480,7 @@ $('compare-button').addEventListener('click', () => runScenario(true).catch(fail
 function drawSubmitted(simulation, alpha = 1) {
   if (state.renderer.draw_interpolated) state.renderer.draw_interpolated(simulation, alpha);
   else state.renderer.draw(simulation);
+  if (simulation === state.game) playtest.presented();
   const at = performance.now();
   state.submittedFrames++;
   state.firstSubmittedAt ??= at;
@@ -2634,9 +2653,9 @@ function animate(now) {
               observeFixedTick(
                 state.game,
                 () =>
-                  state.game.action_step(
-                    1,
-                    JSON.stringify(pausedSample ? { actions: {}, messages: [] } : actionFrame()),
+                  playtest.recorder.step(
+                    state.game,
+                    pausedSample ? { actions: {}, messages: [] } : actionFrame(),
                   ),
                 () => {
                   frame.steps++;

@@ -48,6 +48,13 @@ fn default_samples() -> usize {
 impl ProfileRequest {
     pub fn validate(&self) -> Result<(), CliError> {
         crate::scenario::validate_request(&self.scenario)?;
+        if self.scenario.playtest.is_some() {
+            return Err(CliError::new(
+                "profile_playtest",
+                "Use scenario/verify for recorded playtests; profiling requires an ordinary scenario",
+                json!({}),
+            ));
+        }
         let executions = self
             .runs
             .checked_add(self.warmup_runs)
