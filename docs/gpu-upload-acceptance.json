@@ -120,5 +120,11 @@
     "sdk_final_gib": 6.6,
     "cleanup": "Removed 1.22 GB of idle target/aarch64-apple-darwin/release build files after confirming no Cargo/native proof processes. Retained current native/debug and Wasm caches, reports, packages and saves. No new game or independent target.",
     "receipt": "test-results/gpu-upload-checks/storage-cleanup.json"
+  },
+  "follow_up": {
+    "date": "2026-10-19",
+    "record": "docs/native-verification-closeout.json",
+    "passed": true,
+    "scope": "Subsequent macOS native functional acceptance completed; original attempts and timing claims in this record remain historical."
   }
 }

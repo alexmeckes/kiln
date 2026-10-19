@@ -50,10 +50,11 @@ untracked typed writes and raw custom callbacks must retain full validation.
 Merely adding a typed read path while still building the complete scene was
 already rejected by the earlier measurements below.
 
-Native device closeout is separate: [the current attempt](native-verification-closeout.json)
-is still blocked by the locked macOS console. The proof helpers now reject that
-condition before builds and recheck before window launch. Neither these CPU
-measurements nor passing preflight replaces native presentation/save acceptance.
+Native device closeout is separate: [the completed checks](native-verification-closeout.json)
+pass resource/page presentation, scripted input/UI/audio, exact Wasm continuation
+and packaged save/relaunch on macOS. An ambient-input failure exposed and fixed
+scripted-input contamination. These functional checks do not establish a native
+performance improvement.
 
 ## Reused projection buffer experiment — 2026-10-19
 
@@ -333,7 +334,9 @@ The attempted comparison with the October 16 validation-allocation export was
 rejected by exact-state checks: the old package records physics checkpoint
 version 13 while current state records version 14 with activation support.
 That failure is retained without stripping identity fields or asserting a
-cross-version speedup. Native window acceptance remains blocked by the locked Mac.
+cross-version speedup. That run did not obtain native window acceptance; later
+[macOS functional checks](native-verification-closeout.json) pass without adding
+a native timing comparison.
 The [evidence record](readme-performance-check.json) binds current artifacts,
 individual samples, commands, the rejected comparison and storage scope.
 
@@ -1247,5 +1250,6 @@ partial cancellation preserves prior live resources and simulation checkpoints.
 source hashes and the complete scope. Transfer-only timings compare the same
 prepared path drained in one turn against bounded turns; synchronous decode plus
 upload is reported separately. These single browser CPU-submission samples are
-not a native speedup, GPU-completion benchmark or throughput guarantee. Native
-window/performance/save-relaunch acceptance is still blocked by the locked Mac.
+not a native speedup, GPU-completion benchmark or throughput guarantee. The later
+[macOS closeout](native-verification-closeout.json) passes native window and
+save/relaunch acceptance; it does not establish a native performance improvement.

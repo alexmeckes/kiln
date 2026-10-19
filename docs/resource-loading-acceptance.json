@@ -79,5 +79,11 @@
     "GPU publication and material compilation remain device-thread operations, not zero-stall guarantees.",
     "Browser decoded audio/GPU/page budgets remain separate.",
     "No Windows execution or audible speaker-output claim."
-  ]
+  ],
+  "follow_up": {
+    "date": "2026-10-19",
+    "record": "docs/native-verification-closeout.json",
+    "passed": true,
+    "scope": "Subsequent macOS native functional acceptance completed; original attempts and timing claims in this record remain historical."
+  }
 }

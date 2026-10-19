@@ -96,5 +96,11 @@
       "skipped": "Project was not created"
     },
     "offline_project_cleanup": "Not applicable: fixture is a packaged-content directory without engine.toml, not a compiled game project."
+  },
+  "follow_up": {
+    "date": "2026-10-19",
+    "record": "docs/native-verification-closeout.json",
+    "passed": true,
+    "scope": "Subsequent macOS native functional acceptance completed; original attempts and timing claims in this record remain historical."
   }
 }

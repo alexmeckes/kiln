@@ -252,7 +252,7 @@ use private staged resources, a 2 MiB per-turn byte cap and a 2 ms soft yield ta
 allocation and material compilation remain nonpreemptible. Browser GPU/audio
 budgets remain separate. The three-scene helper
 checks native/Wasm continuation and resource lifetimes; it does not establish
-process RSS, seamless streaming or Windows execution. The [acceptance record](resource-loading-acceptance.json) marks final native window/relaunch validation pending a Mac unlock; earlier native GPU evidence is scoped separately. The [staged-upload follow-up](gpu-upload-acceptance.json) records bounded shared-renderer transfers, cancellation and pixel checks on both browser backends, with native acceptance still pending.
+process RSS, seamless streaming or Windows execution. The [completed macOS closeout](native-verification-closeout.json) verifies current native presentation, staged transfer bounds, cancellation, exact Wasm continuation and packaged save/relaunch. The original [resource record](resource-loading-acceptance.json) and [staged-upload record](gpu-upload-acceptance.json) retain earlier attempts and browser stress measurements.
 
 Native terrain/tile page delivery now uses the shared ledger with a separate
 two-worker, 8 MiB encoded/8 MiB decoded pool. Complete guarded candidates retain
@@ -260,9 +260,10 @@ terrain edits, physics and world tickets across residency changes and restore.
 Required-page boundaries hold ticks; cancellation pauses active requests until
 explicit resume. The small fixture passes headless native traversal, cancellation,
 eviction and save continuation plus exact Wasm replay and real WebGPU/WebGL
-rendering. Native window/save acceptance remains pending an unlocked Mac; see
-the [page contract](resource-loading.md#native-terrain-and-tile-pages) and
-[recorded evidence](native-pages-acceptance.json).
+rendering. The [completed macOS closeout](native-verification-closeout.json) also
+passes real native presentation, cancelled delivery and disk-save continuation.
+See the [page contract](resource-loading.md#native-terrain-and-tile-pages) and
+[original evidence](native-pages-acceptance.json).
 
 [Focused application discovery](discovery.md) exposes bounded catalog search and
 exact descriptor/JSON-pointer lookup through CLI, MCP and HTTP. It uses the

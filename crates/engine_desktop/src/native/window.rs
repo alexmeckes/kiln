@@ -27,6 +27,21 @@ const FIXED_DT: f64 = 1. / engine_core::TICK_HZ as f64;
 const MAX_LOGICAL_WINDOW_SIDE: u32 = 2896;
 const MAX_TRACE_BYTES: usize = 32 * 1024 * 1024;
 
+fn accepts_window_event(scripted: bool, event: &WindowEvent<'_>) -> bool {
+    // A proof tape exclusively owns gameplay input. Ambient typing or pointer
+    // movement must not alter it; real window lifecycle and presentation remain
+    // authoritative even during scripted acceptance.
+    !scripted
+        || !matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        )
+}
+
 #[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
@@ -924,6 +939,9 @@ impl HostLoop {
     }
 
     fn window_event(&mut self, event: WindowEvent<'_>, window: &Window) -> Result<bool> {
+        if !accepts_window_event(self.script.is_some(), &event) {
+            return Ok(false);
+        }
         match event {
             WindowEvent::CloseRequested => return Ok(true),
             WindowEvent::Focused(focused) if focused != self.player.focused => {
@@ -1364,6 +1382,47 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[allow(deprecated)]
+    fn scripted_input_ignores_ambient_devices_but_keeps_window_lifecycle() {
+        // Tao explicitly provides this dummy identifier for unit tests. It is
+        // used only for event classification, never passed to a device API.
+        let device_id = unsafe { tao::event::DeviceId::dummy() };
+        let events = [
+            WindowEvent::CursorMoved {
+                device_id,
+                position: tao::dpi::PhysicalPosition::new(100., 90.),
+                modifiers: Default::default(),
+            },
+            WindowEvent::CursorLeft { device_id },
+            WindowEvent::MouseInput {
+                device_id,
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                modifiers: Default::default(),
+            },
+            WindowEvent::MouseWheel {
+                device_id,
+                delta: MouseScrollDelta::LineDelta(0., 1.),
+                phase: tao::event::TouchPhase::Moved,
+                modifiers: Default::default(),
+            },
+        ];
+        for event in events {
+            assert!(!accepts_window_event(true, &event));
+            assert!(accepts_window_event(false, &event));
+        }
+        for event in [
+            WindowEvent::Focused(false),
+            WindowEvent::Focused(true),
+            WindowEvent::Resized(tao::dpi::PhysicalSize::new(800, 450)),
+            WindowEvent::CloseRequested,
+        ] {
+            assert!(accepts_window_event(true, &event));
+            assert!(accepts_window_event(false, &event));
+        }
+    }
+
     #[test]
     fn title_keeps_pause_state_and_save_rejection_visible_together() {
         assert_eq!(

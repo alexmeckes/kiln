@@ -249,6 +249,8 @@ def run_player(output, common, script, name, script_name):
 
 
 def check_native_behavior(native):
+    check(native['physical_key_events'] == 0 and native['physical_mouse_events'] == 0,
+          'Scripted acceptance must not admit live OS gameplay input')
     audio = native['audio']
     check(audio['callbacks'] > 0 and audio['nonzero_samples'] > 0, audio)
     check(audio['device_errors'] == 0, audio)
@@ -256,6 +258,8 @@ def check_native_behavior(native):
     state = native['final']['snapshot']['resources'][resource]
     check(state['confirmations'] == 1, state)
     trace = native['trace']
+    check(all(value == 0 for value in trace[0]['operation']['input']['actions'].values()),
+          'The first scripted sample must be neutral')
     moved = [
         item['operation']['input']['actions'].get('move', 0)
         for item in trace if item['operation']['op'] == 'step'

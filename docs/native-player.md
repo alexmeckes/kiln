@@ -137,7 +137,7 @@ the Mac, keep it unlocked and retry with a fresh evidence directory. Headless an
 package-only checks do not need this gate. An unavailable lock observation still
 leaves actual GPU/audio/window checks mandatory; passing preflight is not device
 acceptance. [The latest closeout record](native-verification-closeout.json)
-tracks the remaining resource, upload and page checks.
+records passing macOS resource, upload, page and packaged save/relaunch checks.
 
 ```sh
 cargo build -p engine_cli --locked
@@ -160,6 +160,12 @@ relaunches, loads paused and resumes. Captured inputs and controls are replayed
 in Wasm with exact complete checkpoint/snapshot comparisons. A corrupted package
 must fail before device startup.
 
+With `--script`, the tape exclusively supplies gameplay keyboard/pointer input;
+ambient OS keyboard, mouse and wheel events cannot contaminate acceptance.
+Focus, visibility, resize and close events still reach the real host. Ordinary
+play without a script continues to accept live devices. Scripted checks therefore
+do not establish physical keyboard/mouse coverage.
+
 `--skip-build` reuses current fixture binaries and explicitly does not establish
 build freshness. `--verify` on a packaged executable checks content/factory and
 non-device admission without opening a window; its result says
@@ -176,9 +182,9 @@ reports for each build and OS; source-level support is not device acceptance.
 
 The page helper checks a small mixed terrain/tile fixture, worker cancellation,
 edited residency, native saves and exact browser continuation. Its `--headless`
-mode checks workers and real browser GPUs only. The [page acceptance record](native-pages-acceptance.json)
-distinguishes those passing checks from native window acceptance still pending
-an unlocked Mac.
+mode checks workers and real browser GPUs only. The [original page record](native-pages-acceptance.json)
+retains its blocked window attempt; the [completed macOS closeout](native-verification-closeout.json)
+adds real native presentation, cancellation and disk-save continuation.
 
 The [recorded macOS acceptance](native-player-acceptance.json) also includes a
 separate check with real OS keyboard and pointer events: movement, UI activation,

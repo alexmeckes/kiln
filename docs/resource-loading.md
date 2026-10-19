@@ -189,10 +189,10 @@ Follow [build storage discipline](build-storage.md); the 8 GiB SDK maintenance
 trigger still applies. Device evidence is scoped to the recorded build and OS,
 not Windows execution, audible speakers, pixel identity or memory benchmarking.
 
-The [acceptance record](resource-loading-acceptance.json) distinguishes passing
-browser/unit/package checks from the final native window/relaunch checks still
-pending a Mac unlock. An earlier native GPU iteration is retained separately.
-
-The [GPU upload follow-up](gpu-upload-acceptance.json) records the current staged
-transfer checks and diagnostic timings separately; native window/save-relaunch
-acceptance remains pending.
+The [original acceptance record](resource-loading-acceptance.json) and
+[GPU upload follow-up](gpu-upload-acceptance.json) retain their earlier browser,
+unit and blocked native attempts. The [completed macOS closeout](native-verification-closeout.json)
+adds current native presentation, staged transfer bounds, three-scene ownership,
+cancellation, exact Wasm continuation and packaged save/relaunch. Large-asset
+partial-upload cancellation and pixel equality remain browser checks; these
+results do not establish a native frame-time speedup.

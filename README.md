@@ -55,9 +55,9 @@ I/O does not imply seamless movement through unloaded geometry.
 audio callback output, saves/relaunch and exact Wasm state replay. The
 [mobile fixture](docs/ios-acceptance.json) covers real touch input, OS
 suspension/resume and saves on Android Emulator and iOS Simulator. Physical-phone
-execution and store distribution remain unverified. Native terrain/tile page
-loading has separate passing headless/browser checks; its [native window
-acceptance](docs/native-pages-acceptance.json) remains pending.
+execution and store distribution remain unverified. The latest [native macOS
+acceptance](docs/native-verification-closeout.json) also covers three-scene resource
+ownership, staged uploads, terrain/tile paging and packaged save/relaunch.
 
 ## What we are building
 

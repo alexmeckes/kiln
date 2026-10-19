@@ -12,6 +12,11 @@ package-only modes remain available. `python3 scripts/check-native-desktop.py`
 tests detection without opening devices. The lock probe does not replace actual
 GPU/audio/save acceptance.
 
+Native `--script` playback owns gameplay input for the duration of its tape, so
+ambient desktop typing/clicking cannot change the recorded scenario. Real window
+focus, visibility, resize and close events still apply; scripted device evidence
+does not establish physical keyboard/mouse coverage.
+
 ## Choose the right entrypoint
 
 | Task | Entrypoint | Inputs and effects |
