@@ -4,6 +4,57 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Individual validator cost audit — 2026-10-19
+
+Five native release runs of the existing 165-entity fixture used 120 warmup and
+120 measured neutral-input ticks each. Temporary timers surrounded registered
+component/scene/resource validators and projection phases. They were removed
+after measurement; production Rust sources match `31c53d3` exactly. No runtime
+optimization or validation scheduling change ships from this audit.
+
+| Observation | Median ms per measured tick | Calls per tick |
+| --- | ---: | ---: |
+| Complete instrumented tick | 2.162 | 1 |
+| Scene validation, inclusive | 0.856 | 1 |
+| Runtime-to-scene projection | 0.477 | 1 |
+| Sprite animation component validation | 0.075 | 128 |
+| Sprite animation scene validation | 0.049 | 1 |
+| Declared asset-reference checks | 0.038 | 165 |
+| Bundled arena scene rules | 0.026 | 1 |
+| 3D geometry scene validation | 0.024 | 1 |
+| UI layout scene validation | 0.022 | 1 |
+
+Scene validation includes its child callback measurements and their timer/map
+overhead: these rows are not additive. This is local CPU attribution, not an
+uninstrumented latency result, a speedup comparison, browser/GPU performance or
+evidence that a callback may safely be skipped. All five complete final snapshots
+match the retained CLI baseline exactly. Each run also restores its tick-120
+checkpoint and reaches the identical final snapshot and checkpoint with timing
+collection disabled. The [audit record](validator-cost-audit.json) contains every
+callback, per-run ranges, source/artifact hashes and the retained temporary patch.
+
+The dependency review explains why a timing ranking alone cannot change cadence:
+
+- Sprite source validation reads frames/clips that remain mutable typed data.
+  Scene validation additionally checks source/state identity, sprite membership,
+  clip clocks and whole-scene capacity; it already shares decoded sources and
+  source hashes within a pass.
+- Geometry validation reads bodies, collider variants and composed ancestor
+  transforms, plus aggregate geometry capacity.
+- UI layout validation constructs and checks the complete UI tree. Raw custom
+  callbacks may inspect any part of the scene and still require the full view.
+
+Projection is larger than any individual callback on this workload. A redesign
+must establish explicit dependencies and mutation tracking before skipping work;
+untracked typed writes and raw custom callbacks must retain full validation.
+Merely adding a typed read path while still building the complete scene was
+already rejected by the earlier measurements below.
+
+Native device closeout is separate: [the current attempt](native-verification-closeout.json)
+is still blocked by the locked macOS console. The proof helpers now reject that
+condition before builds and recheck before window launch. Neither these CPU
+measurements nor passing preflight replaces native presentation/save acceptance.
+
 ## Reused projection buffer experiment — 2026-10-19
 
 The follow-up against `11b4779` reused a private scene projection buffer while

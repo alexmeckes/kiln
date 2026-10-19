@@ -129,7 +129,15 @@ integrity, real GPU presentation and exact save/relaunch/resume. Start with
 [target selection and limits](game-verification.md#target-selection).
 
 Use an interactive desktop with a working GPU and audio output device. These
-checks use a small engine fixture, not a new game:
+checks use a small engine fixture, not a new game.
+
+Native proof helpers reject a reported locked macOS console before building and
+recheck before launching windows. A `native_desktop_locked` error means unlock
+the Mac, keep it unlocked and retry with a fresh evidence directory. Headless and
+package-only checks do not need this gate. An unavailable lock observation still
+leaves actual GPU/audio/window checks mandatory; passing preflight is not device
+acceptance. [The latest closeout record](native-verification-closeout.json)
+tracks the remaining resource, upload and page checks.
 
 ```sh
 cargo build -p engine_cli --locked

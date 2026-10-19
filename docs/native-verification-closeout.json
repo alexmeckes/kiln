@@ -1,0 +1,74 @@
+{
+  "date": "2026-10-19",
+  "status": "blocked_locked_mac",
+  "passed": false,
+  "scope": "Current native acceptance closeout for resources, staged uploads, page loading and packaged saves. No new device acceptance claimed.",
+  "source_sha256": {
+    "scripts/native_desktop.py": "955261cdcb0e43a07ad25f5ef1903eb4eab844f59d7d33b1925d54be2cc3c30d",
+    "scripts/check-native-desktop.py": "65284939c15cba9189020f0350a2a16793721b7d86e8c9bc1939b08d2d6bc797",
+    "scripts/check-native-player.py": "7f2aa923b80dcc7d8ab3446ec1e83d84352d18d4d989d3ae1d03e3a82c73743e",
+    "scripts/check-resource-loading.py": "d9109a3ea971f475cd53bc3f221cd1f04e24032ec341b361139fc5d83d64b8ba",
+    "scripts/check-native-pages.py": "ff5a875db855d9cea7db9a58094049302dfa4ed99453d612332204bc01cdb9a8",
+    "scripts/check-desktop-export.py": "6493affd8d762d163f1d0a573f5cb6821bb224d0cc193cd0c68d97cd90593fd6"
+  },
+  "completed": [
+    "Fresh engine-native, resource fixture, CLI and web/pkg builds",
+    "Resource fixture non-device content verification",
+    "Five lock-preflight unit tests",
+    "All four native proof entrypoints rejected the locked console before build/device work"
+  ],
+  "content_verification": {
+    "ok": true,
+    "result": {
+      "app_id": "com.engine.resource-fixture",
+      "catalog_hash": "f72c408905f4e9623d3598dbb2553aa3f8032b32a00d9212857e0136079281af",
+      "content_admission": "passed",
+      "device_admission": "not_run",
+      "runtime": "native",
+      "verified": true
+    }
+  },
+  "initial_attempt": {
+    "report": "test-results/native-closeout-20261019/resources/report.json",
+    "reason": "Screen-lock flag was true; native presentation attempt interrupted rather than waiting for device timeout. Coordinator reported PermissionError during process-group cleanup; subsequent process inventory found no remaining native or compiler processes. No presentation success inferred."
+  },
+  "preflight_reports": {
+    "resources": {
+      "path": "test-results/native-closeout-20261019/resource-preflight-final/report.json",
+      "sha256": "b989d3371132beb2cc36c1d40cddbf898901d2f21377f969373179213797510d",
+      "passed": false,
+      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified."
+    },
+    "pages": {
+      "path": "test-results/native-closeout-20261019/pages-preflight-final/report.json",
+      "sha256": "a5f8103aa2fd87c4600c69be774e82a33edd8778c77af8616d8fee880c549c12",
+      "passed": false,
+      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified."
+    },
+    "player": {
+      "path": "test-results/native-closeout-20261019/player-preflight-final/report.json",
+      "sha256": "fab2851dc5a17c11d33dc8e6a044d02cd94a4952a04cb07389c6625c8e8bc1ba",
+      "passed": false,
+      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified."
+    },
+    "export": {
+      "path": "test-results/native-closeout-20261019/export-preflight-final/report.json",
+      "sha256": "4e52405bba5177c180981117593fce79f5314e58d389e07aafff2177d62e3fa0",
+      "passed": false,
+      "error": "native_desktop_locked: unlock the Mac and keep it unlocked, then rerun with a fresh output directory. Native presentation was not verified."
+    }
+  },
+  "pending_commands": [
+    "python3 scripts/check-resource-loading.py --output test-results/native-resources-unlocked-NEW",
+    "python3 scripts/check-native-pages.py --output test-results/native-pages-unlocked-NEW",
+    "python3 scripts/check-native-player.py --output test-results/native-player-unlocked-NEW",
+    "python3 scripts/check-desktop-export.py --backend native --output test-results/native-export-unlocked-NEW"
+  ],
+  "resume_requirement": "Unlock the Mac and keep it unlocked; execute sequentially, retain reports and check source/build freshness. Do not count a preflight or package-only check as window acceptance.",
+  "storage": {
+    "sdk_peak": "8.8 GiB after native/Wasm builds",
+    "maintenance": "Removed idle host release files and obsolete macOS release cache, completed Wasm compiler cache, and final profiling release cache. Retained current web/pkg, debug executables and all evidence.",
+    "sdk_final": "5.7 GiB",
+    "retained_test_results": "7.2 GiB"
+  }
+}

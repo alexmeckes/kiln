@@ -9,6 +9,7 @@ selects the native Rust player; webgl retains the WebView acceptance path.
 """
 import argparse
 from build_storage import finish_proof, require_build_space
+from native_desktop import require_unlocked_desktop
 import hashlib
 import json
 import os
@@ -159,6 +160,7 @@ def read_native_report(path, app_id, operations, paused):
 
 def native_save_relaunch(executable, output, app_id):
     """Three real processes exercise moved package, persistent save and continuation."""
+    require_unlocked_desktop()
     storage = output / "native-saves"
     storage.mkdir()
     scripts = [
@@ -171,6 +173,7 @@ def native_save_relaunch(executable, output, app_id):
     results = []
     saved_files = None
     for phase, script, paused in scripts:
+        require_unlocked_desktop()
         script_path = output / f"native-{phase}.script.json"
         result_path = output / f"native-{phase}.json"
         script_path.write_text(json.dumps(script, indent=2) + "\n", encoding="utf-8")
@@ -283,6 +286,8 @@ def main():
     }
     try:
         require_build_space(output)
+        if not args.verify_only and args.backend == 'native':
+            require_unlocked_desktop()
         project = args.project.resolve() if args.project else output / "project"
         if args.project:
             scene = args.scene

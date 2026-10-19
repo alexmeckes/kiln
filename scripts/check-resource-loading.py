@@ -6,6 +6,7 @@ import json
 import platform
 from pathlib import Path
 from build_storage import finish_proof, require_build_space
+from native_desktop import require_unlocked_desktop
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('native_proof', ROOT / 'scripts/check-native-player.py')
@@ -20,6 +21,7 @@ check = helper.check
 
 
 def execute(output, skip_build, report):
+    require_unlocked_desktop()
     require_build_space(ROOT)
     if not skip_build:
         run(output, ['cargo', 'build', '-p', 'engine_desktop', '--features', 'native', '--bin', 'engine-native', '--locked'], 'build-native')
@@ -40,6 +42,7 @@ def execute(output, skip_build, report):
             tape += [{'op': 'travel', 'transition': edge(n)}, {'op': 'step'}]
     tape += [{'op': 'load'}, {'op': 'pause', 'paused': False}, {'op': 'step'}, {'op': 'travel', 'transition': edge(5)}, {'op': 'step'}]
     write(output / 'script.json', tape)
+    require_unlocked_desktop()
     run(output, [binary, '--resources', resources, '--data-dir', output / 'saves', '--script', output / 'script.json', '--report', output / 'native.json'], 'native-window')
     native = read(output / 'native.json')
     check(native['passed'] and not native['trace_truncated'], 'Native trace failed')

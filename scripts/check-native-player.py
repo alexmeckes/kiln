@@ -19,6 +19,7 @@ import subprocess
 import time
 
 from build_storage import finish_proof, require_build_space
+from native_desktop import require_unlocked_desktop
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE_SOURCES = (
@@ -231,6 +232,7 @@ def relaunch_script():
 
 
 def run_player(output, common, script, name, script_name):
+    require_unlocked_desktop()
     script_path = output / script_name
     report_path = output / f'{name}.json'
     write_json(script_path, script)
@@ -308,6 +310,7 @@ def check_package_integrity(output, resources, binary):
 
 
 def execute_proof(output, skip_build, report):
+    require_unlocked_desktop()
     require_build_space(ROOT)
     artifacts = Artifacts.sdk()
     report['source_sha256'] = source_hashes()

@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import sys
 from build_storage import finish_proof, require_build_space
+from native_desktop import require_unlocked_desktop
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('native_proof', ROOT / 'scripts/check-native-player.py')
 helper = importlib.util.module_from_spec(spec)
@@ -16,6 +17,8 @@ run, read, write, check = helper.run_command, helper.read_json, helper.write_jso
 
 
 def execute(output, args, report):
+    if not args.headless:
+        require_unlocked_desktop()
     require_build_space(ROOT)
     if not args.skip_build:
         run(output, ['cargo', 'build', '-p', 'engine_desktop', '--features', 'native', '--example', 'native_pages', '--bin', 'engine-native', '--locked'], 'build-native')
@@ -41,6 +44,7 @@ def execute(output, args, report):
     # Use Rust's serialized brush shape from its contract, not an invented alias.
     write(output / 'script.json', tape)
     if not args.headless:
+        require_unlocked_desktop()
         run(output, [native, '--resources', fixture / 'resources', '--data-dir', output / 'saves', '--script', output / 'script.json', '--report', output / 'window.json'], 'window')
         window = read(output / 'window.json')
         check(window['passed'] and window['presented_frames'] > 0, 'No accepted native presentation')

@@ -5,6 +5,13 @@ Run commands from the repository root. Start with the relevant row in the
 change. The [agent quickstart](../docs/agent-quickstart.md) describes public
 operations. Scripts are callers of those operations, not alternate engine APIs.
 
+Native window proofs share `native_desktop.py`: on macOS they reject a known
+locked console before building and recheck before launch. Unlock the Mac and
+retry in a fresh output directory after `native_desktop_locked`; headless and
+package-only modes remain available. `python3 scripts/check-native-desktop.py`
+tests detection without opening devices. The lock probe does not replace actual
+GPU/audio/save acceptance.
+
 ## Choose the right entrypoint
 
 | Task | Entrypoint | Inputs and effects |
