@@ -300,6 +300,71 @@ class WorkflowTests(unittest.TestCase):
                 runner.command('failure', [sys.executable, '-c', script])
             self.assertTrue((self.output / 'failure.json').is_file())
 
+    def test_child_failure_surfaces_report_cause_even_with_empty_stderr(self):
+        for stage, child_error in [
+            ('browser', 'Error: listen EPERM: operation not permitted 127.0.0.1'),
+            ('native', {'code': 'native_check_failed', 'stage': 'native_runtime_and_saves',
+                        'message': 'Device did not present frames'}),
+        ]:
+            with self.subTest(stage=stage):
+                folder = self.output / stage
+                folder.mkdir()
+                report = folder / 'report.json'
+                report.write_text(json.dumps({'passed': False, 'error': child_error}))
+                runner = workflow.Runner(self.args)
+                with self.assertRaises(workflow.Failure) as error:
+                    runner.command(stage, [sys.executable, '-c', 'raise SystemExit(1)'], envelope=False)
+                runner.record_failure(error.exception.evidence)
+                summary = runner.summary()
+                finding = summary['findings'][0]
+                message = child_error if isinstance(child_error, str) else child_error['message']
+                self.assertIn(message, finding['message'])
+                self.assertEqual(finding['details']['causes'][0]['message'], message)
+                self.assertEqual(finding['details']['stage_report'], str(report))
+                self.assertEqual(finding['details']['stage_report_status'], 'read')
+                self.assertEqual(finding['details']['exit_code'], 1)
+                self.assertFalse(summary['passed'])
+                self.assertFalse(summary['full_acceptance'])
+                if stage == 'browser':
+                    self.assertEqual(summary['coverage']['browser'], 'failed')
+                self.assertEqual(summary['coverage']['final_freshness'], 'not_completed')
+
+    def test_bad_child_reports_fall_back_to_bounded_stderr_without_masking_exit(self):
+        folder = self.output / 'browser'
+        folder.mkdir()
+        report = folder / 'report.json'
+        for contents, status in [(None, 'missing'), ('not json', 'invalid_json'), ('[]', 'invalid_json'),
+                                 ('x' * (256 * 1024 + 1), 'too_large'),
+                                 ('{"passed":true}', 'read')]:
+            with self.subTest(status=status, missing=contents is None):
+                if contents is None:
+                    report.unlink(missing_ok=True)
+                else:
+                    report.write_text(contents)
+                runner = workflow.Runner(self.args)
+                with self.assertRaises(workflow.Failure) as error:
+                    runner.command('browser', [sys.executable, '-c',
+                        'import sys; sys.stderr.write("x" * 3000 + " END"); raise SystemExit(7)'], envelope=False)
+                runner.record_failure(error.exception.evidence)
+                details = runner.summary()['findings'][0]['details']
+                self.assertEqual(details['exit_code'], 7)
+                self.assertEqual(details['stage_report_status'], status)
+                cause = details['causes'][0]
+                self.assertTrue(cause['message_truncated'])
+                self.assertLessEqual(len(cause['message']), 2000)
+                self.assertTrue(cause['message'].endswith(' END'))
+                self.assertFalse(runner.summary()['full_acceptance'])
+
+    def test_long_child_cause_is_explicitly_truncated_and_no_cause_is_valid(self):
+        report, stderr = self.output / 'child-report.json', self.output / 'child.stderr'
+        stderr.write_text('')
+        report.write_text(json.dumps({'error': 'x' * 4000}))
+        evidence = workflow.child_failure(report, stderr)
+        self.assertEqual(len(evidence['causes'][0]['message']), 2000)
+        self.assertTrue(evidence['causes'][0]['message_truncated'])
+        report.write_text('{}')
+        self.assertEqual(workflow.child_failure(report, stderr)['causes'], [])
+
     def test_deadline_retains_logs_and_fails(self):
         self.args.timeout = 0.05
         with self.assertRaises(workflow.Failure) as error:

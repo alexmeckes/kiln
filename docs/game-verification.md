@@ -57,6 +57,20 @@ JSON result; progress goes to stderr. Iteration retains the same development
 evidence and report without a player package or browser directory. Nonzero exit
 means the requested workflow did not pass.
 
+For failed child checks, start with the compact `findings`: they include the
+underlying report error, `details.stage_report`, stdout/stderr paths and exit
+code. Browser errors can live only in `browser/report.json`, with empty stderr.
+The coordinator reads at most 256 KiB of that report, retains at most 2,000
+characters per cause, and marks truncation explicitly. Missing, malformed or
+oversized reports fall back to a bounded stderr tail; the original failure stays
+failed. An attempted failing browser/UI/parity check is `failed`, while later
+checks remain `not_completed`.
+
+An error such as `listen EPERM` can indicate execution-environment permissions,
+not a broken game. Inspect the cause, obtain the normal authorized execution
+access if needed, and rerun into fresh evidence. Verification does not elevate
+permissions or retry automatically. Preserve the failed report separately.
+
 Progress identifies each stage, elapsed seconds and its retained stderr log.
 While a command runs, the coordinator emits a heartbeat every 15 seconds. Build
 children report lock waiting, dependency resolution, source observation, artifact

@@ -99,6 +99,53 @@ def error_summary(error):
     return chain
 
 
+def child_failure(report_path, stderr_path):
+    """Surface a bounded cause without requiring agents to chase nested logs.
+
+    Only read the runner-owned report path. Missing, malformed or oversized
+    reports must not hide the original nonzero child exit or become acceptance.
+    """
+    details = {"stage_report": str(report_path), "causes": []}
+    try:
+        with report_path.open("rb") as stream:
+            raw = stream.read(256 * 1024 + 1)
+        if len(raw) > 256 * 1024:
+            details["stage_report_status"] = "too_large"
+        else:
+            report = json.loads(raw)
+            if not isinstance(report, dict):
+                raise ValueError("Report is not an object")
+            details["stage_report_status"] = "read"
+            error = report.get("error")
+            # Browser checks retain a string; native checks retain a typed error.
+            message = error.get("message") if isinstance(error, dict) else error
+            if isinstance(message, str) and message:
+                cause = {"code": str(error.get("code", "child_check_failed"))[:128]
+                         if isinstance(error, dict) else "child_check_failed",
+                         "message": message[:2000], "message_truncated": len(message) > 2000}
+                if isinstance(error, dict) and isinstance(error.get("stage"), str):
+                    cause["stage"] = error["stage"][:128]
+                details["causes"].append(cause)
+    except FileNotFoundError:
+        details["stage_report_status"] = "missing"
+    except (ValueError, UnicodeError, RecursionError):
+        details["stage_report_status"] = "invalid_json"
+    except OSError:
+        details["stage_report_status"] = "unreadable"
+    if not details["causes"]:
+        try:
+            with stderr_path.open("rb") as stream:
+                size = stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, size - 2000))
+                tail = stream.read(2000).decode("utf-8", errors="replace").strip()
+            if tail:
+                details["causes"].append({"code": "child_stderr", "message": tail,
+                                           "message_truncated": size > 2000})
+        except OSError:
+            pass
+    return details
+
+
 class Runner:
     def __init__(self, args):
         self.args = args
@@ -185,9 +232,12 @@ class Runner:
                          seconds=row["seconds"], exit_code=row.get("exit_code"))
         if not envelope:
             if row["exit_code"]:
-                raise Failure(name + "_check_failed", f"{name.capitalize()} verification failed; inspect the retained stage logs",
-                              stdout=str(stdout), stderr=str(stderr),
-                              report=str(self.args.output / name / "report.json") if (self.args.output / name / "report.json").exists() else None)
+                details = child_failure(self.args.output / name / "report.json", stderr)
+                cause = details["causes"][0]["message"] if details["causes"] else "inspect the retained stage logs"
+                raise Failure(name + "_check_failed", f"{name.capitalize()} verification failed: {cause[:512]}",
+                              stdout=str(stdout), stderr=str(stderr), exit_code=row["exit_code"],
+                              report=details["stage_report"] if details["stage_report_status"] != "missing" else None,
+                              **details)
             return None
         try:
             value = json.loads(stdout.read_text())
@@ -219,6 +269,10 @@ class Runner:
 
     def record_failure(self, evidence):
         self.report["error"] = {"stage": self.stage, **evidence}
+        coverage_key = {"browser": "browser", "ui": "authored_ui",
+                        "simulation": "simulation_parity_and_saves"}.get(self.stage)
+        if coverage_key in self.report["coverage"]:
+            self.report["coverage"][coverage_key] = "failed"
         doctor = evidence.get("diagnostic_report")
         if isinstance(doctor, dict):
             self.report["findings"] = doctor.get("findings", [])[:256]
@@ -228,7 +282,9 @@ class Runner:
             "scene": None, "entity": None, "component": None, "pointer": "",
             "message": evidence["message"], "expected": "Completed passing evidence for the selected target",
             "actual": "Verification stopped; later stages remain unverified",
-            "details": {"report": str(self.args.output / "report.json"), "causes": evidence.get("causes", [])},
+            "details": {"report": str(self.args.output / "report.json"), "causes": evidence.get("causes", []),
+                        **{key: evidence[key] for key in ("stage_report", "stage_report_status", "stdout", "stderr", "exit_code")
+                           if key in evidence}},
             "remediation": {"summary": "Inspect this stage's retained report/logs, fix the cause, then rerun into a fresh output directory."},
         })
 

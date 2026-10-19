@@ -48,6 +48,27 @@ sources, prerequisites, result UI and a validated game-owned reset callback.
   Configure a project browser hook and explicit UI allowances in `verification.json`;
   see [verification](game-verification.md). Every invocation needs a fresh output.
 
+## Repair an existing project
+
+Start with `doctor` for the intended target, then source-only `inspect` and
+focused discovery. Restore missing asset references using the source import's
+`asset_id` and a guarded component edit. A binding can name a valid action and
+still implement the wrong behavior: compare the intended control with its
+physical-input browser hook, not just static validation.
+
+Keep press-edge history in serialized game state when it affects continuation.
+Test saves taken while an action is held, including restart/rearm; resetting
+that history on restore can fabricate a second press. Preserve the existing
+tests and hook, run iteration checks after repair, then full verification for
+each supported target (`--target web` and `--target macos` are separate runs).
+
+Read compact verifier findings and scenario summaries before dumping complete
+action traces or native save reports. For a failed child stage, follow
+`findings[].details.stage_report` and its bounded `causes`; empty stderr does not
+mean there is no diagnostic. Distinguish game failures from local permission or
+device prerequisites. See the [fresh-agent repair pilot](agent-repair-evaluation.md)
+for measured results and limits.
+
 ## Find the right application
 
 These are exact CLI shapes. `schema` uses the working directory; `inspect` also
