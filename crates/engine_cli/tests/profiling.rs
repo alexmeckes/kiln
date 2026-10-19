@@ -23,6 +23,23 @@ fn profile(project: &Project, request: Value) -> Value {
 }
 
 #[test]
+fn profiling_rejects_compact_scenario_preferences_without_weakening_full_checks() {
+    let (_directory, project) = fixture();
+    let mut body = request(2);
+    body["scenario"]["response"] = json!({"mode":"compact","paths":["/tick"]});
+    let error = project
+        .profile(serde_json::from_value(body.clone()).unwrap())
+        .unwrap_err();
+    assert_eq!(error.code, "profile_response");
+    body["scenario"]["response"] = json!({"mode":"full"});
+    // Validation accepts full output; ordinary profile tests cover execution.
+    serde_json::from_value::<ProfileRequest>(body)
+        .unwrap()
+        .validate()
+        .unwrap();
+}
+
+#[test]
 fn native_profile_matches_unprofiled_state_and_keeps_authored_bytes() {
     let (directory, project) = fixture();
     let scene = directory.path().join("test.scene.json");

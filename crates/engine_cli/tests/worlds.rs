@@ -460,6 +460,20 @@ fn session_scenario_follows_input_transitions_carries_only_session_resources_and
         .unwrap();
     assert_eq!(report["passed"], true, "{report}");
     assert_eq!(report["scenes"].as_array().unwrap().len(), 2);
+    let mut compact_request = request.clone();
+    compact_request["checkpoint_at"] = json!(1);
+    compact_request["response"] = json!({"mode":"compact","paths":["/active/resources/fixture.progress@1/ticks","/active_scene"]});
+    let compact = fixture
+        .project
+        .scenario(serde_json::from_value(compact_request).unwrap())
+        .unwrap();
+    assert_eq!(compact["passed"], true);
+    assert_eq!(compact["state_hash"], report["state_hash"]);
+    assert_eq!(compact["world_revision"], report["world_revision"]);
+    assert_eq!(compact["fields"][0]["value"], 3);
+    assert_eq!(compact["fields"][1]["value"], fixture.hub);
+    assert_eq!(compact["continuation"]["passed"], true);
+    assert!(compact.get("snapshot").is_none());
     // Checkpoints before travel, at each destination, and at the final boundary.
     for boundary in 0..=3 {
         let mut continued = request.clone();

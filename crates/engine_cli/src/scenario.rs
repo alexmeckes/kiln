@@ -5,6 +5,9 @@ use engine_runtime::Simulation;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
+mod response;
+pub use response::ScenarioResponse;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioRequest {
@@ -23,6 +26,9 @@ pub struct ScenarioRequest {
     /// Opt-in browser recording. Exact checkpoints retain normal compatibility guards.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playtest: Option<PlaytestScenario>,
+    /// Output selection never changes execution, assertions or continuation checks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response: Option<ScenarioResponse>,
 }
 
 /// A bounded action recording can become an ordinary declared regression case.
@@ -151,6 +157,9 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
                 json!({}),
             ));
         }
+    }
+    if let Some(response) = &request.response {
+        response.validate()?;
     }
     validate_assertions(&request.assertions)?;
     for action in &request.actions {
@@ -542,7 +551,9 @@ pub(crate) fn activate_session(
 }
 
 pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliError> {
-    PreparedScenario::load(project, request)?.execute()
+    let prepared = PreparedScenario::load(project, request)?;
+    let result = prepared.execute()?;
+    response::select(result, prepared.request.response.as_ref())
 }
 
 pub(crate) fn validate_assertions(assertions: &[Assertion]) -> Result<(), CliError> {
@@ -639,6 +650,10 @@ pub fn request_schema() -> Value {
             "assertions"
         ],
         "properties": {
+            "response": {"description":"Output selection only. Omit or use full for complete replay/parity evidence. Compact is bounded to 64 KiB encoded JSON with explicit omissions.","oneOf":[
+                {"type":"object","additionalProperties":false,"required":["mode"],"properties":{"mode":{"const":"full"}}},
+                {"type":"object","additionalProperties":false,"required":["mode"],"properties":{"mode":{"const":"compact"},"paths":{"type":"array","maxItems":32,"items":{"type":"string","maxLength":1024,"description":"JSON pointer into final snapshot; UTF-8 byte limit 1024"}}}}
+            ]},
             "playtest": {"type":"object","additionalProperties":false,"properties":{
                 "checkpoint":{"type":"object","description":"Optional complete compatible checkpoint; omit for fresh startup regression."},
                 "hashes":{"type":"array","maxItems":3601,"items":{"type":"string","pattern":"^[a-fA-F0-9]{64}$"},"description":"Optional exact state hashes after controls at every input boundary; omit for assertion-based regression."},

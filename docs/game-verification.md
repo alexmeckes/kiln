@@ -95,6 +95,10 @@ changes can dominate a single sample. Compare runs using the same mode. Scene
 edits still run validation, scenarios and parity even when compiled artifacts are
 reused; full mode also runs export and browser checks.
 
+Individual scenario calls support [compact selected feedback](scenario-feedback.md).
+Verification always requests full snapshots and saves for exact parity, regardless
+of the response preference in a declared scenario.
+
 ## Target selection
 
 Web remains the default (`--target web`), with `--backend both` by default. Native

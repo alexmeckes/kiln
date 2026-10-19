@@ -375,6 +375,7 @@ impl Project {
             let source = PreparedScenario::observe(
                 self,
                 ScenarioRequest {
+                    response: None,
                     path: path.into(),
                     mode,
                     ticks: 0,

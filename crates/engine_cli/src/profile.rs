@@ -48,6 +48,16 @@ fn default_samples() -> usize {
 impl ProfileRequest {
     pub fn validate(&self) -> Result<(), CliError> {
         crate::scenario::validate_request(&self.scenario)?;
+        if matches!(
+            self.scenario.response,
+            Some(crate::scenario::ScenarioResponse::Compact { .. })
+        ) {
+            return Err(CliError::new(
+                "profile_response",
+                "Scenario response selection applies to scenario; profiling retains full observations",
+                json!({}),
+            ));
+        }
         if self.scenario.playtest.is_some() {
             return Err(CliError::new(
                 "profile_playtest",

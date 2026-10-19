@@ -116,6 +116,13 @@ edit/check operations already completed in 0.243 seconds in that local fixture.
 This is state-checked local feedback, not verified publication provenance or GPU
 completion. Retained-build capture remains the stronger provenance route.
 
+[Compact scenario feedback](scenario-feedback.md) provides opt-in bounded assertion
+and JSON-pointer projections through CLI/MCP/HTTP. Selection follows complete
+execution and save-continuation checks; full output remains the default and the
+verifier explicitly retains it. [The UI/VFX iteration proof](scenario-feedback-acceptance.json)
+compares failed-before/passed-after guarded edits and exact browser states on both
+rendering backends without creating a game or copying build caches.
+
 ## Implemented architecture
 
 Multi-scene worlds now use a directed graph on an ordinary authored scene, resolved through shared project operations. A `WorldSession` owns one active engine and one optional prepared candidate. Explicitly session-scoped typed resources transfer before destination startup. Additive layers share one simulation and physics world; bounded region streaming prepares atomic membership changes with hysteresis. Explicit persistent roots and descendants carry live components across travel, and composed worlds preserve a continuous clock. Scene IDs, entry edges, source hashes and nonrestorable control epochs guard candidate activation. Failed candidate admission retains the current game. Campaign saves bind the entire world revision and restore complete active checkpoints without rerunning startup. Opt-in `engine.world_archive@1` also retains complete unloaded base scenes, including their loaded layers, with a 4 MiB aggregate budget; clock declarations rebase producer timestamps while local timers freeze. Current persistent groups and session resources win on reentry. Opt-in `engine.world_layer_archive@1` retains ordinary unloaded-layer entities, deletions and spawned descendants per base/source, with frozen component clocks and guarded, byte-bounded admission. Live shared resources and solver state remain authoritative; complete checkpoint witnesses validate the dormant records. Export packages all declared world members, including dormant additive layers, and their asset union. The [world guide](worlds.md) defines authoring, inspection, session scenarios and the current bounds; [recorded world acceptance](world-acceptance.json) covers 28 functional/content-integrity checks across Studio and the player on WebGPU/WebGL2, with raw player transport anomalies retained separately.

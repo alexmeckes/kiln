@@ -45,6 +45,10 @@ function step(simulation, input, session) {
       simulation.activate_prepared(simulation.take_prepared(status.epoch));
   }
 }
+// Verification always needs complete snapshots/saves, regardless of authoring output preferences.
+export function fullEvidenceRequest(request) {
+  return { ...request, response: { mode: 'full' } };
+}
 export function replayCase(Simulation, source, request, native, retain) {
   assert.equal(native.passed, true, 'Native assertions or continuation failed');
   assert.equal(native.continuation?.passed, true, 'Native continuation proof is missing or failed');
@@ -200,7 +204,7 @@ async function main() {
           item.revision,
           `Suite conflict: ${item.path} changed since discovery`,
         );
-        const request = JSON.parse(bytes);
+        const request = fullEvidenceRequest(JSON.parse(bytes));
         assert(
           Number.isInteger(request.ticks) && request.ticks >= 0 && request.ticks <= 100000,
           'Invalid scenario ticks',

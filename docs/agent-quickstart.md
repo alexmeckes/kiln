@@ -23,6 +23,11 @@ through the same guarded character operation. Then attach the
 [objective and game-flow recipe](objective-game-flow.md) for explicit completion
 sources, prerequisites, result UI and a validated game-owned reset callback.
 
+For short targeted checks, add `"response":{"mode":"compact","paths":["/tick","/fault"]}`
+to a scenario request. This returns bounded assertions and selected state while
+preserving full execution/save checks. Check `passed` and `response.truncated`;
+use full output for replay. See [scenario feedback](scenario-feedback.md).
+
 ## Import, prepare, verify
 
 - Start with `engine doctor --project ROOT --target web` (or a native/mobile target)

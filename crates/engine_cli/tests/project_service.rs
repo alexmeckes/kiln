@@ -291,6 +291,52 @@ fn entity(label: &str, parent: Value) -> Value {
 }
 
 #[test]
+fn compact_scenario_selection_is_shared_by_cli_http_and_mcp() {
+    let fixture = Fixture::new();
+    let request = json!({"path":"scenes/test.scene.json","ticks":2,"checkpoint_at":1,
+        "assertions":[{"path":"/tick","op":"eq","value":2},{"path":"/tick","op":"eq","value":99}],
+        "response":{"mode":"compact","paths":["/tick","/fault","/missing"]}});
+    let expected = fixture
+        .project
+        .scenario(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    let mut full_request = request.clone();
+    full_request["response"] = json!({"mode":"full"});
+    let full = fixture
+        .project
+        .scenario(serde_json::from_value(full_request).unwrap())
+        .unwrap();
+    assert_eq!(expected["passed"], false);
+    assert_eq!(expected["state_hash"], full["state_hash"]);
+    assert_eq!(expected["assertions"][0]["index"], 1);
+    assert_eq!(expected["assertions"][0]["actual"], 2);
+    assert_eq!(expected["fields"][1]["exists"], true);
+    assert_eq!(expected["fields"][2]["exists"], false);
+    assert!(expected.get("snapshot").is_none());
+    let server = HttpServer::new(&fixture);
+    let (status, http) = server.json("POST", "/api/scenario", request.clone());
+    assert_eq!(status, 200);
+    assert_eq!(http["result"], expected);
+    let path = fixture.root.join("compact.json");
+    fs::write(&path, serde_json::to_vec(&request).unwrap()).unwrap();
+    let cli = std::process::Command::new(env!("CARGO_BIN_EXE_engine"))
+        .args(["scenario", "--project"])
+        .arg(&fixture.root)
+        .arg("--request")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(cli.status.success());
+    let cli: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(cli["result"], expected);
+    let mut mcp = engine_cli::mcp::McpAdapter::new(&fixture.root, &fixture.web).unwrap();
+    mcp.handle(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}));
+    mcp.handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let reply=mcp.handle(json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"engine_scenario","arguments":{"request":request}}})).unwrap();
+    assert_eq!(reply["result"]["structuredContent"]["result"], expected);
+}
+
+#[test]
 fn generic_scenario_runs_physics_and_reports_missing_assertions_without_panicking() {
     let fixture = Fixture::new();
     let mut falling = transform();
