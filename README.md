@@ -132,6 +132,8 @@ the previous working application and report structured compiler diagnostics.
 `engine build-status --project ../my-game` explains build freshness without
 compiling. Development and release builds remain separate; export packages a
 release build while preserving the selected development preview.
+Game factories bind both compiled identities; older projects need the
+[one-line authoring identity migration](docs/build-identities.md#bind-identities-in-the-application-factory).
 
 Use [Verify and export](#verify-and-export) for target checks, acceptance and packaging.
 

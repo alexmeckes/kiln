@@ -103,18 +103,10 @@ pub fn application_authoring_catalog() -> Result<serde_json::Value, String> {
 }
 
 fn authoring_builder() -> Result<EngineBuilder, String> {
-    let selected = application_builder()?;
-    let mut builder = if let Some(mut builder) = selected {
-        // Existing game factories only stamp simulation identity. The selected
-        // native worker receives its authoring provenance from the build tool,
-        // independently of that game-owned factory and the runtime catalog.
-        if let Some(identity) = option_env!("ENGINE_PROJECT_AUTHORING_ID") {
-            builder.set_authoring_identity(identity)?;
-        }
-        builder
-    } else {
-        builtin_type_builder()?
-    };
+    // Application-specific identities belong in the small game factory. Embedding
+    // a per-build environment value here recompiles the shared runtime and every
+    // downstream host for each gameplay edit, including Wasm.
+    let mut builder = application_builder()?.map_or_else(builtin_type_builder, Ok)?;
     // Features may be registered before a game declares its logical actions.
     // Admission uses the completed factory, and the captured action set is part
     // of the authoring catalog so adding/removing an action changes edit guards.

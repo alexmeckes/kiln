@@ -2,6 +2,21 @@
 
 use serde::Serialize;
 use std::collections::VecDeque;
+use std::io::Read;
+
+pub(super) fn capture_stream(mut reader: impl Read, limit: usize) -> CapturedOutput {
+    let mut capture = CaptureBuffer::new(limit);
+    let mut chunk = [0u8; 8192];
+    let error = loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break None,
+            Ok(count) => capture.push(&chunk[..count]),
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => break Some(error.to_string()),
+        }
+    };
+    capture.finish(error)
+}
 
 /// Text is a diagnostic rendering of the retained tail, never an implicit claim
 /// that a complete or valid UTF-8 protocol message was received.

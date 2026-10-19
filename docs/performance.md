@@ -4,6 +4,71 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Gameplay-code edit loop — 2026-10-19
+
+The existing counter fixture from target verification was copied without its
+build cache. A single private development cache was warmed and reused for both
+conditions on an M5 Pro Mac with 48 GiB RAM. No new game was authored.
+
+Each gameplay edit previously recompiled `engine_runtime` because that shared
+crate embedded `ENGINE_PROJECT_AUTHORING_ID`; this also invalidated the CLI and
+Wasm host. Cargo timing attribution showed the game itself taking 0.38 s, versus
+2.06 s for runtime and 3.58 s for CLI (overlapping compiler units, not additive).
+Moving both compiled identity bindings into the game factory leaves shared
+crates cached. A native factory probe with bounded output rejects missing/wrong identities
+before publication; it adds measured work and preserves authoring guards.
+
+| Measured endpoint or phase | Before median | After median | Samples per side |
+| --- | ---: | ---: | ---: |
+| Coherent native/Wasm build | 18.97 s | 12.75 s | 5 |
+| Code write through verified native/Wasm replay | 22.09 s | 16.01 s | 5 |
+| Native Cargo phase | 6.39 s | 1.63 s | 5 |
+| Wasm Cargo phase | 4.63 s | 1.50 s | 5 |
+| Browser reload, trusted keyboard movement and subsequent submitted frame | 25.36 s | 19.66 s | 3 |
+
+Build time fell 33%; the browser endpoint fell 22%. Both targets now compile two
+artifacts per gameplay edit (game and wrapper), down from four. The repeatable
+check gates that count, compares complete native/Wasm snapshots after every edit,
+restores a mid-run save, rejects the preceding simulation build's checkpoint,
+and checks missing/wrong authoring bindings plus compiler-error recovery without
+replacing the last good publication. Existing projects need the
+[one-line factory migration](build-identities.md#bind-identities-in-the-application-factory);
+templates and checked-in examples have been updated.
+
+These are small sequential cohorts, not a representative p95 gate. Browser proof
+used headed Chrome with hardware WebGL/ANGLE Metal. It measures draw submission,
+not GPU completion or physical display latency. Initial cache warm-up, startup,
+negative controls and source restoration are excluded from the measured cohorts.
+The complete browser loop still exceeds ten seconds. Packaging is now the largest
+build phase at about 5.5 s, followed by the service/reload path; those are the next
+measurement targets. [Recorded samples and checks](gameplay-edit-loop-acceptance.json)
+retain source/publication hashes and the method's limits.
+
+Repeat against an existing **current** counter fixture:
+
+```sh
+python3 scripts/performance-build.py --fixture EXISTING_COUNTER_PROJECT \
+  --output test-results/NEW_EDIT_LOOP/build.json --samples 5 --keep-build-cache
+```
+
+For a browser follow-up, use that owned `NEW_EDIT_LOOP/project` with
+`scripts/measure-edit-to-play.mjs`, its counter entity UUID, `--key ArrowRight`,
+`--movement-vector 1,0,0`, and the current/next Rust speed expressions as
+`--before`/`--after`. Run a quiet cohort with `--runs 3 --backend webgl --headed`;
+the harness restores source and stops its watcher/browser in `finally`.
+The build check defaults to clearing the owned fixture cache; when explicitly
+retained for the browser run, finish with:
+
+```sh
+python3 scripts/clean-build-artifacts.py \
+  --project test-results/NEW_EDIT_LOOP/project --apply
+```
+
+This acceptance removed 6.75 GiB of proof cache/old publications and an idle SDK
+iOS Simulator cache after SDK storage crossed its maintenance threshold. Reports,
+fixture source, selected/recent publications and current native/Wasm builds remain;
+the SDK target finished at 7.57 GiB.
+
 ## Individual validator cost audit — 2026-10-19
 
 Five native release runs of the existing 165-entity fixture used 120 warmup and

@@ -599,3 +599,10 @@ full platform text-editor behavior remain outside this bounded adapter.
 with physics and sequences while rejecting game callbacks/custom components.
 The combined fixture provides exact native/Wasm continuation and repeatable
 browser measurements with optional explicit performance budgets.
+
+Gameplay build identity is now bound in the small game factory, so a gameplay
+edit does not invalidate shared runtime/CLI/Wasm crates just to change an embedded
+identity. Publication probes the compiled native factory and rejects missing or
+incorrect simulation/authoring bindings while retaining the last good bundle.
+See [factory migration](build-identities.md#bind-identities-in-the-application-factory)
+and [edit-loop measurements](performance.md#gameplay-code-edit-loop--2026-10-19).

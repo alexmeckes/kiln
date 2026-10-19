@@ -84,5 +84,6 @@ fn advance(world: &mut EngineWorld, context: &TickContext) -> Result<(), String>
 pub fn application() -> Result<EngineBuilder, String> {
     let mut builder = build()?;
     builder.set_application_identity(env!("ENGINE_PROJECT_BUILD_ID"))?;
+    builder.set_authoring_identity(env!("ENGINE_PROJECT_AUTHORING_ID"))?;
     Ok(builder)
 }

@@ -1,5 +1,6 @@
 //! Trusted local Rust application builds and transport-independent project dispatch.
 mod android;
+mod application_identity;
 mod cargo;
 mod desktop;
 pub(crate) use android::{build_android_player, package_android_apk};
@@ -786,6 +787,7 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                 .expect("verified native reuse")
                 .join(executable_name("engine_project"))
         };
+        application_identity::verify(&root, &native_artifact, &inputs.identities)?;
         let wasm_started = Instant::now();
         let wasm_artifacts = if compile_wasm {
             // Browser validators come from the simulation closure. Native CLI
@@ -1270,6 +1272,11 @@ fn dispatch_operation(
 }
 
 pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
+    // A compact, registration-only probe for the build publisher. It must not
+    // open a project, dispatch to a previous build or execute gameplay startup.
+    if operation == "build_identity" {
+        return application_identity::inspect();
+    }
     let maximum = if operation == "discover" {
         crate::discovery::MAX_REQUEST_BYTES as u64
     } else {

@@ -1,0 +1,2130 @@
+{
+  "format": "engine-gameplay-edit-loop-comparison",
+  "version": 1,
+  "date": "2026-10-19",
+  "baseline_revision": "09d6d0f62022722cfc597d49d6a8a0fba82faf31",
+  "fixture": "Source-only copy of existing target-verify-20261018/project counter fixture; no new game",
+  "method": {
+    "profile": "dev",
+    "build_samples_per_side": 5,
+    "browser_samples_per_side": 3,
+    "cache": "Same warm project-private Cargo target; cold builds, validation builds and source restoration excluded",
+    "concurrency": "No other task compiler or benchmark during timed cohorts; background OS activity not controlled",
+    "browser_scope": "Headed hardware WebGL, automatic Studio reload, trusted ArrowRight input, positive world-X movement, subsequent submitted frame; not GPU completion or input-to-photon latency"
+  },
+  "conditions": {
+    "before": {
+      "engine_cli_sha256": "7dc1cf9b3a28d2216bb623067eb4932cbbea69d3d44bb11fc2629fb3f6356522",
+      "build_seconds": {
+        "count": 5,
+        "minimum_seconds": 18.4113145,
+        "median_seconds": 18.966402917,
+        "p95_seconds": 20.877909875,
+        "maximum_seconds": 20.877909875
+      },
+      "edit_to_verified_replay_seconds": {
+        "count": 5,
+        "minimum_seconds": 21.568049,
+        "median_seconds": 22.093982375,
+        "p95_seconds": 24.07639675,
+        "maximum_seconds": 24.07639675
+      },
+      "phase_medians_seconds": {
+        "build_lock": 0.000309084,
+        "dependency_resolution": 0.334216916,
+        "source_observation": 0.565155791,
+        "retained_artifact_verification": 0.809488083,
+        "native_build": 6.390834584,
+        "wasm_build": 4.628495459,
+        "bindgen_and_staging": 5.5624345
+      },
+      "build_samples": [
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 20.877909875,
+          "build_id": "94aa738b376037ee9a39e5eff90cd0bc4b038e047c9edc373cb9770a95b4bc3b",
+          "source_hash": "ef14dac2c10e1685ba2112393f7a2e91b97e1aac34e7e89a58a784e8e4b44d07",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64041280,
+            "wasm": 46119068
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.000309084
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.352335458
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.553550625
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.798687625
+            },
+            {
+              "phase": "native_build",
+              "seconds": 7.125332041
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 5.513906083
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.703743792
+            }
+          ],
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4817.159000000001,
+            "native_cargo": 7125.37825,
+            "wasm_cargo": 5513.949334
+          }
+        },
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 18.966402917,
+          "build_id": "cad85eb0536683c3f1fdc8eff0f7c4c01b1ae20ed72255c8d7eb747b8d58b8e5",
+          "source_hash": "3b014197545a1d685475ec50f551a067ad6a3272c5359e2dbc8de6ae969bae0e",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64041280,
+            "wasm": 46119068
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.000263209
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.319815042
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.573827708
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.809488083
+            },
+            {
+              "phase": "native_build",
+              "seconds": 6.434630667
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 4.628495459
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.531749875
+            }
+          ],
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4676.98475,
+            "native_cargo": 6434.686375,
+            "wasm_cargo": 4628.537459
+          }
+        },
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 18.424318958,
+          "build_id": "b589b3a6a60c467b8dcf28d7c697318aa6077ab86655578f08c1744c08aad511",
+          "source_hash": "ba3d36425376050e63b3e62ce44c92cd8552712026fca042627bf89f809137a7",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64041280,
+            "wasm": 46119068
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.000353084
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.320199292
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.565155791
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.819019208
+            },
+            {
+              "phase": "native_build",
+              "seconds": 6.155842334
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 4.359845125
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.5624345
+            }
+          ],
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4715.493917,
+            "native_cargo": 6155.904083,
+            "wasm_cargo": 4359.8913330000005
+          }
+        },
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 18.4113145,
+          "build_id": "fd6b0a2f3b2dd47b65573de6b1970c7c69b7b3d1ab70d00ff84fe733a94234e5",
+          "source_hash": "1553e9a0a87170b8faead67514551e6a22bb84724033280bfbd2453c1eafa09d",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64041280,
+            "wasm": 46119068
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.000204208
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.334257083
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.552559292
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.792038917
+            },
+            {
+              "phase": "native_build",
+              "seconds": 6.271408083
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 4.1797075
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.567014709
+            }
+          ],
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4751.7245,
+            "native_cargo": 6271.475875,
+            "wasm_cargo": 4179.748
+          }
+        },
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 18.970692625,
+          "build_id": "02cab65606c728d32fee95680d65cbcb654cbca4d616661367d919eba17fe9de",
+          "source_hash": "8921825e622237e75e6af4b70e26175523c1e6270568ee4894b28426becf146d",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64041280,
+            "wasm": 46119068
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.000393333
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.334216916
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.58774925
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.815369291
+            },
+            {
+              "phase": "native_build",
+              "seconds": 6.390834584
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 4.679569167
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.511294125
+            }
+          ],
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4707.73325,
+            "native_cargo": 6390.889583,
+            "wasm_cargo": 4679.621040999999
+          }
+        }
+      ],
+      "checks": [
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "b2aa76187bf19e04fd34fd6cb91685d392d68b0c74c0ffb93d0ffcaada10f70d",
+          "multiplier": 1
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "b2aa76187bf19e04fd34fd6cb91685d392d68b0c74c0ffb93d0ffcaada10f70d"
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "94aa738b376037ee9a39e5eff90cd0bc4b038e047c9edc373cb9770a95b4bc3b",
+          "multiplier": 2
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "94aa738b376037ee9a39e5eff90cd0bc4b038e047c9edc373cb9770a95b4bc3b"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "94aa738b376037ee9a39e5eff90cd0bc4b038e047c9edc373cb9770a95b4bc3b"
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "cad85eb0536683c3f1fdc8eff0f7c4c01b1ae20ed72255c8d7eb747b8d58b8e5",
+          "multiplier": 3
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "cad85eb0536683c3f1fdc8eff0f7c4c01b1ae20ed72255c8d7eb747b8d58b8e5"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "cad85eb0536683c3f1fdc8eff0f7c4c01b1ae20ed72255c8d7eb747b8d58b8e5"
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "b589b3a6a60c467b8dcf28d7c697318aa6077ab86655578f08c1744c08aad511",
+          "multiplier": 4
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "b589b3a6a60c467b8dcf28d7c697318aa6077ab86655578f08c1744c08aad511"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "b589b3a6a60c467b8dcf28d7c697318aa6077ab86655578f08c1744c08aad511"
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "fd6b0a2f3b2dd47b65573de6b1970c7c69b7b3d1ab70d00ff84fe733a94234e5",
+          "multiplier": 5
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "fd6b0a2f3b2dd47b65573de6b1970c7c69b7b3d1ab70d00ff84fe733a94234e5"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "fd6b0a2f3b2dd47b65573de6b1970c7c69b7b3d1ab70d00ff84fe733a94234e5"
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "02cab65606c728d32fee95680d65cbcb654cbca4d616661367d919eba17fe9de",
+          "multiplier": 6
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "02cab65606c728d32fee95680d65cbcb654cbca4d616661367d919eba17fe9de"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "02cab65606c728d32fee95680d65cbcb654cbca4d616661367d919eba17fe9de"
+        },
+        {
+          "check": "compiler_spans_last_good_and_recovery",
+          "build_id": "02cab65606c728d32fee95680d65cbcb654cbca4d616661367d919eba17fe9de"
+        }
+      ],
+      "browser_summary": {
+        "requested": 3,
+        "attempted": 3,
+        "completed": 3,
+        "failed": 0,
+        "endpoint_ms": {
+          "published_build": {
+            "count": 3,
+            "min": 19725.012625000003,
+            "median": 20255.846041000004,
+            "p95": 22547.170667,
+            "p99": 22547.170667,
+            "max": 22547.170667,
+            "p50": 20255.846041000004
+          },
+          "browser_reloaded": {
+            "count": 3,
+            "min": 24104.228582999996,
+            "median": 25040.075124999996,
+            "p95": 27362.299207999997,
+            "p99": 27362.299207999997,
+            "max": 27362.299207999997,
+            "p50": 25040.075124999996
+          },
+          "first_submitted_frame": {
+            "count": 3,
+            "min": 24107.263291000003,
+            "median": 25044.690540999996,
+            "p95": 27366.903374999994,
+            "p99": 27366.903374999994,
+            "max": 27366.903374999994,
+            "p50": 25044.690540999996
+          },
+          "keyboard_sent": {
+            "count": 3,
+            "min": 24313.593416000003,
+            "median": 25250.148332999997,
+            "p95": 27584.562499999993,
+            "p99": 27584.562499999993,
+            "max": 27584.562499999993,
+            "p50": 25250.148332999997
+          },
+          "movement_observed": {
+            "count": 3,
+            "min": 24422.499333,
+            "median": 25358.367915999996,
+            "p95": 27692.030667,
+            "p99": 27692.030667,
+            "max": 27692.030667,
+            "p50": 25358.367915999996
+          },
+          "subsequent_submitted_frame": {
+            "count": 3,
+            "min": 24427.112083,
+            "median": 25364.388874999997,
+            "p95": 27695.338541999998,
+            "p99": 27695.338541999998,
+            "max": 27695.338541999998,
+            "p50": 25364.388874999997
+          }
+        }
+      },
+      "browser_machine": {
+        "name": "Alexs-MacBook-Pro.local",
+        "hostname": "Alexs-MacBook-Pro.local",
+        "platform": "darwin",
+        "release": "25.6.0",
+        "cpu_model": "Apple M5 Pro",
+        "logical_cpus": 18,
+        "physical_memory_bytes": 51539607552
+      },
+      "browser_renderer": {
+        "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+        "backend": "Gl",
+        "cached_meshes": 0,
+        "cached_textures": 0,
+        "camera": [
+          "perspective",
+          "orthographic",
+          "orbit",
+          "pan",
+          "zoom"
+        ],
+        "camera_modes": [
+          "perspective",
+          "orthographic",
+          "2d"
+        ],
+        "depth_buffer": true,
+        "effects_expansion": {
+          "decal_input_triangles": 0,
+          "decal_output_triangles": 0,
+          "decals": "explicit receiver clipping, read-only",
+          "mesh_particle_triangles": 0,
+          "soft_depth": "opaque prepass, view-space metres"
+        },
+        "environment_lighting": {
+          "diffuse": "nine image-derived SH coefficients",
+          "draws": [
+            {
+              "entity": "0460277d-c11b-4f61-a28a-99963e98dc9b",
+              "environment": null,
+              "lightmap": null
+            }
+          ],
+          "lightmaps": "explicit sRGB irradiance replaces diffuse ambient",
+          "max_probes": 8,
+          "probes": "static sphere selected at owner origin by priority/distance/UUID",
+          "reflection": "16 GGX importance samples with mip filtering"
+        },
+        "fog": "exponential squared",
+        "instancing": true,
+        "lighting": "GGX metallic/roughness + directional + ambient + 16 authored point/spot/rect lights",
+        "lighting2d": {
+          "active_edges": 0,
+          "active_lights": 0,
+          "active_occluders": 0,
+          "maximum_edges": 128,
+          "maximum_lights": 8,
+          "maximum_occluders": 32,
+          "normal_maps": "linear tangent-space atlas; +Y points against increasing V; explicit height",
+          "receiver_contract": "opted-in sprites and tilemaps; linear base color lit, emission unlit",
+          "shadow_algorithm": "hard XY segment visibility or fixed8-tap source-disc visibility",
+          "soft_shadow_taps": 8,
+          "uniform_bytes": 4640
+        },
+        "local_shadows": {
+          "active_faces": 0,
+          "atlas_size": 2048,
+          "caster_alpha": "opaque and mask only",
+          "face_size": 512,
+          "filter": "four-tap comparison PCF; clamped per-face",
+          "max_faces": 12,
+          "point_faces": 6,
+          "rect_faces": 4,
+          "rect_samples": 4,
+          "spot_faces": 1,
+          "supported": true
+        },
+        "material_programs": {
+          "accepted_count": 0,
+          "accepted_source_bytes": 0,
+          "immutable_source_sha256": true,
+          "max_programs": 32,
+          "max_source_bytes": 524288,
+          "parameters": 16,
+          "pending_count": 0,
+          "pending_source_bytes": 0,
+          "stages": [
+            "mesh",
+            "shadow",
+            "sprite",
+            "tilemap"
+          ],
+          "textures": 4,
+          "vertex_deformation": false
+        },
+        "materials": {
+          "active_bindings": 1,
+          "active_punctual_lights": 0,
+          "alpha": [
+            "opaque",
+            "mask",
+            "blend"
+          ],
+          "maps": [
+            "base_color_srgb",
+            "normal_linear",
+            "metallic_roughness_linear_gb",
+            "emissive_srgb",
+            "occlusion_linear_r"
+          ],
+          "max_bindings": 2048,
+          "max_punctual_lights": 16,
+          "normal_basis": "authored tangent or world/UV derivatives",
+          "transparent_order": "sorted center depth by default; opt-in weighted OIT with additive effects after resolve",
+          "uv_sets": [
+            0,
+            1
+          ],
+          "uv_transforms": "per-map offset + rotation * (UV * scale)"
+        },
+        "max_texture_dimension": 16384,
+        "mesh_batches": {
+          "draw_batches": 1,
+          "instances": 1,
+          "lod_culled_entities": 0,
+          "picking": "stable entity UUID, same selected LOD",
+          "sharing": "opaque/masked geometry + material + skin palette; transforms and colors instanced",
+          "transparent": "stable depth-sorted primitive draws"
+        },
+        "mesh_limitations": [
+          "UV0/UV1 PNG/JPEG maps and KHR_texture_transform; no general material extensions",
+          "default sorted transparency; opt-in bounded weighted OIT is approximate, without exact refraction",
+          "point/spot/rect shadows bounded to twelve atlas faces; blend surfaces do not cast shadows",
+          "geometric picking ignores alpha pixels",
+          "skinned singular blends rejected"
+        ],
+        "mesh_lod": {
+          "draws": [],
+          "picking": "dominant resident representation",
+          "streaming": "immutable static GLBs; base mesh remains resident",
+          "transition": "complementary 4x4 screen dithering"
+        },
+        "mesh_resident_bytes": 0,
+        "meshes": [
+          "box",
+          "sphere",
+          "GLB static triangle primitives",
+          "GLB weighted skinned primitives"
+        ],
+        "morphs": {
+          "last_upload_bytes": 0,
+          "last_uploads": 0,
+          "last_vertices": 0,
+          "max_deformed_vertices": 2000000,
+          "max_targets": 32,
+          "order": "mesh-local morph before skinning",
+          "passes": [
+            "color",
+            "directional_shadow",
+            "local_shadow",
+            "bounds",
+            "picking"
+          ],
+          "upload": "immutable per-actor CPU-deformed vertices"
+        },
+        "particles": {
+          "active_count": 0,
+          "billboard_batch_count": 0,
+          "billboard_instance_buffer_bytes": 36864,
+          "billboard_instance_capacity": 256,
+          "billboard_order": "shared blended-mesh camera depth far-to-near, entity UUID, primitive/particle serial",
+          "blend": "straight alpha or source-alpha additive with destination alpha preserved",
+          "clock": "fixed simulation tick; drawing, culling and asset loading never advance it",
+          "culled_count": 0,
+          "depth": "billboards test opaque depth and never write depth; XY shares 2D overlay composition",
+          "hidden_count": 0,
+          "limits": "default center sorting or opt-in weighted OIT for intersecting transparency; no particle shadows or picking",
+          "material": "unlit linear RGBA; optional sRGB atlas; fixed linear clamp, mip zero",
+          "maximum_particles": 8192,
+          "shared_xy_instance_buffer_bytes": 36864,
+          "shared_xy_instance_capacity": 256,
+          "xy_order": "shared sprite layer, world Z, emitter UUID, particle serial"
+        },
+        "persistence": "renderer GPU cache; project asset persistence belongs to host",
+        "profile": "scene renderer",
+        "render_pipeline": {
+          "active_target_bytes": 9644976,
+          "bloom_active": false,
+          "composition_pass_count": 2,
+          "fallback": null,
+          "hdr_active": true,
+          "hdr_requested": "auto",
+          "hdr_selected": "rgba16float",
+          "hdr_supported": true,
+          "max_active_target_bytes": 268435456,
+          "max_resident_target_bytes": 536870912,
+          "max_secondary_views": 4,
+          "pending_target_bytes": 0,
+          "picking": "primary view geometry; fragment effects do not change picking",
+          "post": {
+            "bloom": {
+              "enabled": false,
+              "radius": 2,
+              "strength": 0.25,
+              "threshold": 1
+            },
+            "contrast": 1,
+            "exposure": 1,
+            "fxaa": false,
+            "saturation": 1,
+            "tint": [
+              1,
+              1,
+              1
+            ]
+          },
+          "post_pass_count": 1,
+          "presentation_time_seconds": 0,
+          "retained_target_bytes": 9644976,
+          "scene_pass_count": 4,
+          "scene_passes": [
+            "directional_shadow",
+            "local_shadow_atlas",
+            "linear_scene_3d_and_2d",
+            "editor_overlay"
+          ],
+          "total_pass_count": 7,
+          "transparency": "sorted",
+          "view_sampling": "read-only same entities and presentation time; each view submission precedes the next camera upload",
+          "views": [],
+          "weighted_radiance_limit": 64,
+          "weighted_transparency_supported": true,
+          "weighted_triangle_limit": 4096
+        },
+        "renderer": "Rust / wgpu 30.0.1",
+        "requested_backend": "webgl",
+        "scene_color_bytes": 2410848,
+        "selection": "deformed ray/triangle mesh picking + world bounds and axis gizmo",
+        "shadow_enabled": true,
+        "shadow_filter": "four-tap comparison PCF",
+        "shadow_map_size": 2048,
+        "shadows": true,
+        "skinning": {
+          "bounds": "CPU deformed vertices",
+          "gpu": true,
+          "influences": 4,
+          "joints_per_skin": 64,
+          "last_draws": 0,
+          "last_vertices": 0,
+          "max_deformed_vertices": 2000000,
+          "max_palette_bindings": 512,
+          "minimum_absolute_blend_determinant": 1e-12,
+          "normal_transform": "inverse-transpose of blended skin linear transform, then mesh inverse-transpose",
+          "palette": "immutable per-draw uniform buffer",
+          "passes": [
+            "color",
+            "shadow"
+          ],
+          "picking": "CPU deformed triangles"
+        },
+        "sprites": {
+          "atlas_sampling": "clamp to frame, mip zero; nearest or linear",
+          "batch_count": 0,
+          "blend": "straight alpha in linear scene accumulation before shared post",
+          "compositing": "2D layer after 3D transparent content, before bloom/tone/FXAA",
+          "instance_buffer_bytes": 36864,
+          "instance_upload_bytes": 0,
+          "maximum_particle_quads": 8192,
+          "maximum_quads": 73728,
+          "maximum_sprite_tile_quads": 65536,
+          "order": "layer, world Z, UUID, tile index",
+          "picking": "sprite rectangle, deformed skin triangles or occupied tile; no alpha mask",
+          "quad_count": 0,
+          "visibility": {
+            "culled_sprites": 0,
+            "emitted_quads": 0,
+            "skipped_tile_cells": 0,
+            "source_cells": 0,
+            "tested_quads": 0,
+            "visited_tile_cells": 0
+          },
+          "visibility_scope": "last view; sprite/tile cells only; skipped tile cells include empty slots; picking and asset residency are unculled"
+        },
+        "terrain": {
+          "cache_sources": 0,
+          "draws": [],
+          "lod": "edge-preserving distance tiers and opt-in continuous geometric transitions; holes retain full detail",
+          "materials": "four weighted PBR layers with optional local XZ/triplanar color textures",
+          "max_owners": 16,
+          "max_samples": 65536
+        },
+        "texture_resident_bytes": 0,
+        "textures": {
+          "cache_budget_bytes": 134217728,
+          "color_space": "sRGB color/emissive and linear normal/metallic-roughness",
+          "external_sampler": "repeat / trilinear",
+          "formats": [
+            "PNG 8-bit",
+            "JPEG 8-bit"
+          ],
+          "max_decoded_bytes": 16777216,
+          "max_dimension": 4096,
+          "mipmaps": "role-specific linear-light color or linear data box filtering"
+        },
+        "tone_mapping": "ACES approximation",
+        "trails": {
+          "billboard_order": "shared mesh/particle depth far-to-near, UUID, primitive kind, point serial",
+          "clock": "immutable completed fixed-tick projection; extrusion never samples history",
+          "culled_segments": 0,
+          "degenerate_segments": 0,
+          "draw_count": 0,
+          "geometry": "shared-edge clamped miter, at most twice local half-width; short corners narrow; butt caps",
+          "hidden_strips": 0,
+          "limits": "view-degenerate segments split; intersecting transparency uses center sorting or opt-in weighted OIT; no lights, shadows or picking",
+          "material": "unlit linear RGBA, whole sRGB texture, linear clamp mip zero; alpha or additive",
+          "maximum_emitters": 32,
+          "maximum_points": 4096,
+          "maximum_points_per_emitter": 128,
+          "maximum_vertices": 24384,
+          "point_count": 0,
+          "split_joins": 0,
+          "strip_count": 0,
+          "vertex_buffer_bytes": 9216,
+          "vertex_capacity": 256,
+          "vertex_count": 0,
+          "visible_strips": 0,
+          "xy_order": "shared sprite layer, world Z, emitter UUID, primitive kind, point serial"
+        }
+      },
+      "browser_samples": [
+        {
+          "sample": 1,
+          "ok": true,
+          "source_sha256": "657e6580b5038023835d3057b5ff3f1fda5152087d904cee4f23f5e0ce9ce381",
+          "build_id": "27e0fa40679eb08d42b4fd55bfa6ee52e4c39cc1f8cc8933830c1622bc3b2fd3",
+          "simulation_identity": "90a6ab6a8a920cafae585a1f73b367573ae4e7ba2558cbd91d6bebc30065a1ff",
+          "compiled_artifacts": {
+            "native": 4,
+            "wasm": 4
+          },
+          "native_wasm_identity_verified": {
+            "elapsed_ms": 34898.280167,
+            "at": "2026-10-19T23:13:12.314Z",
+            "application_identity": "90a6ab6a8a920cafae585a1f73b367573ae4e7ba2558cbd91d6bebc30065a1ff",
+            "loaded_build_id": "27e0fa40679eb08d42b4fd55bfa6ee52e4c39cc1f8cc8933830c1622bc3b2fd3",
+            "catalog_sha256": "7d3345c21fe43bf094e7ae0033acb7151c2fc74785d332c0485c0da283cb6751"
+          }
+        },
+        {
+          "sample": 2,
+          "ok": true,
+          "source_sha256": "84c72a96ee2c81d6b73a437d3b0e89bd051201cbaeda75657266af865dd48d99",
+          "build_id": "5fbed077a5d0b009edeb22a1693bd4b346340fc0393c1b08549aa883e326744d",
+          "simulation_identity": "91a9cedd5a22ddfc841cb6804a3956fe50052025adbd123c34c29eca978320f8",
+          "compiled_artifacts": {
+            "native": 4,
+            "wasm": 4
+          },
+          "native_wasm_identity_verified": {
+            "elapsed_ms": 59674.719542,
+            "at": "2026-10-19T23:13:37.091Z",
+            "application_identity": "91a9cedd5a22ddfc841cb6804a3956fe50052025adbd123c34c29eca978320f8",
+            "loaded_build_id": "5fbed077a5d0b009edeb22a1693bd4b346340fc0393c1b08549aa883e326744d",
+            "catalog_sha256": "7b3ccb38af2f14cedb17600daf81228b766ee2694e3b40d0b894964a3375e65a"
+          }
+        },
+        {
+          "sample": 3,
+          "ok": true,
+          "source_sha256": "69bcbb330eea0496e28dae5f70643944ecdfbdd96bda150061d653b8fb3b18fb",
+          "build_id": "c35403ab9bba8911a978ee1273773575479977dfd1c86b334a4e63801a76a57f",
+          "simulation_identity": "ebce5fe9167e554fefe396ca57f5e2b4d01511b1608715b4bcc9ac9a6c81720e",
+          "compiled_artifacts": {
+            "native": 4,
+            "wasm": 4
+          },
+          "native_wasm_identity_verified": {
+            "elapsed_ms": 85385.75687499999,
+            "at": "2026-10-19T23:14:02.802Z",
+            "application_identity": "ebce5fe9167e554fefe396ca57f5e2b4d01511b1608715b4bcc9ac9a6c81720e",
+            "loaded_build_id": "c35403ab9bba8911a978ee1273773575479977dfd1c86b334a4e63801a76a57f",
+            "catalog_sha256": "d2b41641fb9d635c3ac39c43c20b4697483e5afc5f0ef87ba65ecae05a8cbcdd"
+          }
+        }
+      ],
+      "browser_errors": [],
+      "source_restoration_coherent": true
+    },
+    "after": {
+      "engine_cli_sha256": "9f4363ba7d37bb24fd9958f472f6eb06beb9cf409637ed3240723b3d462bbeb4",
+      "build_seconds": {
+        "count": 5,
+        "minimum_seconds": 12.110466791,
+        "median_seconds": 12.746662833,
+        "p95_seconds": 14.976521542,
+        "maximum_seconds": 14.976521542
+      },
+      "edit_to_verified_replay_seconds": {
+        "count": 5,
+        "minimum_seconds": 15.728057166,
+        "median_seconds": 16.014194583,
+        "p95_seconds": 18.210113083,
+        "maximum_seconds": 18.210113083
+      },
+      "phase_medians_seconds": {
+        "build_lock": 0.000333959,
+        "dependency_resolution": 0.326660041,
+        "source_observation": 0.589920834,
+        "retained_artifact_verification": 0.814874333,
+        "native_build": 1.628122708,
+        "application_identity": 1.7754729999999999,
+        "wasm_build": 1.5043792919999999,
+        "bindgen_and_staging": 5.516876917
+      },
+      "build_samples": [
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 14.132959875,
+          "build_id": "140364270d99b62fdb88be70a7705dccce99682e448670d7266e6b4199dfc814",
+          "source_hash": "482f47c8e1eb4f2209844c1d58ec4c4d30af707ceda0833116348f61c279a6b6",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64060048,
+            "wasm": 46119030
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.000333959
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.324798708
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.579242292
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.81002075
+            },
+            {
+              "phase": "native_build",
+              "seconds": 2.355826166
+            },
+            {
+              "phase": "application_identity",
+              "seconds": 1.756160792
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 2.0223645
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.635552125
+            }
+          ],
+          "cargo_output": {
+            "native": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 2,
+                "fresh_artifacts": 240,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 339,
+                "total_bytes": 339,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 242845,
+                "truncated": true
+              }
+            },
+            "wasm": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 0,
+                "fresh_artifacts": 236,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 333,
+                "total_bytes": 333,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 245285,
+                "truncated": true
+              }
+            }
+          },
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4771.185667,
+            "native_cargo": 2356.568541,
+            "wasm_cargo": 2022.434041
+          }
+        },
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 12.557368833,
+          "build_id": "26d629f330f5b7d08177f16748cbfdcf75fed9671cf6c5e7c93f75db21b0a7d5",
+          "source_hash": "a525f2161e7397cbc2245630c4ff193cef0a3038593460fbd5671d2ece712172",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64060048,
+            "wasm": 46119030
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.000361959
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.326660041
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.581792
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.814874333
+            },
+            {
+              "phase": "native_build",
+              "seconds": 1.5738939159999998
+            },
+            {
+              "phase": "application_identity",
+              "seconds": 1.7754729999999999
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 1.398947625
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.3984507090000005
+            }
+          ],
+          "cargo_output": {
+            "native": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 2,
+                "fresh_artifacts": 240,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 339,
+                "total_bytes": 339,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 242845,
+                "truncated": true
+              }
+            },
+            "wasm": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 0,
+                "fresh_artifacts": 236,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 333,
+                "total_bytes": 333,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 245285,
+                "truncated": true
+              }
+            }
+          },
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4541.548667,
+            "native_cargo": 1573.964125,
+            "wasm_cargo": 1399.005667
+          }
+        },
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 12.746662833,
+          "build_id": "f1d3ef2daffb5c3061247f5fd25e5f772fbe00e7ca0424a986ba4fe07177b019",
+          "source_hash": "b0b8c119d5dcb5b40c3a6e9e609839e01d70c1b1c97721ce7cb24ac6b75eeafc",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64060048,
+            "wasm": 46119030
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.000262083
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.321951375
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.6180755
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.844974292
+            },
+            {
+              "phase": "native_build",
+              "seconds": 1.628122708
+            },
+            {
+              "phase": "application_identity",
+              "seconds": 1.827463542
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 1.359253125
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.497727792
+            }
+          ],
+          "cargo_output": {
+            "native": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 2,
+                "fresh_artifacts": 240,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 339,
+                "total_bytes": 339,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 242845,
+                "truncated": true
+              }
+            },
+            "wasm": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 0,
+                "fresh_artifacts": 236,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 333,
+                "total_bytes": 333,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 245285,
+                "truncated": true
+              }
+            }
+          },
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4624.919916999999,
+            "native_cargo": 1628.1827500000002,
+            "wasm_cargo": 1359.439708
+          }
+        },
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 12.110466791,
+          "build_id": "77f44f7d2aa16de40817cdee25c5d6597d3ff15eff9afe399e92e0b77d23dd47",
+          "source_hash": "de6626b3e07ff834f450df8312f982e78389804e3c6b61306dab87d1e33ed305",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64060048,
+            "wasm": 46119030
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.0003325
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.334414334
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.589920834
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.728961917
+            },
+            {
+              "phase": "native_build",
+              "seconds": 1.11860975
+            },
+            {
+              "phase": "application_identity",
+              "seconds": 1.425889584
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 1.5043792919999999
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.718709041
+            }
+          ],
+          "cargo_output": {
+            "native": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 2,
+                "fresh_artifacts": 240,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 339,
+                "total_bytes": 339,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 242845,
+                "truncated": true
+              }
+            },
+            "wasm": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 0,
+                "fresh_artifacts": 236,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 333,
+                "total_bytes": 333,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 245285,
+                "truncated": true
+              }
+            }
+          },
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4807.201208,
+            "native_cargo": 1118.652333,
+            "wasm_cargo": 1504.44025
+          }
+        },
+        {
+          "name": "one_line_gameplay_edit_native_and_wasm",
+          "seconds": 14.976521542,
+          "build_id": "c692b171cf062b8543c5732c8d4a78f80f956b718d0a40b382e7c4585ab9bae9",
+          "source_hash": "e0b679313d209ea3ab0851f0e8ce0899ccf5ee1be9d632a79e9ffba5d2f2e712",
+          "profile": "dev",
+          "payload_bytes": {
+            "native": 64060048,
+            "wasm": 46119030
+          },
+          "phases": [
+            {
+              "phase": "build_lock",
+              "seconds": 0.000600542
+            },
+            {
+              "phase": "dependency_resolution",
+              "seconds": 0.581609208
+            },
+            {
+              "phase": "source_observation",
+              "seconds": 0.955409042
+            },
+            {
+              "phase": "retained_artifact_verification",
+              "seconds": 0.901795
+            },
+            {
+              "phase": "native_build",
+              "seconds": 1.891775
+            },
+            {
+              "phase": "application_identity",
+              "seconds": 2.067894958
+            },
+            {
+              "phase": "wasm_build",
+              "seconds": 2.3639157920000002
+            },
+            {
+              "phase": "bindgen_and_staging",
+              "seconds": 5.516876917
+            }
+          ],
+          "cargo_output": {
+            "native": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 2,
+                "fresh_artifacts": 240,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 339,
+                "total_bytes": 339,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 242845,
+                "truncated": true
+              }
+            },
+            "wasm": {
+              "messages": {
+                "compiled_artifacts": 2,
+                "compiler_diagnostics_dropped": 0,
+                "compiler_diagnostics_seen": 0,
+                "fresh_artifacts": 236,
+                "invalid_utf8_lines": 0,
+                "malformed_json_lines": 0,
+                "oversized_lines": 0,
+                "retained_diagnostic_bytes": 3678
+              },
+              "stderr": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 333,
+                "total_bytes": 333,
+                "truncated": false
+              },
+              "stdout": {
+                "invalid_utf8": false,
+                "read_error": null,
+                "retained_bytes": 131072,
+                "total_bytes": 245285,
+                "truncated": true
+              }
+            }
+          },
+          "successful_build_timings_ms": {
+            "bindgen_and_staging": 4654.611375,
+            "native_cargo": 1891.8341249999999,
+            "wasm_cargo": 2364.018709
+          }
+        }
+      ],
+      "checks": [
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "43f496410003d37bc3afe0d7544be477a1573b0feda9ae6239bbe0d0c0f2c888",
+          "multiplier": 6
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "43f496410003d37bc3afe0d7544be477a1573b0feda9ae6239bbe0d0c0f2c888"
+        },
+        {
+          "check": "bounded_gameplay_recompilation",
+          "build_id": "140364270d99b62fdb88be70a7705dccce99682e448670d7266e6b4199dfc814",
+          "maximum_artifacts_per_target": 2
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "140364270d99b62fdb88be70a7705dccce99682e448670d7266e6b4199dfc814",
+          "multiplier": 7
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "140364270d99b62fdb88be70a7705dccce99682e448670d7266e6b4199dfc814"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "140364270d99b62fdb88be70a7705dccce99682e448670d7266e6b4199dfc814"
+        },
+        {
+          "check": "bounded_gameplay_recompilation",
+          "build_id": "26d629f330f5b7d08177f16748cbfdcf75fed9671cf6c5e7c93f75db21b0a7d5",
+          "maximum_artifacts_per_target": 2
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "26d629f330f5b7d08177f16748cbfdcf75fed9671cf6c5e7c93f75db21b0a7d5",
+          "multiplier": 8
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "26d629f330f5b7d08177f16748cbfdcf75fed9671cf6c5e7c93f75db21b0a7d5"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "26d629f330f5b7d08177f16748cbfdcf75fed9671cf6c5e7c93f75db21b0a7d5"
+        },
+        {
+          "check": "bounded_gameplay_recompilation",
+          "build_id": "f1d3ef2daffb5c3061247f5fd25e5f772fbe00e7ca0424a986ba4fe07177b019",
+          "maximum_artifacts_per_target": 2
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "f1d3ef2daffb5c3061247f5fd25e5f772fbe00e7ca0424a986ba4fe07177b019",
+          "multiplier": 9
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "f1d3ef2daffb5c3061247f5fd25e5f772fbe00e7ca0424a986ba4fe07177b019"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "f1d3ef2daffb5c3061247f5fd25e5f772fbe00e7ca0424a986ba4fe07177b019"
+        },
+        {
+          "check": "bounded_gameplay_recompilation",
+          "build_id": "77f44f7d2aa16de40817cdee25c5d6597d3ff15eff9afe399e92e0b77d23dd47",
+          "maximum_artifacts_per_target": 2
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "77f44f7d2aa16de40817cdee25c5d6597d3ff15eff9afe399e92e0b77d23dd47",
+          "multiplier": 10
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "77f44f7d2aa16de40817cdee25c5d6597d3ff15eff9afe399e92e0b77d23dd47"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "77f44f7d2aa16de40817cdee25c5d6597d3ff15eff9afe399e92e0b77d23dd47"
+        },
+        {
+          "check": "bounded_gameplay_recompilation",
+          "build_id": "c692b171cf062b8543c5732c8d4a78f80f956b718d0a40b382e7c4585ab9bae9",
+          "maximum_artifacts_per_target": 2
+        },
+        {
+          "check": "complete_native_wasm_snapshot_parity",
+          "build_id": "c692b171cf062b8543c5732c8d4a78f80f956b718d0a40b382e7c4585ab9bae9",
+          "multiplier": 11
+        },
+        {
+          "check": "same_build_save_continuation",
+          "build_id": "c692b171cf062b8543c5732c8d4a78f80f956b718d0a40b382e7c4585ab9bae9"
+        },
+        {
+          "check": "previous_simulation_checkpoint_rejected",
+          "build_id": "c692b171cf062b8543c5732c8d4a78f80f956b718d0a40b382e7c4585ab9bae9"
+        },
+        {
+          "check": "missing_and_wrong_authoring_binding_rejected_last_good_preserved"
+        },
+        {
+          "check": "compiler_spans_last_good_and_recovery",
+          "build_id": "c692b171cf062b8543c5732c8d4a78f80f956b718d0a40b382e7c4585ab9bae9"
+        }
+      ],
+      "browser_summary": {
+        "requested": 3,
+        "attempted": 3,
+        "completed": 3,
+        "failed": 0,
+        "endpoint_ms": {
+          "published_build": {
+            "count": 3,
+            "min": 13519.996500000001,
+            "median": 14939.119750000005,
+            "p95": 16209.395250000001,
+            "p99": 16209.395250000001,
+            "max": 16209.395250000001,
+            "p50": 14939.119750000005
+          },
+          "browser_reloaded": {
+            "count": 3,
+            "min": 18972.00916699999,
+            "median": 19351.307291000005,
+            "p95": 21910.150875,
+            "p99": 21910.150875,
+            "max": 21910.150875,
+            "p50": 19351.307291000005
+          },
+          "first_submitted_frame": {
+            "count": 3,
+            "min": 18974.457499999997,
+            "median": 19354.039666000004,
+            "p95": 21913.608584,
+            "p99": 21913.608584,
+            "max": 21913.608584,
+            "p50": 19354.039666000004
+          },
+          "keyboard_sent": {
+            "count": 3,
+            "min": 19178.516916999994,
+            "median": 19553.497958,
+            "p95": 22114.72575,
+            "p99": 22114.72575,
+            "max": 22114.72575,
+            "p50": 19553.497958
+          },
+          "movement_observed": {
+            "count": 3,
+            "min": 19287.47449999999,
+            "median": 19659.726708000002,
+            "p95": 22221.726417,
+            "p99": 22221.726417,
+            "max": 22221.726417,
+            "p50": 19659.726708000002
+          },
+          "subsequent_submitted_frame": {
+            "count": 3,
+            "min": 19293.555082999992,
+            "median": 19664.534,
+            "p95": 22225.380250000002,
+            "p99": 22225.380250000002,
+            "max": 22225.380250000002,
+            "p50": 19664.534
+          }
+        }
+      },
+      "browser_machine": {
+        "name": "Alexs-MacBook-Pro.local",
+        "hostname": "Alexs-MacBook-Pro.local",
+        "platform": "darwin",
+        "release": "25.6.0",
+        "cpu_model": "Apple M5 Pro",
+        "logical_cpus": 18,
+        "physical_memory_bytes": 51539607552
+      },
+      "browser_renderer": {
+        "adapter": "ANGLE (Apple, ANGLE Metal Renderer: Apple M5 Pro, Unspecified Version)",
+        "backend": "Gl",
+        "cached_meshes": 0,
+        "cached_textures": 0,
+        "camera": [
+          "perspective",
+          "orthographic",
+          "orbit",
+          "pan",
+          "zoom"
+        ],
+        "camera_modes": [
+          "perspective",
+          "orthographic",
+          "2d"
+        ],
+        "depth_buffer": true,
+        "effects_expansion": {
+          "decal_input_triangles": 0,
+          "decal_output_triangles": 0,
+          "decals": "explicit receiver clipping, read-only",
+          "mesh_particle_triangles": 0,
+          "soft_depth": "opaque prepass, view-space metres"
+        },
+        "environment_lighting": {
+          "diffuse": "nine image-derived SH coefficients",
+          "draws": [
+            {
+              "entity": "0460277d-c11b-4f61-a28a-99963e98dc9b",
+              "environment": null,
+              "lightmap": null
+            }
+          ],
+          "lightmaps": "explicit sRGB irradiance replaces diffuse ambient",
+          "max_probes": 8,
+          "probes": "static sphere selected at owner origin by priority/distance/UUID",
+          "reflection": "16 GGX importance samples with mip filtering"
+        },
+        "fog": "exponential squared",
+        "instancing": true,
+        "lighting": "GGX metallic/roughness + directional + ambient + 16 authored point/spot/rect lights",
+        "lighting2d": {
+          "active_edges": 0,
+          "active_lights": 0,
+          "active_occluders": 0,
+          "maximum_edges": 128,
+          "maximum_lights": 8,
+          "maximum_occluders": 32,
+          "normal_maps": "linear tangent-space atlas; +Y points against increasing V; explicit height",
+          "receiver_contract": "opted-in sprites and tilemaps; linear base color lit, emission unlit",
+          "shadow_algorithm": "hard XY segment visibility or fixed8-tap source-disc visibility",
+          "soft_shadow_taps": 8,
+          "uniform_bytes": 4640
+        },
+        "local_shadows": {
+          "active_faces": 0,
+          "atlas_size": 2048,
+          "caster_alpha": "opaque and mask only",
+          "face_size": 512,
+          "filter": "four-tap comparison PCF; clamped per-face",
+          "max_faces": 12,
+          "point_faces": 6,
+          "rect_faces": 4,
+          "rect_samples": 4,
+          "spot_faces": 1,
+          "supported": true
+        },
+        "material_programs": {
+          "accepted_count": 0,
+          "accepted_source_bytes": 0,
+          "immutable_source_sha256": true,
+          "max_programs": 32,
+          "max_source_bytes": 524288,
+          "parameters": 16,
+          "pending_count": 0,
+          "pending_source_bytes": 0,
+          "stages": [
+            "mesh",
+            "shadow",
+            "sprite",
+            "tilemap"
+          ],
+          "textures": 4,
+          "vertex_deformation": false
+        },
+        "materials": {
+          "active_bindings": 1,
+          "active_punctual_lights": 0,
+          "alpha": [
+            "opaque",
+            "mask",
+            "blend"
+          ],
+          "maps": [
+            "base_color_srgb",
+            "normal_linear",
+            "metallic_roughness_linear_gb",
+            "emissive_srgb",
+            "occlusion_linear_r"
+          ],
+          "max_bindings": 2048,
+          "max_punctual_lights": 16,
+          "normal_basis": "authored tangent or world/UV derivatives",
+          "transparent_order": "sorted center depth by default; opt-in weighted OIT with additive effects after resolve",
+          "uv_sets": [
+            0,
+            1
+          ],
+          "uv_transforms": "per-map offset + rotation * (UV * scale)"
+        },
+        "max_texture_dimension": 16384,
+        "mesh_batches": {
+          "draw_batches": 1,
+          "instances": 1,
+          "lod_culled_entities": 0,
+          "picking": "stable entity UUID, same selected LOD",
+          "sharing": "opaque/masked geometry + material + skin palette; transforms and colors instanced",
+          "transparent": "stable depth-sorted primitive draws"
+        },
+        "mesh_limitations": [
+          "UV0/UV1 PNG/JPEG maps and KHR_texture_transform; no general material extensions",
+          "default sorted transparency; opt-in bounded weighted OIT is approximate, without exact refraction",
+          "point/spot/rect shadows bounded to twelve atlas faces; blend surfaces do not cast shadows",
+          "geometric picking ignores alpha pixels",
+          "skinned singular blends rejected"
+        ],
+        "mesh_lod": {
+          "draws": [],
+          "picking": "dominant resident representation",
+          "streaming": "immutable static GLBs; base mesh remains resident",
+          "transition": "complementary 4x4 screen dithering"
+        },
+        "mesh_resident_bytes": 0,
+        "meshes": [
+          "box",
+          "sphere",
+          "GLB static triangle primitives",
+          "GLB weighted skinned primitives"
+        ],
+        "morphs": {
+          "last_upload_bytes": 0,
+          "last_uploads": 0,
+          "last_vertices": 0,
+          "max_deformed_vertices": 2000000,
+          "max_targets": 32,
+          "order": "mesh-local morph before skinning",
+          "passes": [
+            "color",
+            "directional_shadow",
+            "local_shadow",
+            "bounds",
+            "picking"
+          ],
+          "upload": "immutable per-actor CPU-deformed vertices"
+        },
+        "particles": {
+          "active_count": 0,
+          "billboard_batch_count": 0,
+          "billboard_instance_buffer_bytes": 36864,
+          "billboard_instance_capacity": 256,
+          "billboard_order": "shared blended-mesh camera depth far-to-near, entity UUID, primitive/particle serial",
+          "blend": "straight alpha or source-alpha additive with destination alpha preserved",
+          "clock": "fixed simulation tick; drawing, culling and asset loading never advance it",
+          "culled_count": 0,
+          "depth": "billboards test opaque depth and never write depth; XY shares 2D overlay composition",
+          "hidden_count": 0,
+          "limits": "default center sorting or opt-in weighted OIT for intersecting transparency; no particle shadows or picking",
+          "material": "unlit linear RGBA; optional sRGB atlas; fixed linear clamp, mip zero",
+          "maximum_particles": 8192,
+          "shared_xy_instance_buffer_bytes": 36864,
+          "shared_xy_instance_capacity": 256,
+          "xy_order": "shared sprite layer, world Z, emitter UUID, particle serial"
+        },
+        "persistence": "renderer GPU cache; project asset persistence belongs to host",
+        "profile": "scene renderer",
+        "render_pipeline": {
+          "active_target_bytes": 9644976,
+          "bloom_active": false,
+          "composition_pass_count": 2,
+          "fallback": null,
+          "hdr_active": true,
+          "hdr_requested": "auto",
+          "hdr_selected": "rgba16float",
+          "hdr_supported": true,
+          "max_active_target_bytes": 268435456,
+          "max_resident_target_bytes": 536870912,
+          "max_secondary_views": 4,
+          "pending_target_bytes": 0,
+          "picking": "primary view geometry; fragment effects do not change picking",
+          "post": {
+            "bloom": {
+              "enabled": false,
+              "radius": 2,
+              "strength": 0.25,
+              "threshold": 1
+            },
+            "contrast": 1,
+            "exposure": 1,
+            "fxaa": false,
+            "saturation": 1,
+            "tint": [
+              1,
+              1,
+              1
+            ]
+          },
+          "post_pass_count": 1,
+          "presentation_time_seconds": 0,
+          "retained_target_bytes": 9644976,
+          "scene_pass_count": 4,
+          "scene_passes": [
+            "directional_shadow",
+            "local_shadow_atlas",
+            "linear_scene_3d_and_2d",
+            "editor_overlay"
+          ],
+          "total_pass_count": 7,
+          "transparency": "sorted",
+          "view_sampling": "read-only same entities and presentation time; each view submission precedes the next camera upload",
+          "views": [],
+          "weighted_radiance_limit": 64,
+          "weighted_transparency_supported": true,
+          "weighted_triangle_limit": 4096
+        },
+        "renderer": "Rust / wgpu 30.0.1",
+        "requested_backend": "webgl",
+        "scene_color_bytes": 2410848,
+        "selection": "deformed ray/triangle mesh picking + world bounds and axis gizmo",
+        "shadow_enabled": true,
+        "shadow_filter": "four-tap comparison PCF",
+        "shadow_map_size": 2048,
+        "shadows": true,
+        "skinning": {
+          "bounds": "CPU deformed vertices",
+          "gpu": true,
+          "influences": 4,
+          "joints_per_skin": 64,
+          "last_draws": 0,
+          "last_vertices": 0,
+          "max_deformed_vertices": 2000000,
+          "max_palette_bindings": 512,
+          "minimum_absolute_blend_determinant": 1e-12,
+          "normal_transform": "inverse-transpose of blended skin linear transform, then mesh inverse-transpose",
+          "palette": "immutable per-draw uniform buffer",
+          "passes": [
+            "color",
+            "shadow"
+          ],
+          "picking": "CPU deformed triangles"
+        },
+        "sprites": {
+          "atlas_sampling": "clamp to frame, mip zero; nearest or linear",
+          "batch_count": 0,
+          "blend": "straight alpha in linear scene accumulation before shared post",
+          "compositing": "2D layer after 3D transparent content, before bloom/tone/FXAA",
+          "instance_buffer_bytes": 36864,
+          "instance_upload_bytes": 0,
+          "maximum_particle_quads": 8192,
+          "maximum_quads": 73728,
+          "maximum_sprite_tile_quads": 65536,
+          "order": "layer, world Z, UUID, tile index",
+          "picking": "sprite rectangle, deformed skin triangles or occupied tile; no alpha mask",
+          "quad_count": 0,
+          "visibility": {
+            "culled_sprites": 0,
+            "emitted_quads": 0,
+            "skipped_tile_cells": 0,
+            "source_cells": 0,
+            "tested_quads": 0,
+            "visited_tile_cells": 0
+          },
+          "visibility_scope": "last view; sprite/tile cells only; skipped tile cells include empty slots; picking and asset residency are unculled"
+        },
+        "terrain": {
+          "cache_sources": 0,
+          "draws": [],
+          "lod": "edge-preserving distance tiers and opt-in continuous geometric transitions; holes retain full detail",
+          "materials": "four weighted PBR layers with optional local XZ/triplanar color textures",
+          "max_owners": 16,
+          "max_samples": 65536
+        },
+        "texture_resident_bytes": 0,
+        "textures": {
+          "cache_budget_bytes": 134217728,
+          "color_space": "sRGB color/emissive and linear normal/metallic-roughness",
+          "external_sampler": "repeat / trilinear",
+          "formats": [
+            "PNG 8-bit",
+            "JPEG 8-bit"
+          ],
+          "max_decoded_bytes": 16777216,
+          "max_dimension": 4096,
+          "mipmaps": "role-specific linear-light color or linear data box filtering"
+        },
+        "tone_mapping": "ACES approximation",
+        "trails": {
+          "billboard_order": "shared mesh/particle depth far-to-near, UUID, primitive kind, point serial",
+          "clock": "immutable completed fixed-tick projection; extrusion never samples history",
+          "culled_segments": 0,
+          "degenerate_segments": 0,
+          "draw_count": 0,
+          "geometry": "shared-edge clamped miter, at most twice local half-width; short corners narrow; butt caps",
+          "hidden_strips": 0,
+          "limits": "view-degenerate segments split; intersecting transparency uses center sorting or opt-in weighted OIT; no lights, shadows or picking",
+          "material": "unlit linear RGBA, whole sRGB texture, linear clamp mip zero; alpha or additive",
+          "maximum_emitters": 32,
+          "maximum_points": 4096,
+          "maximum_points_per_emitter": 128,
+          "maximum_vertices": 24384,
+          "point_count": 0,
+          "split_joins": 0,
+          "strip_count": 0,
+          "vertex_buffer_bytes": 9216,
+          "vertex_capacity": 256,
+          "vertex_count": 0,
+          "visible_strips": 0,
+          "xy_order": "shared sprite layer, world Z, emitter UUID, primitive kind, point serial"
+        }
+      },
+      "browser_samples": [
+        {
+          "sample": 1,
+          "ok": true,
+          "source_sha256": "8a118946325edb6f9e2e4fb2a5ed430bd547a8caed705e27ee07ac80bff17672",
+          "build_id": "8df54da0fd0fa7876f5f12b9ae0393741c92c05bf691bc60c54077ef87792bb0",
+          "simulation_identity": "da2682a8974990e8b1ec984387dd410e919f526923e22c0fb374d2d57932b9af",
+          "compiled_artifacts": {
+            "native": 2,
+            "wasm": 2
+          },
+          "native_wasm_identity_verified": {
+            "elapsed_ms": 29624.025209,
+            "at": "2026-10-19T23:22:10.757Z",
+            "application_identity": "da2682a8974990e8b1ec984387dd410e919f526923e22c0fb374d2d57932b9af",
+            "loaded_build_id": "8df54da0fd0fa7876f5f12b9ae0393741c92c05bf691bc60c54077ef87792bb0",
+            "catalog_sha256": "f9bcce43dfb0a334fc70eb59e1a509c01dd00db5d491cfa97b819bc32576c571"
+          }
+        },
+        {
+          "sample": 2,
+          "ok": true,
+          "source_sha256": "794f1e5098dadfcd1fa3d8d0950c1c1e462894d975fe2580c217c8e0d3267f06",
+          "build_id": "bb5ce88bdd7f504db59e9d0a9770a2be63ffa088b774cff90f000f0c6c23bbc1",
+          "simulation_identity": "ca48fcf6283e4ae6d41941b1809657cb6cb165e1d5cd4ef65ff499e1d4296d57",
+          "compiled_artifacts": {
+            "native": 2,
+            "wasm": 2
+          },
+          "native_wasm_identity_verified": {
+            "elapsed_ms": 49663.807417,
+            "at": "2026-10-19T23:22:30.797Z",
+            "application_identity": "ca48fcf6283e4ae6d41941b1809657cb6cb165e1d5cd4ef65ff499e1d4296d57",
+            "loaded_build_id": "bb5ce88bdd7f504db59e9d0a9770a2be63ffa088b774cff90f000f0c6c23bbc1",
+            "catalog_sha256": "f8563b788526fe9e4f31a46bf00789496fbf7ee5005d1f92aae4fb8979e4124b"
+          }
+        },
+        {
+          "sample": 3,
+          "ok": true,
+          "source_sha256": "23768e7b63ed88b0cad329aad16f43febe440f2e94080690be6de9163d83dc2e",
+          "build_id": "5c54050ab22ff5833e711e2011037626aa68687f93385a9c3f88281625f476f7",
+          "simulation_identity": "ac783f19c0bda4b9efa1fcef111702dd350908b56761d577df2e7350eea0e138",
+          "compiled_artifacts": {
+            "native": 2,
+            "wasm": 2
+          },
+          "native_wasm_identity_verified": {
+            "elapsed_ms": 69361.71341699999,
+            "at": "2026-10-19T23:22:50.495Z",
+            "application_identity": "ac783f19c0bda4b9efa1fcef111702dd350908b56761d577df2e7350eea0e138",
+            "loaded_build_id": "5c54050ab22ff5833e711e2011037626aa68687f93385a9c3f88281625f476f7",
+            "catalog_sha256": "f9c495995001edeb4cae441ac4048d895fb3751896488b8df123ffaaaa2d1b9a"
+          }
+        }
+      ],
+      "browser_errors": [],
+      "source_restoration_coherent": true
+    }
+  },
+  "compiler_diagnosis_before": [
+    {
+      "i": 86,
+      "name": "game",
+      "version": "0.1.0",
+      "mode": "todo",
+      "target": "",
+      "features": [],
+      "start": 0.17,
+      "duration": 0.38,
+      "unblocked_units": [],
+      "unblocked_rmeta_units": [],
+      "sections": [
+        [
+          "frontend",
+          {
+            "start": 0.0,
+            "end": 0.24
+          }
+        ],
+        [
+          "codegen",
+          {
+            "start": 0.24,
+            "end": 0.38
+          }
+        ]
+      ]
+    },
+    {
+      "i": 73,
+      "name": "engine_runtime",
+      "version": "0.1.0",
+      "mode": "todo",
+      "target": "",
+      "features": [],
+      "start": 0.17,
+      "duration": 2.06,
+      "unblocked_units": [],
+      "unblocked_rmeta_units": [
+        65
+      ],
+      "sections": [
+        [
+          "frontend",
+          {
+            "start": 0.0,
+            "end": 0.71
+          }
+        ],
+        [
+          "codegen",
+          {
+            "start": 0.71,
+            "end": 2.06
+          }
+        ]
+      ]
+    },
+    {
+      "i": 65,
+      "name": "engine_cli",
+      "version": "0.1.0",
+      "mode": "todo",
+      "target": "",
+      "features": [],
+      "start": 0.88,
+      "duration": 3.58,
+      "unblocked_units": [
+        72
+      ],
+      "unblocked_rmeta_units": [],
+      "sections": [
+        [
+          "frontend",
+          {
+            "start": 0.0,
+            "end": 2.83
+          }
+        ],
+        [
+          "codegen",
+          {
+            "start": 2.83,
+            "end": 3.58
+          }
+        ]
+      ]
+    },
+    {
+      "i": 72,
+      "name": "engine_project_native",
+      "version": "0.1.0",
+      "mode": "todo",
+      "target": " engine_project \"bin\"",
+      "features": [],
+      "start": 4.46,
+      "duration": 0.92,
+      "unblocked_units": [],
+      "unblocked_rmeta_units": [],
+      "sections": null
+    }
+  ],
+  "storage_cleanup": {
+    "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/gameplay-edit-loop-20261019/project",
+    "apply": true,
+    "remove": [
+      {
+        "path": ".engine/target",
+        "allocated_bytes": 5575434240
+      },
+      {
+        "path": ".engine/builds/02cab65606c728d32fee95680d65cbcb654cbca4d616661367d919eba17fe9de",
+        "allocated_bytes": 111284224
+      },
+      {
+        "path": ".engine/builds/140364270d99b62fdb88be70a7705dccce99682e448670d7266e6b4199dfc814",
+        "allocated_bytes": 111300608
+      },
+      {
+        "path": ".engine/builds/26d629f330f5b7d08177f16748cbfdcf75fed9671cf6c5e7c93f75db21b0a7d5",
+        "allocated_bytes": 111300608
+      },
+      {
+        "path": ".engine/builds/27e0fa40679eb08d42b4fd55bfa6ee52e4c39cc1f8cc8933830c1622bc3b2fd3",
+        "allocated_bytes": 111284224
+      },
+      {
+        "path": ".engine/builds/43f496410003d37bc3afe0d7544be477a1573b0feda9ae6239bbe0d0c0f2c888",
+        "allocated_bytes": 111300608
+      },
+      {
+        "path": ".engine/builds/5fbed077a5d0b009edeb22a1693bd4b346340fc0393c1b08549aa883e326744d",
+        "allocated_bytes": 111284224
+      },
+      {
+        "path": ".engine/builds/77f44f7d2aa16de40817cdee25c5d6597d3ff15eff9afe399e92e0b77d23dd47",
+        "allocated_bytes": 111300608
+      },
+      {
+        "path": ".engine/builds/8df54da0fd0fa7876f5f12b9ae0393741c92c05bf691bc60c54077ef87792bb0",
+        "allocated_bytes": 111300608
+      },
+      {
+        "path": ".engine/builds/94aa738b376037ee9a39e5eff90cd0bc4b038e047c9edc373cb9770a95b4bc3b",
+        "allocated_bytes": 111284224
+      },
+      {
+        "path": ".engine/builds/b2aa76187bf19e04fd34fd6cb91685d392d68b0c74c0ffb93d0ffcaada10f70d",
+        "allocated_bytes": 111284224
+      },
+      {
+        "path": ".engine/builds/b589b3a6a60c467b8dcf28d7c697318aa6077ab86655578f08c1744c08aad511",
+        "allocated_bytes": 111284224
+      },
+      {
+        "path": ".engine/builds/c35403ab9bba8911a978ee1273773575479977dfd1c86b334a4e63801a76a57f",
+        "allocated_bytes": 111284224
+      },
+      {
+        "path": ".engine/builds/cad85eb0536683c3f1fdc8eff0f7c4c01b1ae20ed72255c8d7eb747b8d58b8e5",
+        "allocated_bytes": 111284224
+      },
+      {
+        "path": ".engine/builds/f1d3ef2daffb5c3061247f5fd25e5f772fbe00e7ca0424a986ba4fe07177b019",
+        "allocated_bytes": 111300608
+      },
+      {
+        "path": ".engine/builds/fd6b0a2f3b2dd47b65573de6b1970c7c69b7b3d1ab70d00ff84fe733a94234e5",
+        "allocated_bytes": 111284224
+      }
+    ],
+    "retained_builds": [
+      "5c54050ab22ff5833e711e2011037626aa68687f93385a9c3f88281625f476f7",
+      "bb5ce88bdd7f504db59e9d0a9770a2be63ffa088b774cff90f000f0c6c23bbc1",
+      "c692b171cf062b8543c5732c8d4a78f80f956b718d0a40b382e7c4585ab9bae9"
+    ],
+    "warnings": [],
+    "estimated_reclaim_bytes": 7244795904,
+    "removed": [
+      ".engine/target",
+      ".engine/builds/02cab65606c728d32fee95680d65cbcb654cbca4d616661367d919eba17fe9de",
+      ".engine/builds/140364270d99b62fdb88be70a7705dccce99682e448670d7266e6b4199dfc814",
+      ".engine/builds/26d629f330f5b7d08177f16748cbfdcf75fed9671cf6c5e7c93f75db21b0a7d5",
+      ".engine/builds/27e0fa40679eb08d42b4fd55bfa6ee52e4c39cc1f8cc8933830c1622bc3b2fd3",
+      ".engine/builds/43f496410003d37bc3afe0d7544be477a1573b0feda9ae6239bbe0d0c0f2c888",
+      ".engine/builds/5fbed077a5d0b009edeb22a1693bd4b346340fc0393c1b08549aa883e326744d",
+      ".engine/builds/77f44f7d2aa16de40817cdee25c5d6597d3ff15eff9afe399e92e0b77d23dd47",
+      ".engine/builds/8df54da0fd0fa7876f5f12b9ae0393741c92c05bf691bc60c54077ef87792bb0",
+      ".engine/builds/94aa738b376037ee9a39e5eff90cd0bc4b038e047c9edc373cb9770a95b4bc3b",
+      ".engine/builds/b2aa76187bf19e04fd34fd6cb91685d392d68b0c74c0ffb93d0ffcaada10f70d",
+      ".engine/builds/b589b3a6a60c467b8dcf28d7c697318aa6077ab86655578f08c1744c08aad511",
+      ".engine/builds/c35403ab9bba8911a978ee1273773575479977dfd1c86b334a4e63801a76a57f",
+      ".engine/builds/cad85eb0536683c3f1fdc8eff0f7c4c01b1ae20ed72255c8d7eb747b8d58b8e5",
+      ".engine/builds/f1d3ef2daffb5c3061247f5fd25e5f772fbe00e7ca0424a986ba4fe07177b019",
+      ".engine/builds/fd6b0a2f3b2dd47b65573de6b1970c7c69b7b3d1ab70d00ff84fe733a94234e5"
+    ]
+  },
+  "limitations": [
+    "Small sequential before/after cohorts on one counter fixture and one Mac; not a representative p95 acceptance gate.",
+    "Browser check uses hardware WebGL only; no WebGPU, native-device or mobile performance claim.",
+    "Native factory identity verification is new measured build work; old factories require the documented one-line migration.",
+    "Complete browser loop still exceeds the provisional ten-second target; packaging remains the largest measured build phase."
+  ],
+  "sdk_storage_cleanup": {
+    "removed": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/aarch64-apple-ios-sim/release",
+    "allocated_bytes_removed": 1206489088,
+    "sdk_target_bytes_after": 8132562944,
+    "reason": "Unused SDK iOS Simulator compiler cache; SDK target crossed the 8 GiB maintenance threshold during runtime tests. Current native CLI, Wasm package, authored files and exports retained."
+  },
+  "validation": {
+    "toolchain_unit_tests": 61,
+    "authoring_identity_integration_tests": 1,
+    "perception_template_integration_tests": 1,
+    "runtime_unit_tests": 4,
+    "clippy": "engine_cli + engine_runtime --all-targets --locked -- -D warnings passed",
+    "format": "npm run format:check passed",
+    "matching_sdk_builds": "native CLI and release Wasm rebuilt",
+    "ci": "not run"
+  }
+}

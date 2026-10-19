@@ -284,18 +284,8 @@ fn failure_details(
     })
 }
 
-fn capture_stream(mut reader: impl Read) -> CapturedOutput {
-    let mut capture = CaptureBuffer::new(CAPTURE_BYTES);
-    let mut chunk = [0u8; 8192];
-    let error = loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => break None,
-            Ok(count) => capture.push(&chunk[..count]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => break Some(error.to_string()),
-        }
-    };
-    capture.finish(error)
+fn capture_stream(reader: impl Read) -> CapturedOutput {
+    super::output::capture_stream(reader, CAPTURE_BYTES)
 }
 
 fn read_stdout(mut reader: impl Read, diagnostics: &mut Vec<Value>) -> CargoArtifacts {

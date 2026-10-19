@@ -420,6 +420,9 @@ pub fn application() -> Result<EngineBuilder, String> {
         option_env!("ENGINE_PROJECT_BUILD_ID"),
         cfg!(test),
     )?)?;
+    if let Some(identity) = option_env!("ENGINE_PROJECT_AUTHORING_ID") {
+        builder.set_authoring_identity(identity)?;
+    }
     Ok(builder)
 }
 

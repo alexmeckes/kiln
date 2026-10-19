@@ -140,6 +140,9 @@ pub fn application() -> Result<EngineBuilder, String> {
     builder.set_application_identity(
         option_env!("ENGINE_PROJECT_BUILD_ID").unwrap_or("kinetic-workshop-local-tests"),
     )?;
+    if let Some(identity) = option_env!("ENGINE_PROJECT_AUTHORING_ID") {
+        builder.set_authoring_identity(identity)?;
+    }
     Ok(builder)
 }
 

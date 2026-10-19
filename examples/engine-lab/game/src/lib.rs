@@ -384,5 +384,8 @@ pub fn application() -> Result<EngineBuilder, String> {
     let identity = option_env!("ENGINE_PROJECT_BUILD_ID")
         .ok_or("Build Engine Lab through engine build to supply its application identity")?;
     builder.set_application_identity(identity)?;
+    if let Some(identity) = option_env!("ENGINE_PROJECT_AUTHORING_ID") {
+        builder.set_authoring_identity(identity)?;
+    }
     Ok(builder)
 }

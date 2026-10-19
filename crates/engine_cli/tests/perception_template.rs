@@ -6,7 +6,7 @@ mod fixture;
 mod template {
     // The real project compiler supplies this identity; the SDK fixture pins its own.
     macro_rules! env {
-        ("ENGINE_PROJECT_BUILD_ID") => {
+        ($name:literal) => {
             "perception-template-fixture"
         };
     }

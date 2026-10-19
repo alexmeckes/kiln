@@ -38,6 +38,29 @@ identify authored runtime content. Runtime catalog, initial content and profile
 checks remain required when loading an exact checkpoint; matching simulation
 identities alone do not guarantee that an arbitrary save can load.
 
+## Bind identities in the application factory
+
+The small `game::application()` factory binds both build-tool values before
+returning its builder:
+
+```rust
+builder.set_application_identity(env!("ENGINE_PROJECT_BUILD_ID"))?;
+builder.set_authoring_identity(env!("ENGINE_PROJECT_AUTHORING_ID"))?;
+```
+
+Older projects need the second line added once. The shared runtime no longer
+embeds a per-build environment value: doing so recompiled the runtime and its
+CLI/Wasm dependents on every gameplay edit. Both values stay compiled into the
+application, never read from mutable process environment at runtime. Wasm uses
+the simulation value for its authoring binding; native uses the separate authoring
+identity. The authoring field remains outside runtime catalogs and checkpoints.
+
+Before publication, a native factory probe with bounded output checks both values against
+the build's observed inputs. It registers the application but runs no gameplay
+startup or ticks. Missing, stale or swapped bindings fail with
+`application_identity_mismatch` and an explicit repair, retaining the last good
+publication. Direct legacy builders outside manifest project builds still work.
+
 ## Understand the requested work
 
 `stale_domains` names changed identities. `rebuild_plan` reports `native`, `wasm`
@@ -71,7 +94,7 @@ dev and release identities from that observation, with each profile's own compil
 environment. This observation is never cached between requests. Later verification
 stages and publication continue to read and check their own current source bytes.
 
-For the ordinary engine dependency graph:
+When dependency inspection proves the authoring/renderer boundaries independent:
 
 | Edit | Native | Wasm | Package | Exact checkpoint | Authoring observation |
 | --- | --- | --- | --- | --- | --- |
@@ -81,18 +104,19 @@ For the ordinary engine dependency graph:
 | Gameplay, shared runtime schema/validator or physics | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
 | Compiler/profile, lockfile or Cargo configuration | Compile | Compile | Refresh | Old simulation identity rejected | Invalidated |
 
-The table describes default dependencies, not filename-based promises. A game
-that consumes an otherwise excluded module promotes it into the conservative
-simulation input set. Shared host JavaScript remains simulation input because
-input handling and lifecycle code can affect gameplay.
+These are conditional reuse rules, not filename-based promises. The current
+SDK native/mobile host edges promote authoring and renderer code into simulation
+inputs; inspect the returned boundary evidence and rebuild plan for the actual
+project. Shared host JavaScript also remains simulation input because input
+handling and lifecycle code can affect gameplay.
 
 ## Boundaries follow dependencies
 
 `engine_render` owns the static Rust renderer, GPU resource preparation, shaders,
 texture/mesh decoding and geometric picking. `engine_web` retains Wasm simulation
 bindings and the browser-facing `ArenaRenderer` facade. Rendering does not own
-simulation state, step ticks or restore checkpoints. The native application does
-not depend on the renderer crate in the ordinary graph.
+simulation state, step ticks or restore checkpoints. The native player also
+depends on the shared renderer; dependency promotion accounts for that edge.
 
 The scanner inspects local Cargo manifests, including inherited workspace,
 target, dev and build dependency declarations. Literal Rust includes and explicit

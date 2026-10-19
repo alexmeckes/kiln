@@ -21,7 +21,7 @@ import {
 const execute = promisify(execFile);
 const options = argumentsMap();
 const usage =
-  'node scripts/measure-edit-to-play.mjs --project DISPOSABLE_PROJECT --file game/src/rules.rs --before "else { 5. }" --after "else { 5.01 }" --name WORKLOAD --output REPORT.json [--runs 20] [--backend webgl|webgpu|auto] [--headed]';
+  'node scripts/measure-edit-to-play.mjs --project DISPOSABLE_PROJECT --file game/src/rules.rs --before "else { 5. }" --after "else { 5.01 }" --name WORKLOAD --output REPORT.json [--runs 20] [--backend webgl|webgpu|auto] [--headed] [--movement-vector 1,0,0]';
 for (const name of ['project', 'file', 'before', 'after', 'name', 'output']) {
   if (typeof options.get(name) !== 'string') throw new Error(usage);
 }
@@ -54,6 +54,19 @@ const backend = String(options.get('backend') || 'webgl');
 assert(['webgl', 'webgpu', 'auto'].includes(backend));
 const entityId = String(options.get('entity') || '30000000-0000-4000-8000-000000000001');
 const key = String(options.get('key') || 'KeyA');
+// Fixtures without a capsule motor can still prove a trusted key caused motion
+// in an explicitly expected world-space direction. Legacy motor proofs retain
+// their stricter intent/displacement agreement when no vector is supplied.
+const movementVector = options.has('movement-vector')
+  ? String(options.get('movement-vector')).split(',').map(Number)
+  : null;
+assert(
+  movementVector === null ||
+    (movementVector.length === 3 &&
+      movementVector.every(Number.isFinite) &&
+      Math.hypot(...movementVector) > 0),
+  '--movement-vector must contain three finite numbers with nonzero length',
+);
 const runId = randomUUID();
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const started = performance.now();
@@ -77,6 +90,7 @@ const report = {
   method: {
     requested_samples: runs,
     source_file: sourceRelative,
+    movement: { entity: entityId, key, expected_direction: movementVector },
     source_replacement: { before, after },
     workload:
       'Alternating the specified real Rust expression, plus a unique comment per sample to require distinct source fingerprints; no simulation code is duplicated in JavaScript.',
@@ -457,15 +471,20 @@ try {
           value.progress.loaded_build_id === nextBuild.build_id &&
           value.tick > baseline.tick &&
           Array.isArray(value.position) &&
-          Array.isArray(value.desired_velocity) &&
+          (movementVector !== null || Array.isArray(value.desired_velocity)) &&
           value.physical_key_events.some(
             (event) => event.type === 'keydown' && event.code === key && event.trusted,
           ) &&
-          (value.position[0] - baseline.position[0]) * value.desired_velocity[0] +
-            (value.position[2] - baseline.position[2]) * value.desired_velocity[1] >
-            0 &&
+          value.position.reduce(
+            (dot, coordinate, axis) =>
+              dot +
+              (coordinate - baseline.position[axis]) *
+                (movementVector || [value.desired_velocity[0], 0, value.desired_velocity[1]])[axis],
+            0,
+          ) > 0 &&
           Math.hypot(
             value.position[0] - baseline.position[0],
+            value.position[1] - baseline.position[1],
             value.position[2] - baseline.position[2],
           ) >= 0.025,
         currentSample,
