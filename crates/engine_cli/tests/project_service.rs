@@ -239,6 +239,7 @@ impl Fixture {
             "audio-reverb.js",
             "audio-stretch.js",
             "game-host-ui.js",
+            "game-host-ui-images.js",
             "game-host-widgets.js",
             "desktop-storage.js",
             "progress-storage.js",
@@ -1303,7 +1304,14 @@ fn export_targets_are_discoverable_and_transport_rejections_match() {
     let discovery = fixture.project.describe().unwrap();
     let targets = &discovery["capabilities"]["export_targets"];
     assert_eq!(targets["default"], "web");
-    assert_eq!(targets["targets"].as_array().unwrap().len(), 3);
+    let mut names: Vec<_> = targets["targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|target| target["target"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["android", "ios", "macos", "web", "windows"]);
     let unavailable = if cfg!(target_os = "macos") {
         "windows"
     } else {

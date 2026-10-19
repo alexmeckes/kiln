@@ -189,3 +189,10 @@ controls, IME event admission, locale-driven measured text, original source
 preservation, forged read-only/stale rejections and saved continuation while
 rendering with the selected GPU backend. Synthetic IME events establish the
 contract, not compatibility with every physical input method or mobile device.
+
+## Native desktop adapter
+
+The native player now accepts the same five typed controls and emits the same
+revision-guarded edits. See [native controls, text and limits](ui-visuals.md#native-typed-controls)
+for device behavior and the combined acceptance command. Browser native form
+controls and the Rust-painted desktop widgets have different presentation chrome.

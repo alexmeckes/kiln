@@ -2,6 +2,8 @@
 //! Layout, visibility, text measurement and virtual-control mapping are owned by
 //! engine_features. This module only observes them and paints RGBA pixels.
 use engine_core::{EngineWorld, InputState};
+#[path = "native_ui_widgets.rs"]
+mod widgets;
 use engine_features::{
     UiControl, UiControlSample, UiElement, UiInputSample, UiLayout, UiLayoutReport,
     UiLayoutRequest, UiResolvedElement, UiState, UiText, UiTextReport, UiWidget,
@@ -9,6 +11,13 @@ use engine_features::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use ttf_parser::{Face, OutlineBuilder, Tag};
+
+pub struct NativeUiImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+pub type NativeUiImages = BTreeMap<String, std::sync::Arc<NativeUiImage>>;
 
 const MAX_DIMENSION: u32 = 4096;
 const MAX_PIXELS: usize = 8 * 1024 * 1024;
@@ -32,6 +41,9 @@ struct Node {
     control: Option<UiControl>,
     parent: Option<String>,
     text: UiTextReport,
+    paint: Option<engine_features::UiPaint>,
+    selection: Option<(usize, usize)>,
+    option: Option<usize>,
 }
 
 /// Device touch phases; cancellation never produces a button click.
@@ -45,6 +57,8 @@ pub enum TouchPhase {
 
 pub struct NativeUi {
     nodes: BTreeMap<String, Node>,
+    widgets: widgets::Widgets,
+    shortcut: [bool; 4],
     frame: NativeUiFrame,
     scroll: BTreeMap<String, [f32; 2]>,
     focused: Option<String>,
@@ -67,6 +81,8 @@ impl NativeUi {
     pub fn new() -> Self {
         Self {
             nodes: BTreeMap::new(),
+            widgets: widgets::Widgets::default(),
+            shortcut: [false; 4],
             frame: NativeUiFrame {
                 width: 1,
                 height: 1,
@@ -81,7 +97,7 @@ impl NativeUi {
             scroll: BTreeMap::new(),
             focused: None,
             painted_focus: None,
-            pointer: [0.; 2],
+            pointer: [-1.; 2],
             pointer_owner: None,
             touches: BTreeMap::new(),
             key_owner: None,
@@ -92,20 +108,19 @@ impl NativeUi {
 
     pub fn capabilities() -> serde_json::Value {
         serde_json::json!({
-            "layout":"shared Rust solver", "text":"embedded Roboto scalar/rich text",
-            "controls":["button", "hold", "stick"], "keyboard_focus":true,
+            "layout":"shared Rust solver", "text":"embedded Roboto and authored-font Rust shaping",
+            "controls":["button", "hold", "stick", "text_entry", "toggle", "slider", "select", "list"], "keyboard_focus":true,
             "scroll":true, "max_dimension":MAX_DIMENSION, "max_rgba_bytes":MAX_PIXELS*4,
             "max_glyphs":MAX_GLYPHS,
-            "unsupported":["typed form widgets", "authored-font shaping", "accessibility tree", "touch"]
+            "visuals":["images", "nine_slice", "themes", "state_paints"],
+            "text_input":"committed OS text and IME; device-local editing",
+            "unsupported":["accessibility tree", "clipboard integration"]
         })
     }
 
     /// Preflight candidates before replacing the active runtime or device state.
     /// Unsupported content is rejected even when currently invisible.
     pub fn validate(world: &EngineWorld) -> Result<(), String> {
-        if !world.query::<UiWidget>().is_empty() {
-            return Err(crate::capabilities::FORM_WIDGET.into());
-        }
         for id in world.query::<UiText>() {
             if let Some(text) = world.get::<UiText>(&id) {
                 crate::capabilities::ui_text(text).map_err(|error| format!("{error} ({id})"))?;
@@ -125,6 +140,9 @@ impl NativeUi {
     }
 
     pub fn clear_input(&mut self) {
+        self.widgets.clear();
+        self.pointer = [-1.; 2];
+        self.shortcut = [false; 4];
         self.focused = None;
         self.pointer_owner = None;
         self.touches.clear();
@@ -138,6 +156,16 @@ impl NativeUi {
         world: &EngineWorld,
         width: u32,
         height: u32,
+    ) -> Result<&NativeUiFrame, String> {
+        self.render_with_images(world, width, height, &BTreeMap::new())
+    }
+
+    pub fn render_with_images(
+        &mut self,
+        world: &EngineWorld,
+        width: u32,
+        height: u32,
+        images: &NativeUiImages,
     ) -> Result<&NativeUiFrame, String> {
         Self::validate(world)?;
         if width == 0
@@ -167,14 +195,46 @@ impl NativeUi {
                 *offset = node.scroll;
             }
         }
+        self.widgets.reconcile(world, &report);
         let mut nodes = BTreeMap::new();
         let mut glyph_count = 0usize;
         for (id, resolved) in &report.elements {
-            let ui = world
+            let mut ui = world
                 .get::<UiElement>(id)
                 .ok_or("Resolved UI entity disappeared")?
                 .clone();
-            let text = match &resolved.text {
+            let paint = resolved.visual.as_ref().map(|visual| {
+                visual
+                    .paint(
+                        contains(resolved.clip, self.pointer),
+                        self.pointer_owner.as_deref() == Some(id)
+                            || self.touches.values().any(|(owner, _)| owner == id)
+                            || self
+                                .key_owner
+                                .as_ref()
+                                .is_some_and(|(_, owner)| owner == id),
+                        self.focused.as_deref() == Some(id),
+                    )
+                    .clone()
+            });
+            if let Some(visual) = &resolved.visual {
+                ui.font_size = visual.font_size;
+            }
+            if let Some(paint) = &paint {
+                ui.color = paint.color.unwrap();
+                ui.background = paint.background.unwrap();
+            }
+            if let Some(image) = &resolved.image {
+                let pixels = images
+                    .get(&image.texture)
+                    .ok_or("UI image was not admitted")?;
+                if image.size != [pixels.width, pixels.height]
+                    || pixels.rgba.len() != pixels.width as usize * pixels.height as usize * 4
+                {
+                    return Err("UI image dimensions differ from immutable texture".into());
+                }
+            }
+            let mut text = match &resolved.text {
                 Some(text) => text.clone(),
                 None => measure_ui_text(
                     &UiText::default(),
@@ -186,6 +246,73 @@ impl NativeUi {
                     resolved.rect[2],
                 )?,
             };
+            if let Some(paint) = &paint {
+                // State color replaces runs matching the base color; other rich-span
+                // colors retain their authored emphasis.
+                let inherited = resolved.visual.as_ref().unwrap().normal.color.unwrap();
+                for fragment in &mut text.fragments {
+                    if fragment.color == inherited {
+                        fragment.color = paint.color.unwrap();
+                    }
+                }
+                if let Some(shaped) = &mut text.shaped {
+                    for glyph in &mut shaped.glyphs {
+                        if glyph.color == inherited {
+                            glyph.color = paint.color.unwrap();
+                        }
+                    }
+                    for decoration in &mut shaped.decorations {
+                        if decoration.color == inherited {
+                            decoration.color = paint.color.unwrap();
+                        }
+                    }
+                }
+            }
+            if let Some(widget) = world.get::<UiWidget>(id) {
+                let value = self
+                    .widgets
+                    .value(id)
+                    .cloned()
+                    .or_else(|| resolved.widget.as_ref().map(|s| s.value.clone()))
+                    .unwrap_or_else(|| widget.initial_value());
+                let mut options = world.get::<UiText>(id).cloned().unwrap_or_default();
+                options.spans.clear();
+                if matches!(widget.control, engine_features::UiWidgetKind::List { .. }) {
+                    options.wrap = engine_features::UiTextWrap::None;
+                }
+                let font = options
+                    .shaping
+                    .as_ref()
+                    .map(|shaping| {
+                        world
+                            .get::<engine_features::UiFont>(&shaping.font)
+                            .ok_or("Widget font missing")
+                    })
+                    .transpose()?;
+                let bytes = font.map(engine_features::decode_font).transpose()?;
+                let measure = |label: &str| {
+                    if let (Some(font), Some(bytes)) = (font, bytes.as_ref()) {
+                        engine_features::measure_shaped_text(
+                            &options,
+                            label,
+                            ui.font_size,
+                            ui.color,
+                            resolved.rect[2],
+                            bytes,
+                            &font.sha256,
+                        )
+                    } else {
+                        measure_ui_text(&options, label, ui.font_size, ui.color, resolved.rect[2])
+                    }
+                };
+                // Window list rows using the actual chosen font's metrics;
+                // authored scripts may have taller line boxes than Roboto.
+                let row_height = measure("M")?.size[1].max(1.);
+                let rows = (resolved.rect[3] / row_height).floor().max(1.) as usize;
+                let label = self.widgets.label(id, widget, &value, rows);
+                text = measure(&label)?;
+            }
+            glyph_count += text.shaped.as_ref().map_or(0, |s| s.glyphs.len());
             glyph_count += text
                 .fragments
                 .iter()
@@ -203,6 +330,9 @@ impl NativeUi {
                     ui,
                     resolved: resolved.clone(),
                     text,
+                    paint,
+                    selection: self.widgets.selection(id),
+                    option: self.widgets.option(id),
                     control: world.get::<UiControl>(id).cloned(),
                     parent: world
                         .get::<UiLayout>(id)
@@ -258,12 +388,96 @@ impl NativeUi {
                     continue;
                 }
                 canvas.rect(node.resolved.rect, node.resolved.clip, node.ui.background);
-                canvas.text(
-                    &node.text,
-                    [node.resolved.rect[0], node.resolved.rect[1]],
-                    node.resolved.clip,
-                )?;
+                if let Some(image) = &node.resolved.image {
+                    canvas.image(
+                        image,
+                        &images[&image.texture],
+                        node.resolved.rect,
+                        node.resolved.clip,
+                    );
+                }
+                if let Some(paint) = &node.paint {
+                    let [x, y, w, h] = node.resolved.rect;
+                    let b = paint.border_width.unwrap().min(w / 2.).min(h / 2.);
+                    for rect in [
+                        [x, y, w, b],
+                        [x, y + h - b, w, b],
+                        [x, y + b, b, h - 2. * b],
+                        [x + w - b, y + b, b, h - 2. * b],
+                    ] {
+                        canvas.rect(rect, node.resolved.clip, paint.border_color.unwrap());
+                    }
+                }
+                let origin = [node.resolved.rect[0], node.resolved.rect[1]];
                 if self.focused.as_ref() == Some(id) {
+                    if let Some(option) = node.option {
+                        let row_height = node.text.size[1] / node.text.line_count.max(1) as f32;
+                        canvas.rect(
+                            [
+                                origin[0],
+                                origin[1] + option as f32 * row_height,
+                                node.resolved.rect[2],
+                                row_height,
+                            ],
+                            node.resolved.clip,
+                            [0.3, 0.8, 1., 0.15],
+                        );
+                    }
+                    if let Some((cursor, anchor)) = node.selection {
+                        let caret = caret_position(&node.text, cursor)?;
+                        let other = caret_position(&node.text, anchor)?;
+                        if caret[1] == other[1] && cursor != anchor {
+                            canvas.rect(
+                                [
+                                    origin[0] + caret[0].min(other[0]),
+                                    origin[1] + caret[1],
+                                    (caret[0] - other[0]).abs(),
+                                    caret[2],
+                                ],
+                                node.resolved.clip,
+                                [0.3, 0.8, 1., 0.3],
+                            );
+                        }
+                        canvas.rect(
+                            [origin[0] + caret[0], origin[1] + caret[1], 1., caret[2]],
+                            node.resolved.clip,
+                            ui_accent(),
+                        );
+                    }
+                }
+                if let Some(shaped) = &node.text.shaped {
+                    let options = world
+                        .get::<UiText>(id)
+                        .and_then(|t| t.shaping.as_ref())
+                        .ok_or("Shaped native text has no font binding")?;
+                    let packet = world
+                        .get::<engine_features::UiFont>(&options.font)
+                        .ok_or("Shaped native font missing")?;
+                    let bytes = engine_features::decode_font(packet)?;
+                    let face = Face::parse(&bytes, 0).map_err(|e| e.to_string())?;
+                    canvas.shaped(shaped, &face, origin, node.resolved.clip)?;
+                } else {
+                    canvas.text(&node.text, origin, node.resolved.clip)?;
+                }
+                if let Some(engine_features::UiValue::Number(value)) = self.widgets.value(id)
+                    && let Some(UiWidget {
+                        control: engine_features::UiWidgetKind::Slider { min, max, .. },
+                        ..
+                    }) = world.get::<UiWidget>(id)
+                {
+                    let [x, y, w, h] = node.resolved.rect;
+                    canvas.rect(
+                        [x, y + h - 5., w, 4.],
+                        node.resolved.clip,
+                        [0.2, 0.2, 0.2, 1.],
+                    );
+                    canvas.rect(
+                        [x, y + h - 5., w * ((value - min) / (max - min)) as f32, 4.],
+                        node.resolved.clip,
+                        ui_accent(),
+                    );
+                }
+                if self.focused.as_ref() == Some(id) && node.paint.is_none() {
                     let [x, y, w, h] = node.resolved.rect;
                     for rect in [
                         [x, y, w, 2.],
@@ -311,6 +525,9 @@ impl NativeUi {
                 .filter(|id| self.frame.layout.focus_order.contains(id))
                 .cloned();
             if let Some(id) = &self.pointer_owner {
+                if self.widgets.is_widget(id) {
+                    return true;
+                }
                 if let Some(value) = self.control_value(id, self.pointer) {
                     self.pending_controls.insert(id.clone(), value);
                 }
@@ -318,6 +535,19 @@ impl NativeUi {
             }
             false
         } else if let Some(id) = self.pointer_owner.take() {
+            if self.widgets.is_widget(&id) {
+                if let Some(node) = self.nodes.get(&id)
+                    && contains(node.resolved.clip, self.pointer)
+                {
+                    self.widgets.click(
+                        &id,
+                        self.pointer,
+                        node.resolved.rect,
+                        node.text.size[1] / node.text.line_count.max(1) as f32,
+                    );
+                }
+                return true;
+            }
             if self.nodes.get(&id).is_some_and(|node| {
                 node.control.is_none() && contains(node.resolved.clip, self.pointer)
             }) {
@@ -351,6 +581,9 @@ impl NativeUi {
                 if let Some(value) = self.control_value(&id, point) {
                     self.pending_controls.insert(id.clone(), value);
                 }
+                if self.frame.layout.focus_order.contains(&id) {
+                    self.focused = Some(id.clone());
+                }
                 self.touches.insert(finger, (id, point));
                 true
             }
@@ -368,6 +601,17 @@ impl NativeUi {
                 };
                 if matches!(phase, TouchPhase::Cancelled) {
                     self.pending_controls.remove(&id);
+                } else if self.widgets.is_widget(&id) {
+                    if let Some(node) = self.nodes.get(&id)
+                        && contains(node.resolved.clip, point)
+                    {
+                        self.widgets.click(
+                            &id,
+                            point,
+                            node.resolved.rect,
+                            node.text.size[1] / node.text.line_count.max(1) as f32,
+                        );
+                    }
                 } else if self.nodes.get(&id).is_some_and(|node| {
                     node.control.is_none() && contains(node.resolved.clip, point)
                 }) {
@@ -392,7 +636,44 @@ impl NativeUi {
         }
     }
 
+    pub fn text_input(&mut self, text: &str) -> bool {
+        self.focused
+            .as_ref()
+            .is_some_and(|id| self.widgets.text(id, text))
+    }
+    pub fn ime_position(&self) -> Option<[f32; 2]> {
+        let node = self.nodes.get(self.focused.as_ref()?)?;
+        let (cursor, _) = node.selection?;
+        let caret = caret_position(&node.text, cursor).ok()?;
+        Some([
+            node.resolved.rect[0] + caret[0],
+            node.resolved.rect[1] + caret[1] + caret[2],
+        ])
+    }
+    pub fn text_focused(&self) -> bool {
+        self.focused
+            .as_ref()
+            .is_some_and(|id| self.widgets.is_text(id))
+    }
     pub fn key(&mut self, code: &str, down: bool, repeat: bool, shift: bool) -> bool {
+        if let Some(index) = ["ControlLeft", "ControlRight", "SuperLeft", "SuperRight"]
+            .iter()
+            .position(|key| *key == code)
+        {
+            self.shortcut[index] = down;
+        }
+        if let Some(id) = &self.focused {
+            if code == "Escape" && down {
+                self.widgets.cancel(id);
+            }
+            if !matches!(code, "Tab" | "Escape")
+                && self
+                    .widgets
+                    .key(id, code, down, shift, self.shortcut.iter().any(|v| *v))
+            {
+                return true;
+            }
+        }
         if code == "Tab" {
             if down && !repeat {
                 self.move_focus(if shift { -1 } else { 1 });
@@ -528,6 +809,18 @@ impl NativeUi {
     }
 
     pub fn take_input(&mut self, world: &EngineWorld) -> Result<InputState, String> {
+        if !world.query::<UiWidget>().is_empty() {
+            let layout = resolve_world_ui_layout(
+                world,
+                &UiLayoutRequest {
+                    viewport: self.frame.layout.viewport,
+                    scroll: self.scroll.clone(),
+                },
+            )?;
+            self.widgets.reconcile(world, &layout);
+        } else {
+            self.widgets.clear();
+        }
         // Several fixed ticks may run between device paints. Reconcile against
         // current source and visibility before consuming an observation, so a
         // destroyed/recreated or rebound control cannot inherit old capture.
@@ -607,11 +900,75 @@ impl NativeUi {
                 input.actions.insert(action.clone(), 1.);
             }
         }
+        input.messages = self.widgets.messages()?;
         input.validate()?;
         self.pending_controls.clear();
         self.pulses.clear();
         Ok(input)
     }
+}
+
+fn caret_position(report: &UiTextReport, cursor: usize) -> Result<[f32; 3], String> {
+    if let Some(shaped) = &report.shaped {
+        if let Some(glyph) = shaped
+            .glyphs
+            .iter()
+            .filter(|g| g.cluster >= cursor)
+            .min_by_key(|g| g.cluster)
+        {
+            let height = report.size[1] / report.line_count.max(1) as f32;
+            return Ok([
+                glyph.position[0],
+                (glyph.position[1] - height).max(0.),
+                height,
+            ]);
+        }
+        return Ok([
+            report.size[0],
+            0.,
+            report.size[1] / report.line_count.max(1) as f32,
+        ]);
+    }
+    let mut offset = 0;
+    let mut last = [0., 0., 20.];
+    for fragment in &report.fragments {
+        let start = report.plain_text[offset..]
+            .find(&fragment.text)
+            .map_or(offset, |i| offset + i);
+        let end = start + fragment.text.len();
+        offset = end;
+        let mut face = Face::parse(ui_font_bytes(fragment.italic), 0).map_err(|e| e.to_string())?;
+        if fragment.bold {
+            face.set_variation(Tag::from_bytes(b"wght"), 700.);
+        }
+        let scale = fragment.font_size / f32::from(face.units_per_em());
+        let prefix = cursor.saturating_sub(start).min(fragment.text.len());
+        let mut width = 0.;
+        for (i, c) in fragment.text.char_indices() {
+            if i >= prefix {
+                break;
+            }
+            let glyph = face
+                .glyph_index(c)
+                .or_else(|| face.glyph_index('\u{fffd}'))
+                .ok_or("Native caret glyph missing")?;
+            width += f32::from(face.glyph_hor_advance(glyph).unwrap_or(0)) * scale
+                + report.letter_spacing;
+        }
+        last = [
+            fragment.position[0] + width,
+            fragment.position[1],
+            fragment.size[1],
+        ];
+        if cursor <= end {
+            return Ok(last);
+        }
+    }
+    Ok(last)
+}
+
+fn ui_accent() -> [f32; 4] {
+    [0.3, 0.8, 1., 1.]
 }
 
 fn contains(rect: [f32; 4], point: [f32; 2]) -> bool {
@@ -684,6 +1041,69 @@ impl Canvas<'_> {
         }
     }
 
+    fn image(
+        &mut self,
+        report: &engine_features::UiImageReport,
+        image: &NativeUiImage,
+        origin: [f32; 4],
+        clip: [f32; 4],
+    ) {
+        for quad in &report.quads {
+            let [qx, qy, w, h] = quad.rect;
+            let rect = [origin[0] + qx, origin[1] + qy, w, h];
+            let [x, y, ex, ey] = self.bounds(rect, clip);
+            for py in y..ey {
+                for px in x..ex {
+                    let u = ((px as f32 + 0.5 - rect[0]) / w).clamp(0., 0.999999);
+                    let v = ((py as f32 + 0.5 - rect[1]) / h).clamp(0., 0.999999);
+                    let sx = (quad.source[0] + u * quad.source[2]).floor() as u32;
+                    let sy = (quad.source[1] + v * quad.source[3]).floor() as u32;
+                    let offset = ((sy.min(image.height - 1) * image.width
+                        + sx.min(image.width - 1))
+                        * 4) as usize;
+                    let color = std::array::from_fn(|i| image.rgba[offset + i] as f32 / 255.);
+                    let coverage = ((px as f32 + 1.)
+                        .min(rect[0] + rect[2])
+                        .min(clip[0] + clip[2])
+                        - (px as f32).max(rect[0]).max(clip[0]))
+                    .clamp(0., 1.)
+                        * ((py as f32 + 1.)
+                            .min(rect[1] + rect[3])
+                            .min(clip[1] + clip[3])
+                            - (py as f32).max(rect[1]).max(clip[1]))
+                        .clamp(0., 1.);
+                    self.pixel(px, py, color, coverage);
+                }
+            }
+        }
+    }
+
+    fn shaped(
+        &mut self,
+        report: &engine_features::UiShapedReport,
+        face: &Face<'_>,
+        origin: [f32; 2],
+        clip: [f32; 4],
+    ) -> Result<(), String> {
+        for glyph in &report.glyphs {
+            let mut outline = Outline::new(
+                [origin[0] + glyph.position[0], origin[1] + glyph.position[1]],
+                glyph.scale,
+            );
+            face.outline_glyph(ttf_parser::GlyphId(glyph.glyph), &mut outline);
+            if outline.overflow {
+                return Err("Native shaped glyph exceeds 8192 edges".into());
+            }
+            self.outline(&outline, clip, glyph.color);
+        }
+        for decoration in &report.decorations {
+            let mut rect = decoration.rect;
+            rect[0] += origin[0];
+            rect[1] += origin[1];
+            self.rect(rect, clip, decoration.color);
+        }
+        Ok(())
+    }
     fn text(
         &mut self,
         report: &UiTextReport,
@@ -1105,3 +1525,7 @@ mod tests {
         assert!(ui.take_input(changed.world()).unwrap().actions.is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "native_ui_visual_tests.rs"]
+mod visual_tests;

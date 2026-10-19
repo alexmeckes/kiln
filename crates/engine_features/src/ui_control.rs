@@ -151,7 +151,10 @@ fn map_from_source(source: UiSource<'_>, sample: &UiInputSample) -> Result<Input
             .component::<UiControl>(&sampled.entity, UI_CONTROL)?
             .ok_or("UI input entity has no control")?;
         validate_ui_control(&control)?;
-        let visible = visible_in_tree(source, &sampled.entity)?;
+        let visible = visible_in_tree(source, &sampled.entity)?
+            && !source
+                .component::<crate::UiStyle>(&sampled.entity, crate::UI_STYLE)?
+                .is_some_and(|s| s.disabled);
         match control.as_ref() {
             UiControl::Hold { action, value } => {
                 if sampled.value[0] < 0.0 || sampled.value[1] != 0.0 {

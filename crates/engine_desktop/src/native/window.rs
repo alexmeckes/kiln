@@ -35,6 +35,7 @@ fn accepts_window_event(scripted: bool, event: &WindowEvent<'_>) -> bool {
         || !matches!(
             event,
             WindowEvent::KeyboardInput { .. }
+                | WindowEvent::ReceivedImeText(..)
                 | WindowEvent::CursorMoved { .. }
                 | WindowEvent::CursorLeft { .. }
                 | WindowEvent::MouseInput { .. }
@@ -59,6 +60,9 @@ enum Operation {
         down: bool,
     },
     Step,
+    Text {
+        text: String,
+    },
     Travel {
         transition: String,
         #[serde(default)]
@@ -101,6 +105,7 @@ enum CameraPlacement {
 fn prepare_devices(
     renderer: &mut SceneRenderer,
     audio: &NativeAudio,
+    images: &crate::native_ui::NativeUiImages,
     engine: &Engine,
     size: [u32; 2],
     paused: bool,
@@ -113,6 +118,7 @@ fn prepare_devices(
             .map_err(|error| error.to_string())?;
     let mut texture_ids = engine_features::particle_texture_ids(engine.world());
     texture_ids.extend(engine_features::trail_texture_ids(engine.world()));
+    texture_ids.extend(engine_features::ui_texture_ids(engine.world()));
     let textures: Vec<String> =
         serde_json::from_str(&renderer.missing_textures(engine.presentation_ref(), texture_ids))
             .map_err(|error| error.to_string())?;
@@ -123,7 +129,7 @@ fn prepare_devices(
     }
     renderer.validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
     let mut ui = NativeUi::new();
-    let frame = ui.render(engine.world(), size[0], size[1])?;
+    let frame = ui.render_with_images(engine.world(), size[0], size[1], images)?;
     pollster::block_on(renderer.prepare_scene_render_pipeline(engine.presentation_ref())?)?;
 
     // A failed manual load must not leave the active game's device camera aimed
@@ -482,6 +488,7 @@ impl Player {
             PendingAdmission::World(candidate) => prepare_devices(
                 &mut self.renderer,
                 &self.audio,
+                &self.resources.ui_images,
                 candidate.simulation().engine(),
                 self.size,
                 !self.focused
@@ -496,6 +503,7 @@ impl Player {
             PendingAdmission::Load(candidate, _) => prepare_devices(
                 &mut self.renderer,
                 &self.audio,
+                &self.resources.ui_images,
                 candidate.engine(),
                 self.size,
                 true,
@@ -509,6 +517,7 @@ impl Player {
                 prepare_devices(
                     &mut self.renderer,
                     &self.audio,
+                    &self.resources.ui_images,
                     candidate.as_ref().ok_or("Missing page candidate")?.engine(),
                     self.size,
                     paused,
@@ -863,7 +872,12 @@ impl Player {
     fn draw(&mut self) -> Result<()> {
         let engine = self.runtime.engine();
         NativeInput::validate(engine.world())?;
-        let frame = self.ui.render(engine.world(), self.size[0], self.size[1])?;
+        let frame = self.ui.render_with_images(
+            engine.world(),
+            self.size[0],
+            self.size[1],
+            &self.resources.ui_images,
+        )?;
         self.renderer
             .set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
         self.input
@@ -964,9 +978,21 @@ impl HostLoop {
                     .resize(new_inner_size.width, new_inner_size.height)?;
                 self.update_visibility(window, Instant::now())?;
             }
+            WindowEvent::ReceivedImeText(text) => {
+                if self.player.focused {
+                    self.player.ui.text_input(&text);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 self.player.physical_keys += 1;
                 let down = event.state == ElementState::Pressed;
+                #[cfg(not(target_os = "macos"))]
+                if down
+                    && self.player.focused
+                    && let Some(text) = event.text
+                {
+                    self.player.ui.text_input(text);
+                }
                 if self.player.focused || !down {
                     self.player.manual_key(
                         &format!("{:?}", event.physical_key),
@@ -1028,6 +1054,13 @@ impl HostLoop {
             Operation::Key { code, down, repeat } => self.player.key(&code, down, repeat),
             Operation::Pointer { x, y } => self.player.pointer([x, y]),
             Operation::Button { down } => self.player.button(0, down),
+            Operation::Text { text } => {
+                if text.len() > 8192 {
+                    return Err("Scripted UI text exceeds 8192 bytes".into());
+                }
+                self.player.ui.text_input(&text);
+                Ok(())
+            }
             Operation::Step => self.player.step(true),
             Operation::Resize { width, height } => {
                 if width == 0
@@ -1112,6 +1145,9 @@ impl HostLoop {
             }
         }
         self.last = now;
+        if let Some([x, y]) = self.player.ui.ime_position() {
+            window.set_ime_position(tao::dpi::LogicalPosition::new(f64::from(x), f64::from(y)));
+        }
         if self.player.visible && !matches!(self.player.pending, Some(PendingAdmission::Active)) {
             self.player.draw()?;
             self.frames += 1;
@@ -1303,6 +1339,7 @@ pub(super) fn run(
     let devices = prepare_devices(
         &mut renderer,
         &audio,
+        &resources.ui_images,
         runtime.engine(),
         size,
         runtime.paused(),

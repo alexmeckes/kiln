@@ -233,7 +233,7 @@ links the same Rust game factory and `engine_runtime` to the shared wgpu rendere
 It adds keyboard/mouse mapping, bounded shared-layout UI painting, CPAL clip
 output and native quick-save/load. Native packages contain game content without
 the browser runtime, although export currently stages through the common web
-exporter first. Gamepads, typed form widgets, authored-font shaping, streaming
+exporter first. Gamepads and streaming
 audio, independent audio speed and audio DSP/rooms/occlusion are explicitly
 unsupported. The [macOS acceptance](native-player-acceptance.json) records real
 Metal window execution, audio callbacks, disk-save relaunch and 26 exact Wasm
@@ -558,3 +558,13 @@ Rectangular area emitters and opt-in weighted mesh/effect transparency are avail
 [Cloud progress](cloud-progress.md) now includes an authenticated loopback service behind a same-origin HTTPS proxy, guarded local/remote comparison and transfer, tombstones and durable retry receipts. Token issuance/deployment remain host responsibilities; no automatic data merge or checkpoint sync.
 
 The [October 15 capability acceptance record](engine-expansion-acceptance.md) connects the expanded features to their recorded proofs and remaining bounds.
+
+The [UI visual layer](ui-visuals.md) adds typed image dependencies, shared
+nine-slice geometry, explicit named themes and device-selected state paints.
+Native desktop now paints authored-font glyphs and supports the five typed
+widgets through revision-guarded edits. Clipboard/accessibility integration and
+full platform text-editor behavior remain outside this bounded adapter.
+[Complete-scene effects previews](effects-preview.md) compose built-in effects
+with physics and sequences while rejecting game callbacks/custom components.
+The combined fixture provides exact native/Wasm continuation and repeatable
+browser measurements with optional explicit performance budgets.

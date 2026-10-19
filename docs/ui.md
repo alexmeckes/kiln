@@ -22,6 +22,9 @@ entry, toggles, sliders and selections. Their accepted values and explicit local
 selection are checkpointed simulation state. Device edits enter as ordered input
 messages with the observed value revision; querying layout remains read-only.
 
+[Images, nine-slice panels and reusable themes](ui-visuals.md) add shared visual
+styles and native typed-widget painting. State paints leave hit geometry stable.
+
 ## Layout contract
 
 Add `engine.ui_layout@1` to a UI entity. Its `parent` is another UI UUID, independent

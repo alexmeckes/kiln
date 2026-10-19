@@ -50,7 +50,8 @@ selected development preview intact.
 The first host supports one scene. Rendering, UI, audio, resource workers,
 logical input and atomic saves use the same Rust implementations as Android and
 native desktop. The [mobile bounds](mobile-exports.md) still apply: no world/page
-streaming, gamepads, text-entry widgets or authored-font shaping. A failed device
+streaming, gamepads or software-keyboard text-entry widgets. The shared painter
+accepts authored-font glyphs, images and themes; touch can activate non-text widgets. A failed device
 admission is an error, never a silent fallback game or renderer.
 
 UIKit's resign-active callback clears captured touches, drops GPU/audio devices

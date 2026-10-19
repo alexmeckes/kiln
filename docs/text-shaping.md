@@ -101,3 +101,7 @@ The browser helper compares actual Wasm reports with native, checks nonempty SVG
 bounds and exact path/transform application, retains screenshots and ensures no
 FontFaces or simulation changes. It tests browser SVG painting, not GPU text or
 physical assistive-technology behavior.
+
+The native desktop painter also consumes these exact glyph IDs, positions and
+font packets. It does not reshape text through an OS font API. The combined
+[UI fixture](ui-visuals.md#verification) covers browser and native painting.

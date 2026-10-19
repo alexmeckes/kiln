@@ -132,6 +132,7 @@ fn immutable_terrain_pages_validate_dormant_dependencies_and_scenario_admission(
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
         "progress-storage.js",

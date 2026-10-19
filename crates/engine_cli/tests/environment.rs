@@ -59,6 +59,7 @@ fn image_dependencies_ship_even_for_dormant_probes_and_missing_assets_reject_ato
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
         "progress-storage.js",

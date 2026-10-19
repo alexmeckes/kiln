@@ -1253,3 +1253,35 @@ upload is reported separately. These single browser CPU-submission samples are
 not a native speedup, GPU-completion benchmark or throughput guarantee. The later
 [macOS closeout](native-verification-closeout.json) passes native window and
 save/relaunch acceptance; it does not establish a native performance improvement.
+
+## Combined UI/VFX fixture — 2026-10-19
+
+The [UI/VFX acceptance record](ui-vfx-acceptance.json) measures a complete
+engine-only effects scene on this Mac: collision/sub-emission, sequence-driven
+trails, decals, audio cue intent and 128/512 overlapping soft particles. Each
+browser backend/density retains 120 samples after 30 warmup frames.
+
+| Backend | Live particles | Tick CPU p95 | Draw submission p95 | Frame interval p95 |
+| --- | ---: | ---: | ---: | ---: |
+| WebGPU | 128 | 3.3 ms | 0.9 ms | 16.7 ms |
+| WebGPU | 512 | 3.9 ms | 1.1 ms | 16.7 ms |
+| WebGL | 128 | 3.1 ms | 1.6 ms | 16.7 ms |
+| WebGL | 512 | 3.3 ms | 1.2 ms | 16.8 ms |
+
+All four passed explicitly selected 6/4/25 ms p95 budgets. An intentionally
+impossible tick budget failed with a structured report. The verifier also checks
+the actual particle count and nonempty trail geometry; a blank scene cannot
+satisfy the timing gate. The complete raw reports retain adapter capabilities,
+particle batch counts and trail work counters.
+
+These measurements describe this fixture and machine. Frame cadence includes
+browser scheduling; draw submission is CPU work, not completed GPU time. This
+run does not measure fragment overdraw, phone performance or thermal stability.
+It establishes repeatable reference checks, not a universal 60 FPS promise.
+
+Run `python3 scripts/check-ui-vfx.py --output NEW_DIRECTORY`; add the optional
+`--tick-p95-ms`, `--draw-p95-ms`, and `--frame-p95-ms` budgets for a controlled
+reference device. See [preview contract and prerequisites](effects-preview.md).
+Native desktop separately passed widgets, images/font admission, audio callbacks,
+disk save/relaunch and 17 exact Wasm replay states. Live mobile regression is
+pending; both mobile cross-target Clippy checks passed.

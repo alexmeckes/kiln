@@ -351,6 +351,7 @@ fn weighted_skin_preparation_is_read_only_guarded_and_preserves_texture_dependen
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
         "progress-storage.js",
@@ -457,6 +458,7 @@ fn atlas_pack_is_read_only_then_imports_publishes_retries_and_exports() {
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
         "progress-storage.js",
@@ -569,4 +571,60 @@ fn automatic_rig_is_guarded_read_only_and_applies_as_one_complete_candidate() {
     runtime.restore(checkpoint).unwrap();
     runtime.step(Default::default()).unwrap();
     assert_eq!(runtime.try_snapshot().unwrap(), expected);
+}
+
+#[test]
+fn hidden_ui_images_export_as_declared_assets_with_the_image_host_module() {
+    let (directory, project, _) = fixture();
+    let observed = project.inspect("scene.json").unwrap();
+    let mut scene: Value =
+        serde_json::from_slice(&fs::read(directory.path().join("scene.json")).unwrap()).unwrap();
+    let texture = scene["entities"][ACTOR]["components"]["engine.sprite@1"]["texture"].clone();
+    scene["entities"][ACTOR]["components"] = json!({
+        "engine.ui@1":{"visible":false,"rect":[0,0,300,100]},
+        "engine.ui_image@1":{"texture":texture,"size":[128,32],"source":[0,0,128,32],"insets":[4,4,4,4]}
+    });
+    apply(&project, &observed, scene, "ui-image-fixture").unwrap();
+    let web = tempfile::tempdir().unwrap();
+    fs::create_dir(web.path().join("pkg")).unwrap();
+    for name in [
+        "player.html",
+        "player.js",
+        "player.css",
+        "player-runtime.js",
+        "game-host.js",
+        "game-host-audio.js",
+        "audio-reverb.js",
+        "audio-stretch.js",
+        "game-host-ui.js",
+        "game-host-ui-images.js",
+        "game-host-widgets.js",
+        "desktop-storage.js",
+        "progress-storage.js",
+        "progress-panel.js",
+        "progress-cloud.js",
+        "progress-cloud-panel.js",
+        "package.json",
+        "pkg/engine_web.js",
+    ] {
+        fs::write(web.path().join(name), "fixture").unwrap();
+    }
+    fs::write(
+        web.path().join("pkg/engine_web_bg.wasm"),
+        b"\0asm\x01\0\0\0",
+    )
+    .unwrap();
+    let output = directory.path().join("export-ui");
+    let exported = project.export("scene.json", web.path(), &output).unwrap();
+    assert!(
+        exported["manifest"]["assets"]
+            .as_array()
+            .unwrap()
+            .contains(&texture)
+    );
+    assert!(output.join("game-host-ui-images.js").is_file());
+    assert_eq!(
+        fs::read(output.join("assets").join(texture.as_str().unwrap())).unwrap(),
+        include_bytes!("../../../test-assets/particles/atlas.png")
+    );
 }

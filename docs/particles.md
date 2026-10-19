@@ -279,3 +279,6 @@ The [acceptance record](particles-acceptance.json) retains build identities,
 guarded game publication evidence, browser/save checks and measured costs.
 
 [Weighted transparency](area-transparency.md) optionally replaces center sorting for nonadditive 3D meshes, billboard particles and billboard trails. Additive effects follow resolve; XY painter ordering is unchanged. Shared triangle, radiance, device and target-memory limits apply.
+
+For collisions, child emitters, trails, decals and sequences in one isolated
+experiment, use the [complete-scene effects preview](effects-preview.md).

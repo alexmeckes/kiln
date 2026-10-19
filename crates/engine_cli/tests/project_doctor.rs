@@ -130,7 +130,7 @@ fn selected_validators_aggregate_sources_and_assets_without_startup_or_repairs()
 }
 
 #[test]
-fn native_target_reuses_player_restrictions_and_keeps_source_addresses() {
+fn native_target_admits_shared_typed_widgets() {
     let dir = tempfile::tempdir().unwrap();
     let project = Project::open(dir.path()).unwrap();
     write(
@@ -146,13 +146,34 @@ fn native_target_reuses_player_restrictions_and_keeps_source_addresses() {
     let native = project
         .doctor(serde_json::from_value(json!({"target":"macos","backend":"native"})).unwrap())
         .unwrap();
+    assert!(
+        findings(&native)
+            .iter()
+            .all(|f| f["code"] != "native_capability"),
+        "{native}"
+    );
+}
+
+#[test]
+fn native_target_keeps_unsupported_gamepad_source_addresses() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = Project::open(dir.path()).unwrap();
+    write(
+        dir.path(),
+        "input.scene.json",
+        &scene(
+            json!({"engine.input_map@1":{"bindings":[{"kind":"gamepad_button","gamepad":0,"button":0,"action":"fire"}]}}),
+        ),
+    );
+    let native = project
+        .doctor(serde_json::from_value(json!({"target":"macos","backend":"native"})).unwrap())
+        .unwrap();
     let finding = findings(&native)
         .iter()
         .find(|f| f["code"] == "native_capability")
         .unwrap();
-    assert_eq!(finding["component"], "engine.ui_widget@1");
+    assert_eq!(finding["component"], "engine.input_map@1");
     assert_eq!(finding["entity"], ENTITY);
-    assert_eq!(finding["actual"]["control"]["kind"], "toggle");
     assert_eq!(native["passed"], false);
 }
 

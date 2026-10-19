@@ -1,0 +1,224 @@
+use super::*;
+use engine_core::EngineBuilder;
+use engine_features::*;
+use serde_json::json;
+const ID: &str = "d4000000-0000-4000-8000-000000000001";
+const FONT: &str = "d4000000-0000-4000-8000-000000000002";
+fn engine(control: serde_json::Value) -> engine_core::Engine {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    builder.build(serde_json::from_value(json!({"schema_version":1,"id":"d4000000-0000-4000-8000-000000000000","label":"Native widget fixture","entities":{
+        ID:{"label":"Control","parent":null,"components":{UI:{"text":"Value","rect":[8,8,200,100]},UI_WIDGET:{"control":control},UI_TEXT:{}}}
+    }})).unwrap(),1).unwrap()
+}
+fn focus(ui: &mut NativeUi, engine: &engine_core::Engine) {
+    ui.render(engine.world(), 320, 180).unwrap();
+    ui.key("Tab", true, false, false);
+}
+fn commit(ui: &mut NativeUi, engine: &mut engine_core::Engine) {
+    let input = ui.take_input(engine.world()).unwrap();
+    assert_eq!(input.messages.len(), 1);
+    engine.step(input).unwrap();
+    ui.render(engine.world(), 320, 180).unwrap();
+}
+fn value(engine: &engine_core::Engine) -> UiValue {
+    engine
+        .world()
+        .get::<UiWidgetState>(ID)
+        .unwrap()
+        .value
+        .clone()
+}
+#[test]
+fn text_commits_unicode_clusters_with_original_revision_and_survives_restore() {
+    let mut engine = engine(json!({"kind":"text_entry","initial":"","max_bytes":64}));
+    let mut ui = NativeUi::new();
+    focus(&mut ui, &engine);
+    assert!(ui.text_input("Cafe\u{301}"));
+    ui.key("Backspace", true, false, false);
+    assert!(ui.text_input("é"));
+    let pending = ui.take_input(engine.world()).unwrap();
+    assert_eq!(pending.messages[0].payload["expected_revision"], 0);
+    assert_eq!(
+        pending.messages[0].payload["value"],
+        json!({"kind":"text","value":"Café"})
+    );
+    engine.step(pending).unwrap();
+    assert_eq!(value(&engine), UiValue::Text("Café".into()));
+    let cp = engine.checkpoint().unwrap();
+    let mut restored = engine.restored_candidate(cp.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(restored.checkpoint().unwrap()).unwrap(),
+        serde_json::to_value(cp).unwrap()
+    );
+    let mut next = NativeUi::new();
+    focus(&mut next, &restored);
+    next.text_input("!");
+    commit(&mut next, &mut restored);
+    assert_eq!(value(&restored), UiValue::Text("Café!".into()));
+}
+#[test]
+fn toggles_sliders_selection_and_lists_use_shared_guarded_messages() {
+    for (control, keys, expected) in [
+        (
+            json!({"kind":"toggle","initial":false}),
+            vec!["Space"],
+            UiValue::Toggle(true),
+        ),
+        (
+            json!({"kind":"slider","initial":0,"min":0,"max":1,"step":0.25}),
+            vec!["ArrowRight", "ArrowRight"],
+            UiValue::Number(0.5),
+        ),
+        (
+            json!({"kind":"select","initial":"a","options":[{"id":"a","label":"A"},{"id":"b","label":"B","disabled":true},{"id":"c","label":"C"}]}),
+            vec!["ArrowDown"],
+            UiValue::Selection("c".into()),
+        ),
+        (
+            json!({"kind":"list","initial":[],"options":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"max_selected":1}),
+            vec!["ArrowDown", "Space"],
+            UiValue::Selections(vec!["b".into()]),
+        ),
+    ] {
+        let mut engine = engine(control);
+        let mut ui = NativeUi::new();
+        focus(&mut ui, &engine);
+        for key in keys {
+            assert!(ui.key(key, true, false, false));
+        }
+        commit(&mut ui, &mut engine);
+        assert_eq!(value(&engine), expected);
+        assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+    }
+}
+#[test]
+fn escape_disable_and_changed_revision_cannot_publish_stale_drafts() {
+    let mut engine = engine(json!({"kind":"text_entry","initial":"","max_bytes":64}));
+    let mut ui = NativeUi::new();
+    focus(&mut ui, &engine);
+    ui.text_input("discard");
+    ui.key("Escape", true, false, false);
+    assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+    focus(&mut ui, &engine);
+    ui.text_input("old");
+    engine
+        .step(engine_core::InputState {
+            messages: vec![engine_core::InputMessage {
+                entity: ID.into(),
+                channel: UI_EDIT_CHANNEL.into(),
+                payload: json!({"expected_revision":0,"value":{"kind":"text","value":"external"}}),
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+    assert_eq!(value(&engine), UiValue::Text("external".into()));
+    ui.text_input("pending");
+    let engine = engine
+        .edited_candidate(|world| {
+            world.get_mut::<UiWidget>(ID).unwrap().disabled = true;
+            Ok(())
+        })
+        .unwrap();
+    assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+}
+#[test]
+fn shaped_font_and_nine_slice_paint_without_advancing_the_world() {
+    let mut builder = EngineBuilder::new();
+    builder.add_plugin(FeaturesPlugin).unwrap();
+    let font = prepare_ui_font(ui_font_bytes(false), "Fixture: bundled Roboto OFL").unwrap();
+    let scene=serde_json::from_value(json!({"schema_version":1,"id":"d4000000-0000-4000-8000-000000000000","label":"Native visuals fixture","entities":{
+        ID:{"label":"Panel","parent":null,"components":{UI:{"text":"office","rect":[8,8,200,100]},UI_TEXT:{"shaping":{"font":FONT}},UI_STYLE:{"overrides":{"normal":{"background":[0,0,0,1]},"hover":{"background":[1,0,0,1]}}},UI_IMAGE:{"texture":"a".repeat(64),"size":[4,4],"source":[0,0,4,4],"insets":[1,1,1,1]}}},
+        FONT:{"label":"Font","parent":null,"components":{UI_FONT:font}}
+    }})).unwrap();
+    let engine = builder.build(scene, 1).unwrap();
+    let before = serde_json::to_value(engine.checkpoint().unwrap()).unwrap();
+    let mut ui = NativeUi::new();
+    assert!(
+        ui.render(engine.world(), 320, 180)
+            .unwrap_err()
+            .contains("not admitted")
+    );
+    let images = BTreeMap::from([(
+        "a".repeat(64),
+        std::sync::Arc::new(NativeUiImage {
+            width: 4,
+            height: 4,
+            rgba: [0, 200, 0, 255].repeat(16),
+        }),
+    )]);
+    let frame = ui
+        .render_with_images(engine.world(), 320, 180, &images)
+        .unwrap();
+    assert!(frame.rgba.iter().any(|v| *v != 0));
+    assert!(
+        frame.layout.elements[ID]
+            .text
+            .as_ref()
+            .unwrap()
+            .shaped
+            .is_some()
+    );
+    assert_eq!(
+        serde_json::to_value(engine.checkpoint().unwrap()).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn touch_widget_release_commits_and_cancellation_does_not() {
+    let mut engine = engine(json!({"kind":"toggle","initial":false}));
+    let mut ui = NativeUi::new();
+    ui.render(engine.world(), 320, 180).unwrap();
+    assert!(ui.touch(1, TouchPhase::Started, [20., 20.]));
+    assert!(ui.touch(1, TouchPhase::Cancelled, [20., 20.]));
+    assert!(ui.take_input(engine.world()).unwrap().messages.is_empty());
+    assert!(ui.touch(2, TouchPhase::Started, [20., 20.]));
+    assert!(ui.touch(2, TouchPhase::Ended, [20., 20.]));
+    commit(&mut ui, &mut engine);
+    assert_eq!(value(&engine), UiValue::Toggle(true));
+}
+
+#[test]
+fn authored_focus_paint_is_not_overwritten_by_legacy_focus_chrome() {
+    let engine = engine(json!({"kind":"toggle","initial":false}))
+        .edited_candidate(|world| {
+            world.insert(
+                ID,
+                UiStyle {
+                    overrides: UiStyleRule {
+                        focused: UiPaint {
+                            border_width: Some(4.),
+                            border_color: Some([1., 1., 0., 1.]),
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let mut ui = NativeUi::new();
+    focus(&mut ui, &engine);
+    let frame = ui.render(engine.world(), 320, 180).unwrap();
+    let offset = (8 * 320 + 8) * 4;
+    assert_eq!(&frame.rgba[offset..offset + 4], &[255, 255, 0, 255]);
+}
+
+#[test]
+fn long_lists_keep_keyboard_focus_visible_and_use_source_indices() {
+    let options: Vec<_> = (0..128).map(|i|json!({"id":format!("id{i}"),"label":format!("Row{i}: {}", "a".repeat(200)),"disabled":i==126})).collect();
+    let mut engine = engine(json!({"kind":"list","initial":[],"options":options,"max_selected":2}));
+    let mut ui = NativeUi::new();
+    focus(&mut ui, &engine);
+    ui.key("End", true, false, false);
+    ui.render(engine.world(), 320, 180).unwrap();
+    assert!(ui.nodes[ID].text.plain_text.contains("Row127:"));
+    assert!(!ui.nodes[ID].text.plain_text.contains("Row0:"));
+    ui.key("ArrowUp", true, false, false);
+    ui.key("Space", true, false, false);
+    commit(&mut ui, &mut engine);
+    assert_eq!(value(&engine), UiValue::Selections(vec!["id125".into()]));
+}

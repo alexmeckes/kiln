@@ -106,6 +106,13 @@ pub struct PreparedTexture {
     environment: environment::ImageLighting,
 }
 impl PreparedTexture {
+    /// Borrow the decoded sRGB base level for bounded host-side UI painting.
+    /// Hosts retaining a copy must account for it in their resource reservation.
+    pub fn rgba(&self) -> (u32, u32, &[u8]) {
+        let level = &self.image.levels[0];
+        (level.width, level.height, &level.rgba)
+    }
+
     pub fn decode(bytes: &[u8]) -> Result<Self, String> {
         let image = texture::decode(bytes)?;
         Ok(Self {

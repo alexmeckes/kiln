@@ -3,7 +3,6 @@
 use engine_features::{AudioDsp, InputBinding, InputMap, SoundCue, UiText};
 use engine_model::{Diagnostic, Scene};
 
-pub const FORM_WIDGET: &str = "Native UI does not yet support typed form widgets";
 pub fn input_map(map: &InputMap) -> Result<(), String> {
     engine_features::validate_input_map(map)?;
     if map.bindings.iter().any(|binding| {
@@ -17,10 +16,7 @@ pub fn input_map(map: &InputMap) -> Result<(), String> {
     Ok(())
 }
 pub fn ui_text(text: &UiText) -> Result<(), String> {
-    if text.shaping.is_some() {
-        return Err("Native UI does not yet support authored-font shaping".into());
-    }
-    Ok(())
+    engine_features::validate_ui_text(text)
 }
 pub fn embedded_fonts() -> Result<(), String> {
     for italic in [false, true] {
@@ -59,7 +55,11 @@ pub fn scene_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
                 engine_features::INPUT_MAP => serde_json::from_value::<InputMap>(value.clone())
                     .map_err(|e| e.to_string())
                     .and_then(|map| input_map(&map)),
-                engine_features::UI_WIDGET => Err(FORM_WIDGET.into()),
+                engine_features::UI_WIDGET => {
+                    serde_json::from_value::<engine_features::UiWidget>(value.clone())
+                        .map_err(|e| e.to_string())
+                        .and_then(|widget| engine_features::validate_ui_widget(&widget))
+                }
                 engine_features::UI_TEXT => serde_json::from_value::<UiText>(value.clone())
                     .map_err(|e| e.to_string())
                     .and_then(|text| ui_text(&text)),

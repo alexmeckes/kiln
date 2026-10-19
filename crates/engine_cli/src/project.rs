@@ -762,6 +762,7 @@ fn player_payloads(web: &Path) -> Result<Vec<(String, PathBuf)>, CliError> {
         ("audio-reverb.js", "audio-reverb.js"),
         ("audio-stretch.js", "audio-stretch.js"),
         ("game-host-ui.js", "game-host-ui.js"),
+        ("game-host-ui-images.js", "game-host-ui-images.js"),
         ("game-host-widgets.js", "game-host-widgets.js"),
         ("desktop-storage.js", "desktop-storage.js"),
         ("progress-storage.js", "progress-storage.js"),

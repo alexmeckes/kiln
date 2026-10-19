@@ -14,6 +14,7 @@ const hostChecks = [
   'check-network-view-runtime.mjs',
   'check-game-host-ui.mjs',
   'check-ui-text-host.mjs',
+  'check-ui-images-host.mjs',
   'check-ui-checks.mjs',
   'check-ui-widgets-host.mjs',
   'check-debug-panel.mjs',

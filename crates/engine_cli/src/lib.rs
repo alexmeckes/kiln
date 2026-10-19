@@ -155,7 +155,7 @@ pub enum Command {
         #[arg(long)]
         request: PathBuf,
     },
-    /// Inspect or preview one isolated particle effect without running game startup.
+    /// Inspect particles or preview a complete engine-only effect scene without game startup.
     Effects {
         #[arg(long, default_value = ".")]
         project: PathBuf,

@@ -633,3 +633,16 @@ fixture/test-runner apps, sends real touches through XCTest and verifies OS
 suspension/save restoration. It retains reports, screenshots and XCTest results;
 `finally` stops its apps and removes its unique temporary DerivedData cache. Follow with `check-mobile-replay.mjs OUTPUT web/pkg`.
 See [the iOS guide](../docs/ios-exports.md) for signing bounds and build storage.
+
+## Shared UI and combined VFX
+
+`python3 scripts/check-ui-vfx.py --output NEW_DIRECTORY` builds matching SDK
+fixtures and web bindings, runs real WebGPU/WebGL UI/effects checks and macOS
+native scripted widgets/save/relaunch with exact Wasm replay. It needs an unlocked
+Mac, local browser/GPU/audio access and 12 GiB free build headroom.
+`--headless` omits native device execution; `--skip-build` requires current
+artifacts. Optional `--tick-p95-ms`, `--draw-p95-ms`, `--frame-p95-ms` fail
+when either density/backend exceeds the selected budget. Evidence includes
+source/artifact hashes, raw samples, screenshots and explicit scope. It reuses
+the SDK target, creates no game project, and retains no copied compiler cache.
+See [combined effects](../docs/effects-preview.md) for metric limits.

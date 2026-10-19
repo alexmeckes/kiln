@@ -1,3 +1,4 @@
+import { prepareUiImages } from './game-host-ui-images.js';
 import { prepareMeasuredUiFonts } from './game-host-ui.js';
 
 // Runtime-only helpers shared by the exported player and evidence capture.
@@ -48,6 +49,7 @@ export async function loadRenderAssets(
     }
   }
   await prepareMeasuredUiFonts(simulation, options);
+  await prepareUiImages(simulation, assetUrl, options);
   checkCurrent();
   // Programs declare texture dependencies. Resolve textures only after program
   // admission so an exported material never relies on an unrelated cache entry.

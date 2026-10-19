@@ -32,6 +32,12 @@ This is an actively developed engine. The [design](docs/design.md) describes the
 larger direction; [implementation status](docs/implementation-status.md) is the
 reference for shipped contracts and their verification scope.
 
+UI authoring includes [images, nine-slice panels, themes and native typed controls](docs/ui-visuals.md).
+[UI/VFX acceptance](docs/ui-vfx-acceptance.json) records desktop/browser checks and
+explicit pending mobile device coverage. Use the
+[combined effects preview and cost check](docs/effects-preview.md) to test
+linked particles, trails, decals and sequences without creating a game.
+
 ## Choose a runtime
 
 These routes run the same Rust game factory. Device support and acceptance
@@ -45,8 +51,8 @@ are specific to each host:
 | Android development APK | `--target android --backend native` | arm64/Vulkan, captured touch controls, single-scene playback, suspension saves and native UI/audio; [scope and evidence](docs/mobile-exports.md) |
 | iOS native app | `--target ios --backend native`; optional `--ios-platform device` | arm64/Metal, single-scene playback, captured touch, suspension and saves; ad-hoc Simulator app or unsigned device app; [scope and evidence](docs/ios-exports.md) |
 
-Native desktop does not yet support gamepads/touch, typed form widgets,
-authored-font shaping, streamed audio and audio DSP/rooms/occlusion. See the
+Native desktop supports typed widgets, shared image/theme styling and authored-font
+shaping. Gamepads/touch, streamed audio and audio DSP/rooms/occlusion remain unsupported. See the
 [native device contract](docs/native-player.md#runtime-and-devices) before choosing
 that export. Required page loads hold simulation ticks until admission; background
 I/O does not imply seamless movement through unloaded geometry.

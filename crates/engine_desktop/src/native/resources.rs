@@ -42,6 +42,7 @@ pub(super) struct Resources {
     assets: BTreeMap<String, Asset>,
     dependencies: BTreeMap<String, BTreeSet<String>>,
     pub ledger: ResourceLedger,
+    pub ui_images: BTreeMap<String, Arc<crate::native_ui::NativeUiImage>>,
     jobs: Vec<Job>,
     upload: Option<Ticket>,
     pub upload_turns: u64,
@@ -85,6 +86,7 @@ impl Resources {
                 decoded: 512 * 1024 * 1024,
                 concurrent: 2,
             })?,
+            ui_images: BTreeMap::new(),
             jobs: Vec::new(),
             upload: None,
             upload_turns: 0,
@@ -138,6 +140,7 @@ impl Resources {
         let mut ids = declared_assets(engine)?;
         let mut textures = engine_features::particle_texture_ids(engine.world());
         textures.extend(engine_features::trail_texture_ids(engine.world()));
+        textures.extend(engine_features::ui_texture_ids(engine.world()));
         let references: BTreeMap<String, Vec<String>> =
             serde_json::from_str(&renderer.render_asset_ids(engine.presentation_ref(), textures))
                 .map_err(|e| e.to_string())?;
@@ -225,7 +228,16 @@ impl Resources {
                         Ok(true)
                     }
                     Payload::Texture(texture) => {
+                        // The 64 MiB decoded reservation covers both prepared mip
+                        // chains and this <=16 MiB host copy until upload settles.
+                        let (width, height, rgba) = texture.rgba();
+                        let image = Arc::new(crate::native_ui::NativeUiImage {
+                            width,
+                            height,
+                            rgba: rgba.to_vec(),
+                        });
                         renderer.begin_texture_upload(id, texture)?;
+                        self.ui_images.insert(id.clone(), image);
                         Ok(true)
                     }
                     Payload::Audio(clip) => {
@@ -291,6 +303,9 @@ impl Resources {
     ) -> Result<()> {
         let id = &ticket.request.id;
         let kind = &self.assets[id].kind;
+        if result.is_err() {
+            self.ui_images.remove(id);
+        }
         let result = result.map(|()| {
             (
                 0,
@@ -298,6 +313,7 @@ impl Resources {
                     audio.resource_bytes(id)
                 } else {
                     renderer.resource_bytes(kind, id)
+                        + self.ui_images.get(id).map_or(0, |image| image.rgba.len())
                 } as u64,
             )
         });
@@ -380,6 +396,7 @@ impl Resources {
         };
         renderer.retain_render_assets(&json!({"meshes":ids("mesh"),"textures":ids("texture"),"programs":ids("material_program")}).to_string())?;
         audio.retain_assets(&ids("audio").into_iter().collect());
+        self.ui_images.retain(|id, _| retained.contains(id));
         self.retained = retained;
         Ok(())
     }

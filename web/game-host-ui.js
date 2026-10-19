@@ -1,3 +1,4 @@
+import { uiImageUrl } from './game-host-ui-images.js';
 import { WidgetDevices, WIDGET, widgetTag } from './game-host-widgets.js';
 // DOM/device adapter for Rust's resolved UI. This module never resolves authored
 // layout or maps controls to game actions; those operations belong to Wasm.
@@ -87,6 +88,8 @@ export async function prepareMeasuredUiFonts(simulation, { signal } = {}) {
 export class GameHostUi {
   constructor(layer, { pulse, unlock, onError }) {
     this.layer = layer;
+    // Negative authored layers still belong above the game canvas.
+    if (layer?.style) layer.style.isolation = 'isolate';
     this.pulse = pulse;
     this.unlock = unlock;
     this.onError = onError;
@@ -106,6 +109,7 @@ export class GameHostUi {
     this.scene = null;
     this.simulation = null;
     this.enabled = false;
+    this.hovered = null;
     this.focused = null;
     this.navigationScroll = null;
     this.padNavigation = new Map();
@@ -117,6 +121,7 @@ export class GameHostUi {
     this.enabled = enabled;
   }
   clearInput() {
+    this.hovered = null;
     // Remove ownership before releasePointerCapture: lostcapture can dispatch
     // synchronously, and it must never cancel a different/new owner.
     const pointers = [...this.pointers];
@@ -218,6 +223,33 @@ export class GameHostUi {
         this.layer.append(node);
       }
       const state = entity.components['engine.ui_state@1'];
+      const visual = resolved.visual;
+      const pressed = [...this.pointers.values(), ...this.keyHolds.values()].some(
+        (owner) => owner.entity === id,
+      );
+      const paint = visual
+        ? visual.disabled
+          ? visual.disabled_paint
+          : pressed
+            ? visual.pressed
+            : this.focused === id
+              ? visual.focused
+              : this.hovered === id
+                ? visual.hover
+                : visual.normal
+        : null;
+      let textReport = resolved.text;
+      if (paint && textReport && paint.color.some((v, i) => v !== visual.normal.color[i])) {
+        textReport = structuredClone(textReport);
+        for (const fragment of [
+          ...textReport.fragments,
+          ...(textReport.shaped?.glyphs || []),
+          ...(textReport.shaped?.decorations || []),
+        ]) {
+          if (fragment.color.every((v, i) => v === visual.normal.color[i]))
+            fragment.color = paint.color;
+        }
+      }
       this.write(
         node,
         'property',
@@ -237,7 +269,7 @@ export class GameHostUi {
       else
         this.writeText(
           node,
-          resolved.text,
+          textReport,
           resolved.localization?.text ?? state?.text ?? ui.text,
           simulation,
         );
@@ -250,9 +282,18 @@ export class GameHostUi {
         this.write(node, 'property', 'disabled', !this.enabled || !resolved.interactive);
       }
       this.writeGeometry(node, resolved);
-      this.writeColor(node, 'color', ui.color);
-      this.writeColor(node, 'background', ui.background);
-      this.write(node, 'style', 'fontSize', `${ui.font_size}px`);
+      this.writeColor(node, 'color', paint?.color || ui.color);
+      this.writeColor(node, 'background', paint?.background || ui.background);
+      this.write(node, 'style', 'outline', visual ? 'none' : '');
+      this.write(node, 'style', 'filter', visual ? 'none' : '');
+      this.write(node, 'style', 'fontSize', `${visual?.font_size ?? ui.font_size}px`);
+      this.write(
+        node,
+        'style',
+        'boxShadow',
+        paint ? `inset 0 0 0 ${paint.border_width}px ${rgba(paint.border_color)}` : '',
+      );
+      this.writeImage(node, resolved.image, simulation);
       this.write(node, 'style', 'zIndex', String(resolved.z_index));
       const scrollTarget = this.scrollTarget(id);
       this.write(
@@ -277,6 +318,56 @@ export class GameHostUi {
         delete this.scroll[id];
       }
     if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
+  }
+  writeImage(node, image, simulation) {
+    const values = this.values(node);
+    if (!image) {
+      values.imageNode?.remove();
+      delete values.imageNode;
+      delete values.imageSignature;
+      return;
+    }
+    const signature = JSON.stringify(image);
+    if (values.imageSignature !== signature) {
+      values.imageNode?.remove();
+      const namespace = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(namespace, 'svg');
+      svg.setAttribute('aria-hidden', 'true');
+      Object.assign(svg.style, {
+        position: 'absolute',
+        inset: '0',
+        width: '100%',
+        height: '100%',
+        pointerEvents: 'none',
+        overflow: 'hidden',
+        zIndex: '-1',
+      });
+      node.style.isolation = 'isolate';
+      const defs = document.createElementNS(namespace, 'defs');
+      const bitmap = document.createElementNS(namespace, 'image');
+      const imageId = `engine-ui-image-${node.dataset.entityId}`;
+      bitmap.setAttribute('id', imageId);
+      bitmap.setAttribute('href', uiImageUrl(simulation, image.texture));
+      bitmap.setAttribute('width', image.size[0]);
+      bitmap.setAttribute('height', image.size[1]);
+      bitmap.setAttribute('style', 'image-rendering:pixelated');
+      defs.append(bitmap);
+      svg.append(defs);
+      for (const quad of image.quads) {
+        const slice = document.createElementNS(namespace, 'svg');
+        ['x', 'y', 'width', 'height'].forEach((key, i) => slice.setAttribute(key, quad.rect[i]));
+        slice.setAttribute('viewBox', quad.source.join(' '));
+        slice.setAttribute('preserveAspectRatio', 'none');
+        const use = document.createElementNS(namespace, 'use');
+        use.setAttribute('href', `#${imageId}`);
+        slice.append(use);
+        svg.append(slice);
+      }
+      values.imageNode = svg;
+      values.imageSignature = signature;
+    }
+    // Text replacement may detach the bitmap. Restore it underneath text.
+    if (values.imageNode.parentNode !== node) node.prepend(values.imageNode);
   }
   ensureMeasuredFont(report, simulation) {
     if (report.shaped) return true;
@@ -441,6 +532,12 @@ export class GameHostUi {
         },
         options,
       );
+    listen('pointerenter', () => {
+      this.hovered = id;
+    });
+    listen('pointerleave', () => {
+      if (this.hovered === id) this.hovered = null;
+    });
     listen('focus', () => {
       if (this.enabled) this.focus(id, false);
     });

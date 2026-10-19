@@ -146,3 +146,6 @@ both plugin orders, impact children and continued saves. They use the SDK cache,
 not a disposable game project. The read-only `scripts/serve-render-capabilities.py`
 server exposes `/effects-expansion.html?backend=webgpu` (and `webgl`) for actual
 GPU counterfactuals. Native shader translation does not establish browser pixels.
+
+For collisions, child emitters, trails, decals and sequences in one isolated
+experiment, use the [complete-scene effects preview](effects-preview.md).

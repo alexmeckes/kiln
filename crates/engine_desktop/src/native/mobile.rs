@@ -143,6 +143,27 @@ fn entry(platform: Platform, factory: Option<engine_runtime::ApplicationFactory>
 fn validate(runtime: &PlayerRuntime) -> Result<()> {
     NativeUi::validate(runtime.engine().world())?;
     NativeInput::validate(runtime.engine().world())?;
+    for id in runtime
+        .engine()
+        .world()
+        .query::<engine_features::UiWidget>()
+    {
+        if runtime
+            .engine()
+            .world()
+            .get::<engine_features::UiWidget>(&id)
+            .is_some_and(|widget| {
+                matches!(
+                    widget.control,
+                    engine_features::UiWidgetKind::TextEntry { .. }
+                )
+            })
+        {
+            return Err(
+                "Mobile text entry requires an unsupported software-keyboard adapter".into(),
+            );
+        }
+    }
     if engine_features::needs_chunk_pages(runtime.engine().world())? {
         return Err("Initial mobile player does not support streamed terrain/tile pages".into());
     }
@@ -326,9 +347,12 @@ impl MobilePlayer {
             return Ok(());
         }
         let engine = self.runtime.engine();
-        let frame = devices
-            .ui
-            .render(engine.world(), viewport.size[0], viewport.size[1])?;
+        let frame = devices.ui.render_with_images(
+            engine.world(),
+            viewport.size[0],
+            viewport.size[1],
+            &devices.resources.ui_images,
+        )?;
         devices
             .overlay
             .resize(devices.size[0] as usize * devices.size[1] as usize * 4, 0);

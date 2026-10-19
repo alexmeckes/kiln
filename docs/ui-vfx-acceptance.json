@@ -1,0 +1,342 @@
+{
+  "date": "2026-10-19",
+  "passed": true,
+  "scope": "Browser and native macOS UI visuals/widgets, complete engine-only VFX preview, exact replay and explicit browser performance budgets; no new game",
+  "evidence": {
+    "combined": "test-results/ui-vfx-release-check-20261019/report.json",
+    "webview": "test-results/ui-vfx-webview-20261019/report.json",
+    "budget_rejection": "test-results/ui-vfx-budget-rejection-20261019/report.json"
+  },
+  "native": {
+    "passed": true,
+    "presented_frames": 79,
+    "relaunch_frames": 44,
+    "values": [
+      {
+        "kind": "text",
+        "value": "Pilot Caf\u00e9"
+      },
+      {
+        "kind": "toggle",
+        "value": true
+      },
+      {
+        "kind": "number",
+        "value": 0.5
+      },
+      {
+        "kind": "selection",
+        "value": "b"
+      },
+      {
+        "kind": "selections",
+        "value": [
+          "a"
+        ]
+      }
+    ],
+    "audio": {
+      "cached_assets": 1,
+      "callback_contentions": 0,
+      "callbacks": 188,
+      "channels": 2,
+      "device": "coreaudio:BuiltInSpeakerDevice",
+      "device_errors": 0,
+      "last_device_error": null,
+      "nonzero_samples": 158454,
+      "output_frames": 96256,
+      "reserved_bytes": 768000,
+      "sample_rate": 48000,
+      "voices": 1
+    },
+    "parity": {
+      "passed": true,
+      "reports": [
+        {
+          "file": "native.json",
+          "states": 14
+        },
+        {
+          "file": "relaunch.json",
+          "states": 3
+        }
+      ]
+    }
+  },
+  "browser": {
+    "passed": true,
+    "budgets": {
+      "tick": 6,
+      "draw": 4,
+      "frame": 25
+    },
+    "backends": [
+      {
+        "backend": "webgpu",
+        "passed": true,
+        "values": [
+          {
+            "kind": "text",
+            "value": "Pilot Caf\u00e9"
+          },
+          {
+            "kind": "toggle",
+            "value": true
+          },
+          {
+            "kind": "number",
+            "value": 0.5
+          },
+          {
+            "kind": "selection",
+            "value": "b"
+          },
+          {
+            "kind": "selections",
+            "value": [
+              "a"
+            ]
+          }
+        ],
+        "samples": [
+          {
+            "density": 128,
+            "tick_ms_summary": {
+              "median": 2.899999976158142,
+              "p95": 3.3000000715255737,
+              "max": 3.5999999046325684
+            },
+            "draw_submission_ms_summary": {
+              "median": 0.6000000238418579,
+              "p95": 0.9000000953674316,
+              "max": 1.2999999523162842
+            },
+            "frame_interval_ms_summary": {
+              "median": 16.699999999999818,
+              "p95": 16.700000000000273,
+              "max": 16.800000000000182
+            }
+          },
+          {
+            "density": 512,
+            "tick_ms_summary": {
+              "median": 3.399999976158142,
+              "p95": 3.899999976158142,
+              "max": 4.100000023841858
+            },
+            "draw_submission_ms_summary": {
+              "median": 0.7000000476837158,
+              "p95": 1.100000023841858,
+              "max": 1.3000000715255737
+            },
+            "frame_interval_ms_summary": {
+              "median": 16.699999999999818,
+              "p95": 16.700000000000728,
+              "max": 16.800000000000182
+            }
+          }
+        ]
+      },
+      {
+        "backend": "webgl",
+        "passed": true,
+        "values": [
+          {
+            "kind": "text",
+            "value": "Pilot Caf\u00e9"
+          },
+          {
+            "kind": "toggle",
+            "value": true
+          },
+          {
+            "kind": "number",
+            "value": 0.5
+          },
+          {
+            "kind": "selection",
+            "value": "b"
+          },
+          {
+            "kind": "selections",
+            "value": [
+              "a"
+            ]
+          }
+        ],
+        "samples": [
+          {
+            "density": 128,
+            "tick_ms_summary": {
+              "median": 2.5,
+              "p95": 3.100000023841858,
+              "max": 3.3000000715255737
+            },
+            "draw_submission_ms_summary": {
+              "median": 1.100000023841858,
+              "p95": 1.5999999046325684,
+              "max": 1.9000000953674316
+            },
+            "frame_interval_ms_summary": {
+              "median": 16.699999999999818,
+              "p95": 16.700000000000273,
+              "max": 16.799999999999955
+            }
+          },
+          {
+            "density": 512,
+            "tick_ms_summary": {
+              "median": 2.700000047683716,
+              "p95": 3.299999952316284,
+              "max": 3.600000023841858
+            },
+            "draw_submission_ms_summary": {
+              "median": 1,
+              "p95": 1.2000000476837158,
+              "max": 1.5
+            },
+            "frame_interval_ms_summary": {
+              "median": 16.699999999999818,
+              "p95": 16.799999999999272,
+              "max": 16.800000000000182
+            }
+          }
+        ]
+      }
+    ],
+    "errors": [],
+    "wasm_sha256": "992ecae5c21d2d4d68974ed75e6ec295dc2463c348533aa174468e84a7e5efa2",
+    "scope": "Real browser controls and bitmap/shaped text rendering; exact complete VFX native/Wasm replay; 120 measured frames after 30 warmup frames at two overlapping-particle densities. CPU submission and frame cadence, not GPU elapsed or fragment-count measurements."
+  },
+  "artifacts": {
+    "native": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/examples/native_fixture",
+      "bytes": 135091728,
+      "sha256": "61acb5dfa635a7cca7cb4db03680adbbab33fa486c7b42473f75b8ef0c6d3d75"
+    },
+    "replay": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/debug/examples/native_player",
+      "bytes": 78883360,
+      "sha256": "2218143e4b3cf123324f928e98dfefb4184a9dbe1df6d258b5e9d10a6032350d"
+    },
+    "wasm_replay": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/target/wasm32-unknown-unknown/release/examples/native_player.wasm",
+      "bytes": 18243427,
+      "sha256": "a00cca37794dbbb26f4505fb305d757d1facab0c36085becd87464c8d9feac75"
+    },
+    "web_wasm": {
+      "path": "/Users/alexmeckes/Documents/ChatGPT/gameengine/web/pkg/engine_web_bg.wasm",
+      "bytes": 35159087,
+      "sha256": "992ecae5c21d2d4d68974ed75e6ec295dc2463c348533aa174468e84a7e5efa2"
+    }
+  },
+  "runtime_sources": {
+    "crates/engine_features/src/ui_visual.rs": "657d607e47286006c1aee4d3d701859fd8543d7b5072cf2ef9c7128b92a2b2cc",
+    "crates/engine_features/src/ui_layout.rs": "eaae1455c10a29d3c986eb86a1e77d7cbadd4d3953aadcc93dbb066fbeac3d0a",
+    "crates/engine_runtime/src/effects_preview.rs": "c48c31a72c9bfec5aaa079b9ef445e990b180ea3f065d92d0fb0459e1cb02731",
+    "crates/engine_desktop/src/native_ui.rs": "7e45922edbf583df89dadd97dca29f8e00d06e05d922866a3596496bcfbb86d5",
+    "crates/engine_desktop/src/native_ui_widgets.rs": "cb9afa1126168436607d4febbaee075a60e55887c8b7e68f44527f7c25cff1f5",
+    "crates/engine_desktop/src/native/mobile.rs": "3b92692c4d26b22d02e5f74c66f8f7d9f7470887cedfffce5bf64fae1408bf1b",
+    "crates/engine_desktop/src/native/window.rs": "eae128b21438030d32695e50b96308609eb447c7cb75bcbc21328732196b553d",
+    "crates/engine_desktop/src/native/resources.rs": "508dee3b42f49ce4cd26de822820546aa8fa3dd2ef7f1b09170d9b3cf1306554",
+    "web/game-host-ui.js": "1f30575b178e27909edcd0c7140a67de6eea252cf0a8f87ca178498aeaef420f",
+    "web/game-host-ui-images.js": "35d79abd04d78a6714cc99453eb77b8f8783b32ad24f0a94dd1c25b1e3f24051",
+    "scripts/check-ui-vfx-browser.mjs": "a4cfc2b5f86480e3c3b0e88cce92070e65d60eb6029701d95513485fd884df65",
+    "scripts/check-ui-vfx.py": "93d8249779990fd3443507b20ce037f5e385af6443534f767ee3c93a13fcd355",
+    "Cargo.lock": "47bcc8f6b6f1fd13cfd21fead690faf5325ae012eadda8a37b49d267847159b3"
+  },
+  "checks": {
+    "native_lib_suite": {
+      "passed": true,
+      "tests": 69,
+      "scope": "Full native+shell suite before final focus/list presentation fixes"
+    },
+    "latest_native_ui": {
+      "passed": true,
+      "tests": 14,
+      "scope": "Includes authored focus paint, bounded 128-option lists and original disabled-option indices"
+    },
+    "shared_ui": {
+      "passed": true,
+      "visual_tests": 6,
+      "layout_tests": 13,
+      "world_view_tests": 3
+    },
+    "combined_effects_tests": 2,
+    "renderer_tests": 76,
+    "cli_export_tests": 85,
+    "cli_effects_and_doctor_tests": 14,
+    "browser_host_harnesses": 37,
+    "clippy": [
+      "native+shell all-targets",
+      "shell all-targets",
+      "Wasm webgl",
+      "iOS Simulator mobile lib",
+      "Android mobile lib"
+    ],
+    "webview_package": {
+      "passed": true,
+      "scope": "native-webview-save-relaunch",
+      "checks": [
+        "public export produces a native package",
+        "receipt hashes account for every delivered file",
+        "existing output is never replaced",
+        "moved application verifies all packaged content",
+        "actual native WebView renders and advances the packaged Wasm game",
+        "native save survives process exit and relaunch on a different origin",
+        "load restores the exact complete saved state",
+        "corrupt packaged content is rejected before gameplay"
+      ],
+      "storage_cleanup": {
+        "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/ui-vfx-webview-20261019/project",
+        "apply": true,
+        "remove": [
+          {
+            "path": ".engine/desktop-target",
+            "allocated_bytes": 290000896
+          }
+        ],
+        "retained_builds": [],
+        "warnings": [],
+        "estimated_reclaim_bytes": 290000896,
+        "removed": [
+          ".engine/desktop-target"
+        ]
+      }
+    },
+    "impossible_budget_rejected": true
+  },
+  "mobile": {
+    "ios_cross_target_clippy": "passed",
+    "android_cross_target_clippy": "passed",
+    "touch_lifecycle_save_regression": "not_run: no booted iOS Simulator or Android device; boot/start request pending",
+    "complete": false
+  },
+  "limitations": [
+    "Scripted macOS input is not physical keyboard/IME compatibility evidence.",
+    "Browser/native form chrome is not pixel-identical; no native clipboard or accessibility tree.",
+    "Mobile software-keyboard text entry remains unsupported and rejected.",
+    "CPU submission/frame cadence are not GPU elapsed time, fragment counts, phone or thermal measurements.",
+    "Browser combined VFX audio cue intent is compared; no browser audible-output claim.",
+    "Live mobile regression remains pending; earlier mobile acceptance is not relabeled for these changes."
+  ],
+  "storage": {
+    "removed": [
+      {
+        "path": "target/aarch64-apple-ios-sim/debug",
+        "allocated_bytes": 308191232
+      },
+      {
+        "path": "target/aarch64-linux-android/debug",
+        "allocated_bytes": 299388928
+      },
+      {
+        "path": "target/wasm32-unknown-unknown/debug",
+        "allocated_bytes": 230486016
+      }
+    ],
+    "sdk_target_allocated_bytes": 7726592000,
+    "observed_peak_gib": 9.1,
+    "retained": "CLI, native fixture, release Wasm, reports, scenes, saves and exported package"
+  }
+}

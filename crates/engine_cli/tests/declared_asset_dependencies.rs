@@ -207,6 +207,7 @@ fn write_fake_web(root: &Path) {
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
         "progress-storage.js",

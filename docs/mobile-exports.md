@@ -13,9 +13,11 @@ and a Vulkan 1.1 device. It shares native desktop's embedded-font UI, bounded
 audio mixer, verified resource workers and checkpoint storage. Up to ten touch
 contacts can independently capture authored button/hold/stick controls. A finger
 owns its original control until release/cancellation; it never slides onto a new
-control. Physical keyboard, mouse, gamepad, IME/form widgets, authored-font text
-shaping, world transitions and terrain/tile page streaming are outside this
-initial Android scope. Desktop device bounds still apply to audio and rendering.
+control. The shared UI painter also supports images, themes, authored-font
+glyphs and touch activation of toggle/slider/select/list widgets. Physical
+keyboard, mouse, gamepad, software-keyboard text entry, world transitions and
+terrain/tile page streaming are outside this initial Android scope. Text-entry
+widgets are explicitly rejected until a software-keyboard adapter exists. Desktop device bounds still apply to audio and rendering.
 
 Build on macOS or Linux with Rust 1.98.1, its `aarch64-linux-android` target,
 Android SDK platform 35, build-tools 35.0.0, NDK 29.0.14206865, Python 3 and Java

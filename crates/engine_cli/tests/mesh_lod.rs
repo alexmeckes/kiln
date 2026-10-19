@@ -66,6 +66,7 @@ fn public_simplification_and_guarded_lod_publication_validate_dormant_assets() {
         "audio-reverb.js",
         "audio-stretch.js",
         "game-host-ui.js",
+        "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
         "progress-storage.js",

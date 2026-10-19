@@ -241,6 +241,25 @@ impl WasmSimulation {
         })
     }
 
+    /// Complete engine-only effects experiment; no selected application callbacks.
+    pub fn effects_preview(scene_json: &str, ticks: u32, seed: u32) -> Result<Self, JsValue> {
+        initialize();
+        let scene = serde_json::from_str(scene_json).map_err(error)?;
+        let simulation =
+            engine_runtime::effects_preview(scene, ticks, u64::from(seed)).map_err(error)?;
+        Ok(Self {
+            runtime: BrowserRuntime::Scene(Box::new(simulation)),
+            scene_json: scene_json.into(),
+            seed: u64::from(seed),
+            editor_mode: true,
+            presentation: Default::default(),
+            profiler: Default::default(),
+            page_owner: Default::default(),
+            page_guard: None,
+            network: None,
+        })
+    }
+
     /// Detached UI controls/localization preview. No game callbacks execute.
     pub fn ui_preview(scene_json: &str, seed: u32) -> Result<Self, JsValue> {
         initialize();

@@ -46,7 +46,9 @@ impl<'a> UiSource<'a> {
     pub(crate) fn has_layout_or_control(self, id: &str) -> bool {
         match self {
             Self::Scene(scene) => scene.entities.get(id).is_some_and(|entity| {
-                entity.components.contains_key(UI_WIDGET)
+                entity.components.contains_key(crate::UI_STYLE)
+                    || entity.components.contains_key(crate::UI_IMAGE)
+                    || entity.components.contains_key(UI_WIDGET)
                     || entity.components.contains_key(UI_LAYOUT)
                     || entity.components.contains_key(UI_CONTROL)
                     || entity.components.contains_key(UI_TEXT)
@@ -174,6 +176,17 @@ impl UiComponent for UiWidget {
     }
 }
 impl UiComponent for UiWidgetState {
+    fn numbers_are_finite(&self) -> bool {
+        true
+    }
+}
+
+impl UiComponent for crate::UiStyle {
+    fn numbers_are_finite(&self) -> bool {
+        crate::validate_ui_style(self).is_ok()
+    }
+}
+impl UiComponent for crate::UiImage {
     fn numbers_are_finite(&self) -> bool {
         true
     }

@@ -196,3 +196,8 @@ adds current native presentation, staged transfer bounds, three-scene ownership,
 cancellation, exact Wasm continuation and packaged save/relaunch. Large-asset
 partial-upload cancellation and pixel equality remain browser checks; these
 results do not establish a native frame-time speedup.
+
+Native textures now retain an immutable CPU base-level copy for UI image painting.
+That copy is charged with resident GPU bytes at settlement and released when the
+last resource owner disappears. It shares the existing texture reservation; no
+second decoder or unowned image cache is introduced.

@@ -356,7 +356,12 @@ pub(crate) fn update(world: &mut EngineWorld, context: &TickContext) -> Result<(
             continue;
         };
         let result: Result<UiValue, String> = (|| {
-            if widget.disabled || widget.read_only {
+            if widget.disabled
+                || widget.read_only
+                || world
+                    .get::<crate::UiStyle>(&message.entity)
+                    .is_some_and(|s| s.disabled)
+            {
                 return Err("UI widget is disabled or read-only".into());
             }
             if !crate::ui_control::visible_in_tree(

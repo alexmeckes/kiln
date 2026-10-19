@@ -13,6 +13,7 @@ for (const name of [
   'progress-cloud-panel.js',
   'game-host.js',
   'game-host-ui.js',
+  'game-host-ui-images.js',
   'game-host-widgets.js',
   'game-host-audio.js',
   'audio-reverb.js',

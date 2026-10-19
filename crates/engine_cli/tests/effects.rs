@@ -335,3 +335,32 @@ fn candidate_previews_cannot_rebase_old_edits_onto_a_new_observation() {
         "effects_conflict"
     );
 }
+
+#[test]
+fn complete_scene_preview_preserves_guards_and_rejects_stale_requests() {
+    let (directory, project) = fixture();
+    let before = fs::read(directory.path().join("scene.json")).unwrap();
+    let observed = project
+        .effects(serde_json::from_value(json!({"action":"inspect","scene":"scene.json"})).unwrap())
+        .unwrap();
+    let request = json!({"action":"preview_scene","scene":"scene.json","ticks":12,"seed":7,"document_revision":observed["document_revision"],"validation_catalog":observed["validation_catalog"]});
+    let response = project
+        .effects(serde_json::from_value(request.clone()).unwrap())
+        .unwrap();
+    assert_eq!(response["document_revision"], observed["document_revision"]);
+    assert_eq!(response["preview"]["snapshot"]["tick"], 12);
+    assert_eq!(response["preview"]["gpu_verified"], false);
+    assert_eq!(
+        fs::read(directory.path().join("scene.json")).unwrap(),
+        before
+    );
+    let mut stale = request;
+    stale["document_revision"] = json!("stale");
+    assert_eq!(
+        project
+            .effects(serde_json::from_value(stale).unwrap())
+            .unwrap_err()
+            .code,
+        "effects_conflict"
+    );
+}

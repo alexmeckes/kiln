@@ -123,6 +123,10 @@ pub struct UiLayoutRequest {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual: Option<crate::UiVisualReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<crate::UiImageReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub widget: Option<UiWidgetState>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -211,6 +215,8 @@ pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
 }
 
 struct Node<'a> {
+    visual: Option<crate::UiVisualReport>,
+    image: Option<crate::UiImage>,
     widget: Option<Cow<'a, UiWidget>>,
     widget_state: Option<UiWidgetState>,
     localization: Option<UiLocalizationReport>,
@@ -233,6 +239,8 @@ impl<'a> Tree<'a> {
     fn read(source: UiSource<'a>) -> Result<Self, String> {
         let mut nodes = BTreeMap::new();
         let mut fonts = BTreeMap::new();
+        let mut image_sizes = BTreeMap::new();
+        let mut image_bytes = 0u64;
         let mut shaped_labels = 0;
         let mut shaped_bytes = 0;
         for id in source.ids() {
@@ -245,7 +253,7 @@ impl<'a> Tree<'a> {
             if nodes.len() == MAX_UI_ELEMENTS {
                 return Err("UI tree exceeds256 elements".into());
             }
-            let ui = source
+            let mut ui = source
                 .component::<UiElement>(&id, UI)
                 .map_err(|error| format!("UI element {id}: {error}"))?
                 .expect("UI presence was checked on an immutable source");
@@ -254,7 +262,30 @@ impl<'a> Tree<'a> {
                 .component::<UiLayout>(&id, UI_LAYOUT)
                 .map_err(|e| format!("UI layout {id}: {e}"))?;
             let has_layout = layout.is_some();
-            let layout = layout.unwrap_or_else(|| Cow::Owned(UiLayout::default()));
+            let mut layout = layout.unwrap_or_else(|| Cow::Owned(UiLayout::default()));
+            let visual = crate::ui_visual::resolve_style(source, &id, &mut ui, &mut layout)?;
+            let image = source
+                .component::<crate::UiImage>(&id, crate::UI_IMAGE)?
+                .map(Cow::into_owned);
+            if let Some(image) = &image {
+                if source
+                    .component::<crate::UiWidget>(&id, crate::UI_WIDGET)?
+                    .is_some()
+                {
+                    return Err("UI images require a separate element behind typed widgets".into());
+                }
+                crate::validate_ui_image(image)?;
+                if let Some(size) = image_sizes.insert(image.texture.clone(), image.size) {
+                    if size != image.size {
+                        return Err("Conflicting UI image dimensions".into());
+                    }
+                } else {
+                    image_bytes += u64::from(image.size[0]) * u64::from(image.size[1]) * 4;
+                }
+                if image_sizes.len() > 128 || image_bytes > 32 * 1024 * 1024 {
+                    return Err("UI images exceed 128 textures or 32 MiB decoded pixels".into());
+                }
+            }
             validate_ui_layout(&layout).map_err(|e| format!("UI layout {id}: {e}"))?;
             let state = source
                 .component::<UiState>(&id, UI_STATE)
@@ -375,6 +406,8 @@ impl<'a> Tree<'a> {
             nodes.insert(
                 id.into_owned(),
                 Node {
+                    visual,
+                    image,
                     widget,
                     widget_state,
                     localization,
@@ -931,7 +964,9 @@ impl Resolver<'_, '_> {
                 && (!widget.read_only
                     || matches!(widget.control, crate::UiWidgetKind::TextEntry { .. }))
         });
-        let interactive = visible && (actionable || node.control.is_some() || widget_active);
+        let interactive = visible
+            && !node.visual.as_ref().is_some_and(|v| v.disabled)
+            && (actionable || node.control.is_some() || widget_active);
         let focusable = interactive
             && (actionable
                 || widget_active
@@ -957,6 +992,14 @@ impl Resolver<'_, '_> {
         self.report.elements.insert(
             id.into(),
             UiResolvedElement {
+                visual: node.visual.clone().map(|mut visual| {
+                    visual.disabled |= node.widget.as_ref().is_some_and(|w| w.disabled);
+                    visual
+                }),
+                image: node
+                    .image
+                    .as_ref()
+                    .map(|image| image.resolve([rect[2], rect[3]])),
                 widget: node.widget_state.clone(),
                 localization: node.localization.clone(),
                 text: geometry.text.clone().map(|mut text| {

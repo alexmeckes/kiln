@@ -137,6 +137,7 @@ impl DesktopConfig {
                 "game-host.js",
                 "game-host-audio.js",
                 "game-host-ui.js",
+                "game-host-ui-images.js",
                 "desktop-storage.js",
                 "progress-storage.js",
                 "progress-panel.js",
@@ -203,6 +204,7 @@ pub(crate) fn allowed_payload(path: &str) -> bool {
             | "audio-reverb.js"
             | "audio-stretch.js"
             | "game-host-ui.js"
+            | "game-host-ui-images.js"
             | "game-host-widgets.js"
             | "desktop-storage.js"
             | "progress-storage.js"
@@ -378,6 +380,7 @@ pub(crate) fn test_package() -> (tempfile::TempDir, std::path::PathBuf, Verified
         "game-host.js",
         "game-host-audio.js",
         "game-host-ui.js",
+        "game-host-ui-images.js",
         "game-host-widgets.js",
         "desktop-storage.js",
         "progress-storage.js",

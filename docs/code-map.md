@@ -399,3 +399,15 @@ active/prepared page admission; `engine_cli/src/network.rs` supplies private pag
 [multiplayer](multiplayer.md). Checks: runtime `network_pages`, `check-network.mjs
 --pages`, host suite and `prepare-network-assets-browser.mjs` followed by actual
 WebGPU/WebGL execution. Export includes both optional network modules together.
+
+## UI appearance and combined effects
+
+- Shared image slices/themes: `engine_features/src/ui_visual.rs`; contract
+  [UI visuals](ui-visuals.md); tests `ui_visual`, `ui_layout`, `ui_world_view`.
+- Native guarded widget drafts: `engine_desktop/src/native_ui_widgets.rs`;
+  painting `native_ui.rs`; native-feature tests/Clippy and the UI/VFX check.
+- Browser immutable bitmap admission: `web/game-host-ui-images.js`;
+  `check-ui-images-host.mjs` plus actual browser acceptance.
+- Complete effects preview: `engine_runtime/src/effects_preview.rs` and
+  `engine_cli/src/effects.rs`; [contract](effects-preview.md); runtime/CLI
+  effects tests and `scripts/check-ui-vfx.py`.

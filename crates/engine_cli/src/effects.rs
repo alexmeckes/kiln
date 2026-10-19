@@ -1,5 +1,6 @@
 //! Read-only effect authoring shared by CLI, HTTP and MCP. A preview strips game
-//! components and systems; its original document/catalog guards remain valid only
+//! components and systems for a single-emitter preview; complete-scene previews
+//! instead reject gameplay declarations. Original document/catalog guards remain valid only
 //! for that observation, never silently refreshed when persisting a candidate.
 use crate::{CliError, project::Project, wire_value};
 use engine_features::{PARTICLE_EMITTER, ParticleEmitter};
@@ -9,6 +10,14 @@ use serde_json::{Value, json};
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EffectsRequest {
+    PreviewScene {
+        scene: String,
+        ticks: u32,
+        #[serde(default)]
+        seed: Option<u32>,
+        document_revision: String,
+        validation_catalog: String,
+    },
     Inspect {
         scene: String,
         #[serde(default)]
@@ -35,7 +44,9 @@ pub enum EffectsRequest {
 impl EffectsRequest {
     fn scene(&self) -> &str {
         match self {
-            Self::Inspect { scene, .. } | Self::Preview { scene, .. } => scene,
+            Self::Inspect { scene, .. }
+            | Self::Preview { scene, .. }
+            | Self::PreviewScene { scene, .. } => scene,
         }
     }
 }
@@ -83,6 +94,46 @@ impl Project {
             "scheduled_particles_per_period": engine_features::MAX_WORLD_PARTICLES,
         });
         match request {
+            EffectsRequest::PreviewScene {
+                ticks,
+                seed,
+                document_revision,
+                validation_catalog,
+                ..
+            } => {
+                if let Some(details) =
+                    loaded.guard_conflict(Some(&document_revision), Some(&validation_catalog))
+                {
+                    return Err(CliError::new(
+                        "effects_conflict",
+                        "Combined preview requires the original scene/catalog observation",
+                        details,
+                    ));
+                }
+                let registry =
+                    engine_runtime::application_registry().map_err(crate::runtime_error)?;
+                let diagnostics = loaded.model.validate_with_registry(&registry);
+                if !diagnostics.is_empty() {
+                    return Err(CliError::new(
+                        "effects_unsupported",
+                        "Selected application rejects the complete effect scene",
+                        json!({"diagnostics":diagnostics}),
+                    ));
+                }
+                {
+                    let _guard = self.observation_guard()?;
+                    self.validate_assets(&loaded.model)?;
+                }
+                let simulation = engine_runtime::effects_preview(
+                    loaded.model.clone(),
+                    ticks,
+                    u64::from(seed.unwrap_or(1)),
+                )
+                .map_err(effect_error)?;
+                result["scope"] =
+                    json!("complete_engine_only_effect_scene_without_application_callbacks");
+                result["preview"] = json!({"scene":loaded.model,"seed":seed.unwrap_or(1),"ticks":ticks,"checkpoint":simulation.engine().checkpoint().map_err(effect_error)?,"snapshot":simulation.engine().snapshot().map_err(effect_error)?,"particles":engine_features::extract_particles(simulation.engine().world()).map_err(effect_error)?,"trails":engine_features::extract_trails(simulation.engine().world()).map_err(effect_error)?,"browser_constructor":"WasmSimulation.effects_preview","gpu_verified":false});
+            }
             EffectsRequest::Inspect { emitter, .. } => {
                 let ids: Vec<_> = match emitter {
                     Some(id) => vec![id],
@@ -184,6 +235,7 @@ pub fn request_schema() -> Value {
     let scene = json!({"type":"string","description":"Existing project-relative scene. Persist with the returned original document_revision and validation_catalog."});
     let emitter = json!({"type":"string","format":"uuid","description":"Entity containing engine.particle_emitter@1"});
     json!({"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["action","scene","ticks","document_revision","validation_catalog"],"properties":{"action":{"const":"preview_scene"},"scene":scene,"ticks":{"type":"integer","minimum":0,"maximum":600},"seed":{"type":"integer","minimum":0,"maximum":u32::MAX},"document_revision":{"type":"string"},"validation_catalog":{"type":"string"}}},
         {"type":"object","additionalProperties":false,"required":["action","scene"],"properties":{"action":{"const":"inspect"},"scene":scene,"emitter":emitter}},
         {"type":"object","additionalProperties":false,"required":["action","scene","emitter","ticks"],"dependentRequired":{"candidate":["document_revision","validation_catalog"]},"properties":{
             "action":{"const":"preview"},"scene":scene,"emitter":emitter,"ticks":{"type":"integer","minimum":0,"maximum":600},

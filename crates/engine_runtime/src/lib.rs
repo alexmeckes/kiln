@@ -4,6 +4,9 @@ pub use engine_core::{
     AlphaMode, Checkpoint, GameEvent, LightKind, MAX_ADVANCE_TICKS, RenderEntity, RenderLight,
     RenderMaterialFeatures, TICK_HZ,
 };
+mod effects_preview;
+pub use effects_preview::effects_preview;
+
 use engine_core::{Engine, EngineBuilder, Plugin};
 use engine_model::{ComponentRegistry, Diagnostic, Scene};
 pub use engine_physics::{NavigationAgent, NavigationAgentState, navigation_agent_foot};
