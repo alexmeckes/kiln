@@ -18,6 +18,7 @@ const hostChecks = [
   'check-ui-checks.mjs',
   'check-ui-widgets-host.mjs',
   'check-debug-panel.mjs',
+  'check-studio-debug-preview.mjs',
   'check-character-authoring.mjs',
   'check-studio-progress.mjs',
   'check-navigation-overlay.mjs',

@@ -356,3 +356,21 @@ console.log(
   assert.equal(f.draws(), 1, 'Game pause still draws while freezing fixed ticks');
   assert.equal(f.call('studioProgress().running'), false);
 }
+
+// Exact debugger previews freeze even domains that normally tick during pause.
+{
+  const f = fixture();
+  f.state.playing = true;
+  f.state.running = false;
+  f.state.exactPreview = true;
+  f.state.game = {
+    needs_paused_steps: () => true,
+    action_step: () => {
+      throw new Error('Exact preview must not advance paused domains');
+    },
+  };
+  f.call('animate(100)');
+  f.call('animate(200)');
+  assert.equal(f.draws(), 2);
+  assert.equal(f.call('studioProgress().exact_preview'), true);
+}

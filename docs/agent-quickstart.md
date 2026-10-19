@@ -310,6 +310,7 @@ The default workbench exposes `window.engineStudio` for local inspection and con
 | `engineStudio.snapshot()` | Compatibility/render snapshot with presented entities and legacy arena HUD fields; it omits custom components/resources |
 | `engineStudio.catalog()` | Active world's declarations and application identity; preview disables systems, so compare runtime catalogs with runtime catalogs |
 | `engineStudio.hostState()` | Full live scene plus presentation/events, without resources or a state hash |
+| `await engineStudio.previewDebugFrame(frame)` | Restore a complete public debugger frame/bundle, admit assets and submit canvas + DOM UI without ticks; returns exact-state and live-layout receipt. See [direct debugger handoff](debugger.md#direct-agent-handoff-to-an-open-studio). |
 | `engineStudio.progress()` | Read-only loading/build/frame telemetry; submitted frames do not establish physical display presentation |
 | `engineStudio.session()` | Cheap world control phase, epoch, pending edge and failure; does not hash the full state |
 

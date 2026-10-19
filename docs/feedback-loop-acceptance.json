@@ -1,0 +1,179 @@
+{
+  "format": "engine-feedback-loop-acceptance",
+  "version": 1,
+  "date": "2026-10-19",
+  "passed": true,
+  "scope": "Fresh-agent authoring trial on a copy of existing Arena and an existing UI header; guarded speed/layout edit, native scenario, authored layout, original CLI debugger-frame handoff to Studio. No new game or compiler cache.",
+  "finding": "Native edit/check operations were already fast. The participant could not hand its CLI experiment directly to Studio and recreated it through panel controls. Expose existing exact-state preview as a public development primitive.",
+  "change": {
+    "api": "await engineStudio.previewDebugFrame(frame)",
+    "input": "Public /api/debug/frame result or complete debugger bundle",
+    "receipt": "Pinned identity/state hash/tick, submitted canvas/camera/dimensions and live UI layout",
+    "freeze": "Automatic ticks, including paused-domain callbacks, stop until explicit control; does not change saved global pause state."
+  },
+  "baseline": {
+    "commands_ms": {
+      "discover-player": 173.861,
+      "inspect-before": 48.67,
+      "discover-actions": 89.626,
+      "discover-ui": 87.513,
+      "discover-apply": 84.939,
+      "discover-scenario": 83.567,
+      "apply-edit": 133.431,
+      "scenario-after": 85.901,
+      "ui-layout-after": 23.806,
+      "debug-start": 2190.188,
+      "debug-step": 523.607,
+      "debug-bundle": 21.2,
+      "capture-attempt": 131.951
+    },
+    "edit_scenario_layout_ms": 243.138,
+    "friction": [
+      "Retained-publication capture correctly refuses a legacy bundled fixture without browser publication provenance.",
+      "Studio Resume depends on tab-local controller storage, so it did not adopt the CLI session.",
+      "Agent recreated equivalent native experiment in Studio before the API fix."
+    ],
+    "timing_limits": "Single warm local subprocess observations; excludes agent reasoning, discovery, tool latency and browser setup. The failed capture and duplicate UI path are not a same-path timing baseline."
+  },
+  "independent_retest": {
+    "first_fetch_plus_preview_ms": 48,
+    "warm_fetch_plus_preview_ms": [
+      39.699999928474426,
+      39.300000071525574,
+      37.700000047683716,
+      37.800000071525574,
+      37.300000071525574
+    ],
+    "warm_median_ms": 37.800000071525574,
+    "complete_state_matches_after_capture": true,
+    "original_cli_session_reused": true
+  },
+  "browser_checks": [
+    {
+      "backend": "webgpu",
+      "fetch_ms": 5.899999976158142,
+      "preview_ms": [
+        38.89999997615814,
+        32.799999952316284,
+        32.200000047683716,
+        32.199999928474426,
+        31.200000047683716
+      ],
+      "checks": {
+        "complete_native_state": true,
+        "unchanged_after_capture": true,
+        "mismatch_rejected": true,
+        "authored_unchanged": true,
+        "no_new_native_session": true
+      },
+      "ui_elements": 1
+    },
+    {
+      "backend": "webgl",
+      "fetch_ms": 5.5,
+      "preview_ms": [
+        39.300000071525574,
+        32.299999952316284,
+        32.799999952316284,
+        32.300000071525574,
+        32.5
+      ],
+      "checks": {
+        "complete_native_state": true,
+        "unchanged_after_capture": true,
+        "mismatch_rejected": true,
+        "authored_unchanged": true,
+        "no_new_native_session": true
+      },
+      "ui_elements": 1
+    }
+  ],
+  "host_checks": {
+    "passed": 38,
+    "coverage": [
+      "Complete scene and campaign frame verification",
+      "Startup-free restoration",
+      "Failed or superseded asset admission preserves previous runtime",
+      "Concurrent preview rejection and async caller-object isolation",
+      "Automatic paused-domain stepping blocked during exact preview"
+    ]
+  },
+  "storage": {
+    "sdk_target_gib_rounded": 7.2,
+    "cargo_builds": 0,
+    "new_game_projects": 0,
+    "copied_cargo_caches": 0,
+    "retention": "Existing debugger mechanism pins one native executable in the trial (~157 MiB); remaining fixture/evidence is small. No new Cargo target or package export."
+  },
+  "limits": [
+    "No verified loaded-browser publication provenance claim; retained-publication capture remains separate.",
+    "Submission/UI readiness is not GPU completion or physical display evidence.",
+    "No mobile/native-device changes or acceptance claim.",
+    "No measured productivity speedup or general latency guarantee from this one trial."
+  ],
+  "evidence": [
+    {
+      "path": "test-results/feedback-trial-20261019/trial.md",
+      "sha256": "e69167d37072988f7cd044a1b7e3744788f1a295140007234b21a36205e8e275",
+      "bytes": 8502
+    },
+    {
+      "path": "test-results/feedback-trial-20261019/timings.jsonl",
+      "sha256": "7ac68bb7df2e25ecb82c5af4f8e3f5117ae8621751e5854ec6bdb563cf5280e7",
+      "bytes": 5676
+    },
+    {
+      "path": "test-results/feedback-trial-20261019/direct-handoff-report.json",
+      "sha256": "a99f65eed558573d96830fd33d38fa68a52ffefd958284ae32346f6016ac8981",
+      "bytes": 40065
+    },
+    {
+      "path": "test-results/feedback-trial-20261019/direct-handoff-tick-30.png",
+      "sha256": "fbd6b60fca97f413561bb4099afe81d9d0dd711ba6e8869afb45f46c83102a91",
+      "bytes": 43568
+    },
+    {
+      "path": "test-results/feedback-handoff-20261019-browser/report.json",
+      "sha256": "46d698a521561a890fa41e303aa31fc8ba09385f09ddb6c5cff232ac78c1c4b5",
+      "bytes": 9255
+    },
+    {
+      "path": "test-results/feedback-handoff-20261019-browser/webgpu.png",
+      "sha256": "d188a67d3f45b74b4691b1bd0a9f9183177eb7c5f7f97a4628eba80f48e78e2d",
+      "bytes": 36739
+    },
+    {
+      "path": "test-results/feedback-handoff-20261019-browser/webgl.png",
+      "sha256": "05839c394a949563a5c96bcde17b2afab1da4934e65e824f20830ab3002c785c",
+      "bytes": 36688
+    }
+  ],
+  "sources": [
+    {
+      "path": "web/app.js",
+      "sha256": "0d60a914e32d460a94a157247c3c6afa621f5fc32af85c5f44ef7c85bdddf919",
+      "bytes": 124044
+    },
+    {
+      "path": "scripts/check-debug-handoff.mjs",
+      "sha256": "575a7efe4777c0037709b40a7af109d890d94830dd71c7488534e68e44ff816d",
+      "bytes": 6327
+    },
+    {
+      "path": "scripts/check-studio-debug-preview.mjs",
+      "sha256": "f002e53857c83a7f44bebc1951dfb3b59ba0009a27961409aab69a35728e2454",
+      "bytes": 4860
+    },
+    {
+      "path": "scripts/check-debug-panel.mjs",
+      "sha256": "daaf015cd91bc090fc426f1ed8b45bf75b33e7c12d4149f179c1ed5a2bfccfc1",
+      "bytes": 8941
+    },
+    {
+      "path": "scripts/check-studio-progress.mjs",
+      "sha256": "6b841c0bb990dc73d1db31af309007a670dd7c5e0ffcc30f51f261724fcbd4f6",
+      "bytes": 12556
+    }
+  ],
+  "format_check": "cargo fmt --all -- --check and repository Prettier checks passed"
+}

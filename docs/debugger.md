@@ -140,7 +140,43 @@ extra files, forged hashes and snapshot isolation. The reported provenance-file
 hash records descriptive metadata; the pinned build identity binds executable
 payloads and input identities.
 
-Studio's **Preview exact state** transfers the complete checkpoint explicitly and verifies the current browser build can reproduce it. It does not overwrite authored data. If a retained session belongs to a different build, use its bundle capture tool rather than trying to migrate the checkpoint. Bundled projects without `engine.toml` have no coherent published browser bundle and support native inspection only. Version 1 evidence remains readable, but historical Wasm modules without the static restoration APIs fail explicitly; use the capture tool matching their original build. The startup-free capture guarantee applies to capable matching modules.
+### Direct agent handoff to an open Studio
+
+Await `engineStudio.ready`, fetch the existing session's public frame, and pass it
+straight to the development bridge. This does not create another experiment or
+require the controller token/tab storage:
+
+```js
+const response = await fetch('/api/debug/frame', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ session_id: SESSION_ID }),
+});
+const envelope = await response.json();
+if (!envelope.ok) throw new Error(JSON.stringify(envelope.error));
+await engineStudio.ready;
+const receipt = await engineStudio.previewDebugFrame(envelope.result);
+```
+
+An already obtained complete debugger bundle is also accepted. The operation
+shares the **Preview exact state** implementation: startup-free restore, complete
+snapshot/hash validation, asset/font/image admission, then camera/canvas submission
+and DOM UI update. It validates state again after admission and rendering. The
+receipt contains the debugger identity, state hash/tick, camera, canvas dimensions,
+and resolved live UI layout. Use your browser's screenshot operation on `#viewport`
+to include both the canvas and game UI. No extra simulation steps or sleeps are
+needed. The promise confirms submission and DOM update, not GPU completion or
+physical display. Exact preview freezes automatic ticks, including paused-domain
+callbacks; explicit stepping or resume remains available. `progress().exact_preview`
+exposes that freeze. Busy authoring/runtime work and incompatible states reject;
+the caller retains the original frame rather than refreshing its guards.
+
+This works with a matching local bundled SDK Studio as well as manifest projects.
+It establishes runtime-state compatibility, **not verified browser publication
+provenance**. Use the retained-publication capture command above when that stronger
+evidence is needed. Exported players do not expose this mutation bridge.
+
+Studio's **Preview exact state** transfers the complete checkpoint explicitly and verifies the current browser build can reproduce it. It does not overwrite authored data. If a retained session belongs to a different build, use its bundle capture tool rather than trying to migrate the checkpoint. Bundled projects without `engine.toml` have no coherent published browser bundle; use the local Studio handoff above for state-checked previews, not the retained-publication capture command. Version 1 evidence remains readable, but historical Wasm modules without the static restoration APIs fail explicitly; use the capture tool matching their original build. The startup-free capture guarantee applies to capable matching modules.
 
 ## Bounds and verification
 

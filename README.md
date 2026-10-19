@@ -26,6 +26,7 @@ the engine.
 | Test or ship a game | [Verify and export](#verify-and-export) · [Verification modes](docs/game-verification.md) |
 | Load resources across scenes | [Shared resource loading and budgets](docs/resource-loading.md) · [World transitions](docs/worlds.md) |
 | Stream terrain and tile maps | [Terrain pages](docs/terrain3d.md#immutable-page-streaming) · [Tile pages](docs/chunked-worlds.md#on-demand-source-pages) · [Native delivery](docs/resource-loading.md#native-terrain-and-tile-pages) |
+| Inspect an exact runtime frame | [Direct debugger-to-Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio): reuse a native experiment for canvas + UI feedback without rerunning it |
 | Investigate runtime cost | [Profiling API](docs/performance-api.md) · [Measured performance](docs/performance.md) |
 
 This is an actively developed engine. The [design](docs/design.md) describes the

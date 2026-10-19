@@ -79,6 +79,7 @@ const state = {
   snapshot: null,
   playing: false,
   running: false,
+  exactPreview: false,
   busy: false,
   tool: 'select',
   undo: [],
@@ -1450,6 +1451,7 @@ function studioControlsBusy() {
 function setStudioPaused(paused) {
   if (!state.playing || studioControlsBusy()) return;
   if (studioControls()) playtest.recorder.pause(state.game, paused);
+  state.exactPreview = false;
   state.running = !paused;
   keys.clear();
   dash = false;
@@ -1624,6 +1626,7 @@ function installGame(candidate, running) {
     throw error;
   }
   state.game = candidate;
+  state.exactPreview = false;
   state.playing = true;
   state.running = running;
   state.assetError = false;
@@ -1799,6 +1802,7 @@ function stopGame(refresh = true, retained = []) {
   gameHost.reset();
   gameHost.enabled = false;
   state.running = false;
+  state.exactPreview = false;
   state.playing = false;
   state.game?.free();
   state.game = null;
@@ -2497,6 +2501,7 @@ function studioProgress() {
     scene_revision: state.revision,
     playing: state.playing,
     running: studioRunning(),
+    exact_preview: Boolean(state.exactPreview),
     busy: state.busy,
     pending: Boolean(state.pending),
     asset_loading: Boolean(state.assetLoading),
@@ -2630,8 +2635,9 @@ function animate(now) {
         !state.transitionLoading &&
         !state.runtimeLoading
       ) {
-        pollStudioPauseGamepad();
+        if (!state.exactPreview) pollStudioPauseGamepad();
         if (
+          !state.exactPreview &&
           (studioRunning() || state.game?.needs_paused_steps?.()) &&
           state.playing &&
           !document.hidden
@@ -2751,6 +2757,7 @@ function animate(now) {
 if (!playMode)
   window.engineStudio = {
     ready,
+    previewDebugFrame,
     progress: studioProgress,
     uiState: () => gameHost.uiState(),
     navigationOverlay: () => navigationOverlay.observation(),
@@ -3348,6 +3355,100 @@ async function boot() {
 }
 boot();
 
+// Restore a public debugger frame without starting gameplay or changing authored data.
+// The promise is a submission/UI barrier, not proof of GPU completion or display.
+async function previewDebugFrame(frame) {
+  if (!state.ready || !state.renderer)
+    throw new Error('Await engineStudio.ready before previewing');
+  if (state.busy || state.pending || studioControlsBusy())
+    throw new Error('Another authoring or runtime operation is in progress');
+  if (!frame?.snapshot || !frame.identity || !frame.scene || !frame.checkpoint)
+    throw new Error('Exact preview requires a complete debugger frame or bundle');
+  // Callers may reuse or mutate their object while asset admission is pending.
+  const bundle = structuredClone(frame);
+  const wasRunning = state.running;
+  invalidateRuntimeWork();
+  const token = runtimeGeneration.begin(state.game);
+  let candidate;
+  let installed = false;
+  state.runtimeLoading = true;
+  state.running = false;
+  gameHost.enabled = false;
+  updateTransport();
+  try {
+    const restore =
+      bundle.mode === 'session' ? WasmSimulation.from_session_save : WasmSimulation.from_checkpoint;
+    if (typeof restore !== 'function')
+      throw new Error(
+        'This browser build lacks startup-free restore. Use its matching capture tool.',
+      );
+    candidate =
+      bundle.mode === 'session'
+        ? WasmSimulation.from_session_save(
+            JSON.stringify(bundle.world),
+            JSON.stringify(bundle.session_save),
+          )
+        : WasmSimulation.from_checkpoint(
+            JSON.stringify(bundle.scene),
+            JSON.stringify(bundle.checkpoint),
+          );
+    verifyDebugFrame(JSON.parse(candidate.state_json()), bundle);
+    await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
+      ...token,
+      onImport: importedAsset,
+    });
+    if (!token.isCurrent()) throw new DOMException('Superseded debugger preview', 'AbortError');
+    // Page admission can reconcile a candidate. Never claim the original state if it changed.
+    verifyDebugFrame(JSON.parse(candidate.state_json()), bundle);
+    resize();
+    const accepted = candidate;
+    candidate = null;
+    installGame(accepted, false);
+    installed = true;
+    // Paused-domain systems normally continue while paused. An exact preview must
+    // remain frozen between explicit steps. Resume/replacement/restore exits this mode.
+    state.exactPreview = true;
+    const observed = JSON.parse(accepted.state_json());
+    verifyDebugFrame(observed, bundle);
+    record(
+      'debugger preview',
+      `${bundle.identity.session_id} · generation ${bundle.identity.generation} · tick ${bundle.identity.tick}`,
+    );
+    const rect = canvas.getBoundingClientRect();
+    return {
+      identity: bundle.identity,
+      state_hash: observed.state_hash,
+      tick: observed.session_tick ?? observed.tick,
+      runtime_generation: runtimeGeneration.generation,
+      submitted_frames: state.submittedFrames,
+      camera: JSON.parse(state.renderer.camera_json()),
+      canvas: {
+        width: canvas.width,
+        height: canvas.height,
+        css_width: rect.width,
+        css_height: rect.height,
+      },
+      ui: gameHost.uiState(),
+      scope:
+        'Exact state restored, assets admitted, canvas submitted and DOM UI updated; no ticks, audio or GPU completion claim. Browser build provenance is not verified.',
+    };
+  } catch (error) {
+    candidate?.free();
+    if (token.isCurrent() && !installed && !error.runtimeCommitted) {
+      state.running = wasRunning;
+      pruneStudioAssets();
+      worldPreloader.refresh(state.game);
+      syncState();
+    }
+    throw error;
+  } finally {
+    if (token.isCurrent()) {
+      state.runtimeLoading = false;
+      updateTransport();
+    }
+  }
+}
+
 // Exact-state previews never copy debugger state into the authored document.
 mountDebugger({
   api,
@@ -3358,50 +3459,5 @@ mountDebugger({
       : 'scene',
   projectId: () => state.project?.project_id || location.origin,
   onError: fail,
-  preview: async (bundle) => {
-    invalidateRuntimeWork();
-    const token = runtimeGeneration.begin(state.game);
-    let candidate;
-    try {
-      const restore =
-        bundle.mode === 'session'
-          ? WasmSimulation.from_session_save
-          : WasmSimulation.from_checkpoint;
-      if (typeof restore !== 'function')
-        throw new Error(
-          'This retained browser build does not support startup-free debugger restore. Use the capture tool matching its original build.',
-        );
-      candidate =
-        bundle.mode === 'session'
-          ? WasmSimulation.from_session_save(
-              JSON.stringify(bundle.world),
-              JSON.stringify(bundle.session_save),
-            )
-          : WasmSimulation.from_checkpoint(
-              JSON.stringify(bundle.scene),
-              JSON.stringify(bundle.checkpoint),
-            );
-      const observed = JSON.parse(candidate.state_json());
-      verifyDebugFrame(observed, bundle);
-      await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, {
-        ...token,
-        onImport: importedAsset,
-      });
-      if (!token.isCurrent()) throw new DOMException('Superseded debugger preview', 'AbortError');
-      const accepted = candidate;
-      candidate = null;
-      installGame(accepted, false);
-    } catch (error) {
-      candidate?.free();
-      if (token.isCurrent()) {
-        pruneStudioAssets();
-        worldPreloader.refresh(state.game);
-      }
-      throw error;
-    }
-    record(
-      'debugger preview',
-      `${bundle.identity.session_id} · generation ${bundle.identity.generation} · tick ${bundle.identity.tick}`,
-    );
-  },
+  preview: previewDebugFrame,
 });

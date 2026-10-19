@@ -146,7 +146,7 @@ console.log(
 const { readFile } = await import('node:fs/promises');
 const vm = await import('node:vm');
 const source = await readFile(new URL('../web/app.js', import.meta.url), 'utf8');
-const previewSource = source.slice(source.indexOf('// Exact-state previews never'));
+const previewSource = source.slice(source.indexOf('async function previewDebugFrame('));
 function previewFixture() {
   let config;
   let candidate;
@@ -176,7 +176,8 @@ function previewFixture() {
     path: 'hub.scene.json',
     scene: sourceScene,
     game: original,
-    renderer: {},
+    renderer: { camera_json: () => '{}' },
+    ready: true,
     project: {},
   };
   const context = vm.createContext({
@@ -185,6 +186,13 @@ function previewFixture() {
       config = value;
     },
     verifyDebugFrame,
+    structuredClone,
+    studioControlsBusy: () => Boolean(studio.runtimeLoading),
+    gameHost: { uiState: () => ({}) },
+    updateTransport() {},
+    syncState() {},
+    resize() {},
+    canvas: { width: 960, height: 540, getBoundingClientRect: () => ({ width: 960, height: 540 }) },
     WasmSimulation,
     api() {},
     fail() {},
@@ -231,6 +239,8 @@ function previewFixture() {
 }
 const previewFrame = {
   ...frame,
+  scene: { id: 'scene' },
+  checkpoint: {},
   world: { format: 'engine-world' },
   session_save: { format: 'engine-session-save' },
 };
@@ -269,7 +279,7 @@ const previewFrame = {
 {
   const f = previewFixture();
   f.disableCapability();
-  await assert.rejects(f.config.preview(previewFrame), /does not support startup-free/);
+  await assert.rejects(f.config.preview(previewFrame), /lacks startup-free/);
   assert.equal(f.studio.game, f.original);
 }
 console.log(

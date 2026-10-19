@@ -60,7 +60,7 @@ and fresh output directories; a named scenario needs that project's current buil
 | Change prefab persistence | `crates/engine_cli/src/content.rs`, `content/{composition,composition_authoring}.rs` | Its recovery tests and CLI `prefab_composition`, `prefab_composition_graph` tests; see [composition](prefab-composition.md) |
 | Roll out a prefab across scenes | `crates/engine_cli/src/changes/prefab.rs`, `crates/engine_cli/src/changes/{mod,types}.rs` | Prefab preparation unit tests and `crates/engine_cli/tests/prefab_changes.rs`; see [tested prefab rollouts](prefab-changes.md) |
 | Record browser playtests and promote regressions | `web/playtest-{recorder,panel}.js`, `crates/engine_cli/src/scenario.rs`, `scripts/{playtest-regression,verify-simulation}.mjs` | CLI `playtest_scenarios`, host/player tests, `node scripts/check-playtest-workflow.mjs NEW_DIRECTORY`; see [recording contract](playtest-recording.md) |
-| Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `crates/engine_cli/tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, `scripts/check-debug-world-workflow.py`, matching-build browser capture |
+| Change runtime experiments or debugger recovery | `crates/engine_cli/src/debug/{types,mod,worker,process,query}.rs` | `crates/engine_cli/tests/debug_sessions.rs`, `scripts/check-debug-workflow.py`, `scripts/check-debug-world-workflow.py`, matching-build browser capture; Studio direct handoff: `scripts/check-debug-handoff.mjs --url URL --session ID --output NEW_DIRECTORY` |
 
 ### Game runtime, state and builds
 
