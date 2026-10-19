@@ -1,3 +1,4 @@
+import { VisualPreview, visualPreviewContract } from './visual-preview.js';
 import { mountPlaytest } from './playtest-panel.js';
 import { prepareMeasuredUiFonts } from './game-host-ui.js';
 import init, {
@@ -2491,6 +2492,26 @@ function drawSubmitted(simulation, alpha = 1) {
   state.lastSubmittedAt = at;
   navigationOverlay.update(simulation, state.renderer);
 }
+const visualPreview = new VisualPreview({
+  context: () => ({
+    ready: state.ready,
+    simulation: state.playing ? state.game : null,
+    generation: runtimeGeneration.generation,
+    busy: state.busy || state.pending || studioControlsBusy(),
+    recording: playtest.recorder.active,
+    authoringGuard: {
+      path: state.path,
+      document_revision: state.revision,
+      validation_catalog: state.catalog,
+    },
+  }),
+  present: (simulation) => {
+    // Validate the actual viewport/scroll report before drawing. The ordinary
+    // host update then uses precisely this Rust path, including measured text.
+    gameHost.renderUi(state.hostSnapshot.scene, simulation);
+    drawSubmitted(simulation);
+  },
+});
 function studioProgress() {
   return {
     ready: state.ready,
@@ -2502,6 +2523,7 @@ function studioProgress() {
     playing: state.playing,
     running: studioRunning(),
     exact_preview: Boolean(state.exactPreview),
+    visual_preview: visualPreview.observe(),
     busy: state.busy,
     pending: Boolean(state.pending),
     asset_loading: Boolean(state.assetLoading),
@@ -2758,6 +2780,9 @@ if (!playMode)
   window.engineStudio = {
     ready,
     previewDebugFrame,
+    visualPreviewContract: () => structuredClone(visualPreviewContract),
+    visualPreview: () => visualPreview.observe(),
+    previewVisuals: (request) => visualPreview.replace(request),
     progress: studioProgress,
     uiState: () => gameHost.uiState(),
     navigationOverlay: () => navigationOverlay.observation(),

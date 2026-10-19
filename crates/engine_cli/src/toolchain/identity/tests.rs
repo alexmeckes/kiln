@@ -75,6 +75,7 @@ impl Fixture {
             ),
             ("crates/engine_desktop/src/lib.rs", "pub fn shell() {}"),
             ("web/app.js", "// studio"),
+            ("web/visual-preview.js", "// studio visual preview"),
             ("web/game-host.js", "// shared host"),
             ("web/player.css", "body {color:red}"),
             ("web/progress-panel.js", "// shared save panel"),
@@ -164,6 +165,7 @@ fn editor_renderer_authoring_and_common_edits_have_distinct_effects() {
     assert!(before.boundary.fallback_reasons.is_empty());
     assert!(before.boundary.promotions.is_empty());
     fixture.engine("web/app.js", "// changed studio");
+    fixture.engine("web/visual-preview.js", "// changed visual preview");
     let editor = fixture.observe();
     assert_eq!(editor.identities.simulation, before.identities.simulation);
     assert_eq!(editor.identities.native, before.identities.native);
@@ -454,15 +456,19 @@ fn repository_boundaries_remain_available_without_opaque_source_generators() {
         "{:?}",
         inputs.boundary.fallback_reasons
     );
-    assert!(
-        !inputs
-            .boundary
-            .promotions
-            .iter()
-            .any(|reason| reason.starts_with("authoring_dependency:")
-                || reason.starts_with("renderer_dependency:")),
-        "{:?}",
-        inputs.boundary.promotions
+    // Mobile hosts now consume the shared desktop runtime. Conservative
+    // dependency promotion must retain these real edges, without accepting
+    // an opaque fallback or silently allowing new cross-domain dependencies.
+    let mut promotions = inputs.boundary.promotions;
+    promotions.sort();
+    assert_eq!(
+        promotions,
+        [
+            "authoring_dependency:sdk/crates/engine_android:engine_desktop",
+            "authoring_dependency:sdk/crates/engine_cli:engine_desktop",
+            "authoring_dependency:sdk/crates/engine_ios:engine_desktop",
+            "renderer_dependency:sdk/crates/engine_desktop:engine_render",
+        ]
     );
 }
 

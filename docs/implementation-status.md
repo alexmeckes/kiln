@@ -1,5 +1,11 @@
 # Implementation status
 
+[Live visual tuning](visual-preview.md) adds bounded Studio UI/material overlays,
+with shared Rust layout/projection, target incarnation pins, atomic validation,
+guarded replacement/revert and device submission rollback. Overlays never enter
+gameplay state or saves; restore clears them. This is scalar visual tuning, not
+asset reload, arbitrary scene mutation or a native desktop tuning interface.
+
 Target-aware `engine verify` now supports web and native macOS, sharing development
 tests/UI/native-Wasm parity and doctor diagnostics. Native full verification reuses
 package integrity and actual GPU/save/relaunch/resume checks; unavailable devices

@@ -81,7 +81,8 @@ fn domain(key: &str) -> Domain {
             | "effects-panel.js"
             | "navigation-overlay.js"
             | "sprites-panel.js"
-            | "tiles-panel.js",
+            | "tiles-panel.js"
+            | "visual-preview.js",
         ) => Domain::Editor,
         _ => Domain::Simulation,
     }

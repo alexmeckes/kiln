@@ -464,8 +464,17 @@ impl ArenaRenderer {
             .validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
         let particles = engine_features::extract_particles(engine.world()).map_err(error)?;
         let trails = engine_features::extract_trails(engine.world()).map_err(error)?;
-        self.renderer
-            .draw_entities_with_trails(engine.presentation_ref(), &particles, &trails)?;
+        if simulation.active_visual_overrides().is_some() {
+            let entities = simulation.visual_entities(1.).map_err(error)?;
+            self.renderer
+                .draw_entities_with_trails(&entities, &particles, &trails)?;
+        } else {
+            self.renderer.draw_entities_with_trails(
+                engine.presentation_ref(),
+                &particles,
+                &trails,
+            )?;
+        }
         self.last_interpolation_alpha = 1.;
         Ok(())
     }
@@ -480,10 +489,7 @@ impl ArenaRenderer {
         let engine = simulation.simulation().engine();
         self.renderer
             .set_presentation_time((engine.tick() % 60_000_000) as f32 / 60.)?;
-        let entities = simulation
-            .presentation
-            .entities(engine, alpha)
-            .map_err(error)?;
+        let entities = simulation.visual_entities(alpha).map_err(error)?;
         self.renderer
             .validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
         let particles = engine_features::extract_particles(engine.world()).map_err(error)?;

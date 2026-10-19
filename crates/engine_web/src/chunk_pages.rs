@@ -41,6 +41,7 @@ impl WasmSimulation {
             profiler: Default::default(),
             page_owner: self.page_owner.clone(),
             network: None,
+            visual_overrides: None,
             page_guard: Some(
                 engine_core::canonical_hash(&(self.state_json()?, self.session_status_json()?))
                     .map_err(error)?,

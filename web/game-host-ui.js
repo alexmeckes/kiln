@@ -224,6 +224,7 @@ export class GameHostUi {
       }
       const state = entity.components['engine.ui_state@1'];
       const visual = resolved.visual;
+      const preview = resolved.visual_preview;
       const pressed = [...this.pointers.values(), ...this.keyHolds.values()].some(
         (owner) => owner.entity === id,
       );
@@ -263,14 +264,14 @@ export class GameHostUi {
           node,
           widget,
           resolved.widget,
-          resolved.localization?.text ?? state?.text ?? ui.text,
+          preview?.text ?? resolved.localization?.text ?? state?.text ?? ui.text,
           resolved.interactive,
         );
       else
         this.writeText(
           node,
           textReport,
-          resolved.localization?.text ?? state?.text ?? ui.text,
+          preview?.text ?? resolved.localization?.text ?? state?.text ?? ui.text,
           simulation,
         );
       this.write(node, 'dataset', 'action', ui.action || '');
@@ -282,11 +283,20 @@ export class GameHostUi {
         this.write(node, 'property', 'disabled', !this.enabled || !resolved.interactive);
       }
       this.writeGeometry(node, resolved);
-      this.writeColor(node, 'color', paint?.color || ui.color);
-      this.writeColor(node, 'background', paint?.background || ui.background);
+      this.writeColor(node, 'color', preview?.color ?? paint?.color ?? ui.color);
+      this.writeColor(
+        node,
+        'background',
+        preview?.background ?? paint?.background ?? ui.background,
+      );
       this.write(node, 'style', 'outline', visual ? 'none' : '');
       this.write(node, 'style', 'filter', visual ? 'none' : '');
-      this.write(node, 'style', 'fontSize', `${visual?.font_size ?? ui.font_size}px`);
+      this.write(
+        node,
+        'style',
+        'fontSize',
+        `${preview?.font_size ?? visual?.font_size ?? ui.font_size}px`,
+      );
       this.write(
         node,
         'style',

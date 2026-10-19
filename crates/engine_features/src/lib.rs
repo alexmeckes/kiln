@@ -62,6 +62,7 @@ pub mod ui_text;
 pub mod ui_visual;
 pub use ui_shaping::*;
 pub mod ui_widgets;
+pub mod visual_preview;
 pub mod world;
 pub mod world_archive;
 pub mod world_layer_archive;

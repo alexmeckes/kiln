@@ -17,6 +17,7 @@ mod presentation;
 mod profile;
 mod progress;
 mod resource_loading;
+mod visual_preview;
 pub use resource_loading::WasmResourceLedger;
 
 #[cfg(target_arch = "wasm32")]
@@ -74,6 +75,7 @@ pub struct WasmSimulation {
     editor_mode: bool,
     presentation: presentation::PresentationHistory,
     profiler: profile::RuntimeProfiler,
+    visual_overrides: Option<engine_features::visual_preview::PreparedVisualOverrides>,
     page_owner: std::sync::Arc<()>,
     page_guard: Option<String>,
     network: Option<engine_runtime::network::PredictedClient>,
@@ -102,6 +104,7 @@ impl WasmSimulation {
     }
 
     fn snap_presentation(&mut self) {
+        self.visual_overrides = None;
         self.presentation.snap(self.runtime.simulation().engine());
     }
 
@@ -147,6 +150,7 @@ impl WasmSimulation {
             page_owner: Default::default(),
             page_guard: None,
             network: None,
+            visual_overrides: None,
         })
     }
 
@@ -170,6 +174,7 @@ impl WasmSimulation {
             page_owner: Default::default(),
             page_guard: None,
             network: None,
+            visual_overrides: None,
         })
     }
 
@@ -195,6 +200,7 @@ impl WasmSimulation {
             page_owner: Default::default(),
             page_guard: None,
             network: None,
+            visual_overrides: None,
         })
     }
 
@@ -212,6 +218,7 @@ impl WasmSimulation {
             page_owner: Default::default(),
             page_guard: None,
             network: None,
+            visual_overrides: None,
         })
     }
 
@@ -238,6 +245,7 @@ impl WasmSimulation {
             page_owner: Default::default(),
             page_guard: None,
             network: None,
+            visual_overrides: None,
         })
     }
 
@@ -257,6 +265,7 @@ impl WasmSimulation {
             page_owner: Default::default(),
             page_guard: None,
             network: None,
+            visual_overrides: None,
         })
     }
 
@@ -275,6 +284,7 @@ impl WasmSimulation {
             page_owner: Default::default(),
             page_guard: None,
             network: None,
+            visual_overrides: None,
         })
     }
 
@@ -300,7 +310,7 @@ impl WasmSimulation {
         let alpha = presentation::checked_alpha(alpha).map_err(error)?;
         let engine = self.simulation().engine();
         serde_json::to_string(&serde_json::json!({
-            "alpha":alpha, "entities":self.presentation.entities(engine, alpha).map_err(error)?,
+            "alpha":alpha, "entities":self.visual_entities(alpha).map_err(error)?,
             "camera":self.presentation.camera(engine, alpha)
         }))
         .map_err(error)
@@ -408,9 +418,12 @@ impl WasmSimulation {
         }
         let request: engine_features::UiLayoutRequest =
             serde_json::from_str(request_json).map_err(error)?;
-        let report =
-            engine_features::resolve_world_ui_layout(self.simulation().engine().world(), &request)
-                .map_err(error)?;
+        let world = self.simulation().engine().world();
+        let report = match self.active_visual_overrides() {
+            Some(preview) => preview.ui_layout(self.simulation().engine(), &request),
+            None => engine_features::resolve_world_ui_layout(world, &request),
+        }
+        .map_err(error)?;
         serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
     }
 
@@ -540,6 +553,7 @@ impl WasmSimulation {
             page_owner: Default::default(),
             page_guard: None,
             network: None,
+            visual_overrides: None,
         })
     }
 
@@ -608,6 +622,7 @@ impl WasmSimulation {
             page_owner: Default::default(),
             page_guard: None,
             network: None,
+            visual_overrides: None,
         };
         candidate.profiler.enabled = self.profiler.enabled;
         candidate.presentation.set_enabled(

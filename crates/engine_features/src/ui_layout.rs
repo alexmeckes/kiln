@@ -123,6 +123,9 @@ pub struct UiLayoutRequest {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
+    /// Host-only paint for an explicit visual preview; absent in ordinary queries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_preview: Option<crate::visual_preview::UiPreviewPatch>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual: Option<crate::UiVisualReport>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -237,6 +240,12 @@ struct Tree<'a> {
 }
 impl<'a> Tree<'a> {
     fn read(source: UiSource<'a>) -> Result<Self, String> {
+        Self::read_preview(source, &BTreeMap::new())
+    }
+    fn read_preview(
+        source: UiSource<'a>,
+        overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
+    ) -> Result<Self, String> {
         let mut nodes = BTreeMap::new();
         let mut fonts = BTreeMap::new();
         let mut image_sizes = BTreeMap::new();
@@ -263,7 +272,29 @@ impl<'a> Tree<'a> {
                 .map_err(|e| format!("UI layout {id}: {e}"))?;
             let has_layout = layout.is_some();
             let mut layout = layout.unwrap_or_else(|| Cow::Owned(UiLayout::default()));
-            let visual = crate::ui_visual::resolve_style(source, &id, &mut ui, &mut layout)?;
+            let mut visual = crate::ui_visual::resolve_style(source, &id, &mut ui, &mut layout)?;
+            let preview = overrides.get(id.as_ref());
+            if let Some(patch) = preview {
+                patch.apply(ui.to_mut(), layout.to_mut())?;
+                // Explicit preview paint wins over themed interaction paints.
+                if let Some(visual) = &mut visual {
+                    visual.font_size = ui.font_size;
+                    for paint in [
+                        &mut visual.normal,
+                        &mut visual.hover,
+                        &mut visual.pressed,
+                        &mut visual.focused,
+                        &mut visual.disabled_paint,
+                    ] {
+                        if let Some(color) = patch.color {
+                            paint.color = Some(color);
+                        }
+                        if let Some(background) = patch.background {
+                            paint.background = Some(background);
+                        }
+                    }
+                }
+            }
             let image = source
                 .component::<crate::UiImage>(&id, crate::UI_IMAGE)?
                 .map(Cow::into_owned);
@@ -298,7 +329,7 @@ impl<'a> Tree<'a> {
                 UiSource::Scene(scene) => crate::ui_locale::scene_localization(scene, &id)?,
                 UiSource::World(world) => crate::ui_locale::world_localization(world, &id)?,
             };
-            let plain_text = localization.as_ref().map_or_else(
+            let mut plain_text = localization.as_ref().map_or_else(
                 || {
                     state
                         .as_ref()
@@ -306,6 +337,9 @@ impl<'a> Tree<'a> {
                 },
                 |report| report.text.clone(),
             );
+            if let Some(text) = preview.and_then(|p| p.text.as_ref()) {
+                plain_text.clone_from(text);
+            }
             let text = source.component::<UiText>(&id, UI_TEXT)?;
             let font = if let Some(options) = text.as_ref().and_then(|t| t.shaping.as_ref()) {
                 shaped_labels += 1;
@@ -992,6 +1026,7 @@ impl Resolver<'_, '_> {
         self.report.elements.insert(
             id.into(),
             UiResolvedElement {
+                visual_preview: None,
                 visual: node.visual.clone().map(|mut visual| {
                     visual.disabled |= node.widget.as_ref().is_some_and(|w| w.disabled);
                     visual
@@ -1093,6 +1128,28 @@ fn resolve_from_source(
     source: UiSource<'_>,
     request: &UiLayoutRequest,
 ) -> Result<UiLayoutReport, String> {
+    resolve_from_source_preview(source, request, &BTreeMap::new())
+}
+
+pub(crate) fn resolve_world_ui_preview(
+    world: &EngineWorld,
+    request: &UiLayoutRequest,
+    overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
+) -> Result<UiLayoutReport, String> {
+    let mut report = resolve_from_source_preview(UiSource::World(world), request, overrides)?;
+    for (id, patch) in overrides {
+        if let Some(element) = report.elements.get_mut(id) {
+            element.visual_preview = Some(patch.clone());
+        }
+    }
+    Ok(report)
+}
+
+fn resolve_from_source_preview(
+    source: UiSource<'_>,
+    request: &UiLayoutRequest,
+    overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
+) -> Result<UiLayoutReport, String> {
     if !request.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
         || request.scroll.len() > MAX_UI_ELEMENTS
     {
@@ -1101,7 +1158,7 @@ fn resolve_from_source(
                 .into(),
         );
     }
-    let tree = Tree::read(source)?;
+    let tree = Tree::read_preview(source, overrides)?;
     for (id, scroll) in &request.scroll {
         if tree
             .nodes

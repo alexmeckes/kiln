@@ -1,3 +1,4 @@
+import { VisualPreview } from '../web/visual-preview.js';
 import { PlaytestRecorder } from '../web/playtest-recorder.js';
 import {
   sessionStatus,
@@ -60,6 +61,7 @@ function fixture() {
     },
   };
   const context = vm.createContext({
+    VisualPreview,
     worldPreloader: { refresh() {}, cancel() {}, status: () => ({ phase: 'idle' }) },
     sessionStatus,
     updateMeshStreaming,
@@ -260,6 +262,7 @@ let checks = 0;
     content_revision: 'content-a',
   };
   const context = vm.createContext({
+    VisualPreview,
     state,
     loadedBuildId: 'build-a',
     URL,

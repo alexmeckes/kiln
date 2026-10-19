@@ -14,6 +14,8 @@ export class PlaytestRecorder {
   start(simulation, metadata = {}) {
     if (!simulation || simulation.is_world?.())
       throw new Error('Playtest recording currently requires a running single scene.');
+    if (simulation.visual_overrides_json && JSON.parse(simulation.visual_overrides_json()).active)
+      throw new Error('Revert visual preview overrides before recording.');
     if (simulation.needs_chunk_pages?.())
       throw new Error('Admit scene pages before starting a recording.');
     const snapshot = stateOf(simulation);
@@ -51,6 +53,10 @@ export class PlaytestRecorder {
     if (!this.active) return false;
     if (simulation !== this.owner) {
       this.stop('runtime replaced; previous recording retained');
+      return false;
+    }
+    if (simulation.visual_overrides_json && JSON.parse(simulation.visual_overrides_json()).active) {
+      this.stop('visual preview is not recorded; previous recording retained');
       return false;
     }
     const snapshot = stateOf(simulation);
