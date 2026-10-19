@@ -4,6 +4,31 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Reused projection buffer experiment — 2026-10-19
+
+The follow-up against `11b4779` reused a private scene projection buffer while
+refreshing every component value and topology entry, checking every wire value,
+and rerunning all validators. It retained the existing raw callback APIs and
+discarded partially refreshed projections after codec errors. No validation result
+or unchanged-value shortcut was cached. Source inspection found 68 raw validator
+registration/declaration sites across the bundled crates; a lazy view alone would
+still need to construct a full scene for those callbacks.
+
+**This experiment was also reverted.** Five alternating Wasm pairs on the same
+165-entity fixture all regressed: median complete-tick time increased **11.3%**
+and world-validation time increased **15.6%**. Native timing was not run after
+this failed gate. Complete states matched in all pairs, and candidate Wasm passed
+saved continuation against the unchanged native baseline. These local results
+do not establish a universal cost model for allocation reuse.
+
+The retained tests warm validation between required/sparse component insertion,
+mutation, removal and world replacement, and verify ordered codec failures and
+recovery after a failed projection. The [evidence record](projection-buffer-audit.json)
+retains every pair and the rejected patch hash. No runtime buffer or public API
+from either prototype remains. The next investigation should measure individual
+validator costs and establish their dependencies before changing validation
+scheduling; custom callbacks and untracked mutation must keep their full checks.
+
 ## Borrowed runtime validation prototype — 2026-10-19
 
 A bounded prototype against `13af922` let opted-in sprite animation validators

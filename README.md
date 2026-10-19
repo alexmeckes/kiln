@@ -61,23 +61,12 @@ acceptance](docs/native-pages-acceptance.json) remains pending.
 
 ## What we are building
 
-- **One project, shared tools.** CLI, MCP, HTTP and Studio use the same Rust
-  project operations. Scenes and assets have stable identities; edits carry
-  revision guards so concurrent work cannot silently overwrite newer changes.
-- **Inspectable, reproducible gameplay.** Typed contracts, controlled stepping,
-  scenarios, traces and checkpoints let an agent test a claim and reproduce a
-  failure before publishing a change. Native/Wasm comparisons and real browser
-  checks cover different parts of that evidence.
-- **Reusable engine, independent games.** The engine owns generic systems and
-  authoring contracts. Each game owns its rules in a separate Rust crate, compiled
-  from the same application factory for native tests and browser play.
-- **Self-contained delivery.** Exported games run without Studio, an engine
-  service, an agent or model credentials. Web and native desktop players use the
-  same Rust game factory; native device support has explicit bounds.
-
-The [agent-first architecture](docs/agent-first-architecture.md) explains the tooling
-and evaluation approach. The reference games exercise these contracts; full
-public-preview gates and broader agent-productivity evaluation remain open.
+The engine owns reusable systems; independent game crates own gameplay policy.
+Exported games run without Studio, an engine service, an agent or model credentials.
+The [agent-first architecture](docs/agent-first-architecture.md) explains how shared
+project operations, guarded edits and reproducible checks support that workflow.
+Reference games exercise these contracts; full public-preview gates and broader
+agent-productivity evaluation remain open.
 
 ## Run the bundled Studio
 
@@ -135,51 +124,7 @@ the previous working application and report structured compiler diagnostics.
 compiling. Development and release builds remain separate; export packages a
 release build while preserving the selected development preview.
 
-`engine verify --target web` (the default) checks browser exports;
-`engine verify --target macos` checks a native package on the current Mac, including
-GPU presentation and exact pause/save/relaunch/resume. Both reuse declared tests,
-UI checks and native/Wasm save parity. `--mode iteration` skips exports and devices.
-See [target selection and coverage](docs/game-verification.md#target-selection).
-
-Before building or exporting, run a read-only [target-aware project check](docs/project-doctor.md):
-
-```sh
-./target/debug/engine doctor --project ../my-game --target web
-# Native desktop: --target macos --backend native
-# Mobile: --target android, or --target ios --ios-platform simulator
-```
-
-Doctor reports structured source, asset, target and prerequisite diagnostics without
-building or starting the game. A stale build blocks application-dependent checks;
-follow its explicit build remediation, then rerun. Check `result.passed` and coverage.
-This static check does not replace runtime or export acceptance.
-
-For acceptance from source through an exported browser player, install Python
-3.9+, Node.js 22+ and the SDK's `npm ci` dependencies first. Full verification
-also needs local Google Chrome or Playwright Chromium; see the
-[verification prerequisites](docs/game-verification.md). Then run into a fresh
-output directory:
-
-```sh
-./target/debug/engine verify --project ../my-game \
-  --output ../my-game/.engine/evidence/acceptance-01
-```
-
-This sequences build, declared tests, UI layout checks, native/Wasm save comparisons,
-release export and WebGL/WebGPU checks. It rejects changed inputs and retains logs
-behind a compact report. The [verification guide](docs/game-verification.md) explains
-gameplay hooks and the limits of smoke checks.
-
-During development, add `--mode iteration` to run the dev build, tests, authored
-UI and native/Wasm parity/save checks without release export or browser checks.
-Reports mark those stages skipped and return `full_acceptance:false`. Full mode
-remains the default; web acceptance requires both browser backends, while native
-macOS acceptance requires its package and device checks.
-
-For completed proof projects, inspect generated storage with
-`python3 scripts/clean-build-artifacts.py --project PROJECT`; add `--apply` after
-stopping project processes. The [storage guide](docs/build-storage.md) covers
-automatic proof cleanup, retained builds and local cache budgets.
+Use [Verify and export](#verify-and-export) for target checks, acceptance and packaging.
 
 See [build identities](docs/build-identities.md) for artifact reuse and save
 compatibility. Exact checkpoints require compatible simulation and content;
@@ -323,40 +268,53 @@ policy.
 
 ## Verify and export
 
-Choose focused checks from the [code map](docs/code-map.md#where-to-make-a-change).
-The [scripts guide](scripts/README.md) documents prerequisites and which checks
-create temporary projects or evidence. Run affected checks first; the broad
-workspace checks below are for a wider regression pass. Browser tooling requires
-Node.js 22+ and `npm ci`; acceptance helpers require Python 3.9+.
+`engine verify --target web` (the default) checks browser exports;
+`engine verify --target macos` checks a native package on the current Mac, including
+GPU presentation and exact pause/save/relaunch/resume. Both reuse declared tests,
+UI checks and native/Wasm save parity. `--mode iteration` skips exports and devices.
+See [target selection and coverage](docs/game-verification.md#target-selection).
+
+Before building or exporting, run a read-only [target-aware project check](docs/project-doctor.md):
 
 ```sh
-cargo fmt --all -- --check
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-npm ci
-npm run format:check
-npm run test:host
+./target/debug/engine doctor --project ../my-game --target web
+# Native desktop: --target macos --backend native
+# Mobile: --target android, or --target ios --ios-platform simulator
 ```
 
-Runtime changes also require matching native/Wasm builds and the affected exact
-conformance helper. Renderer changes require shader/Wasm checks and real browser
-checks on both backends. Desktop changes require native execution on the affected
-OS. Shared mobile-host changes require the affected cross-builds, real touch and
-lifecycle/save checks, and exact replay; see the [Android](docs/mobile-exports.md)
-and [iOS](docs/ios-exports.md) fixture commands. Native unit tests and DOM mocks
-alone do not verify those device paths.
+Doctor reports structured source, asset, target and prerequisite diagnostics without
+building or starting the game. A stale build blocks application-dependent checks;
+follow its explicit build remediation, then rerun. Check `result.passed` and coverage.
+This static check does not replace runtime or export acceptance.
 
-[Acceptance records](docs/implementation-status.md) describe their recorded build
-and scope, not a guarantee for later source. The historical
-[capability expansion record](docs/engine-expansion-acceptance.md) includes broad
-regression checks, native/Wasm comparisons, both browser GPU backends and real
-macOS save/relaunch acceptance. Older records retain their original deadline and
-startup failures rather than rewriting historical evidence.
+For acceptance from source through an exported browser player, install Python
+3.9+, Node.js 22+ and the SDK's `npm ci` dependencies first. Full verification
+also needs local Google Chrome or Playwright Chromium; see the
+[verification prerequisites](docs/game-verification.md). Then run into a fresh
+output directory:
 
-Keep one warm compiler cache per active project. Check `du -sh target test-results`
-before large proofs; at 8 GiB of SDK `target` output, stop Cargo/services and clean
-unused profiles. Keep reports, saves and exports. The [storage guide](docs/build-storage.md)
-explains bounded cleanup and when `cargo clean --profile dev` is appropriate.
+```sh
+./target/debug/engine verify --project ../my-game \
+  --output ../my-game/.engine/evidence/acceptance-01
+```
+
+This sequences build, declared tests, UI layout checks, native/Wasm save comparisons,
+release export and WebGL/WebGPU checks. It rejects changed inputs and retains logs
+behind a compact report. The [verification guide](docs/game-verification.md) explains
+gameplay hooks and the limits of smoke checks.
+
+During development, add `--mode iteration` to run the dev build, tests, authored
+UI and native/Wasm parity/save checks without release export or browser checks.
+Reports mark those stages skipped and return `full_acceptance:false`. Full mode
+remains the default; web acceptance requires both browser backends, while native
+macOS acceptance requires its package and device checks.
+
+For completed proof projects, inspect generated storage with
+`python3 scripts/clean-build-artifacts.py --project PROJECT`; add `--apply` after
+stopping project processes. The [storage guide](docs/build-storage.md) covers
+automatic proof cleanup, retained builds and local cache budgets.
+
+### Export a standalone player
 
 After building the bundled CLI and Wasm, export the Physics Workshop to a fresh
 output directory:
@@ -405,6 +363,8 @@ phone build. Device signing/provisioning, production store packages and submissi
 remain separate. Native apps contain no Wasm; matching web build artifacts are
 still required by the shared content-staging operation during export.
 
+### Measure an exported game
+
 To measure an existing web export with the installed browser tooling:
 
 ```sh
@@ -438,6 +398,43 @@ Read [AGENTS.md](AGENTS.md) and the relevant [code-map row](docs/code-map.md#whe
 before editing. Keep generic engine behavior in engine crates, gameplay in game
 crates, transport-independent authoring in `Project`, and authoritative simulation
 in Rust. Rust plugins are trusted code.
+
+### Check engine changes
+
+Choose focused checks from the [code map](docs/code-map.md#where-to-make-a-change).
+The [scripts guide](scripts/README.md) documents prerequisites and which checks
+create temporary projects or evidence. Run affected checks first; the broad
+workspace checks below are for a wider regression pass. Browser tooling requires
+Node.js 22+ and `npm ci`; acceptance helpers require Python 3.9+.
+
+```sh
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets --locked -- -D warnings
+npm ci
+npm run format:check
+npm run test:host
+```
+
+Runtime changes also require matching native/Wasm builds and the affected exact
+conformance helper. Renderer changes require shader/Wasm checks and real browser
+checks on both backends. Desktop changes require native execution on the affected
+OS. Shared mobile-host changes require the affected cross-builds, real touch and
+lifecycle/save checks, and exact replay; see the [Android](docs/mobile-exports.md)
+and [iOS](docs/ios-exports.md) fixture commands. Native unit tests and DOM mocks
+alone do not verify those device paths.
+
+[Acceptance records](docs/implementation-status.md) describe their recorded build
+and scope, not a guarantee for later source. The historical
+[capability expansion record](docs/engine-expansion-acceptance.md) includes broad
+regression checks, native/Wasm comparisons, both browser GPU backends and real
+macOS save/relaunch acceptance. Older records retain their original deadline and
+startup failures rather than rewriting historical evidence.
+
+Keep one warm compiler cache per active project. Check `du -sh target test-results`
+before large proofs; at 8 GiB of SDK `target` output, stop Cargo/services and clean
+unused profiles. Keep reports, saves and exports. The [storage guide](docs/build-storage.md)
+explains bounded cleanup and when `cargo clean --profile dev` is appropriate.
 
 ## Structure and current scope
 

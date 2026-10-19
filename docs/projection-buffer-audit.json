@@ -1,0 +1,130 @@
+{
+  "date": "2026-10-19",
+  "outcome": "rejected_and_reverted",
+  "scope": "Private projection-buffer reuse; existing 165-entity fixture; no new game",
+  "baseline": {
+    "commit": "8cd61c9561b2795eb08fdf1ca2bbc5a60bd73c46",
+    "native": "test-results/runtime-performance-20261019/candidate-engine",
+    "native_sha256": "65888540f55a21edd0711dfee0280f0eb30cc10922380cc278577c15af61c1d6",
+    "web_export": "test-results/runtime-performance-20261019/candidate2-web",
+    "wasm_sha256": "001166a9d8e1567ae83fb22987dfc7c3beaf5d35f98918cd97329a965cf74c7b",
+    "runtime_source_matches_previous_retained_build": true,
+    "task_base_commit": "11b47796db3f94d0d9ccfa6402799198ba34ab94",
+    "base_production_sources_match": true
+  },
+  "wasm": {
+    "passed": true,
+    "pairs": [
+      {
+        "pair": 0,
+        "tick_reduction_percent": -14.016891604594539,
+        "validation_reduction_percent": -18.3499282365188,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a"
+      },
+      {
+        "pair": 1,
+        "tick_reduction_percent": -12.759850056309375,
+        "validation_reduction_percent": -17.89985727345225,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a"
+      },
+      {
+        "pair": 2,
+        "tick_reduction_percent": -11.267565071848962,
+        "validation_reduction_percent": -15.55858341065699,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a"
+      },
+      {
+        "pair": 3,
+        "tick_reduction_percent": -9.384832710614944,
+        "validation_reduction_percent": -13.210055615400652,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a"
+      },
+      {
+        "pair": 4,
+        "tick_reduction_percent": -9.886009424469954,
+        "validation_reduction_percent": -13.844781464502432,
+        "snapshot_sha256": "0b32a6c3025dcdf3ebe69cb1e45c3cb7759d903091c772296a8c19c709d17e9a"
+      }
+    ],
+    "median_tick_reduction_percent": -11.267565071848962,
+    "median_validation_reduction_percent": -15.55858341065699,
+    "wasm_sha256": {
+      "baseline": "001166a9d8e1567ae83fb22987dfc7c3beaf5d35f98918cd97329a965cf74c7b",
+      "candidate": "edf8ecfe99444045265e671dc4acbf775fe38aa1c4ee5b631fa40b6945f5e3ff"
+    }
+  },
+  "native_timing": {
+    "run": false,
+    "reason": "All five Wasm pairs regressed; stopped before native timing"
+  },
+  "save_continuation": {
+    "passed": true,
+    "scope": "Exact native/packaged-Wasm state and save continuation; no timing",
+    "players": [
+      {
+        "passed": true,
+        "checkpoint_at": 120,
+        "continued_input_frames": 120,
+        "exact_native_wasm": true,
+        "native_save_continuation": true,
+        "wasm_save_continuation": true,
+        "native_save_loaded_in_wasm": true,
+        "snapshot_sha256": "c6add8590ab6f69d4dc1b41ad4881c62addb64d30d374fb705f0629ca0d9dcc7",
+        "wasm_sha256": "edf8ecfe99444045265e671dc4acbf775fe38aa1c4ee5b631fa40b6945f5e3ff"
+      },
+      {
+        "passed": true,
+        "checkpoint_at": 120,
+        "continued_input_frames": 120,
+        "exact_native_wasm": true,
+        "native_save_continuation": true,
+        "wasm_save_continuation": true,
+        "native_save_loaded_in_wasm": true,
+        "snapshot_sha256": "c6add8590ab6f69d4dc1b41ad4881c62addb64d30d374fb705f0629ca0d9dcc7",
+        "wasm_sha256": "001166a9d8e1567ae83fb22987dfc7c3beaf5d35f98918cd97329a965cf74c7b"
+      }
+    ]
+  },
+  "verification": {
+    "candidate": "18 focused core tests and core all-target Clippy passed",
+    "restored_baseline": "18 focused core tests, core all-target Clippy, matching CLI/Wasm rebuild and formatting passed",
+    "retained_regression": "The strengthened complete-scene observer test was added after reverting the prototype; all 3 scene_projection tests and core all-target Clippy then passed",
+    "runtime_changes_retained": false,
+    "restored_wasm_sha256": "001166a9d8e1567ae83fb22987dfc7c3beaf5d35f98918cd97329a965cf74c7b"
+  },
+  "evidence_directory": "test-results/projection-buffer-20261019",
+  "evidence_sha256": {
+    "prototype.patch": "7db88d0147c3a2e04b857009962d0001bf56d3bf9bf2357371d27b8d4bff6b0f",
+    "paired-wasm.json": "09a969f3171e9a2b07f1562e924b79b38618a718d16b0476413c247249301981",
+    "state-report.json": "4d8e8cd4d65858414b323b5f194a7ff97a38a86b7132878cda91e7816f414deb"
+  },
+  "logs_sha256": {
+    "projection-buffer-clippy.log": "9c920f9b5723dabde4df69e6f6b504e6098af3d60e850b11931ad69afd9774db",
+    "projection-buffer-final-cli.log": "d1747c3c652cf032bb40f97921869f0093b58550386ccc8f24141838ed76295a",
+    "projection-buffer-final-clippy.log": "de8f51267598f315f0054c200a6c75eb3cfe2fa515d179de085c3383fa3d17ed",
+    "projection-buffer-final-fmt.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "projection-buffer-final-observation-clippy.log": "94dbb0e6b7283de1224804bd27c6df1da6a4857719ab7425cceabe6bcc7219c4",
+    "projection-buffer-final-observation-tests.log": "e83464732f317ad1ee74981d41e6ddc0b13cebcb570b69b3c042f35ef8358d46",
+    "projection-buffer-final-tests.log": "f755e1ac4a77b42a0642a7b96017cc7e34d0e08e9272e8d96b581be33011fad4",
+    "projection-buffer-final-web.log": "921a7069accfb7ee589b0daaf4a1836569dac2613b9a4d627b449566f4e0a618",
+    "projection-buffer-state.log": "683daa679ba14f739894449e8fb30a1c038883f9d60b402fccb2c2283811335e",
+    "projection-buffer-tests-final.log": "db95bb93124176a99a1eb26d4cc5ab1c9131d9cb16f5e7a0a5de71064f4d1b89",
+    "projection-buffer-tests.log": "b18b1f415ed5e13af037744b8b54853cf7d0cd27aecae5711b8ff1be5f4929d3",
+    "projection-buffer-wasm-pairs.log": "065ce6c819e79f9bde4c10d2edd0b71f85dba5420f09c6d9437a1886022061ec",
+    "projection-buffer-web.log": "7e4468edf72fe95a6287b159b7dd061270351a5469adf7fec03a9f46fddc10f6"
+  },
+  "storage": {
+    "release_cleanup": "cargo clean --profile release: removed 1982 files, 1.2 GiB",
+    "sdk_target_after_cleanup": "6.5 GiB",
+    "retained_test_results": "7.2 GiB",
+    "proof_cleanup": {
+      "project": "/Users/alexmeckes/Documents/ChatGPT/gameengine/test-results/desktop-perf-baseline-2/project",
+      "apply": false,
+      "remove": [],
+      "retained_builds": [],
+      "warnings": [],
+      "estimated_reclaim_bytes": 0
+    },
+    "preserved": "Debug CLI, current web/pkg, source fixtures, reports, logs, saves and exports"
+  }
+}

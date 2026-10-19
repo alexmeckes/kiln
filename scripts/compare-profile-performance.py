@@ -12,6 +12,17 @@ import platform
 import statistics
 import subprocess
 
+VALIDATION_CHECKS = (
+    'exact_snapshot_replay', 'scenario_assertions', 'clock_valid', 'provenance_unchanged',
+)
+IDENTITY_FIELDS = (
+    'source', 'catalog_digest', 'application_identity', 'request_digest', 'input_digest',
+)
+TIMING_METRICS = (
+    'tick.total', 'phase.world_validation', 'phase.restore_validation', 'phase.presentation',
+)
+QUANTILES = ('median_ms', 'p95_ms')
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -19,15 +30,49 @@ def digest(path):
 
 def equivalent(left, right):
     for value in (left, right):
-        if value.get('passed') is not True or not all(value.get('validation', {}).get(key) is True
-                for key in ('exact_snapshot_replay', 'scenario_assertions', 'clock_valid', 'provenance_unchanged')):
+        validation = value.get('validation', {})
+        checks_passed = all(validation.get(key) is True for key in VALIDATION_CHECKS)
+        if value.get('passed') is not True or not checks_passed:
             raise ValueError('Profiling assertions, replay, clocks and provenance must pass')
-    for key in ('source', 'catalog_digest', 'application_identity', 'request_digest', 'input_digest'):
+    for key in IDENTITY_FIELDS:
         if left['identity'][key] != right['identity'][key]:
             raise ValueError(f'Workload identity changed: {key}')
     for key in ('workload', 'schedule', 'reference'):
         if left[key] != right[key]:
             raise ValueError(f'Complete reference/workload differs: {key}')
+
+
+def run_profile(binary, project, request, output, expected_digest):
+    """Retain raw output before checking transport and executable identity."""
+    command = [str(binary), 'profile', '--project', str(project.resolve()),
+               '--request', str(request.resolve())]
+    with output.open('w') as stdout, output.with_suffix('.stderr.log').open('w') as stderr:
+        subprocess.run(command, stdout=stdout, stderr=stderr, check=True, timeout=180)
+    envelope = json.loads(output.read_text())
+    if envelope.get('ok') is not True:
+        raise ValueError('Profile transport failed')
+    result = envelope['result']
+    if result['identity']['native_sha256'] != expected_digest:
+        raise ValueError('Profiler did not run the requested retained executable')
+    return result
+
+
+def compare_timings(baseline, candidate):
+    """Positive reductions mean faster; reject nonfinite or unusable samples."""
+    metrics = {}
+    for metric in TIMING_METRICS:
+        metrics[metric] = {}
+        for quantile in QUANTILES:
+            before = baseline['timings'][metric][quantile]
+            after = candidate['timings'][metric][quantile]
+            if not (0 < before < float('inf') and 0 <= after < float('inf')):
+                raise ValueError('Invalid timing sample')
+            metrics[metric][quantile] = {
+                'baseline': before,
+                'candidate': after,
+                'reduction_percent': 100 * (1 - after / before),
+            }
+    return metrics
 
 
 def main():
@@ -53,28 +98,12 @@ def main():
             results = {}
             for side in order:
                 path = args.output / f'{pair}-{side}.json'
-                with path.open('w') as out, path.with_suffix('.stderr.log').open('w') as err:
-                    subprocess.run([str(binaries[side]), 'profile', '--project', str(args.project.resolve()),
-                                    '--request', str(args.request.resolve())],
-                                   stdout=out, stderr=err, check=True, timeout=180)
-                envelope = json.loads(path.read_text())
-                if envelope.get('ok') is not True:
-                    raise ValueError('Profile transport failed')
-                result = envelope['result']
-                if result['identity']['native_sha256'] != report['executables'][side]:
-                    raise ValueError('Profiler did not run the requested retained executable')
+                result = run_profile(binaries[side], args.project, args.request,
+                                     path, report['executables'][side])
                 reference = reference or result
                 equivalent(reference, result)
                 results[side] = result
-            metrics = {}
-            for metric in ('tick.total', 'phase.world_validation', 'phase.restore_validation', 'phase.presentation'):
-                metrics[metric] = {}
-                for quantile in ('median_ms', 'p95_ms'):
-                    before, after = [results[s]['timings'][metric][quantile] for s in ('baseline', 'candidate')]
-                    if not (0 < before < float('inf') and 0 <= after < float('inf')):
-                        raise ValueError('Invalid timing sample')
-                    metrics[metric][quantile] = {'baseline': before, 'candidate': after,
-                                                'reduction_percent': 100 * (1 - after / before)}
+            metrics = compare_timings(results['baseline'], results['candidate'])
             report['pairs'].append({'order': order, 'metrics': metrics})
             print(f'Completed pair {pair + 1}/{args.pairs}', flush=True)
         if digest(args.request) != report['request_sha256'] or any(
@@ -82,7 +111,7 @@ def main():
             raise ValueError('Request or retained executable changed during measurement')
         report['median_paired_reduction_percent'] = {
             metric: {q: statistics.median(pair['metrics'][metric][q]['reduction_percent']
-                                         for pair in report['pairs']) for q in ('median_ms', 'p95_ms')}
+                                         for pair in report['pairs']) for q in QUANTILES}
             for metric in report['pairs'][0]['metrics']}
         report['passed'] = True
     except BaseException as error:
