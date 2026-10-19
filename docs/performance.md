@@ -4,6 +4,40 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Borrowed runtime validation prototype — 2026-10-19
+
+A bounded prototype against `13af922` let opted-in sprite animation validators
+borrow runtime components while preserving complete JSON projection, raw custom
+callbacks and owned decode fallback. Nonfinite sprite values used the original
+JSON decoder to preserve its errors. This was a compatibility-first experiment;
+it did **not** remove scene serialization or wire-number validation.
+
+**The prototype was reverted.** On the existing 165-entity stress fixture, five
+alternating Wasm pairs showed a 1.7% median complete-tick reduction and 2.5%
+validation reduction. Native release showed a **4.5% median tick regression** and
+2.0% p95 regression; four of five native tick medians regressed. The modest Wasm
+result does not justify adopting this additional runtime path.
+
+All paired state comparisons passed. The candidate also passed exact 240-tick
+native/Wasm replay and continuation from tick 120 against both candidate and
+baseline Wasm, plus complete sprite native/Wasm conformance. Focused tests checked
+callback order, owned decode fallback, mutable invalid-state rejection and
+checkpoint recovery. The retained regression compares exact sprite diagnostics
+for finite mutations, signed zero, NaN and both infinities; no runtime API from
+the prototype remains.
+
+These are instrumented local CPU measurements with uncontrolled external
+workstation load, not browser/GPU measurements or universal performance claims.
+Builds and agent-owned benchmarks ran separately. The
+[evidence record](runtime-validation-audit.json) retains paired results, artifact
+hashes and the rejected patch hash. Sources, exports and saves remain in ignored
+local evidence; no new game was created.
+
+The next design question is how to avoid unconditional full scene projection
+while keeping raw custom validators compatible. Borrowing typed values after
+constructing the whole JSON scene did not meet the performance bar. Any follow-up
+should measure projection removal itself before expanding component migrations.
+
 ## Validation and projection audit — 2026-10-19
 
 Three experiments against `8cd61c9` reused the existing 165-entity stress fixture.

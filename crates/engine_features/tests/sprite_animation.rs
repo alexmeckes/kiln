@@ -329,3 +329,46 @@ fn frame_geometry_keeps_sprite_bounds_and_error_precedence() {
         "Texture must be a lowercase SHA256 content ID"
     );
 }
+
+#[test]
+fn runtime_validation_matches_json_for_finite_and_nonfinite_mutations() {
+    fn compare(
+        world: &mut engine_core::EngineWorld,
+        _: &engine_core::TickContext,
+    ) -> Result<(), String> {
+        let registry = demo::builder()?.model_registry().clone();
+        let original = world.get::<SpriteAnimation>(demo::ACTOR).unwrap().clone();
+        let frame = original.frames.keys().next().unwrap().clone();
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, -0.0, 0.5] {
+            world
+                .get_mut::<SpriteAnimation>(demo::ACTOR)
+                .unwrap()
+                .frames
+                .get_mut(&frame)
+                .unwrap()
+                .pivot[0] = value;
+            let errors = world.scene()?.validate_with_registry(&registry);
+            let expected = if errors.is_empty() {
+                Ok(())
+            } else {
+                Err(serde_json::to_string(&errors).unwrap())
+            };
+            assert_eq!(
+                world.validate(),
+                expected,
+                "Exact diagnostics for pivot {value}"
+            );
+        }
+        *world.get_mut::<SpriteAnimation>(demo::ACTOR).unwrap() = original;
+        Ok(())
+    }
+    let mut builder = demo::builder().unwrap();
+    builder
+        .add_system(
+            engine_core::SystemDescriptor::new("test.validation_equivalence"),
+            compare,
+        )
+        .unwrap();
+    let mut run = builder.build(demo::scene(), 7).unwrap();
+    run.step(InputState::default()).unwrap();
+}
