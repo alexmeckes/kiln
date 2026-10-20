@@ -1,7 +1,7 @@
 # Renderer extensibility
 
 Rendering accepts sampled presentation data and cannot step or mutate a game.
-`engine.render_pipeline@1` configures post-processing and additional camera views;
+`engine.render_pipeline@1` configures the authored [scene environment](materials-lighting.md#scene-environment-and-visual-primitives), post-processing and additional camera views;
 `engine.surface@1` binds an immutable material-program asset to a mesh, primitive,
 sprite or tilemap. These components are authored and checkpointed like other
 components. GPU allocations, compilation outcomes and capability fallbacks are

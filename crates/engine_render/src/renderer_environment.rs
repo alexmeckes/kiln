@@ -139,7 +139,7 @@ pub(super) fn frame(entities: &[RenderEntity]) -> Result<Frame<'_>, String> {
             v.validate()?;
             if e.mesh_id.is_none()
                 && e.terrain.is_none()
-                && !["box", "sphere"].contains(&e.kind.as_str())
+                && !["box", "sphere", "capsule", "cylinder", "ring"].contains(&e.kind.as_str())
             {
                 return Err("Lightmap requires3D geometry".into());
             }

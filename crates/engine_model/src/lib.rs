@@ -52,9 +52,9 @@ mod render_extension_validation;
 pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
 mod render_pipeline;
 pub use render_pipeline::{
-    BloomSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS, MAX_SURFACE_PARAMETERS,
-    PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera, SurfaceDefinition,
-    TransparencyMode, ViewProjection,
+    BloomSettings, EnvironmentSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS,
+    MAX_SURFACE_PARAMETERS, PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera,
+    SurfaceDefinition, TransparencyMode, ViewProjection,
 };
 mod physics_authoring;
 mod validation;
@@ -490,6 +490,9 @@ struct Shape {
 enum ShapeKind {
     Box,
     Sphere,
+    Capsule,
+    Cylinder,
+    Ring,
 }
 
 #[derive(Deserialize)]
@@ -561,10 +564,10 @@ fn legacy_catalog() -> Value {
                 }
             },
             SHAPE: {
-                "description":"Primitive visual geometry; scale supplies its dimensions.",
+                "description":"Centered visual geometry with UV0. Box/sphere diameter 1; Y-axis cylinder radius .5 height 1; capsule radius .25 straight .5; Y-axis torus ring major radius .35 tube .15. Scale supplies dimensions; colliders are separate.",
                 "requires":[TRANSFORM],
                 "fields": {
-                    "kind":{"type":"string", "enum":["box", "sphere"]},
+                    "kind":{"type":"string", "enum":["box", "sphere", "capsule", "cylinder", "ring"]},
                     "color":{"type":"number_array", "length":3, "minimum":0, "maximum":1, "finite":true, "order":"RGB"}
                 }
             },

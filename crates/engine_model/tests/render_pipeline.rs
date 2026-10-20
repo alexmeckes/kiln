@@ -162,3 +162,55 @@ fn weighted_transparency_is_explicit_and_survives_roundtrip() {
         source
     );
 }
+
+#[test]
+fn authored_environment_is_bounded_and_roundtrips() {
+    let source = json!({"environment":{"light_direction":[0,1,0],"light_color":[12,4,1],"ambient":[0.5,0.3,0.2],"clear_color":[1,0,0],"fog_color":[0.4,0.5,0.6],"fog_density":0.2,"exposure":2,"shadows":false}});
+    assert!(valid(&source));
+    let pipeline = RenderPipeline::parse_value(source).unwrap();
+    assert_eq!(
+        pipeline,
+        RenderPipeline::parse_value(serde_json::to_value(&pipeline).unwrap()).unwrap()
+    );
+    for environment in [
+        json!({"light_direction":[0,0,0]}),
+        json!({"light_direction":[0.00099999999999,0,0]}),
+        json!({"clear_color":[1.000000001,0,0]}),
+        json!({"ambient":[101,0,0]}),
+        json!({"exposure":0}),
+        json!({"fog_density":1.000000001}),
+        json!({"shadows":1}),
+        json!({"unknown":true}),
+    ] {
+        assert!(!valid(&json!({"environment":environment})), "{environment}");
+    }
+    assert!(valid(&json!({"environment":{}})));
+    let endpoint = RenderPipeline::parse_value(
+        json!({"environment":{"exposure":0.01,"light_direction":[0.001,0,0]}}),
+    )
+    .unwrap();
+    assert_eq!(
+        endpoint,
+        RenderPipeline::parse_value(serde_json::to_value(&endpoint).unwrap()).unwrap()
+    );
+}
+
+#[test]
+fn curved_primitives_admit_only_registered_kinds() {
+    let registry = builtin_registry();
+    for kind in ["capsule", "cylinder", "ring"] {
+        assert!(
+            registry
+                .validate_component("engine.shape@1", &json!({"kind":kind,"color":[1,0,0]}))
+                .is_empty()
+        );
+    }
+    assert!(
+        !registry
+            .validate_component(
+                "engine.shape@1",
+                &json!({"kind":"torus_typo","color":[1,0,0]})
+            )
+            .is_empty()
+    );
+}

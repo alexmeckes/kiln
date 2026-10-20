@@ -228,6 +228,7 @@ struct Asset {
 enum Geometry {
     Cube,
     Sphere,
+    Curved(String),
     Asset(String, usize),
     Morphed(String, usize, String),
     Terrain(String, usize),
@@ -396,6 +397,7 @@ pub struct SceneRenderer {
     line_buffer: wgpu::Buffer,
     cube: Mesh,
     sphere: Mesh,
+    curved: BTreeMap<String, Mesh>,
     assets: BTreeMap<String, Asset>,
     terrain_meshes: BTreeMap<String, Vec<Mesh>>,
     terrain_active: BTreeSet<String>,
@@ -413,6 +415,7 @@ pub struct SceneRenderer {
     shadow_size: u32,
     grid: bool,
     gizmos: bool,
+    clear_color: [f32; 3],
     shadows: bool,
     light_direction: Vec3,
     light_color: Vec3,
@@ -906,6 +909,23 @@ impl SceneRenderer {
             0.65,
             0.0,
         );
+        let curved = ["capsule", "cylinder", "ring"]
+            .into_iter()
+            .map(|kind| {
+                let (v, i) = primitives::curved_geometry(kind);
+                (
+                    kind.to_string(),
+                    mesh(
+                        &device,
+                        v,
+                        i.into_iter().map(u32::from).collect(),
+                        [1.; 3],
+                        0.65,
+                        0.,
+                    ),
+                )
+            })
+            .collect();
         let instance_capacity = 256;
         let instance_buffer = instance_buffer(&device, instance_capacity);
         let line_buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -918,7 +938,7 @@ impl SceneRenderer {
             "backend":format!("{:?}",info.backend), "adapter":info.name, "requested_backend":backend,
             "renderer":"Rust / wgpu 30.0.1", "profile":"scene renderer",
             "max_texture_dimension":max_dimension, "instancing":true, "depth_buffer":true,
-            "meshes":["box","sphere","GLB static triangle primitives","GLB weighted skinned primitives"],
+            "meshes":["box","sphere","capsule","cylinder","ring","GLB static triangle primitives","GLB weighted skinned primitives"],
             "lighting":"GGX metallic/roughness + directional + ambient + 16 authored point/spot/rect lights",
             "shadows":true, "shadow_map_size":shadow_size, "shadow_filter":"four-tap comparison PCF",
             "tone_mapping":"ACES approximation", "fog":"exponential squared",
@@ -1017,6 +1037,7 @@ impl SceneRenderer {
             line_buffer,
             cube,
             sphere,
+            curved,
             assets: BTreeMap::new(),
             terrain_meshes: BTreeMap::new(),
             terrain_active: BTreeSet::new(),
@@ -1035,6 +1056,7 @@ impl SceneRenderer {
             shadow_size,
             grid: true,
             gizmos: true,
+            clear_color: [0.04, 0.055, 0.08],
             shadows: true,
             light_direction: Vec3::new(-0.5, 0.8, 0.35).normalize(),
             light_color: Vec3::new(4.8, 4.5, 4.1),
@@ -1387,9 +1409,12 @@ impl SceneRenderer {
         if entities
             .iter()
             .any(|e| e.active && (e.sprite.is_some() || e.tilemap.is_some()))
-            && !entities
-                .iter()
-                .any(|e| e.active && (e.mesh_id.is_some() || e.kind == "box" || e.kind == "sphere"))
+            && !entities.iter().any(|e| {
+                e.active
+                    && (e.mesh_id.is_some()
+                        || ["box", "sphere", "capsule", "cylinder", "ring"]
+                            .contains(&e.kind.as_str()))
+            })
         {
             self.camera.perspective = false;
             self.camera.flat_2d = true;
@@ -2109,6 +2134,23 @@ impl SceneRenderer {
                         })
                         .min_by(f32::total_cmp)
                 })
+            } else if ["capsule", "cylinder", "ring"].contains(&entity.kind.as_str()) {
+                let geometry = &self.curved[&entity.kind];
+                geometry
+                    .triangles
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter_map(|t| {
+                        skin::ray_triangle(
+                            o,
+                            d,
+                            Vec3::from_array(geometry.cpu_vertices[t[0] as usize].position),
+                            Vec3::from_array(geometry.cpu_vertices[t[1] as usize].position),
+                            Vec3::from_array(geometry.cpu_vertices[t[2] as usize].position),
+                        )
+                    })
+                    .min_by(f32::total_cmp)
             } else if entity.kind == "sphere" {
                 ray_sphere(o, d)
             } else if entity.kind == "box" {
@@ -2884,6 +2926,29 @@ impl SceneRenderer {
             .ok_or_else(|| {
                 error("Render configuration is not prepared; await prepare_scene_render_pipeline before candidate admission")
             })?;
+        // Authored settings belong to this draw only. Restore host defaults even
+        // when a view fails, so later scenes cannot inherit a removed owner.
+        let host_environment = (
+            self.light_direction,
+            self.light_color,
+            self.ambient,
+            self.fog_color,
+            self.clear_color,
+            self.exposure,
+            self.fog_density,
+            self.shadows,
+        );
+        if let Some(environment) = &config.environment {
+            self.light_direction =
+                Vec3::from_array(environment.light_direction.map(|value| value as f32)).normalize();
+            self.light_color = Vec3::from_array(environment.light_color.map(|value| value as f32));
+            self.ambient = Vec3::from_array(environment.ambient.map(|value| value as f32));
+            self.fog_color = Vec3::from_array(environment.fog_color.map(|value| value as f32));
+            self.clear_color = environment.clear_color.map(|value| value as f32);
+            self.exposure = environment.exposure as f32;
+            self.fog_density = environment.fog_density as f32;
+            self.shadows = environment.shadows;
+        }
         let primary_camera = self.camera.clone();
         let primary_flags = (self.grid, self.gizmos);
         self.active_hdr = prepared.hdr;
@@ -2927,6 +2992,16 @@ impl SceneRenderer {
             )?;
             Ok(())
         })();
+        (
+            self.light_direction,
+            self.light_color,
+            self.ambient,
+            self.fog_color,
+            self.clear_color,
+            self.exposure,
+            self.fog_density,
+            self.shadows,
+        ) = host_environment;
         self.camera = primary_camera;
         self.grid = primary_flags.0;
         self.gizmos = primary_flags.1;
@@ -3095,7 +3170,9 @@ impl SceneRenderer {
             } else {
                 Some((asset.min, asset.max))
             }
-        } else if entity.kind == "box" || entity.kind == "sphere" {
+        } else if let Some(geometry) = self.curved.get(&entity.kind) {
+            Some(geometry.local_bounds)
+        } else if ["box", "sphere"].contains(&entity.kind.as_str()) {
             Some((Vec3::splat(-0.5), Vec3::splat(0.5)))
         } else {
             None
@@ -3210,6 +3287,7 @@ impl SceneRenderer {
         match key {
             Geometry::Cube => &self.cube,
             Geometry::Sphere => &self.sphere,
+            Geometry::Curved(kind) => &self.curved[kind],
             Geometry::Terrain(id, tier) => &self.terrain_meshes[id][*tier],
             Geometry::Asset(id, index) | Geometry::Morphed(id, index, _) => {
                 &self.assets[id].parts[*index]
@@ -3444,6 +3522,7 @@ impl SceneRenderer {
                     match receiver.kind.as_str() {
                         "box" => Geometry::Cube,
                         "sphere" => Geometry::Sphere,
+                        "capsule" | "cylinder" | "ring" => Geometry::Curved(receiver.kind.clone()),
                         _ => return Err(error("Decal receiver has no supported geometry")),
                     }
                 };
@@ -3547,7 +3626,7 @@ impl SceneRenderer {
                 environment.select(entity_matrix(e).transform_point3(Vec3::ZERO));
             if e.mesh_id.is_some()
                 || e.terrain.is_some()
-                || ["box", "sphere"].contains(&e.kind.as_str())
+                || ["box", "sphere", "capsule", "cylinder", "ring"].contains(&e.kind.as_str())
             {
                 self.environment_receipts.push(serde_json::json!({"entity":e.id,"environment":selected_environment.map(|v|v.entity),"lightmap":e.lightmap.as_ref().map(|v| &v.texture)}));
             }
@@ -3710,6 +3789,7 @@ impl SceneRenderer {
                     match e.kind.as_str() {
                         "box" => Geometry::Cube,
                         "sphere" => Geometry::Sphere,
+                        "capsule" | "cylinder" | "ring" => Geometry::Curved(e.kind.clone()),
                         _ => continue,
                     }
                 };
@@ -3724,7 +3804,7 @@ impl SceneRenderer {
                     .any(|(map, transform)| *map != TextureKey::White && transform.tex_coord == 1)
                 {
                     return Err(error(
-                        "Generated box/sphere geometry has UV0 only; authored maps cannot select UV1",
+                        "Generated primitive geometry has UV0 only; authored maps cannot select UV1",
                     ));
                 }
                 let mut instance = Instance::new(e, e.color, e.roughness, e.metallic);
@@ -4115,9 +4195,9 @@ impl SceneRenderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_channel(0.04),
-                            g: clear_channel(0.055),
-                            b: clear_channel(0.08),
+                            r: clear_channel(f64::from(self.clear_color[0])),
+                            g: clear_channel(f64::from(self.clear_color[1])),
+                            b: clear_channel(f64::from(self.clear_color[2])),
                             a: 1.,
                         }),
                         store: wgpu::StoreOp::Store,

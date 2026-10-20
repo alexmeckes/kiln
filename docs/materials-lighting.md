@@ -25,7 +25,7 @@ Its optional channels are:
 | `double_sided`               | false     | Draw both sides, flipping the shading normal on the back face                       |
 
 An authored material replaces the complete imported primitive material. Each texture selects UV0 or UV1 and an optional independent transform;
-boxes and spheres provide generated UV0 only. Mapped imported primitives must
+generated primitives provide UV0 only. Mapped imported primitives must
 supply the selected coordinate set. Discover field diagnostics and bounds with `engine schema`, import
 image bytes through the project asset operation, then use guarded scene edits.
 
@@ -131,3 +131,31 @@ add a production mutation bridge or claim artistic quality or performance.
 The retained [acceptance record](materials-lighting-acceptance.json) includes both
 actual backends, 44 material/gallery captures plus two bootstrap captures, exact
 unchanged state pairs, the corrected derivative-frame defect, and all prior runs.
+
+## Scene environment and visual primitives
+
+Set `engine.render_pipeline@1.environment` on the scene's single active pipeline
+owner to author the directional sun, ambient term, fog, background and shadows:
+
+```json
+{"environment":{"light_direction":[-0.5,0.8,0.35],"light_color":[4.8,4.5,4.1],"ambient":[0.25,0.3,0.38],"fog_color":[0.08,0.12,0.18],"fog_density":0.003,"clear_color":[0.04,0.055,0.08],"exposure":1,"shadows":true}}
+```
+
+Fields default independently to those shown. Direction points toward the sun and
+is normalized by the renderer; its finite components lie in -1..1 and its length
+must be at least 0.001. Light and ambient RGB are linear 0..100. Fog RGB is linear
+0..1; clear RGB is sRGB 0..1. Fog density is 0..1, exposure is 0.01..20 and multiplies
+`post.exposure`. `shadows` controls directional and local shadow sampling. These
+settings affect every authored view. Omitting `environment` preserves the host's
+editor settings; removing an authored owner cannot leak its settings into another
+scene. Settings are presentation data and do not alter simulation lighting queries.
+
+`engine.shape@1.kind` additionally accepts `capsule`, `cylinder` and `ring`.
+All are centered at their entity origin and use local Y as their axis. Cylinder
+radius is 0.5 and height is 1. Capsule radius is 0.25 with a 0.5 straight section
+(total height 1). Ring is a torus with major radius 0.35 and tube radius 0.15
+(outer diameter 1, inner diameter 0.4, height 0.3). Entity transforms set size and
+orientation. Fixed bounded tessellation supplies normals and UV0; these shapes
+support the same material, shadow, decal and lightmap paths as boxes/spheres.
+Picking intersects their actual triangles, including the ring's empty center.
+Visual shapes do not create colliders; author physics components separately.

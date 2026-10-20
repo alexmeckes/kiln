@@ -83,7 +83,11 @@ pub fn scene(audio: &str) -> Scene {
  BUTTON:{"label":"Native button","parent":null,"components":{"engine.ui@1":{"kind":"button","text":"Confirm","rect":[20,70,180,42],"font_size":20,"background":[0.15,0.25,0.45,1],"action":"confirm"}}},
  LABEL:{"label":"Native status","parent":null,"components":{"engine.ui@1":{"text":"Native fixture — A/D move, P pause, F5 save, F9 load","rect":[20,16,600,42],"font_size":18,"background":[0.04,0.05,0.09,0.9],"binding":{"resource":OBSERVATIONS,"pointer":"/confirmations","format":"Confirmations: {value}"}}}},
  AUDIO:{"label":"Native PCM tone","parent":null,"components":{"engine.audio_source@1":{"asset":audio,"gain":0.08,"looped":true,"spatial":false,"autoplay":true,"duration_ticks":60}}},
- "cb000000-0000-4000-8000-000000000006":{"label":"Orthographic follow camera","parent":null,"components":{"engine.follow_camera@1":{"target":MOVING,"projection":"orthographic","ortho_height":12,"distance":15}}}
+ "cb000000-0000-4000-8000-000000000006":{"label":"Orthographic follow camera","parent":null,"components":{"engine.follow_camera@1":{"target":MOVING,"projection":"orthographic","ortho_height":12,"distance":15}}},
+ "cb000000-0000-4000-8000-000000000007":{"label":"Authored presentation environment","parent":null,"components":{"engine.render_pipeline@1":{"environment":{"light_direction":[-0.5,0.8,0.35],"light_color":[4.8,4.5,4.1],"ambient":[0.25,0.3,0.38],"fog_color":[0.08,0.12,0.18],"clear_color":[0.04,0.055,0.08],"exposure":1,"fog_density":0.003,"shadows":true}}}},
+ "cb000000-0000-4000-8000-000000000008":{"label":"Capsule visual","parent":null,"components":{"engine.transform3d@1":{"translation":[-3,1,0],"rotation":[0,0,0,1],"scale":[1,2,1]},"engine.shape@1":{"kind":"capsule","color":[0.2,0.8,0.4]}}},
+ "cb000000-0000-4000-8000-000000000009":{"label":"Cylinder visual","parent":null,"components":{"engine.transform3d@1":{"translation":[3,1,0],"rotation":[0,0,0,1],"scale":[1,2,1]},"engine.shape@1":{"kind":"cylinder","color":[0.8,0.6,0.2]}}},
+ "cb000000-0000-4000-8000-000000000010":{"label":"Ring visual","parent":null,"components":{"engine.transform3d@1":{"translation":[0,0,2],"rotation":[0,0,0,1],"scale":[2,2,2]},"engine.shape@1":{"kind":"ring","color":[0.6,0.3,0.9]}}}
  }})).unwrap()
 }
 pub fn replay(scene_json: &str, trace_json: &str) -> Result<Value, String> {

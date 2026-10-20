@@ -1808,3 +1808,56 @@ fn rectangular_emitters_use_world_orientation_four_shadow_origins_and_capacity()
     entity.light.as_mut().unwrap().area_size = [0., 1.];
     assert!(lighting::extract(&[entity]).is_err());
 }
+
+#[test]
+fn curved_primitives_have_outward_triangles_and_geometric_holes() {
+    for kind in ["capsule", "cylinder", "ring"] {
+        let (vertices, indices) = primitives::curved_geometry(kind);
+        assert!(vertices.len() < u16::MAX as usize);
+        for vertex in &vertices {
+            let normal = Vec3::from_array(vertex.normal);
+            assert!((normal.length() - 1.).abs() < 1e-5);
+            assert!(
+                vertex
+                    .position
+                    .iter()
+                    .all(|x| x.is_finite() && x.abs() <= 0.500001)
+            );
+            assert!(vertex.uv.iter().all(|x| (0. ..=1.).contains(x)));
+        }
+        for tri in indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|i| &vertices[i as usize]);
+            let cross = (Vec3::from_array(b.position) - Vec3::from_array(a.position))
+                .cross(Vec3::from_array(c.position) - Vec3::from_array(a.position));
+            assert!(
+                cross.dot(
+                    Vec3::from_array(a.normal)
+                        + Vec3::from_array(b.normal)
+                        + Vec3::from_array(c.normal)
+                ) >= -1e-7,
+                "{kind}"
+            );
+        }
+        let hit = |x: f32, z: f32| {
+            indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter_map(|tri| {
+                    let [a, b, c] = tri.map(|i| Vec3::from_array(vertices[i as usize].position));
+                    skin::ray_triangle(Vec3::new(x, 2., z), -Vec3::Y, a, b, c)
+                })
+                .min_by(f32::total_cmp)
+        };
+        if kind == "ring" {
+            assert!(
+                hit(0., 0.).is_none(),
+                "ring hole must not pick a bounding box"
+            );
+            assert!(hit(0.35, 0.).is_some());
+        } else {
+            assert!(hit(0., 0.).is_some());
+            assert!(hit(0.49, 0.49).is_none());
+        }
+    }
+}
