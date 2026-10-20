@@ -54,7 +54,7 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | R18 | CLI exit status | Verified: CLI failed assertions exit nonzero while preserving structured result; MCP/HTTP transport envelopes unchanged. |
 | R19 | First build profile | Verified: implicit first build selects dev; explicit release preserved. |
 | R20 | New template discovery | Implemented: new --help exposes scene/game template choices. |
-| R21 | Whole-world tick validation | Pending |
+| R21 | Whole-world tick validation | Partial: validation-only asset-reference traversal eliminates discarded owned lists while preserving complete validation and shared budgets. 32/512-reference isolated dev medians improve 25.05→19.87 / 405.34→335.10 µs. Whole-tick gains are not established; all four surface workload checkpoints match. |
 | R22 | Lifecycle batching and empty no-op | Partial: empty spawn batch is immediate no-op; normal batch rollback tests pass. Structural scaling remains pending. |
 | R23 | Runtime prefab/query ergonomics | Implemented: borrowed model_registry, stable iter and iter_pair APIs; spawn_batch regressions pass. |
 | R24 | Visual validation guidance | Added guidance on visibility/activation, valid visual bounds and quarantine; no validation bypass. |

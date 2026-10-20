@@ -407,3 +407,57 @@ fn entity_errors_preserve_escaped_component_prefixes() {
         expected
     );
 }
+
+#[test]
+fn validation_only_walk_matches_collected_errors_and_shared_entity_limits() {
+    let declarations = vec![declaration(
+        AssetKind::Texture,
+        vec![Path::field("items"), Path::array_items(4096)],
+    )];
+    let mut registry = registry(declarations.clone());
+    register(&mut registry, "demo.more_assets@1");
+    registry
+        .register_component_asset_references("demo.more_assets@1", declarations)
+        .unwrap();
+    for value in [
+        json!({"items":[]}),
+        json!({"items":[hash(), hash()]}),
+        json!({"items":[hash(), "invalid"]}),
+        json!({"items":null}),
+        json!({}),
+        json!({"items":vec![hash();4097]}),
+    ] {
+        assert_eq!(
+            registry.validate_component(COMPONENT, &value),
+            registry
+                .component_asset_references(COMPONENT, &value)
+                .err()
+                .unwrap_or_default()
+        );
+    }
+    for count in [2048, 2049] {
+        let mut source = entity(json!({"items":vec![hash();count]}));
+        source.components.insert(
+            "demo.more_assets@1".into(),
+            json!({"items":vec![hash();count]}),
+        );
+        let expected = registry
+            .entity_asset_references(&source)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut diagnostic| {
+                diagnostic.path = format!("/entities/{ENTITY}{}", diagnostic.path);
+                diagnostic
+            })
+            .collect::<Vec<_>>();
+        let scene = Scene {
+            schema_version: 1,
+            id: "10000000-0000-4000-8000-000000000001".into(),
+            label: "Reference budgets".into(),
+            entities: BTreeMap::from([(ENTITY.into(), source)]),
+        };
+        assert_eq!(scene.validate_with_registry(&registry), expected);
+        assert_eq!(expected.is_empty(), count == 2048);
+    }
+}

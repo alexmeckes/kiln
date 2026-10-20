@@ -279,7 +279,7 @@ impl Scene {
             // One shared budget covers all component selectors on this entity.
             // Unknown components already have precise diagnostics above.
             if entity.components.keys().all(|name| registry.contains(name))
-                && let Err(errors) = registry.entity_asset_references(entity)
+                && let Err(errors) = registry.validate_entity_asset_references(entity)
             {
                 diagnostics.extend(errors.into_iter().map(|mut error| {
                     error.path = format!("{path}{}", error.path);
@@ -820,7 +820,7 @@ impl ComponentRegistry {
             )];
         };
         let mut diagnostics = (spec.validate)(value, "");
-        if let Err(errors) = self.component_asset_references(name, value) {
+        if let Err(errors) = self.validate_component_asset_references(name, value) {
             diagnostics.extend(errors);
         }
         diagnostics

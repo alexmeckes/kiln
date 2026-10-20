@@ -1561,3 +1561,24 @@ The complete resulting mixer-state hash is unchanged:
 `d8d0169c816865099f38fe59c0ce819605132a47c4d259d96e9191adb3c050a0`.
 The private source cache has an empty saved payload and requires fresh admission
 after restore; source/state edits still undergo validation.
+
+### Validation-only asset-reference traversal (2026-10-20)
+
+Scene and component validation now share the dependency resolver without allocating
+owned reference lists that validation immediately discards. Export, reimport and
+queries still collect the complete sorted lists. Both paths visit the same values,
+validate hashes and shapes, and enforce the same shared entity limits and errors.
+No validator is skipped and no result is cached across ticks.
+
+The dev-profile, same-process alternating comparison measured collection versus
+validation-only traversal at 1.016 → 0.922 µs for one reference, 25.045 → 19.867 µs
+for 32 references, and 405.336 → 335.098 µs for 512 references. Each median uses
+12 samples of 1,000 calls. This isolates reference resolution; it is not a whole
+frame or release-build claim. The 260/1,000-entity surface full-tick fixture retained
+identical checkpoint checksums in all four cases; its small timing differences
+are insufficient to claim an overall tick improvement.
+
+```sh
+cargo run -p engine_model --example asset_reference_validation_bench --locked
+cargo test -p engine_model --test asset_references --locked
+```
