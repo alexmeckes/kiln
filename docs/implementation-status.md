@@ -29,6 +29,10 @@ world, device or export acceptance; reports enumerate unchecked scope.
 
 [Core primitives](core-primitives.md) provide bounded typed next-boundary message channels with independent retained subscriber cursors and incarnation cleanup; inherited activation with explicit system/query gates and physics/playback adapters; atomic world-preserving TRS reparenting; and composed runtime queries with serialized change baselines. Complete native/Wasm continuation and a real-browser paused save/load fixture cover their composition. Custom plugins must adopt activation; query observations are explicit full-entity comparisons, not incremental dirty indexes.
 
+[Pointer input](pointer-input.md) provides recorded camera rays and explicit
+world-plane action bindings on browser and native desktop. Legacy XY pointer
+bindings remain 2D-only; mobile cursor rays and pointer lock are not implemented.
+
 [Input contexts](input-contexts.md) add opt-in scene-local stack routing, modal/selective consumption, shared held/pressed/released observations and bounded expiring press queues. Context owners use incarnation tokens; saves retain raw/routed history and buffers. Browser capture resets enter the deterministic input tape and require held controls to release. Contexts do not unpause simulation or route DOM widget edits; gamepad browser evidence uses controlled samples rather than physical hardware.
 
 The opt-in [controllable character recipe](controllable-character.md) composes a

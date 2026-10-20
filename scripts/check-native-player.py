@@ -269,6 +269,9 @@ def check_native_behavior(native):
     check(all(item['operation']['input']['actions'].get('pointer_x', 0) == 0
               for item in trace if item['operation']['op'] == 'step'),
           'A 3D camera must not produce a world-XY PointerAxis value')
+    check(any(abs(item['operation']['input']['actions'].get('aim_x', 0)) > 0.01
+              for item in trace if item['operation']['op'] == 'step'),
+          'A 3D camera must map the real outside-UI cursor onto its authored XZ plane')
     paused_checks = 0
     load_checks = 0
     for index, item in enumerate(trace[:-1]):

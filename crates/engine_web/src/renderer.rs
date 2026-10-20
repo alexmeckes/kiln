@@ -176,6 +176,11 @@ impl ArenaRenderer {
         self.renderer.frame_bounds(min_json, max_json)
     }
 
+    pub fn pointer_ray(&self, nx: f32, ny: f32) -> Result<String, JsValue> {
+        serde_json::to_string(&self.renderer.pointer_ray(nx, ny)?)
+            .map_err(|error| JsValue::from_str(&error.to_string()))
+    }
+
     pub fn ground_point(&self, nx: f32, ny: f32, plane_y: f32) -> Result<String, JsValue> {
         self.renderer.ground_point(nx, ny, plane_y)
     }

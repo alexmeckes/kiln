@@ -138,6 +138,7 @@ const gameHost = new GameHost(canvas, $('game-ui'), {
     notify(`Sound warning: ${error.message}`, true);
   },
   assetUrl: (id) => (state.connected ? `/assets/${id}` : `./assets/${id}`),
+  pointerRay: (x, y) => (state.renderer ? JSON.parse(state.renderer.pointer_ray(x, y)) : null),
   pointerWorld: (x, y) =>
     state.renderer && JSON.parse(state.renderer.camera_json()).projection === '2d'
       ? JSON.parse(state.renderer.screen_to_world_2d(x, y, 0))

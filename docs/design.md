@@ -411,7 +411,8 @@ M0 freezes a machine-readable minimum compatibility contract. The initial propos
 Backend selection probes actual capabilities and handles adapter or device creation failure. A dual-profile export may contain separate Wasm payloads and fetch only the selected variant. A project declares its minimum profile. If fallback is unavailable or insufficient, the page presents a clear unsupported-device message. There is no silent substitution of gameplay behavior to make a render profile pass.
 
 Current input bounds: the browser and native desktop players expose a world XY
-pointer only for a 2D camera. This is not a 3D aiming ray or ground-plane cursor.
+pointer only for a 2D camera. A separate recorded camera ray and explicit
+`pointer_plane_axis` bindings support 3D plane aiming; see [pointer input](pointer-input.md).
 Unlocked mouse deltas and wheel observations are available; the
 pointer-lock responsibility below remains design intent, not an implemented
 player API. See implementation status and the input contract before relying on it.

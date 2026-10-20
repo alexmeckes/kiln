@@ -254,8 +254,7 @@ impl Player {
             engine.presentation_ref(),
             engine_features::follow_camera_view(engine.world())?,
         );
-        let available = self.renderer.is_camera_2d()
-            && self.pointer_seen
+        let available = self.pointer_seen
             && self.focused
             && self.visible
             && !self.ui.pointer_captured()
@@ -263,7 +262,7 @@ impl Player {
             && self.pointer[1] >= 0.
             && self.pointer[0] < self.size[0] as f32
             && self.pointer[1] < self.size[1] as f32;
-        let point = if available {
+        let point = if available && self.renderer.is_camera_2d() {
             self.renderer
                 .screen_to_world_2d(
                     self.pointer[0] / self.size[0] as f32,
@@ -284,7 +283,16 @@ impl Player {
         };
         // A failed/nonplanar projection explicitly releases the old observation.
         // Recompute even without CursorMoved: the camera can move every tick.
-        self.input.pointer_world(point)
+        self.input.pointer_world(point)?;
+        let ray = if available {
+            self.renderer.pointer_ray(
+                self.pointer[0] / self.size[0] as f32,
+                self.pointer[1] / self.size[1] as f32,
+            )?
+        } else {
+            None
+        };
+        self.input.pointer_ray(ray)
     }
 
     fn step(&mut self, record: bool) -> Result<()> {
@@ -1009,6 +1017,7 @@ impl HostLoop {
             WindowEvent::CursorLeft { .. } => {
                 self.player.pointer_seen = false;
                 self.player.input.pointer_world(None)?;
+                self.player.input.pointer_ray(None)?;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.player.physical_clicks += 1;

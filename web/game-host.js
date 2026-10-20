@@ -13,6 +13,7 @@ export class GameHost extends AudioDevice {
       onAudioError = () => {},
       assetUrl = (id) => `./assets/${id}`,
       pointerWorld = () => null,
+      pointerRay = () => null,
       inspectAudio = null,
       decodeFlac = null,
       decodeCompressed = null,
@@ -26,7 +27,9 @@ export class GameHost extends AudioDevice {
     this.onError = onError;
     this.assetUrl = assetUrl;
     this.pointerWorld = pointerWorld;
+    this.pointerRay = pointerRay;
     this.pointer = null;
+    this.ray = null;
     this.pointerCanvas = null;
     this.captureResetPending = false;
     this.pointerButtons = new Set();
@@ -96,9 +99,15 @@ export class GameHost extends AudioDevice {
       this.buttons.clear();
       this.pointerButtons.clear();
       this.pointer = null;
+      this.ray = null;
       this.pointerCanvas = null;
     });
     canvas.addEventListener('lostpointercapture', () => this.buttons.clear());
+    canvas.addEventListener('pointerleave', () => {
+      this.pointerCanvas = null;
+      this.pointer = null;
+      this.ray = null;
+    });
     canvas.addEventListener('pointermove', (event) => {
       if (this.enabled && !event.defaultPrevented) {
         this.updatePointer(event);
@@ -157,13 +166,16 @@ export class GameHost extends AudioDevice {
   refreshPointer() {
     if (!this.enabled || !this.pointerCanvas) {
       this.pointer = null;
+      this.ray = null;
       return;
     }
     try {
       const point = this.pointerWorld(...this.pointerCanvas);
       this.pointer = point && point.slice(0, 2).every(Number.isFinite) ? point.slice(0, 2) : null;
+      this.ray = this.pointerRay(...this.pointerCanvas);
     } catch (error) {
       this.pointer = null;
+      this.ray = null;
       this.onError(error);
     }
   }
@@ -209,6 +221,7 @@ export class GameHost extends AudioDevice {
     this.buttons.clear();
     this.pointerButtons.clear();
     this.pointer = null;
+    this.ray = null;
     this.delta = [0, 0];
     this.wheel = 0;
     this.pulses = {};
@@ -251,6 +264,7 @@ export class GameHost extends AudioDevice {
       ).filter((code) => !this.ui.capturesKey(code)),
       mouse_buttons: [...new Set([...this.buttons, ...this.pointerButtons])],
       pointer_world: this.pointer,
+      pointer_ray: this.ray,
       mouse_delta: [...this.delta],
       wheel: this.wheel,
       gamepads: pads,

@@ -25,7 +25,8 @@ fixed-angle top-down or isometric view, use `"orthographic"`:
 aspect determines horizontal extent. Distance places the eye and affects
 clipping/obstruction, but does not zoom an orthographic camera. `near` and `far`
 apply to both projections. An orthographic 3D camera remains a 3D camera: it does
-not enable the XY world-pointer input intended for `engine.camera2d@1`.
+not enable the XY world-pointer input intended for `engine.camera2d@1`. Use
+[explicit pointer-plane bindings](pointer-input.md) for XZ or other 3D aiming planes.
 
 The optional physics obstruction bridge sweeps the configured sphere toward the
 eye. It does not sweep the entire orthographic viewing rectangle. A missing

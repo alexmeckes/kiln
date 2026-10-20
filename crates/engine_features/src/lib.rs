@@ -360,6 +360,14 @@ fn descriptor(name: &str) -> Value {
                                     "min": "finite world minimum [-10000,10000]",
                                     "max": "finite world maximum greater than minimum; normalized to [-1,1]"
                                 },
+                                "pointer_plane_axis": {
+                                    "axis": "x|y|z",
+                                    "normal": "unit world float3; XZ ground uses [0,1,0]",
+                                    "offset": "normal.dot(point), finite [-100000,100000]",
+                                    "action": "registered action",
+                                    "min": "finite world minimum [-10000,10000]",
+                                    "max": "finite world maximum greater than minimum; normalized to [-1,1]"
+                                },
                                 "gamepad_button": {
                                     "gamepad": "0..7",
                                     "button": "0..31",

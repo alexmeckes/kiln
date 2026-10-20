@@ -1450,6 +1450,25 @@ impl SceneRenderer {
         };
         Ok(skin::bounds(points).map(|(min,max)| serde_json::json!({"min":min.to_array(),"max":max.to_array(),"space":"world","deformed":entity.skin.is_some() || entity.sprite_skin.is_some() || entity.morph_weights.is_some()})).unwrap_or(serde_json::Value::Null).to_string())
     }
+    /// Read-only camera ray for a normalized viewport coordinate. Hosts sample
+    /// it at their input boundary; replay retains the resulting device observation.
+    pub fn pointer_ray(
+        &self,
+        nx: f32,
+        ny: f32,
+    ) -> Result<Option<engine_features::PointerRay>, RenderError> {
+        finite_pair(nx, ny)?;
+        if !(0. ..1.).contains(&nx) || !(0. ..1.).contains(&ny) {
+            return Ok(None);
+        }
+        let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
+        let ray = engine_features::PointerRay {
+            origin: origin.to_array(),
+            direction: direction.to_array(),
+        };
+        ray.validate().map_err(error)?;
+        Ok(Some(ray))
+    }
     pub fn ground_point(&self, nx: f32, ny: f32, plane_y: f32) -> Result<String, RenderError> {
         finite_pair(nx, ny)?;
         if !plane_y.is_finite() {

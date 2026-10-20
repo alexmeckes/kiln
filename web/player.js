@@ -47,6 +47,7 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
   decodeFlac: (bytes) => WasmSimulation.decode_flac_audio(bytes),
   decodeCompressed: (bytes) => WasmSimulation.decode_compressed_audio(bytes),
   onAudioError: audioWarning,
+  pointerRay: (x, y) => (renderer ? JSON.parse(renderer.pointer_ray(x, y)) : null),
   pointerWorld: (x, y) => {
     if (!renderer || JSON.parse(renderer.camera_json()).projection !== '2d') return null;
     return JSON.parse(renderer.screen_to_world_2d(x, y, 0));

@@ -1,3 +1,4 @@
+import { GameHost } from '/game-host.js';
 import init, { initialize, WasmSimulation, ArenaRenderer } from '/pkg/engine_web.js';
 await init();
 initialize();
@@ -9,8 +10,8 @@ const renderer = await ArenaRenderer.create(
 renderer.resize(640, 360);
 renderer.set_grid(false);
 renderer.set_gizmos(false);
-window.capture = async (projection, distance) => {
-  const scene = {
+function cameraScene(projection, distance) {
+  return {
     schema_version: 1,
     id: id(0),
     label: 'Follow camera projection fixture',
@@ -44,7 +45,9 @@ window.capture = async (projection, distance) => {
       },
     },
   };
-  const sim = new WasmSimulation(JSON.stringify(scene), 1);
+}
+window.capture = async (projection, distance) => {
+  const sim = new WasmSimulation(JSON.stringify(cameraScene(projection, distance)), 1);
   try {
     sim.set_render_interpolation(true);
     sim.action_step(2, JSON.stringify({ actions: {} }));
@@ -85,4 +88,48 @@ window.capture = async (projection, distance) => {
     sim.free();
   }
 };
+const inputScene = cameraScene('orthographic', 7);
+inputScene.entities[id(1)].components['engine.input_map@1'] = {
+  bindings: ['x', 'z'].map((axis) => ({
+    kind: 'pointer_plane_axis',
+    axis,
+    normal: [0, 1, 0],
+    offset: 0,
+    action: `move_${axis}`,
+    min: -16,
+    max: 16,
+  })),
+};
+const inputSim = new WasmSimulation(JSON.stringify(inputScene), 1);
+const host = new GameHost(document.querySelector('canvas'), document.createElement('div'), {
+  onError: (error) => {
+    throw error;
+  },
+  pointerRay: (x, y) => JSON.parse(renderer.pointer_ray(x, y)),
+});
+host.syncInputMaps(inputScene);
+host.enabled = true;
+window.beginInput = () => {
+  renderer.set_scene_camera(inputSim);
+  renderer.draw(inputSim);
+};
+window.sampleInput = () => {
+  const sample = host.sample();
+  const mapped = JSON.parse(inputSim.map_input(JSON.stringify(sample)));
+  const before = inputSim.checkpoint_json();
+  const restored = inputSim.saved_candidate(inputSim.save_game('Pointer fixture'));
+  try {
+    inputSim.action_step(1, JSON.stringify(mapped));
+    restored.action_step(1, restored.map_input(JSON.stringify(sample)));
+    if (inputSim.checkpoint_json() !== restored.checkpoint_json())
+      throw new Error('Pointer save continuation differs');
+    const after = inputSim.checkpoint_json();
+    renderer.draw(inputSim);
+    if (inputSim.checkpoint_json() !== after) throw new Error('Draw mutated pointer state');
+    return { sample, mapped, advanced: before !== after, save_continuation: true };
+  } finally {
+    restored.free();
+  }
+};
+window.panInput = () => renderer.pan(0.2, 0);
 window.ready = true;

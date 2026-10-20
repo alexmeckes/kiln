@@ -59,7 +59,7 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | R23 | Runtime prefab/query ergonomics | Implemented: borrowed model_registry, stable iter and iter_pair APIs; spawn_batch regressions pass. |
 | R24 | Visual validation guidance | Added guidance on visibility/activation, valid visual bounds and quarantine; no validation bypass. |
 | R25 | Runtime debug draw | Pending |
-| R26 | 3D pointer ray/plane | Pending |
+| R26 | 3D pointer ray/plane | Verified: recorded camera rays and explicit world-plane bindings on browser/native desktop. Axis-aligned and oblique raw input mapping matches exactly in native/Wasm. Real pointer/click, stationary-camera and viewport-exit checks pass on WebGL/WebGPU; native and packaged macOS input/save/relaunch checks pass. Legacy XY bindings remain 2D-only. |
 | R27 | Portable mouse deltas/wheel | Pending |
 | R28 | Authored environment | Pending |
 | R29 | Crowd capacity | Implemented: 128 3D capsule controllers/followers with bounded 127-neighbor replay samples. 100/128-agent movement, JSON saves, 129-agent rejection and complete native/Wasm conformance pass. Sampling omits only neighbors that steering cannot consider; isolated complete dev ticks improve 88.90→26.03 ms for 100 and 138.82→34.75 ms for 128, with a consistent reversed-order repeat. 2D limits unchanged. |

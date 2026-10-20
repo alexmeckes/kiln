@@ -299,15 +299,23 @@ console.log(
 // A tap that ends before the next tick is still delivered once, at its world point.
 canvas.getBoundingClientRect = () => ({ left: 10, top: 20, width: 200, height: 100 });
 host.pointerWorld = (x, y) => [x * 10, y * 8, 0];
+host.pointerRay = (x, y) => ({ origin: [x * 10, 10, y * 8], direction: [0, -1, 0] });
 host.enabled = true;
 canvas.emit('pointerdown', { button: 0, pointerType: 'touch', clientX: 110, clientY: 70 });
 window.emit('pointerup', { button: 0 });
 const tap = host.sample();
 assert.deepEqual(tap.pointer_world, [5, 4]);
+assert.deepEqual(tap.pointer_ray, { origin: [5, 10, 4], direction: [0, -1, 0] });
+host.pointerRay = (x, y) => ({ origin: [x * 10 + 3, 10, y * 8 - 2], direction: [0, -1, 0] });
 host.pointerWorld = (x, y) => [x * 10 + 3, y * 8 - 2, 0];
 assert.deepEqual(host.sample().pointer_world, [8, 2], 'A stationary pointer follows camera motion');
 host.clearInput();
 assert.deepEqual(host.sample().pointer_world, [8, 2], 'A run reset preserves the observed cursor');
+assert.deepEqual(
+  host.sample().pointer_ray,
+  { origin: [8, 10, 2], direction: [0, -1, 0] },
+  'A reset resamples the retained cursor ray',
+);
 let contextPrevented = false;
 canvas.emit('contextmenu', {
   preventDefault() {
@@ -317,6 +325,7 @@ canvas.emit('contextmenu', {
 assert(contextPrevented, 'Gameplay right-click must not open the browser menu');
 window.emit('pointercancel');
 assert.equal(host.sample().pointer_world, null, 'Cancelled pointer observations must not return');
+assert.equal(host.sample().pointer_ray, null);
 assert.deepEqual(tap.mouse_buttons, [0]);
 assert.deepEqual(host.sample().mouse_buttons, []);
 console.log('Pointer/touch sampling passed');
