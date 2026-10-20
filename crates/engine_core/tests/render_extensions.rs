@@ -91,3 +91,78 @@ fn surface_assets_are_discoverable_with_concrete_typed_addresses() {
     assert_eq!(references[0].field, "/program");
     assert_eq!(references[0].kind, engine_model::AssetKind::MaterialProgram);
 }
+
+#[test]
+fn runtime_debug_draw_is_explicit_persistent_and_checkpointed() {
+    let mut source = scene();
+    let id = "e1000000-0000-4000-8000-000000000001";
+    source
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .components
+        .insert("engine.debug_draw@1".into(), json!({}));
+    let mut builder = EngineBuilder::new();
+    builder
+        .register_action("add_debug", "Add line", 0., 1.)
+        .unwrap();
+    builder
+        .register_action("clear_debug", "Clear lines", 0., 1.)
+        .unwrap();
+    builder
+        .add_system(
+            engine_core::SystemDescriptor::new("test.debug"),
+            |world, context| {
+                let draw = world
+                    .get_mut::<engine_core::DebugDraw>("e1000000-0000-4000-8000-000000000001")
+                    .unwrap();
+                if context.input.action("add_debug") > 0. {
+                    draw.add_line(engine_core::DebugLine {
+                        start: [0.; 3],
+                        end: [1., 0., 0.],
+                        color: [1.; 3],
+                    })?;
+                }
+                if context.input.action("clear_debug") > 0. {
+                    draw.clear();
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    let mut engine = builder.build(source, 17).unwrap();
+    engine
+        .step(engine_core::InputState {
+            actions: BTreeMap::from([("add_debug".into(), 1.)]),
+            ..Default::default()
+        })
+        .unwrap();
+    let before = engine.checkpoint().unwrap();
+    let restored = engine.restored_candidate(before.clone()).unwrap();
+    assert_eq!(restored.presentation(), engine.presentation());
+    assert_eq!(engine.checkpoint().unwrap(), before);
+    engine.step(Default::default()).unwrap();
+    assert_eq!(
+        engine
+            .world()
+            .get::<engine_core::DebugDraw>(id)
+            .unwrap()
+            .lines
+            .len(),
+        1
+    );
+    engine
+        .step(engine_core::InputState {
+            actions: BTreeMap::from([("clear_debug".into(), 1.)]),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        engine
+            .world()
+            .get::<engine_core::DebugDraw>(id)
+            .unwrap()
+            .lines
+            .is_empty()
+    );
+}

@@ -36,6 +36,7 @@ pub(crate) struct PreparedEntityBatch {
     pub removed: BTreeSet<String>,
     spawned: Vec<String>,
     generation: Option<u64>,
+    presentation_changed: Vec<String>,
 }
 impl EngineWorld {
     /// Incarnation is stable through saves, changes only on committed creation.
@@ -82,6 +83,40 @@ impl EngineWorld {
         }
         Ok(())
     }
+    /// Close original hierarchy roots once for both direct and atomic removal.
+    /// No index survives this immutable observation. Leaf/empty groups avoid
+    /// allocating an adjacency map; deep reverse-UUID chains avoid repeated scans.
+    pub(crate) fn subtree_ids(&self, roots: &BTreeSet<String>) -> BTreeSet<String> {
+        if roots.is_empty()
+            || !self.entities.values().any(|meta| {
+                meta.parent
+                    .as_ref()
+                    .is_some_and(|parent| roots.contains(parent))
+            })
+        {
+            return roots.clone();
+        }
+        let mut children: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for (child, meta) in &self.entities {
+            if let Some(parent) = &meta.parent {
+                children
+                    .entry(parent.as_str())
+                    .or_default()
+                    .push(child.as_str());
+            }
+        }
+        let mut removed = BTreeSet::new();
+        let mut pending: Vec<_> = roots.iter().map(String::as_str).collect();
+        while let Some(next) = pending.pop() {
+            if removed.insert(next.to_owned())
+                && let Some(descendants) = children.get(next)
+            {
+                pending.extend(descendants.iter().copied());
+            }
+        }
+        removed
+    }
+
     /// Validate and decode the complete final scene before committing structural
     /// edits. Surviving declared references into removed subtrees must be repaired
     /// explicitly in `replace`, never silently nulled or heuristically cascaded.
@@ -100,8 +135,9 @@ impl EngineWorld {
             removed,
             spawned,
             generation,
+            presentation_changed,
         } = prepared;
-        if removed.is_empty() && spawned.is_empty() && staged.scene()? == self.scene()? {
+        if removed.is_empty() && spawned.is_empty() && presentation_changed.is_empty() {
             return Ok(vec![]);
         }
         self.ecs = staged.ecs;
@@ -110,7 +146,7 @@ impl EngineWorld {
         if let Some(g) = generation {
             self.record_spawn(&spawned, g);
         }
-        self.mark_presentation_discontinuity();
+        self.mark_presentation_structure_change(presentation_changed);
         Ok(removed.into_iter().collect())
     }
     pub(crate) fn prepare_entity_batch(
@@ -125,21 +161,10 @@ impl EngineWorld {
             return Err("Entity batch exceeds scene count/byte bounds".into());
         }
         let mut candidate = self.scene()?;
-        let mut removed = batch.despawn.clone();
-        if removed.iter().any(|id| !self.contains(id)) {
+        if batch.despawn.iter().any(|id| !self.contains(id)) {
             return Err("Unknown despawn root".into());
         }
-        loop {
-            let before = removed.len();
-            for (id, e) in &candidate.entities {
-                if e.parent.as_ref().is_some_and(|p| removed.contains(p)) {
-                    removed.insert(id.clone());
-                }
-            }
-            if removed.len() == before {
-                break;
-            }
-        }
+        let removed = self.subtree_ids(&batch.despawn);
         if batch
             .replace
             .keys()
@@ -153,6 +178,11 @@ impl EngineWorld {
                 "Entity batch has conflicting creation/replacement/removal identities".into(),
             );
         }
+        let replaced_before: BTreeMap<_, _> = batch
+            .replace
+            .keys()
+            .map(|id| (id.clone(), candidate.entities[id].clone()))
+            .collect();
         for id in &removed {
             candidate.entities.remove(id);
         }
@@ -182,11 +212,34 @@ impl EngineWorld {
         // Private decoding keeps both existing entities and resource/backend state
         // intact even when a custom runtime codec fails after model validation.
         let staged = EngineWorld::from_scene(candidate, self.seed, self.registry.clone())?;
+        // Compare codec-canonical entity values, rather than raw replacement
+        // JSON (1 and 1.0, or explicit/default fields, may decode identically).
+        // The original complete scene was already encoded during preparation;
+        // only replaced entities need another encode after private decoding.
+        let mut presentation_changed = spawned.clone();
+        for (id, before) in replaced_before {
+            let meta = &staged.entities[&id];
+            let mut components = BTreeMap::new();
+            for (name, binding) in &staged.registry.components {
+                if let Some(value) = (binding.encode)(&staged.ecs, meta.entity)? {
+                    components.insert(name.clone(), value);
+                }
+            }
+            let after = EntityDef {
+                label: meta.label.clone(),
+                parent: meta.parent.clone(),
+                components,
+            };
+            if before != after {
+                presentation_changed.push(id);
+            }
+        }
         Ok(PreparedEntityBatch {
             staged,
             removed,
             spawned,
             generation,
+            presentation_changed,
         })
     }
 }

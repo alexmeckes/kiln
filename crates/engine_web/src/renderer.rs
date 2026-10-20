@@ -326,7 +326,10 @@ impl ArenaRenderer {
     ) -> Result<bool, JsValue> {
         let alpha = crate::presentation::checked_alpha(alpha).map_err(error)?;
         let engine = simulation.simulation().engine();
-        let camera = simulation.presentation.camera(engine, alpha);
+        let camera = simulation
+            .presentation
+            .camera(engine, alpha)
+            .map_err(error)?;
         if camera.is_some() {
             return Ok(self.renderer.set_scene_camera(&[], camera));
         }

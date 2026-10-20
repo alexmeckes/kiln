@@ -183,3 +183,10 @@ For ordinary Rust error boundaries, parse scenes with
 `Scene::from_json_with_registry(...).map_err(|errors| engine_model::format_diagnostics(&errors))?`.
 The helper retains every code/path/message in readable text. Public authoring tools
 should retain the original structured diagnostics instead of flattening them.
+
+Presentation history distinguishes local structural edits from explicit global
+pose discontinuities. Committed spawn/despawn, away-and-back reparenting and
+component removal invalidate affected incarnation/ancestor chains; unrelated
+entities can continue interpolating. `mark_presentation_discontinuity` still
+snaps every pose for a teleport. Per-entity presentation versions and global
+reset epochs are bounded, transient observations and never enter checkpoints.

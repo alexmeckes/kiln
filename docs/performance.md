@@ -1,5 +1,57 @@
 # Web packaging and performance evidence
 
+## Lifecycle and completed-query scaling — 2026-10-20
+
+The dev-profile `lifecycle_scaling_bench` fixture measures commands separately
+from candidate admission, restoration and checkpoint serialization. Two warmups
+and seven samples cover 64/512/2,048 entities, flat/broad/reverse-UUID chain
+hierarchies, direct and checked batch removal, empty batches and 32 insertions.
+Both removal paths now share one ephemeral parent-to-children traversal instead
+of repeatedly scanning every entity for each chain level. UUID-sorted removal,
+original hierarchy observation and reference validation remain intact. No cached
+hierarchy index requires invalidation.
+
+At 2,048 entities, the first quiet comparison measured reverse-chain direct
+removal at 1,533.958 versus 2.607 ms and checked batch removal at 1,133.360 versus
+5.452 ms. Broad removals measured 4.844 versus 1.344 ms directly and 5.909 versus
+3.964 ms through the checked batch. Flat checked removal remained about 15.4 ms;
+validation and world reconciliation still apply. All 27 overlapping baseline
+and candidate cases have byte-identical **complete** checkpoint JSON, including
+catalog and application identities; every measured candidate also restores
+exactly. Reversed-order repeats retain all 27 full checkpoint matches again
+(54 comparisons total), with 2,048-chain medians 1,149.104 versus 3.415 ms
+directly and 1,133.902 versus 7.272 ms through the checked batch. These are local command costs, not full-tick or release-frame budgets.
+
+The `query_scaling_bench` fixture separately measures completed-pose ray, sphere
+cast and overlap batches at 64/512/2,048 fixed colliders and 1/16/128 requests.
+Three warmups and seven samples include argument/result projection, but exclude
+startup, ticks, serialization and GPU work. At 128 requests, medians were:
+
+| Colliders | Rays | Sphere casts | Overlaps |
+| --- | ---: | ---: | ---: |
+| 64 | 0.572 ms | 0.817 ms | 0.698 ms |
+| 512 | 2.845 ms | 4.103 ms | 4.043 ms |
+| 2,048 | 11.954 ms | 16.466 ms | 16.501 ms |
+
+These APIs deliberately traverse the bounded completed collider set for each
+request. This confirms approximately linear collider/request scaling, rather
+than constant-time queries. Default sensor exclusion, explicit sensor opt-in and
+entity exclusion are checked; all query types replay identically after restore,
+and complete checkpoints remain unchanged. A separate repeat matched all 27
+complete query result batches and all three full checkpoint files. Character
+query-frame copies retain immutable per-character observations; this measurement does not justify changing
+that ownership contract. Large query batches remain a budget authors must measure.
+
+```sh
+cargo run -p engine_core --example lifecycle_scaling_bench --locked -- --output NEW_DIRECTORY
+cargo run -p engine_physics --example query_scaling_bench --locked -- --output NEW_DIRECTORY
+```
+
+Raw reports, full states, source hashes and comparison JSON are retained under
+`test-results/loot-goblins-repairs/`. Run timing binaries sequentially with no
+concurrent compilation or GPU acceptance. Deep-chain candidate validation and
+restore can dominate fixture duration and are intentionally outside command timing.
+
 ## Loot Goblins validation and body scaling — 2026-10-20
 
 The repair fixtures use the SDK dev profile on the local Apple Silicon Mac,

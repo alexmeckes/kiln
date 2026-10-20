@@ -218,3 +218,7 @@ exposure does not stop an HDR surface from contributing bloom. To debug colored
 halos, disable bloom first, inspect the linear emission/base values, then tune
 threshold/strength and exposure together. These semantics are shared by WebGL
 and WebGPU; the program cannot change picking, geometry or simulation.
+
+[Runtime diagnostic geometry](debug-draw.md) adds explicit persistent typed lines
+and circles. [Native offscreen capture](native-offscreen.md) uses the same renderer
+without a window/surface and returns bounded RGBA/PNG evidence.

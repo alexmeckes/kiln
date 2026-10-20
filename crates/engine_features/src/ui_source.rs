@@ -46,7 +46,9 @@ impl<'a> UiSource<'a> {
     pub(crate) fn has_layout_or_control(self, id: &str) -> bool {
         match self {
             Self::Scene(scene) => scene.entities.get(id).is_some_and(|entity| {
-                entity.components.contains_key(crate::UI_STYLE)
+                entity.components.contains_key(crate::UI_WORLD_ANCHOR)
+                    || entity.components.contains_key(crate::UI_PROGRESS)
+                    || entity.components.contains_key(crate::UI_STYLE)
                     || entity.components.contains_key(crate::UI_IMAGE)
                     || entity.components.contains_key(UI_WIDGET)
                     || entity.components.contains_key(UI_LAYOUT)
@@ -54,7 +56,9 @@ impl<'a> UiSource<'a> {
                     || entity.components.contains_key(UI_TEXT)
             }),
             Self::World(world) => {
-                world.get::<UiWidget>(id).is_some()
+                world.get::<crate::UiWorldAnchor>(id).is_some()
+                    || world.get::<crate::UiProgress>(id).is_some()
+                    || world.get::<UiWidget>(id).is_some()
                     || world.get::<UiLayout>(id).is_some()
                     || world.get::<UiControl>(id).is_some()
                     || world.get::<UiText>(id).is_some()

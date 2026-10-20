@@ -140,3 +140,129 @@ window.sampleInput = () => {
 window.hasWheel = () => host.wheel !== 0;
 window.panInput = () => renderer.pan(0.2, 0);
 window.ready = true;
+
+window.pointerLockState = () => host.deviceState();
+window.enablePointerLock = () =>
+  host.syncInputMaps({
+    entities: {
+      input: {
+        components: {
+          'engine.input_map@1': {
+            ...inputScene.entities[id(1)].components['engine.input_map@1'],
+            pointer_lock: true,
+          },
+        },
+      },
+    },
+  });
+window.rawPointerSample = () => host.sample();
+window.clearPointerCapture = () => host.clearInput();
+window.pausePointerDevice = (paused) => {
+  host.enabled = !paused;
+};
+
+// The existing camera fixture also exercises camera-projected world UI.
+let worldUiFixture;
+window.captureWorldUi = async (width, height, pan = 0) => {
+  worldUiFixture?.host.reset();
+  worldUiFixture?.simulation.free();
+  worldUiFixture?.layer.remove();
+  const canvas = document.querySelector('canvas');
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  renderer.resize(width, height);
+  const layer = document.createElement('div');
+  Object.assign(layer.style, {
+    position: 'absolute',
+    left: '0',
+    top: '0',
+    width: `${width}px`,
+    height: `${height}px`,
+    overflow: 'hidden',
+    pointerEvents: 'none',
+  });
+  document.body.append(layer);
+  const scene = cameraScene('orthographic', 7);
+  scene.entities[id(4)] = {
+    label: 'World label',
+    parent: null,
+    components: {
+      'engine.ui@1': {
+        kind: 'panel',
+        text: 'World label',
+        rect: [0, -12, 160, 40],
+        background: [0, 0, 1, 1],
+      },
+      'engine.ui_layout@1': { padding: [4, 4, 4, 4] },
+      'engine.ui_text@1': { vertical_align: 'center' },
+      'engine.ui_progress@1': { value: 0.25, color: [1, 0, 0, 1] },
+      'engine.ui_world_anchor@1': { target: id(1), offset: [0, 1, 0] },
+    },
+  };
+  scene.entities[id(5)] = {
+    label: 'World child',
+    parent: null,
+    components: {
+      'engine.ui@1': { kind: 'panel', rect: [0, 44, 80, 8], background: [0, 0, 0, 1] },
+      'engine.ui_layout@1': { parent: id(4) },
+      'engine.ui_progress@1': { value: 0.5, color: [0, 1, 0, 1] },
+    },
+  };
+  const simulation = new WasmSimulation(JSON.stringify(scene), 1);
+  simulation.set_render_interpolation(true);
+  simulation.action_step(1, JSON.stringify({ actions: {} }));
+  const { prepareMeasuredUiFonts } = await import('/game-host-ui.js');
+  await prepareMeasuredUiFonts(simulation);
+  await renderer.prepare_scene_render_pipeline(simulation);
+  renderer.frame_scene(simulation);
+  renderer.set_scene_camera_interpolated(simulation, 0.5);
+  if (pan) renderer.pan(pan, 0);
+  renderer.draw_interpolated(simulation, 0.5);
+  const host = new GameHost(canvas, layer, {
+    projectWorldPoints: (points) =>
+      JSON.parse(renderer.project_world_points(JSON.stringify(points))),
+    onError: (error) => {
+      throw error;
+    },
+  });
+  host.audioEnabled = false;
+  const checkpoint = simulation.checkpoint_json();
+  host.update(JSON.parse(simulation.game_host_state_json()), {
+    simulation,
+    playing: true,
+    running: false,
+    alpha: 0.5,
+  });
+  if (simulation.checkpoint_json() !== checkpoint)
+    throw new Error('World UI query mutated checkpoint');
+  const saved = simulation.save_game('World UI');
+  const restored = simulation.saved_candidate(saved);
+  let continuation;
+  try {
+    simulation.action_step(2, JSON.stringify({ actions: {} }));
+    restored.action_step(2, JSON.stringify({ actions: {} }));
+    continuation = simulation.checkpoint_json() === restored.checkpoint_json();
+    if (!continuation) throw new Error('World UI save continuation differs');
+  } finally {
+    restored.free();
+  }
+  const points = JSON.parse(simulation.ui_world_anchor_points(1));
+  const projected = JSON.parse(renderer.project_world_points(JSON.stringify([points[id(4)]])))[0];
+  const node = layer.querySelector(`[data-entity-id="${id(4)}"]`);
+  const rect = node.getBoundingClientRect();
+  const report = host.uiState();
+  const result = {
+    width,
+    height,
+    pan,
+    projected,
+    rect: [rect.x, rect.y, rect.width, rect.height],
+    root: report.elements[id(4)],
+    child: report.elements[id(5)],
+    text: node.textContent,
+    continuation,
+    checkpoint_readonly: true,
+  };
+  worldUiFixture = { simulation, host, layer };
+  return result;
+};

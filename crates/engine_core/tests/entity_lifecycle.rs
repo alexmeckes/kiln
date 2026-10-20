@@ -133,3 +133,151 @@ fn generation_survives_restore_and_rejected_batches_do_not_consume_identity() {
     );
     assert_eq!(e.checkpoint().unwrap(), before);
 }
+
+#[test]
+fn subtree_paths_keep_sorted_descendants_and_distinct_reference_policies() {
+    let source = builder().build(scene(), 4).unwrap();
+    let before = source.checkpoint().unwrap();
+    // Low-level removal deliberately permits missing targets; the checked batch
+    // rejects surviving live references. Sharing traversal must not merge policy.
+    let direct = source
+        .edited_candidate(|world| world.despawn(ROOT).map(|_| ()))
+        .unwrap();
+    assert_eq!(
+        direct.world().get::<Links>(WATCH).unwrap().targets["a"].as_deref(),
+        Some(CHILD)
+    );
+    let error = source
+        .edited_candidate(|world| {
+            world
+                .apply_entity_batch(EntityBatch {
+                    despawn: BTreeSet::from([ROOT.into()]),
+                    ..Default::default()
+                })
+                .map(|_| ())
+        })
+        .err()
+        .unwrap();
+    assert!(error.contains("Surviving reference"));
+    assert_eq!(source.checkpoint().unwrap(), before);
+    let candidate = source
+        .edited_candidate(|world| {
+            world
+                .get_mut::<Links>(WATCH)
+                .unwrap()
+                .targets
+                .insert("a".into(), None);
+            assert_eq!(
+                world.despawn(ROOT)?,
+                vec![ROOT.to_owned(), CHILD.to_owned()]
+            );
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(candidate.world().ids(), vec![WATCH]);
+    assert_eq!(
+        candidate.world().get::<Links>(WATCH).unwrap().history,
+        CHILD
+    );
+    assert_eq!(
+        source
+            .restored_candidate(candidate.checkpoint().unwrap())
+            .unwrap()
+            .checkpoint()
+            .unwrap(),
+        candidate.checkpoint().unwrap()
+    );
+}
+
+#[test]
+fn reverse_uuid_deep_subtree_removes_every_descendant_without_orphans() {
+    let ids: Vec<_> = (0..128)
+        .map(|index| format!("ee000000-0000-4000-8000-{index:012}"))
+        .collect();
+    let mut authored = scene();
+    authored.entities = ids
+        .iter()
+        .enumerate()
+        .map(|(index, id)| {
+            (
+                id.clone(),
+                definition(ids.get(index + 1).map(String::as_str)),
+            )
+        })
+        .collect();
+    authored.entities.insert(WATCH.into(), definition(None));
+    let source = builder().build(authored.clone(), 4).unwrap();
+    let candidate = source
+        .edited_candidate(|world| {
+            assert_eq!(world.despawn(ids.last().unwrap())?, ids);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(candidate.world().ids(), vec![WATCH]);
+    assert_eq!(candidate.world().parent(WATCH), None);
+    let mut orphaned = authored.clone();
+    orphaned.entities.remove(ids.last().unwrap());
+    assert!(builder().build(orphaned, 4).is_err());
+    authored
+        .entities
+        .get_mut(ids.last().unwrap())
+        .unwrap()
+        .parent = Some(ids[0].clone());
+    assert!(builder().build(authored, 4).is_err());
+}
+
+#[test]
+fn canonical_replacement_noop_preserves_presentation_versions() {
+    #[derive(Component, Clone, Serialize, Deserialize)]
+    #[serde(default)]
+    struct Defaults {
+        value: f32,
+    }
+    impl Default for Defaults {
+        fn default() -> Self {
+            Self { value: 1. }
+        }
+    }
+    let mut builder = EngineBuilder::new();
+    builder
+        .register_component::<Defaults>(
+            "test.defaults@1",
+            json!({"fields":{"value":{"type":"number","default":1}}}),
+            |_| Ok(()),
+        )
+        .unwrap();
+    builder
+        .add_system(SystemDescriptor::new("canonical_noop"), |world, _| {
+            let epoch = world.presentation_epoch();
+            let version = world.presentation_entity_version(ROOT);
+            let before = world.scene()?;
+            let mut replacement = before.entities[ROOT].clone();
+            replacement
+                .components
+                .insert("test.defaults@1".into(), json!({}));
+            replacement.components.insert(
+                "engine.transform3d@1".into(),
+                json!({"translation":[0,0,0],"rotation":[0,0,0,1],"scale":[1,1,1]}),
+            );
+            world.apply_entity_batch(EntityBatch {
+                replace: BTreeMap::from([(ROOT.into(), replacement)]),
+                ..Default::default()
+            })?;
+            assert_eq!(world.scene()?, before);
+            assert_eq!(world.presentation_epoch(), epoch);
+            assert_eq!(world.presentation_entity_version(ROOT), version);
+            Ok(())
+        })
+        .unwrap();
+    let mut root = definition(None);
+    root.components
+        .insert("test.defaults@1".into(), json!({"value":1.0}));
+    let initial = Scene {
+        schema_version: 1,
+        id: "ed000000-0000-4000-8000-000000000099".into(),
+        label: "Canonical no-op".into(),
+        entities: BTreeMap::from([(ROOT.into(), root)]),
+    };
+    let mut engine = builder.build(initial, 1).unwrap();
+    engine.step(InputState::default()).unwrap();
+}

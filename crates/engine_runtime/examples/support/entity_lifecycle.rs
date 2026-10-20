@@ -231,7 +231,7 @@ pub fn run() -> Result<Value, String> {
         tape.push(capture(&e)?);
     }
     Ok(
-        json!({"passed":true,"scope":"prefab wildcard remapping, atomic reference cleanup, 2D/3D solver incarnation, presentation membership and exact save continuation","tape":tape}),
+        json!({"passed":true,"scope":"prefab wildcard remapping, atomic reference cleanup, 2D/3D solver incarnation, presentation membership and exact save continuation","tape":tape,"selective_presentation":presentation_proof()?}),
     )
 }
 
@@ -383,4 +383,98 @@ pub fn run_deferred() -> Result<Value, String> {
     Ok(
         json!({"passed":true,"scope":"deferred prefab spawning, repaired destruction, explicit/owner/target cancellation, pause and complete 2D/3D solver save continuation","tape":tape}),
     )
+}
+
+/// Shared native/Wasm sampling proof using the existing engine-only lifecycle
+/// entities. Captures complete presentation and saves, including after restore.
+fn presentation_proof() -> Result<Value, String> {
+    use engine_runtime::presentation::PresentationHistory;
+    fn build() -> Result<EngineBuilder, String> {
+        let mut b = EngineBuilder::new();
+        b.add_system(
+            SystemDescriptor::new("fixture.presentation_lifecycle"),
+            |world, _| {
+                world.get_mut::<Transform>(WATCH).unwrap().translation[0] += 2.;
+                world.get_mut::<Transform>(THREE).unwrap().translation[0] += 2.;
+                match world.tick() {
+                    0 => world.spawn(TWO, entity())?,
+                    1 => {
+                        world.despawn(TWO)?;
+                    }
+                    2 => {
+                        world.set_parent(WATCH, Some(THREE))?;
+                        world.set_parent(WATCH, None)?;
+                    }
+                    3 => {
+                        let pose = world.get::<Transform>(WATCH).unwrap().clone();
+                        world.remove_component::<Transform>(WATCH)?;
+                        world.insert(WATCH, pose)?;
+                    }
+                    4 => {
+                        world.despawn(WATCH)?;
+                        let mut next = entity();
+                        next.components.get_mut("engine.transform3d@1").unwrap()["translation"] =
+                            json!([40, 0, 0]);
+                        world.spawn(WATCH, next)?;
+                    }
+                    5 => world.mark_presentation_discontinuity(),
+                    _ => {}
+                }
+                Ok(())
+            },
+        )?;
+        Ok(b)
+    }
+    let initial = Scene {
+        schema_version: 1,
+        id: "ed100000-0000-4000-8000-000000000099".into(),
+        label: "Shared lifecycle presentation".into(),
+        entities: BTreeMap::from([(WATCH.into(), entity()), (THREE.into(), entity())]),
+    };
+    let mut engine = build()?.build(initial.clone(), 71)?;
+    let mut history = PresentationHistory::default();
+    history.set_enabled(true, &engine);
+    let mut tape = Vec::new();
+    for tick in 0..6 {
+        engine.step(InputState::default())?;
+        history.observe(&engine);
+        let before = engine.checkpoint()?;
+        let mut views = Vec::new();
+        for alpha in [0., 0.25, 0.5, 1.] {
+            views.push(json!({"alpha":alpha,"entities":history.entities(&engine,alpha)?,"matrices":history.world_matrices(&engine,alpha)?.into_iter().map(|(id,m)|(id,m.to_cols_array_2d())).collect::<BTreeMap<_,_>>()}));
+        }
+        assert_eq!(engine.checkpoint()?, before);
+        let half = history.entities(&engine, 0.5)?;
+        let actual = half.iter().find(|e| e.id == THREE).unwrap().translation[0];
+        assert_eq!(
+            actual,
+            if tick == 5 {
+                12.
+            } else {
+                (tick + 1) as f32 * 2. - 1.
+            }
+        );
+        tape.push(json!({"checkpoint":before,"views":views}));
+    }
+    let save = engine.checkpoint()?;
+    let mut restored = build()?.restore_checkpoint(
+        initial,
+        serde_json::from_value(json!(save)).map_err(|e| e.to_string())?,
+    )?;
+    let mut restored_history = PresentationHistory::default();
+    restored_history.set_enabled(true, &restored);
+    for _ in 0..3 {
+        engine.step(InputState::default())?;
+        restored.step(InputState::default())?;
+        history.observe(&engine);
+        restored_history.observe(&restored);
+        assert_eq!(engine.checkpoint()?, restored.checkpoint()?);
+        for alpha in [0., 0.5, 1.] {
+            assert_eq!(
+                history.entities(&engine, alpha)?,
+                restored_history.entities(&restored, alpha)?
+            );
+        }
+    }
+    Ok(json!({"tape":tape,"continued":engine.checkpoint()?,"exact_restore":true,"read_only":true}))
 }

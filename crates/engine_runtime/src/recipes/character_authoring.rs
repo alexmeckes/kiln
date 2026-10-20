@@ -110,7 +110,13 @@ pub fn prepare_character_entities(
                         }),
                     ),
                     (TOP_DOWN_MOTOR2D.into(), json!(TopDownMotor2d::default())),
-                    ("engine.input_map@1".into(), json!(InputMap { bindings })),
+                    (
+                        "engine.input_map@1".into(),
+                        json!(InputMap {
+                            bindings,
+                            pointer_lock: false
+                        }),
+                    ),
                 ]),
             },
         ),

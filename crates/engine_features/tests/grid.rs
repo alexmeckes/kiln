@@ -101,6 +101,7 @@ fn invalid_grid_and_query_bounds_fail_without_allocating_unbounded_search() {
 #[test]
 fn normalized_pointer_mapping_and_responsive_anchors_match_contract() {
     let map = InputMap {
+        pointer_lock: false,
         bindings: vec![InputBinding::PointerAxis {
             axis: MouseAxis::X,
             action: "x".into(),
@@ -114,6 +115,7 @@ fn normalized_pointer_mapping_and_responsive_anchors_match_contract() {
     };
     assert_eq!(map_input(&map, &sample).unwrap().action("x"), 0.5);
     let invalid = InputMap {
+        pointer_lock: false,
         bindings: vec![InputBinding::PointerAxis {
             axis: MouseAxis::Wheel,
             action: "x".into(),

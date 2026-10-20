@@ -122,12 +122,16 @@ and excluded paused intervals. Resetting the profiler does not reset this ledger
 Pause, asset admission and successful save loading preserve already admitted tick
 debt, while excluding their waiting time from new simulation work.
 
-Play mode interpolates the previous and current local transforms, recomposes the
-hierarchy, and derives matching skin palettes and follow-camera poses. It adds up
+Browser and native desktop play share `engine_runtime::presentation`, which
+interpolates previous/current local transforms, recomposes the hierarchy, and
+derives matching skin palettes, follow-camera poses and world UI target points. It adds up
 to one fixed tick of presentation latency without changing authoritative state.
 Pause, restore, scene activation and incompatible hierarchy/skin changes snap to
-the current pose. Successful topology changes also invalidate presentation history,
-including a despawn and replacement using the same UUID within one tick. Plugins should call
+the current pose. Structural versions and incarnation identities snap affected
+ancestor/rig/skin/owner chains while unrelated entities retain their bracket,
+including a despawn and replacement under one UUID or an away-and-back parent
+change within one tick. The existing network wire epoch remains a conservative
+whole-remote-buffer barrier for server topology changes. Plugins should call
 `EngineWorld::mark_presentation_discontinuity()` after teleports or respawns. The
 hint and interpolation history are transient and excluded from saves/replay.
 

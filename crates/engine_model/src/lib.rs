@@ -50,7 +50,11 @@ pub use terrain::{
 mod render_detail;
 mod render_extension_validation;
 pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
+mod debug_draw;
 mod render_pipeline;
+pub use debug_draw::{
+    DEBUG_CIRCLE_SEGMENTS, DEBUG_DRAW, DebugCircle, DebugDraw, DebugLine, MAX_DEBUG_SEGMENTS,
+};
 pub use render_pipeline::{
     BloomSettings, EnvironmentSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS,
     MAX_SURFACE_PARAMETERS, PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera,
@@ -1051,6 +1055,7 @@ pub fn builtin_registry() -> ComponentRegistry {
     environment::register(&mut registry);
     decals::register(&mut registry);
     render_pipeline::register(&mut registry);
+    debug_draw::register(&mut registry);
     render_extension_validation::register(&mut registry);
     presentation2d::register(&mut registry);
     lighting2d::register(&mut registry);

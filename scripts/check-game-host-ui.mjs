@@ -57,7 +57,13 @@ class Node {
     return event;
   }
   append(node) {
+    node.parentNode = this;
     this.children.push(node);
+  }
+  prepend(node) {
+    this.children = this.children.filter((child) => child !== node);
+    this.children.unshift(node);
+    node.parentNode = this;
   }
   remove() {
     this.removed = true;
@@ -144,6 +150,7 @@ try {
     mapped = [];
   let visibility = {};
   let scrollFocusTest = false;
+  let progress = null;
   const simulation = {
     ui_layout(json) {
       const request = JSON.parse(json);
@@ -156,6 +163,7 @@ try {
           Object.entries(geometry).map(([id, rect]) => [
             id,
             {
+              progress: id === 'panel' ? progress : null,
               rect,
               clip: id === 'child' ? [8, 9, 150, 40] : rect,
               content_size: id === 'panel' ? [180, 420] : rect.slice(2),
@@ -539,6 +547,34 @@ try {
   assert.equal(recreated.style.width, '70px');
   oldButton.emit('click');
   assert.deepEqual(host.input(replacement).actions, {}, 'A replaced tag cannot send a stale click');
+  progress = { fraction: 0.25, rect: [0, 0, 45, 180], color: [1, 0, 0, 1] };
+  host.renderUi(scene, replacement);
+  const progressNode = host.nodes.get('panel').children[0];
+  assert.equal(progressNode.style.width, '45px');
+  assert.equal(progressNode.style.background, 'rgba(255,0,0,1)');
+  progressNode.writes = [];
+  host.renderUi(scene, replacement);
+  assert.deepEqual(progressNode.writes, [], 'Unchanged progress paint retains its DOM and styles');
+  progress = { ...progress, fraction: 0.5, rect: [0, 0, 90, 180] };
+  host.renderUi(scene, replacement);
+  assert.equal(host.nodes.get('panel').children[0], progressNode);
+  assert.equal(progressNode.style.width, '90px');
+  progress = null;
+  host.renderUi(scene, replacement);
+  assert.equal(progressNode.removed, true);
+  replacement.ui_world_anchor_points = (alpha) => {
+    assert.equal(alpha, 0.5);
+    return JSON.stringify({ panel: [1, 2, 3], hidden: null });
+  };
+  host.projectWorldPoints = (points) => {
+    assert.deepEqual(points, [[1, 2, 3]]);
+    return [[0.25, 0.75, 0.5]];
+  };
+  replacement.ui_layout_projected = (request, projections) => {
+    assert.deepEqual(JSON.parse(projections), { panel: [0.25, 0.75], hidden: null });
+    return simulation.ui_layout(request);
+  };
+  host.renderUi(scene, replacement, 0.5);
   assert.deepEqual(errors, []);
   console.log(
     'Rust-resolved DOM/clipping, multitouch/quick taps/cancellation, keyboard/gamepad focus, scroll routing and scene ownership passed',

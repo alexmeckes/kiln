@@ -222,6 +222,21 @@ impl PreparedVisualOverrides {
         crate::ui_layout::resolve_world_ui_preview(engine.world(), request, &self.request.ui)
     }
 
+    pub fn ui_layout_projected(
+        &self,
+        engine: &Engine,
+        request: &UiLayoutRequest,
+        projections: &crate::UiWorldProjections,
+    ) -> Result<UiLayoutReport, String> {
+        self.validate_targets(engine)?;
+        crate::ui_layout::resolve_world_ui_preview_projected(
+            engine.world(),
+            request,
+            &self.request.ui,
+            projections,
+        )
+    }
+
     /// Apply only to a detached presentation sample, never the engine's cache.
     pub fn apply_materials(
         &self,

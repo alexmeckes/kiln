@@ -166,7 +166,7 @@ export class GameHostUi {
       rejected_edits: this.widgets.rejected,
     };
   }
-  render(scene, simulation) {
+  render(scene, simulation, projectWorldPoints = null, alpha = 1) {
     if (
       (this.scene && this.scene.id !== scene.id) ||
       (this.simulation && this.simulation !== simulation)
@@ -182,19 +182,30 @@ export class GameHostUi {
     const hasUi = Object.values(scene.entities).some((entity) => entity.components[UI]);
     if (hasUi && !simulation?.ui_layout)
       throw new Error('This runtime does not provide the Rust UI layout capability');
-    this.report = hasUi
-      ? JSON.parse(
-          simulation.ui_layout(
-            JSON.stringify({
-              viewport: [
-                clamp(this.layer.clientWidth || 1, 1, 32768),
-                clamp(this.layer.clientHeight || 1, 1, 32768),
-              ],
-              scroll: this.scroll,
-            }),
-          ),
-        )
-      : emptyReport();
+    const request = JSON.stringify({
+      viewport: [
+        clamp(this.layer.clientWidth || 1, 1, 32768),
+        clamp(this.layer.clientHeight || 1, 1, 32768),
+      ],
+      scroll: this.scroll,
+    });
+    let projections = {};
+    if (hasUi && simulation.ui_world_anchor_points && projectWorldPoints) {
+      const points = Object.entries(JSON.parse(simulation.ui_world_anchor_points(alpha)));
+      const present = points.filter(([, point]) => point !== null);
+      const projected = present.length ? projectWorldPoints(present.map(([, point]) => point)) : [];
+      projections = Object.fromEntries(points.map(([id]) => [id, null]));
+      present.forEach(([id], index) => {
+        projections[id] = projected[index]?.slice(0, 2) ?? null;
+      });
+    }
+    this.report = !hasUi
+      ? emptyReport()
+      : JSON.parse(
+          simulation.ui_layout_projected
+            ? simulation.ui_layout_projected(request, JSON.stringify(projections))
+            : simulation.ui_layout(request),
+        );
     this.focusIds = new Set(this.report.focus_order);
     this.scrollTargets.clear();
     const alive = new Set();
@@ -303,6 +314,7 @@ export class GameHostUi {
         'boxShadow',
         paint ? `inset 0 0 0 ${paint.border_width}px ${rgba(paint.border_color)}` : '',
       );
+      this.writeProgress(node, resolved.progress);
       this.writeImage(node, resolved.image, simulation);
       this.write(node, 'style', 'zIndex', String(resolved.z_index));
       const scrollTarget = this.scrollTarget(id);
@@ -329,6 +341,31 @@ export class GameHostUi {
       }
     if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
   }
+  writeProgress(node, progress) {
+    const values = this.values(node);
+    if (!progress) {
+      values.progressNode?.remove();
+      delete values.progressNode;
+      return;
+    }
+    if (!values.progressNode) {
+      values.progressNode = document.createElement('div');
+      values.progressNode.style.position = 'absolute';
+      values.progressNode.style.pointerEvents = 'none';
+      node.prepend(values.progressNode);
+    }
+    if (values.progressNode.parentNode !== node) node.prepend(values.progressNode);
+    const [x, y, width, height] = progress.rect;
+    for (const [name, value] of Object.entries({
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+      background: rgba(progress.color),
+    }))
+      this.write(values.progressNode, 'style', name, value);
+  }
+
   writeImage(node, image, simulation) {
     const values = this.values(node);
     if (!image) {

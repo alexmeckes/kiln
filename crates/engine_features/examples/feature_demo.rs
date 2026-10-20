@@ -20,6 +20,7 @@ fn pointer_conformance() -> Result<serde_json::Value, String> {
     // not just axis-aligned examples with integer coordinates.
     for (normal, offset) in [([0., 1., 0.], 0.), ([0.6, 0.8, 0.], 1.25)] {
         let map = InputMap {
+            pointer_lock: false,
             bindings: [PointerAxis3d::X, PointerAxis3d::Z]
                 .into_iter()
                 .zip(["aim_x", "aim_z"])

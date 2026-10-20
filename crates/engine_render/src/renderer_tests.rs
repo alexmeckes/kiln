@@ -1,9 +1,27 @@
 #![allow(dead_code)]
 #[cfg(feature = "native")]
 use super::{
-    Vertex, camera, glb, lighting, lighting2d, local_shadows, material, morph, particles,
+    Vertex, camera, debug, glb, lighting, lighting2d, local_shadows, material, morph, particles,
     primitives, program_shader, skin, sprites, texture, trails, transform,
 };
+#[cfg(not(feature = "native"))]
+struct LineVertex {
+    position: [f32; 3],
+    color: [f32; 3],
+}
+#[cfg(not(feature = "native"))]
+fn line(lines: &mut Vec<LineVertex>, a: glam::Vec3, b: glam::Vec3, color: [f32; 3]) {
+    lines.extend([
+        LineVertex {
+            position: a.to_array(),
+            color,
+        },
+        LineVertex {
+            position: b.to_array(),
+            color,
+        },
+    ]);
+}
 #[cfg(not(feature = "native"))]
 #[derive(Clone)]
 struct Vertex {
@@ -18,6 +36,9 @@ struct Vertex {
 #[cfg(not(feature = "native"))]
 #[path = "renderer_camera.rs"]
 mod camera;
+#[cfg(not(feature = "native"))]
+#[path = "renderer_debug.rs"]
+mod debug;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_decals.rs"]
 mod decals;
@@ -1860,4 +1881,28 @@ fn curved_primitives_have_outward_triangles_and_geometric_holes() {
             assert!(hit(0.49, 0.49).is_none());
         }
     }
+}
+
+#[test]
+fn debug_geometry_respects_composed_frames_depth_and_complete_capacity() {
+    let mut entity = sprite_entity("debug", 0, 0.);
+    entity.translation = [10., 20., 30.];
+    entity.scale = [2., 3., 4.];
+    entity.debug_draw=Some(serde_json::from_value(serde_json::json!({"local":true,"lines":[{"start":[0,0,0],"end":[1,1,1],"color":[1,0,0]}],"circles":[{"center":[0,0,0],"normal":[0,1,0],"radius":1,"color":[0,1,0]}]})).unwrap());
+    let before = entity.clone();
+    let frame = debug::extract(&[entity.clone()]).unwrap();
+    assert_eq!(frame.depth.len(), 66);
+    assert!(frame.overlay.is_empty());
+    assert_eq!(frame.depth[0].position, [10., 20., 30.]);
+    assert_eq!(frame.depth[1].position, [12., 23., 34.]);
+    assert_eq!(frame.depth[2].position, frame.depth[65].position);
+    assert_eq!(entity, before);
+    entity.debug_draw.as_mut().unwrap().depth_test = false;
+    let frame = debug::extract(&[entity.clone()]).unwrap();
+    assert_eq!(frame.overlay.len(), 66);
+    assert!(frame.depth.is_empty());
+    entity.active = false;
+    entity.debug_draw.as_mut().unwrap().circles =
+        vec![entity.debug_draw.as_ref().unwrap().circles[0].clone(); 16];
+    assert!(debug::extract(&vec![entity; 9]).is_err());
 }

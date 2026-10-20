@@ -14,6 +14,7 @@ impl Default for InputProbe {
 }
 fn map() -> InputMap {
     InputMap {
+        pointer_lock: false,
         bindings: vec![
             InputBinding::Keyboard {
                 code: "KeyW".into(),

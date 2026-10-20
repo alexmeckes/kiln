@@ -25,3 +25,6 @@ fn error(message: impl ToString) -> wasm_bindgen::JsValue {
 fn error(message: impl ToString) -> String {
     message.to_string()
 }
+
+#[cfg(all(not(target_arch = "wasm32"), feature = "native"))]
+pub use renderer::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};

@@ -28,6 +28,8 @@ FIXTURE_SOURCES = (
     'crates/engine_desktop/examples/native_fixture.rs',
     'scripts/check-native-player.py',
     'Cargo.lock',
+    'crates/engine_desktop/src/native/offscreen.rs',
+    'crates/engine_render/src/renderer_capture.rs',
 )
 
 # The comparison deliberately runs in JavaScript, just like browser JSON
@@ -219,6 +221,26 @@ def initial_script():
         {'op': 'step'},
         {'op': 'resize', 'width': 800, 'height': 450},
         {'op': 'step'},
+        # The fixture explicitly opts into relative capture. These primary clicks
+        # run through the same OS-grab adapter as live window events.
+        {'op': 'pointer', 'x': 790, 'y': 440},
+        {'op': 'button', 'down': True}, {'op': 'button', 'down': False},
+        {'op': 'step'},
+        {'op': 'relative_motion', 'delta': [12.5, -7.25]}, {'op': 'step'},
+        {'op': 'step'},
+        {'op': 'save'},
+        {'op': 'relative_motion', 'delta': [80, 40]}, {'op': 'step'},
+        {'op': 'button', 'down': True}, {'op': 'button', 'down': False},
+        {'op': 'step'},
+        {'op': 'relative_motion', 'delta': [10, 0]},
+        {'op': 'pause', 'paused': True}, {'op': 'step'},
+        {'op': 'pause', 'paused': False}, {'op': 'step'},
+        {'op': 'pointer', 'x': 790, 'y': 440},
+        {'op': 'button', 'down': True}, {'op': 'button', 'down': False},
+        {'op': 'step'},
+        {'op': 'focus', 'focused': False},
+        {'op': 'relative_motion', 'delta': [10, 0]}, {'op': 'step'},
+        {'op': 'focus', 'focused': True}, {'op': 'step'},
     ]
 
 
@@ -296,6 +318,16 @@ def check_native_behavior(native):
             )
             load_checks += 1
     check(paused_checks > 0 and load_checks > 0, 'Missing pause/load observations')
+    check(native['pointer_lock_acquisitions'] == 3, 'Missing actual OS pointer grabs')
+    check(native['pointer_lock_releases'] == 3 and not native['pointer_locked'],
+          'Save, pause and focus loss must release actual OS pointer capture')
+    look = [item['operation']['input']['actions'].get('look_x', 0)
+            for item in trace if item['operation']['op'] == 'step']
+    check(sum(abs(value - 0.125) < 1e-6 for value in look) == 1,
+          'Captured relative motion must map exactly once')
+    check(all(value == 0 for value in look[-7:]),
+          'Release must discard pending relative motion and prevent reacquisition')
+
 
 
 def retain_saved_envelope(output):
@@ -325,6 +357,163 @@ def check_package_integrity(output, resources, binary):
     check(status != 0 and 'integrity' in diagnostic, 'Corrupt package was not rejected by integrity admission')
 
 
+def png_rgba(path):
+    """Decode the bounded RGBA8 PNG emitted by the shared Rust encoder."""
+    import struct
+    import zlib
+    data = path.read_bytes()
+    check(data[:8] == b'\x89PNG\r\n\x1a\n', 'Capture is not PNG')
+    offset, chunks = 8, []
+    width = height = None
+    while offset < len(data):
+        length = int.from_bytes(data[offset:offset + 4], 'big')
+        kind = data[offset + 4:offset + 8]
+        payload = data[offset + 8:offset + 8 + length]
+        if kind == b'IHDR':
+            width, height, depth, color, compression, filtering, interlace = struct.unpack('>IIBBBBB', payload)
+            check(depth == 8 and color == 6 and compression == filtering == interlace == 0,
+                  'Capture must be noninterlaced RGBA8 PNG')
+        if kind == b'IDAT':
+            chunks.append(payload)
+        offset += length + 12
+    check(width and height and width <= 2048 and height <= 2048, 'PNG dimensions exceed capture bounds')
+    stride = width * 4
+    expected = (stride + 1) * height
+    decoder = zlib.decompressobj()
+    source = decoder.decompress(b''.join(chunks), expected + 1)
+    check(decoder.eof and len(source) == expected, 'PNG decoded data exceeds its exact dimensions')
+    pixels, prior = bytearray(), bytearray(stride)
+    for y in range(height):
+        method = source[y * (stride + 1)]
+        row = bytearray(source[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        check(method <= 4, 'Unsupported PNG filter')
+        for x in range(stride):
+            left = row[x - 4] if x >= 4 else 0
+            up = prior[x]
+            corner = prior[x - 4] if x >= 4 else 0
+            if method == 1:
+                predictor = left
+            elif method == 2:
+                predictor = up
+            elif method == 3:
+                predictor = (left + up) // 2
+            elif method == 4:
+                estimate = left + up - corner
+                distances = [abs(estimate - v) for v in (left, up, corner)]
+                predictor = (left, up, corner)[distances.index(min(distances))]
+            else:
+                predictor = 0
+            row[x] = (row[x] + predictor) & 255
+        pixels.extend(row)
+        prior = row
+    return width, height, bytes(pixels)
+
+
+def check_offscreen(output, common):
+    directory = output / 'offscreen'
+    directory.mkdir()
+    moving = 'cb000000-0000-4000-8000-000000000001'
+    anchor = 'cb000000-0000-4000-8000-000000000011'
+    camera = {'projection': 'orthographic', 'target': [0, 1, 0], 'yaw': 0.8,
+              'pitch': 0.5, 'distance': 15, 'ortho_height': 4}
+    def capture(name, alpha=1, width=65, height=37):
+        return {'op': 'capture', 'output': str(directory / f'{name}.png'),
+                'width': width, 'height': height, 'alpha': alpha, 'camera': camera,
+                'observe_entities': [moving, anchor]}
+    script = [capture('tick-zero'), {'op': 'step', 'input': {'actions': {'move': 1}}},
+              capture('previous', 0, width=800, height=450),
+              capture('fractional', 0.5, width=800, height=450),
+              capture('current', 1, width=800, height=450),
+              capture('large', width=800, height=450), capture('repeat', width=800, height=450)]
+    script_path, report_path = directory / 'script.json', directory / 'report.json'
+    write_json(script_path, script)
+    run_command(output, [*common, '--offscreen', '--script', script_path, '--report', report_path],
+                'offscreen', timeout=60)
+    report = read_json(report_path)
+    check(report['passed'] and not report['window_created'] and not report['surface_created'],
+          'Offscreen capture created a window/surface or failed')
+    receipts = report['captures']
+    check(len(receipts) == 6 and receipts[0]['tick'] == 0 and all(r['tick'] == 1 for r in receipts[1:]),
+          'Capture did not retain explicit fixed ticks')
+    check(all(r['unchanged_state'] and r['ui'] == 'shared_native_ui' for r in receipts),
+          'Capture mutated simulation or bypassed shared native UI')
+    check(len({r['state_sha256'] for r in receipts[1:]}) == 1, 'Capture changed complete simulation state')
+    check(receipts[-1]['pixel_sha256'] == receipts[-2]['pixel_sha256'], 'Repeated capture pixels drifted')
+    for receipt in receipts:
+        width, height, rgba = png_rgba(Path(receipt['output']))
+        check([width, height] == [receipt['width'], receipt['height']], 'PNG dimensions mismatch')
+        check(hashlib.sha256(rgba).hexdigest() == receipt['pixel_sha256'], 'PNG pixels differ from GPU readback')
+        check(any(max(rgba[i:i + 3]) > 32 for i in range(0, len(rgba), 4)),
+              'Headless GPU produced no visible scene/UI color')
+    check(len({r['pixel_sha256'] for r in receipts[1:4]}) == 3, 'Fractional native GPU poses rendered identical pixels')
+    observed = [r['observations'] for r in receipts[1:4]]
+    xs = [values[0]['visual']['translation'][0] for values in observed]
+    check(xs[0] < xs[1] < xs[2] and abs(xs[1] - (xs[0] + xs[2]) / 2) < 0.000001,
+          'Native offscreen renderer did not sample fractional movement')
+    rects = [values[1]['ui']['rect'][0] for values in observed]
+    check(rects[0] != rects[2] and abs(rects[1] - (rects[0] + rects[2]) / 2) < 0.0001,
+          'World UI did not use the same fractional presentation matrices')
+    import math
+    for receipt in receipts[1:4]:
+        sample = receipt['observations']
+        progress = sample[1]['ui']['progress']
+        check(progress['fraction'] == 0.5, 'Headless UI progress did not preserve its resolved fill')
+        check(sample[1]['ui']['visible'], 'Headless world UI was not visible')
+        active_camera = receipt['camera']
+        yaw, pitch = active_camera['yaw'], active_camera['pitch']
+        tx, ty, tz = sample[0]['visual']['translation']
+        target = active_camera['target']
+        dx, dy, dz = tx - target[0], ty + 1.4 - target[1], tz - target[2]
+        expected_x = receipt['width'] / 2 + (dx * math.cos(yaw) - dz * math.sin(yaw)) * receipt['height'] / active_camera['ortho_height'] - 64
+        expected_y = receipt['height'] / 2 - (-dx * math.sin(yaw) * math.sin(pitch) + dy * math.cos(pitch) - dz * math.cos(yaw) * math.sin(pitch)) * receipt['height'] / active_camera['ortho_height'] - 42
+        rect = sample[1]['ui']['rect']
+        check(abs(rect[0] - expected_x) < 0.001 and abs(rect[1] - expected_y) < 0.001,
+              'World UI rectangle differs from independent camera projection')
+        width, _, pixels = png_rgba(Path(receipt['output']))
+        def pixel(x, y):
+            offset = (int(y) * width + int(x)) * 4
+            return pixels[offset:offset + 3]
+        green = pixel(rect[0] + 32, rect[1] + 12)
+        blue = pixel(rect[0] + 96, rect[1] + 12)
+        check(green[1] > green[0] + 40 and green[1] > green[2] + 40,
+              'Headless progress fill pixels missing')
+        check(blue[2] > blue[0] + 40 and blue[2] > blue[1] + 40,
+              'Headless progress track pixels missing')
+
+    parity = directory / 'parity.mjs'
+    parity.write_text("""import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import assert from 'node:assert/strict';
+const require = createRequire(new URL('../pkg/package.json', import.meta.url));
+const bindings = require('../pkg/native_player.js');
+const scene = readFileSync(new URL('../resources/player/scene.json', import.meta.url), 'utf8');
+const report = JSON.parse(readFileSync(new URL('./report.json', import.meta.url), 'utf8'));
+const replay = JSON.parse(bindings.replay_native_player(scene, JSON.stringify([
+  {operation:{op:'step',input:{actions:{move:1}}}}
+])));
+assert.deepEqual(report.final_state, replay.states[0]);
+console.log(JSON.stringify({passed:true,complete_native_wasm_state:true}));
+""", encoding='utf-8')
+    run_command(output, ['node', parity], 'offscreen-parity')
+    for name, operations in [
+        ('bad-bounds', [{**capture('bad'), 'width': 2049}]),
+        ('duplicate', [capture('duplicate'), capture('duplicate')]),
+        ('existing-output', [capture('large')]),
+    ]:
+        bad_script, bad_report = directory / f'{name}.json', directory / f'{name}-report.json'
+        write_json(bad_script, operations)
+        status = run_command(output, [*common, '--offscreen', '--script', bad_script, '--report', bad_report],
+                             f'offscreen-{name}', timeout=20, require_success=False)
+        check(status != 0 and not bad_report.exists(), f'{name} capture was not rejected before publication')
+    old_report = report_path.read_bytes()
+    status = run_command(output, [*common, '--offscreen', '--script', script_path, '--report', report_path],
+                         'offscreen-existing-report', timeout=20, require_success=False)
+    check(status != 0 and report_path.read_bytes() == old_report, 'Existing report was overwritten')
+    return {'passed': True, 'captures': len(receipts), 'odd_width_readback': True,
+            'fractional_pose_and_ui': True, 'complete_native_wasm_state': True,
+            'unchanged_ticks': True, 'fresh_output_negative_controls': True}
+
+
 def execute_proof(output, skip_build, report):
     require_unlocked_desktop()
     require_build_space(ROOT)
@@ -351,11 +540,13 @@ def execute_proof(output, skip_build, report):
     retain_saved_envelope(output)
     run_player(output, common, relaunch_script(), 'relaunch', 'relaunch-script.json')
     parity = compare_wasm(output)
+    offscreen = check_offscreen(output, common)
     check_package_integrity(output, resources, artifacts.native)
     check(source_hashes() == report['source_sha256'], 'Fixture sources changed during the proof')
     report.update(
         passed=True,
         parity=parity,
+        offscreen=offscreen,
         frames=native['frames'],
         audio=native['audio'],
         renderer=native['renderer'],

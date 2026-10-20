@@ -27,6 +27,7 @@ pub fn run_ui_text() -> String {
             c:{"label":"Tinted aligned panel","parent":null,"components":{
                 UI:{"text":"Centered label","rect":[12,12,240,100]},
                 UI_LAYOUT:{"padding":[10,8,20,8]},UI_TEXT:{"vertical_align":"center"},
+                "engine.ui_progress@1":{"value":0.35,"direction":"up","color":[0.5,0.8,1,0.5]},
                 UI_IMAGE:{"texture":"a".repeat(64),"size":[4,4],"source":[0,0,4,4],"tint":[0.25,1,0.5,0.5]}
             }},
             b:{"label":"Rich","parent":null,"components":{

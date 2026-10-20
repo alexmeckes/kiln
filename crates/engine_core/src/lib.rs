@@ -74,6 +74,23 @@ pub struct Terrain(pub engine_model::TerrainDefinition);
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(transparent)]
 pub struct EnvironmentLighting(pub engine_model::EnvironmentLighting);
+/// Explicit persistent debug geometry; methods set/replace/clear bounded data.
+#[derive(Component, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct DebugDraw(pub engine_model::DebugDraw);
+impl std::ops::Deref for DebugDraw {
+    type Target = engine_model::DebugDraw;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+impl std::ops::DerefMut for DebugDraw {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+pub use engine_model::{DebugCircle, DebugLine};
+
 #[derive(Component, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(transparent)]
 pub struct ReflectionProbe(pub engine_model::ReflectionProbe);
@@ -159,6 +176,8 @@ pub struct RenderEntity {
     pub reflection_probe: Option<engine_model::ReflectionProbe>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lightmap: Option<engine_model::Lightmap>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub debug_draw: Option<engine_model::DebugDraw>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decal: Option<engine_model::DecalDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,6 +488,8 @@ impl EngineBuilder {
         out.bind_component::<ReflectionProbe>(engine_model::REFLECTION_PROBE)
             .unwrap();
         out.bind_component::<Lightmap>(engine_model::LIGHTMAP)
+            .unwrap();
+        out.bind_component::<DebugDraw>(engine_model::DEBUG_DRAW)
             .unwrap();
         skin::register(&mut out).expect("builtin skin registration");
         sprite_skin2d::register(&mut out).expect("builtin sprite skin registration");
@@ -1056,6 +1077,8 @@ pub struct EngineWorld {
     trace_events_dropped: usize,
     // Presentation-only discontinuities invalidate host interpolation history.
     presentation_epoch: u64,
+    presentation_reset_epoch: u64,
+    presentation_entity_versions: BTreeMap<String, u64>,
 }
 impl EngineWorld {
     fn from_scene(scene: Scene, seed: u64, registry: Arc<Registry>) -> Result<Self, String> {
@@ -1080,6 +1103,8 @@ impl EngineWorld {
             trace_events: None,
             trace_events_dropped: 0,
             presentation_epoch: 0,
+            presentation_reset_epoch: 0,
+            presentation_entity_versions: BTreeMap::new(),
         };
         for (id, entity) in scene.entities {
             world.insert_entity(&id, entity)?;
@@ -1158,6 +1183,33 @@ impl EngineWorld {
     pub fn presentation_epoch(&self) -> u64 {
         self.presentation_epoch
     }
+    /// Global pose discontinuities (teleport/load), distinct from local topology changes.
+    /// Presentation observations only; neither value participates in checkpoints.
+    pub fn presentation_reset_epoch(&self) -> u64 {
+        self.presentation_reset_epoch
+    }
+    pub fn presentation_entity_version(&self, id: &str) -> Option<u64> {
+        self.contains(id).then(|| {
+            self.presentation_entity_versions
+                .get(id)
+                .copied()
+                .unwrap_or(0)
+        })
+    }
+    pub(crate) fn mark_presentation_structure_change(
+        &mut self,
+        ids: impl IntoIterator<Item = String>,
+    ) {
+        self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
+        self.presentation_entity_versions
+            .retain(|id, _| self.entities.contains_key(id));
+        for id in ids {
+            if self.contains(&id) {
+                self.presentation_entity_versions
+                    .insert(id, self.presentation_epoch);
+            }
+        }
+    }
     pub fn scene_id(&self) -> &str {
         &self.scene_id
     }
@@ -1166,6 +1218,7 @@ impl EngineWorld {
     /// Successful topology changes already invalidate history automatically.
     pub fn mark_presentation_discontinuity(&mut self) {
         self.presentation_epoch = self.presentation_epoch.wrapping_add(1);
+        self.presentation_reset_epoch = self.presentation_reset_epoch.wrapping_add(1);
     }
     pub fn label(&self, id: &str) -> Option<&str> {
         self.entities.get(id).map(|m| m.label.as_str())
@@ -1282,7 +1335,7 @@ impl EngineWorld {
             return Ok(false);
         }
         self.ecs.entity_mut(entity).remove::<T>();
-        self.mark_presentation_discontinuity();
+        self.mark_presentation_structure_change([id.to_owned()]);
         Ok(true)
     }
     pub fn spawn(&mut self, id: &str, entity: EntityDef) -> Result<(), String> {
@@ -1329,7 +1382,7 @@ impl EngineWorld {
             self.record_spawn(&inserted, generation);
             // Invalidate only after commit: a failed batch must retain the live
             // world's history. IDs alone cannot detect same-tick replacements.
-            self.mark_presentation_discontinuity();
+            self.mark_presentation_structure_change(inserted);
         }
         Ok(())
     }
@@ -1338,28 +1391,13 @@ impl EngineWorld {
         if !self.contains(id) {
             return Err("Unknown entity".into());
         }
-        let mut removed = BTreeSet::from([id.to_owned()]);
-        loop {
-            let before = removed.len();
-            for (child, meta) in &self.entities {
-                if meta
-                    .parent
-                    .as_ref()
-                    .is_some_and(|parent| removed.contains(parent))
-                {
-                    removed.insert(child.clone());
-                }
-            }
-            if before == removed.len() {
-                break;
-            }
-        }
+        let removed = self.subtree_ids(&BTreeSet::from([id.to_owned()]));
         self.record_despawn(&removed);
         for id in &removed {
             let meta = self.entities.remove(id).unwrap();
             self.ecs.despawn(meta.entity);
         }
-        self.mark_presentation_discontinuity();
+        self.mark_presentation_structure_change(std::iter::empty());
         Ok(removed.into_iter().collect())
     }
     /// Reparent while retaining the local transform. Reject dangling references and cycles.
@@ -1378,7 +1416,7 @@ impl EngineWorld {
         if meta.parent.as_deref() != parent {
             meta.parent = parent.map(str::to_owned);
             // An away-and-back reparent in one tick also breaks pose continuity.
-            self.mark_presentation_discontinuity();
+            self.mark_presentation_structure_change([id.to_owned()]);
         }
         Ok(())
     }
@@ -1559,6 +1597,7 @@ impl EngineWorld {
                     environment_lighting: entity.get::<EnvironmentLighting>().map(|t| t.0.clone()),
                     reflection_probe: entity.get::<ReflectionProbe>().map(|t| t.0.clone()),
                     lightmap: entity.get::<Lightmap>().map(|t| t.0.clone()),
+                    debug_draw: entity.get::<DebugDraw>().map(|t| t.0.clone()),
                     mesh_node: entity.get::<Mesh>().and_then(|m| m.node_index),
                     skin: skin::presentation(self, id)?,
                     sprite_skin: sprite_skin2d::presentation(self, id)?,
@@ -1728,6 +1767,8 @@ impl Engine {
             validate(&candidate.world)?;
         }
         candidate.presentation = candidate.world.presentation()?;
+        candidate.world.presentation_epoch = self.world.presentation_epoch;
+        candidate.world.presentation_reset_epoch = self.world.presentation_reset_epoch;
         candidate.world.mark_presentation_discontinuity();
         Ok(candidate)
     }
@@ -2009,6 +2050,7 @@ impl Engine {
         }
         let presentation = candidate.presentation()?;
         candidate.presentation_epoch = self.world.presentation_epoch.wrapping_add(1);
+        candidate.presentation_reset_epoch = self.world.presentation_reset_epoch.wrapping_add(1);
         Ok(Self {
             world: candidate,
             registry: self.registry.clone(),

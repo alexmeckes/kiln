@@ -101,6 +101,7 @@ try {
     intense = false,
     kind = 'box',
     floor = false,
+    debugDraw = null,
   } = {}) {
     const components = {
       'engine.transform3d@1': { translation: [0, 0, 0], scale: [2, 2, 2], rotation: [0, 0, 0, 1] },
@@ -118,6 +119,7 @@ try {
       };
     }
     if (effect) components['engine.surface@1'] = { program: programId, parameters };
+    if (debugDraw) components['engine.debug_draw@1'] = debugDraw;
     return {
       schema_version: 1,
       id: uuid(999),
@@ -225,6 +227,8 @@ try {
     exposure: 1,
     shadows: true,
   };
+  const diagnosticLine = { start: [-0.4, 0, 0], end: [0.4, 0, 0], color: [1, 0, 0] };
+  const diagnosticCircle = { center: [0, 0, 0], normal: [0, 0, 1], radius: 0.3, color: [0, 1, 0] };
   const cases = [
     ['3D baseline', {}],
     ['3D authored tint', { effect: true, parameters: { tint: [0.15, 0.8, 0.35] } }],
@@ -304,6 +308,14 @@ try {
       'Authored shadows disabled',
       { floor: true, pipeline: { environment: { ...authoredEnvironment, shadows: false } } },
     ],
+
+    [
+      'Depth-tested debug inside solid',
+      { debugDraw: { lines: [diagnosticLine], circles: [diagnosticCircle] } },
+    ],
+    ['Overlay debug line', { debugDraw: { depth_test: false, lines: [diagnosticLine] } }],
+    ['Overlay debug circle', { debugDraw: { depth_test: false, circles: [diagnosticCircle] } }],
+    ['Explicitly empty debug geometry', { debugDraw: {} }],
   ];
   async function runAll() {
     for (const button of controls.children) button.disabled = true;
@@ -326,6 +338,16 @@ try {
       ])
         different(...pair);
       different(25, 26);
+      check(
+        observations[0].pixel_sha256 === observations[27].pixel_sha256,
+        'Depth-tested interior debug geometry must be occluded by the solid',
+      );
+      different(0, 28);
+      different(0, 29);
+      check(
+        observations[0].pixel_sha256 === observations[30].pixel_sha256,
+        'Cleared debug geometry must not leave retained GPU lines',
+      );
       const ring = WasmSimulation.editor(JSON.stringify(scene({ kind: 'ring' })), 17);
       try {
         const before = ring.state_json();

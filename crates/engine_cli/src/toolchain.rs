@@ -14,6 +14,7 @@ mod packaging;
 pub(crate) mod prerequisites;
 mod progress;
 mod service_process;
+mod test_suite;
 
 use cargo::CargoArtifacts;
 use cargo::{CargoPhase, run_cargo};
@@ -1245,7 +1246,12 @@ fn dispatch_operation(
             .args(["--operation", operation])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            // Suite progress belongs to the outer command's stderr observer.
+            .stderr(if operation == "test_scenarios" {
+                Stdio::inherit()
+            } else {
+                Stdio::piped()
+            })
             .spawn()
             .map_err(|e| CliError::io(&native, e))?;
         child
@@ -1387,6 +1393,7 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
             args["seed"].as_u64().unwrap_or(1),
             serde_json::from_value(args["inputs"].clone()).map_err(crate::serialization_error)?,
         ),
+        "test_scenarios" => test_suite::execute(&project, &args),
         "scenario" => {
             project.scenario(serde_json::from_value(args).map_err(crate::serialization_error)?)
         }
@@ -1414,8 +1421,15 @@ pub fn execute_bridge(root: &Path, operation: &str) -> Result<Value, CliError> {
 }
 
 pub fn test_project(root: &Path) -> Result<Value, CliError> {
-    let (root, manifest) = manifest(root)?;
+    let (root, _) = manifest(root)?;
     let build = ensure_current_build(&root)?;
+    // Observe the complete declaration before Rust tests: neither source edits
+    // nor a new selection may silently replace the suite midway through a run.
+    let project = Project::open(&root)?;
+    let suite = {
+        let _guard = project.observation_guard()?;
+        crate::regression_suite::observe(&root)?
+    };
     let mut diagnostics = Vec::new();
     let rust_started = Instant::now();
     let rust_tests = run_cargo(
@@ -1430,36 +1444,23 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
     let rust_seconds = rust_started.elapsed().as_secs_f64();
     let scenario_started = Instant::now();
     let _scenarios_progress = PhaseProgress::start("scenarios");
-    let project = Project::open(&root)?;
-    let mut reports = Vec::new();
-    let total = manifest.tests.len();
-    for (index, file) in manifest.tests.into_iter().enumerate() {
-        let started = Instant::now();
-        progress::emit(
-            json!({"phase":"scenario","status":"started","path":file,"index":index+1,"total":total}),
-        );
-        let path = confined_path(&root, &file, false)?;
-        let request = serde_json::from_slice(&read_bounded(&path, MAX_SOURCE_BYTES)?)
-            .map_err(crate::serialization_error)?;
-        let result = project.scenario(request);
-        let seconds = started.elapsed().as_secs_f64();
-        progress::emit(
-            json!({"phase":"scenario","status":"finished","path":file,"index":index+1,"total":total,
-            "seconds":seconds,"passed":result.as_ref().ok().map(|value| value["passed"] == true),
-            "outcome":match &result { Ok(value) if value["passed"] == true => "passed", Ok(_) => "failed", Err(_) => "error" },
-            "error":result.as_ref().err()}),
-        );
-        reports.push(json!({"path":file,"seconds":seconds,"result":result?}));
-    }
-    Ok(json!({
-        "passed": !reports.is_empty() && reports.iter().all(|r| r["result"]["passed"] == true),
-        "build_id": build["build_id"],
-        "rust_tests": "passed",
-        "rust_test_output": rust_tests.report.summary(),
-        "test_timings_seconds": {"rust":rust_seconds,"scenarios":scenario_started.elapsed().as_secs_f64()},
-        "diagnostics": diagnostics,
-        "tests": reports,
-    }))
+    let args = json!({"build_id":build["build_id"], "suite_id":suite.suite_id});
+    // Read-only dispatch verifies the immutable selected executable and never
+    // compiles. The worker prepares all authored sources before any callback.
+    let result = match dispatch_read_only(&root, "test_scenarios", args.clone()) {
+        Some(result) => result,
+        None => test_suite::execute(&project, &args),
+    };
+    let mut result = match result {
+        Ok(result) => result,
+        Err(cause) => test_suite::failure(&args, cause),
+    };
+    result["rust_tests"] = json!("passed");
+    result["rust_test_output"] = json!(rust_tests.report.summary());
+    result["test_timings_seconds"] =
+        json!({"rust":rust_seconds,"scenarios":scenario_started.elapsed().as_secs_f64()});
+    result["diagnostics"] = json!(diagnostics);
+    Ok(result)
 }
 
 pub fn reload_status(root: &Path) -> Result<Value, CliError> {

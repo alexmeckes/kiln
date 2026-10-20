@@ -134,6 +134,7 @@ fn ui_binding_layout_and_registered_button_actions_work() {
 #[test]
 fn device_mapping_merges_actions_rescales_deadzones_and_rejects_invalid_samples() {
     let map = InputMap {
+        pointer_lock: false,
         bindings: vec![
             InputBinding::Keyboard {
                 code: "KeyD".into(),
@@ -175,6 +176,7 @@ fn device_mapping_merges_actions_rescales_deadzones_and_rejects_invalid_samples(
     bad.gamepads[0].axes[0] = f32::NAN;
     assert!(map_input(&map, &bad).is_err());
     let invalid = InputMap {
+        pointer_lock: false,
         bindings: vec![InputBinding::GamepadAxis {
             gamepad: 0,
             axis: 0,

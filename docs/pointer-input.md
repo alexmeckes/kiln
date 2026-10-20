@@ -49,8 +49,8 @@ without `pointer_ray` deserialize to no ray.
 The legacy `pointer_world` / `pointer_axis` API remains a world XY observation
 available only with a 2D camera. It is not populated from the new ray. Mobile
 hosts currently expose virtual/touch controls rather than this desktop cursor-ray
-adapter. Unlocked motion and wheel input are separate observations; pointer lock
-is not provided by this API.
+adapter. Unlocked motion, wheel and optional relative capture are separate
+device observations.
 
 Verification: `input_pointer` tests exercise validation and no-hit cases;
 `verify_features.mjs` compares complete native/Wasm results including oblique
@@ -79,6 +79,41 @@ Per-tick accumulated motion/wheel values are clamped to ±10,000 and consumed on
 A physical wheel notch has no standard number of lines or pixels across devices
 and OS settings. Authors should expose sensitivity or use sign-based zoom steps;
 unit conversion cannot promise identical physical-notch magnitudes. Unlocked
-motion still stops at the window edge. Pointer lock remains unimplemented; use
-explicit plane aiming for an absolute top-down cursor rather than integrating an
-unbounded virtual cursor from unlocked deltas.
+motion still stops at the window edge. Explicit plane aiming supplies an absolute
+top-down cursor without integrating those unlocked deltas.
+
+## Optional relative pointer capture
+
+Set `"pointer_lock": true` on an `engine.input_map@1` component to opt in on
+browser and native desktop hosts. The default is false. An unhandled primary
+click in the gameplay viewport requests capture; authored UI clicks and touch
+input do not. This flag is an optional preference, not a required-device admission
+contract. Mobile adapters do not capture; embedded WebViews may not expose or may
+refuse the browser API. They retain ordinary input. Browser `deviceState()` reports
+`pointer_lock_supported`, actual `pointer_locked` ownership and a bounded refusal
+reason; API presence alone is not evidence that a request will succeed.
+The acquisition gesture is consumed immediately, including while
+an asynchronous browser request is pending. Rejection leaves ordinary input
+usable; the browser host reports its reason through `deviceState()`. A fresh
+configuration may retry a previously refused browser request.
+
+Captured motion uses relative device deltas and can continue beyond window edges.
+It is bounded to ±10,000 per tick and consumed once, like ordinary motion. Browser
+`movementX/Y` and Tao `DeviceEvent::MouseMotion` have device-dependent units and
+acceleration; expose look sensitivity instead of promising identical physical
+mouse travel across hosts. Recorded samples or mapped actions replay exactly.
+The absolute pointer ray uses the viewport center while captured; it continues
+to resample camera motion.
+
+Escape, loss of focus/visibility, pause, save/load, viewport/device reset and scene
+replacement release capture and clear held/button/motion history. Resuming never
+reacquires it; another accepted primary gesture is required. A cancelled pending
+browser request cannot later acquire ownership after a reset. Capture ownership
+is host-only state and is never stored in a checkpoint. Mobile hosts retain their
+explicit virtual/touch controls and do not request pointer lock.
+
+`check-game-host.mjs` includes pending-grant/rejection/reset negative controls.
+The real camera browser proof exercises acquisition, motion beyond viewport edges,
+Escape/pause/reset release on WebGL and WebGPU. The native acceptance fixture
+uses actual OS grabs with scripted motion, save/pause/focus release and complete
+Wasm replay; it does not establish physical hardware delta equivalence.

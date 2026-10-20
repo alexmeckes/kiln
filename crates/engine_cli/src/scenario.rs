@@ -348,6 +348,10 @@ impl PreparedScenario {
         Ok(run)
     }
 
+    pub(crate) fn execute_selected(&self) -> Result<Value, CliError> {
+        response::select(self.execute()?, self.request.response.as_ref())
+    }
+
     pub fn execute(&self) -> Result<Value, CliError> {
         let mut run = self.start()?;
         let mut continuation: Option<ScenarioRun> = None;
@@ -641,8 +645,7 @@ pub(crate) fn activate_session(
 
 pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliError> {
     let prepared = PreparedScenario::load(project, request)?;
-    let result = prepared.execute()?;
-    response::select(result, prepared.request.response.as_ref())
+    prepared.execute_selected()
 }
 
 pub(crate) fn validate_assertions(assertions: &[Assertion]) -> Result<(), CliError> {

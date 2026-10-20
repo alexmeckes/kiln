@@ -30,7 +30,7 @@ not enable the XY world-pointer input intended for `engine.camera2d@1`. Use
 
 The optional physics obstruction bridge sweeps the configured sphere toward the
 eye. It does not sweep the entire orthographic viewing rectangle. A missing
-target after initialization holds the last sampled view. Browser interpolation
+target after initialization holds the last sampled view. Shared native/browser interpolation
 smooths within one projection and snaps when projection changes. Rendering never
 changes the camera's simulation or save state.
 

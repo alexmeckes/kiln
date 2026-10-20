@@ -413,9 +413,11 @@ Backend selection probes actual capabilities and handles adapter or device creat
 Current input bounds: the browser and native desktop players expose a world XY
 pointer only for a 2D camera. A separate recorded camera ray and explicit
 `pointer_plane_axis` bindings support 3D plane aiming; see [pointer input](pointer-input.md).
-Unlocked mouse deltas and wheel observations are available; the
-pointer-lock responsibility below remains design intent, not an implemented
-player API. See implementation status and the input contract before relying on it.
+Unlocked mouse deltas and wheel observations are available. Authored InputMap
+`pointer_lock` optionally enables relative capture on browser and native desktop,
+with a fresh primary gesture and release on focus/pause/save/reset boundaries.
+Mobile adapters do not capture; embedded WebViews may lack or refuse the API.
+Relative device units remain host-dependent; see the input contract for bounds.
 
 ### Browser platform responsibilities
 

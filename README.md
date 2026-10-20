@@ -273,7 +273,7 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | 3D | Rigid bodies, hull/compound colliders, capsule movement, joints/ropes, navigation/carriers, terrain, ragdolls and suspension vehicles | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
 | Animation | Rigs/clips, controllers, blend spaces/layers, root motion, retargeting, IK, motion warping, foot planting, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
 | Rendering | PBR, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, perspective/orthographic follow cameras, camera targets, HDR/post-processing and fragment programs | [Capabilities](docs/render-capabilities.md) · [Cameras](docs/cameras.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) |
-| UI and input | Context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
+| UI and input | Context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout, world-anchored roots, progress fills, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
 | Effects | Pooled HDR particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, trails and clipped decals | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) |
 | Audio | Clip/stream playback, mixing/buses, fades/ducking, synchronized music, spatial audio, room/reverb and occlusion contracts | [Audio and device bounds](docs/audio.md) |
 | Assets and prefabs | Guarded import/reimport, declared asset dependencies, atlas packing, rig mapping, nested prefabs, variants and typed instance parameters | [Assets](docs/asset-pipeline.md) · [Dependencies](docs/asset-dependencies.md) · [Atlases](docs/atlas-packing.md) · [Prefabs](docs/prefab-composition.md) |
@@ -404,6 +404,10 @@ input/audio/UI/save adapters; see the [supported native surface and fixture
 check](docs/native-player.md). Saves are app-scoped. Packages use the host
 architecture and are unsigned; installers, signing and notarization are separate
 distribution steps.
+
+Native packages also provide [offscreen PNG capture](docs/native-offscreen.md)
+without a window/surface. Game systems can author persistent bounded
+[debug lines and circles](docs/debug-draw.md) through typed components.
 
 Mobile exports use the same Rust runtime and renderer. Both currently support
 single scenes. Supply a stable app ID and a new output directory:

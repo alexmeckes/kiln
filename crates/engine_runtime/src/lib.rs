@@ -15,6 +15,7 @@ pub use game_arena::{InputFrame, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 pub mod network;
+pub mod presentation;
 pub mod progress;
 pub mod recipes;
 pub mod session;

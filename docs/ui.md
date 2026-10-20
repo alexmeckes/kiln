@@ -22,6 +22,8 @@ entry, toggles, sliders and selections. Their accepted values and explicit local
 selection are checkpointed simulation state. Device edits enter as ordered input
 messages with the observed value revision; querying layout remains read-only.
 
+[World-space roots](#world-space-roots) follow explicit entity targets through the render camera; [progress fills](#progress-fills) display authored or resource-bound numbers. Both use read-only layout reports.
+
 [Images, nine-slice panels and reusable themes](ui-visuals.md) add shared visual
 styles and native typed-widget painting. State paints leave hit geometry stable.
 
@@ -280,3 +282,40 @@ on an edge axis it is an inset. `fit_viewport` reserves symmetric margins only o
 edge axes, then clamps the final rectangle. Container layouts remain the preferred
 way to align a group or give text padding; a parent panel's padding and a child's
 alignment are separate authored properties.
+
+## Progress fills
+
+Add `engine.ui_progress@1` to an ordinary UI element for a noninteractive fill.
+The element background is its track; `color` paints the fill beneath its text.
+`value`, `min` and `max` are finite numbers bounded to ±1e12, with `max > min`.
+The shared solver clamps the displayed fraction to 0..1; it does not change the
+underlying value. `direction` is `right` (default), `left`, `up` or `down`.
+
+An optional `binding: {"resource":"game.stats@1","pointer":"/health"}`
+reads a numeric resource scalar during live layout observation. The resource
+remains the sole current value authority. Authoring inspection uses `value` as a
+preview fallback. Missing or nonnumeric live bindings fail explicitly. No fill
+fraction, viewport or device state is added to checkpoints.
+
+## World-space roots
+
+`engine.ui_world_anchor@1` places a UI root at an explicit target's composed
+world origin plus a world-axis `offset` in meters. `pivot` defaults to `[0.5,1]`
+(bottom center); the root's `UiElement.rect` x/y become pixel offsets from that
+point. Its width, height, padding and descendants retain the ordinary UI layout.
+World roots keep their attachment when they leave the viewport; `fit_viewport`
+does not pin them to an unrelated screen edge.
+
+The target is an ordinary declared live UUID reference. Remove or rebind the
+anchor in the same guarded edit or runtime batch when removing its target.
+Validation rejects dangling references. A defensive query of an intermediate
+absent target hides its subtree. Replacing a target under the same UUID uses the
+new incarnation's current pose and snaps presentation rather than blending from
+the destroyed instance.
+
+Browser and native hosts project the sampled target through the camera used for
+that render, then pass bounded normalized positions to the shared Rust solver.
+Behind-camera and depth-clipped points hide the complete subtree. World target
+points are bounded to ±100000 meters. Authored inspection without a camera hides
+world roots while retaining their layout/text reports. Projection maps, viewport
+size, clipping and interpolation histories are observations, never save authority.

@@ -10,6 +10,7 @@ fn explicit_planes_intersect_world_rays_and_normalize_actions() {
         Some([2., 2., -3.])
     );
     let maps = InputMap {
+        pointer_lock: false,
         bindings: vec![
             InputBinding::PointerPlaneAxis {
                 axis: PointerAxis3d::X,
@@ -64,6 +65,7 @@ fn parallel_behind_eye_and_far_intersections_release_the_pointer() {
 #[test]
 fn legacy_xy_pointer_stays_independent_and_new_binding_bounds_are_checked() {
     let map = InputMap {
+        pointer_lock: false,
         bindings: vec![InputBinding::PointerAxis {
             axis: MouseAxis::X,
             action: "legacy".into(),
@@ -84,6 +86,7 @@ fn legacy_xy_pointer_stays_independent_and_new_binding_bounds_are_checked() {
     ] {
         assert!(
             validate_input_map(&InputMap {
+                pointer_lock: false,
                 bindings: vec![InputBinding::PointerPlaneAxis {
                     axis: PointerAxis3d::Y,
                     normal,
@@ -96,4 +99,22 @@ fn legacy_xy_pointer_stays_independent_and_new_binding_bounds_are_checked() {
             .is_err()
         );
     }
+}
+
+#[test]
+fn pointer_capture_opt_in_defaults_off_and_does_not_change_mapping() {
+    let old: InputMap = serde_json::from_value(serde_json::json!({"bindings":[]})).unwrap();
+    assert!(!old.pointer_lock);
+    assert_eq!(
+        serde_json::to_value(&old).unwrap(),
+        serde_json::json!({"bindings":[]})
+    );
+    let captured: InputMap =
+        serde_json::from_value(serde_json::json!({"bindings":[],"pointer_lock":true})).unwrap();
+    validate_input_map(&captured).unwrap();
+    let sample = InputSample::default();
+    assert_eq!(
+        map_inputs(&[old], &sample).unwrap(),
+        map_inputs(&[captured], &sample).unwrap()
+    );
 }

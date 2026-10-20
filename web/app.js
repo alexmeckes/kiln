@@ -138,6 +138,8 @@ const gameHost = new GameHost(canvas, $('game-ui'), {
     notify(`Sound warning: ${error.message}`, true);
   },
   assetUrl: (id) => (state.connected ? `/assets/${id}` : `./assets/${id}`),
+  projectWorldPoints: (points) =>
+    state.renderer ? JSON.parse(state.renderer.project_world_points(JSON.stringify(points))) : [],
   pointerRay: (x, y) => (state.renderer ? JSON.parse(state.renderer.pointer_ray(x, y)) : null),
   pointerWorld: (x, y) =>
     state.renderer && JSON.parse(state.renderer.camera_json()).projection === '2d'
@@ -1835,6 +1837,7 @@ function syncState(frame = null) {
   const hostStarted = performance.now();
   gameHost.update(state.hostSnapshot, {
     simulation: live(),
+    alpha: state.presentationAlpha ?? 1,
     running: studioRunning() && !studioControlsBusy(),
     audioRunning: studioRunning() && (!studioControlsBusy() || state.transitionLoading),
     playing: state.playing,
@@ -2748,6 +2751,9 @@ function animate(now) {
             else state.renderer.set_scene_camera(live());
           }
           frame.camera_ms = performance.now() - cameraStarted;
+          state.presentationAlpha = alpha;
+          if (state.playing && state.hostSnapshot)
+            gameHost.renderUi(state.hostSnapshot.scene, live(), alpha);
           const renderStarted = performance.now();
           drawSubmitted(live(), alpha);
           frame.render_submit_ms = performance.now() - renderStarted;
@@ -2906,6 +2912,7 @@ $('component-json-form').addEventListener('submit', async (event) => {
 });
 // Save slots and prefab operations reuse the validated runtime/project contracts.
 async function saveGame(slot = 'quick') {
+  gameHost.clearInput();
   if (!state.playing) throw new Error('Start the game before saving.');
   const json = profiler.span('save.serialize', () => state.game.save_game(slot));
   const result = await profiler.spanAsync('save.storage', () => state.saves.write(slot, json));

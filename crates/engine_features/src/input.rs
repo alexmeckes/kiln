@@ -6,7 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(deny_unknown_fields)]
 pub struct InputMap {
     pub bindings: Vec<InputBinding>,
+    /// Opt in to device capture after an explicit primary-button gesture.
+    /// Capture ownership is host state, never simulation/checkpoint authority.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pointer_lock: bool,
 }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputBinding {

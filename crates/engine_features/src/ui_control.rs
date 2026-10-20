@@ -240,16 +240,22 @@ pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
     }
     let mut entities = BTreeMap::new();
     let mut catalogs = BTreeSet::new();
+    let mut anchor_targets = BTreeSet::new();
     for id in world.query::<UiElement>() {
         let mut components = BTreeMap::new();
         copy::<UiElement>(world, &id, UI, &mut components)?;
         copy::<UiLayout>(world, &id, UI_LAYOUT, &mut components)?;
+        copy::<crate::UiProgress>(world, &id, crate::UI_PROGRESS, &mut components)?;
+        copy::<crate::UiWorldAnchor>(world, &id, crate::UI_WORLD_ANCHOR, &mut components)?;
         copy::<UiState>(world, &id, UI_STATE, &mut components)?;
         copy::<UiControl>(world, &id, UI_CONTROL, &mut components)?;
         copy::<crate::UiText>(world, &id, crate::UI_TEXT, &mut components)?;
         copy::<crate::UiWidget>(world, &id, crate::UI_WIDGET, &mut components)?;
         copy::<crate::UiWidgetState>(world, &id, crate::UI_WIDGET_STATE, &mut components)?;
         copy::<crate::UiLocalized>(world, &id, crate::UI_LOCALIZED, &mut components)?;
+        if let Some(anchor) = world.get::<crate::UiWorldAnchor>(&id) {
+            anchor_targets.insert(anchor.target.clone());
+        }
         if let Some(shaping) = world
             .get::<crate::UiText>(&id)
             .and_then(|t| t.shaping.as_ref())
@@ -267,6 +273,18 @@ pub fn ui_scene(world: &EngineWorld) -> Result<Scene, String> {
                 components,
             },
         );
+    }
+    // World-anchor targets need an identity in the compatibility Scene view,
+    // without dragging transform ancestry or gameplay/physics payloads into UI.
+    // Live world sampling supplies their actual composed positions separately.
+    for target in anchor_targets {
+        if world.contains(&target) {
+            entities.entry(target.clone()).or_insert_with(|| EntityDef {
+                label: world.label(&target).unwrap_or_default().into(),
+                parent: None,
+                components: BTreeMap::new(),
+            });
+        }
     }
     // Locale dependencies need not have UI themselves. Retain only the catalogs
     // consumed by projected labels, never unrelated authored/game components.

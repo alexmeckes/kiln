@@ -464,9 +464,15 @@ never force an old checkpoint onto changed gameplay or silently replace its guar
 - CLI `test`, `scenario`, `profile`, `doctor` and `verify` exit nonzero when their
   completed result does not pass. A completed failed assertion can still have
   `ok:true`; inspect `result.passed` and failure details. HTTP/MCP transport success
-  is likewise distinct from assertion success. Profile `outcome:invalidated` and
-  test progress `outcome:error` are infrastructure/provenance failures, not failed
-  gameplay assertions. Compact scenario response selection is accepted by profile;
+  is likewise distinct from assertion success. Profile/test `outcome:invalidated`
+  and test `outcome:error` have `passed:null`; they are source/provenance or
+  infrastructure failures, rather than failed gameplay assertions. Project tests
+  pin the complete declared suite and selected executable before Rust tests;
+  scene/world sources pin at scenario admission, after Rust tests and before any
+  scenario startup or stepping callbacks. They never rebuild between cases, and source
+  or selection changes invalidate the suite instead of refreshing its guards.
+  Retained per-case results describe the pinned inputs; rerun the complete suite
+  after a conflict. Compact scenario response selection is accepted by profile;
   it always retains complete internal state for comparisons.
 - Scenario frames use `{"actions":{"move":1},"hold":60}` for a 60-tick hold.
   Optional messages fire on the first held tick only. Release with a neutral

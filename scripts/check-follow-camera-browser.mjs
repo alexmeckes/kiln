@@ -97,6 +97,38 @@ try {
     assert.equal(outside.sample.pointer_ray, null);
     assert.equal(outside.mapped.actions.move_x, 0);
     assert.equal(outside.mapped.actions.move_z, 0);
+    await page.evaluate(() => window.enablePointerLock());
+    await page.mouse.click(320, 180);
+    await page.waitForFunction(() => window.pointerLockState().pointer_locked);
+    const acquired = await page.evaluate(() => window.rawPointerSample());
+    assert.deepEqual(acquired.mouse_buttons, [], 'Capture gesture must not fire gameplay');
+    await page.mouse.move(950, 650);
+    const locked = await page.evaluate(() => window.rawPointerSample());
+    assert.ok(locked.mouse_delta.some((value) => Math.abs(value) > 0));
+    assert.ok(locked.pointer_ray, 'Captured pointing uses viewport center beyond its edges');
+    assert.deepEqual((await page.evaluate(() => window.rawPointerSample())).mouse_delta, [0, 0]);
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !window.pointerLockState().pointer_locked);
+    assert.deepEqual((await page.evaluate(() => window.rawPointerSample())).mouse_delta, [0, 0]);
+    await page.mouse.click(320, 180);
+    await page.waitForFunction(() => window.pointerLockState().pointer_locked);
+    await page.evaluate(() => window.pausePointerDevice(true));
+    await page.waitForFunction(() => !window.pointerLockState().pointer_locked);
+    await page.evaluate(() => window.pausePointerDevice(false));
+    assert.equal((await page.evaluate(() => window.pointerLockState())).pointer_locked, false);
+    await page.mouse.click(320, 180);
+    await page.waitForFunction(() => window.pointerLockState().pointer_locked);
+    await page.evaluate(() => window.clearPointerCapture());
+    await page.waitForFunction(() => !window.pointerLockState().pointer_locked);
+    observations.push({
+      pointer_lock: {
+        acquired: true,
+        edge_motion: locked.mouse_delta,
+        escape: true,
+        pause: true,
+        reset: true,
+      },
+    });
     assert.deepEqual(errors, []);
     report.runs.push({
       backend,
