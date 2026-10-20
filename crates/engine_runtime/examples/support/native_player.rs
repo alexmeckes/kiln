@@ -17,11 +17,17 @@ pub fn application() -> Result<EngineBuilder, String> {
     b.enable_player_controls("pause")?;
     b.register_action("move", "Native fixture movement", -1., 1.)?;
     b.register_action("confirm", "Native fixture button", 0., 1.)?;
+    b.register_action(
+        "pointer_x",
+        "2D pointer must be absent for the fixture's 3D camera",
+        -1.,
+        1.,
+    )?;
     b.add_plugin(engine_core::input_contexts::InputContextsPlugin {
         default_context: "game".into(),
         contexts: vec![engine_core::input_contexts::InputContext {
             name: "game".into(),
-            actions: ["move", "confirm"].map(str::to_owned).into(),
+            actions: ["move", "confirm", "pointer_x"].map(str::to_owned).into(),
             modal: false,
             buffer_samples: 6,
         }],
@@ -67,7 +73,7 @@ pub fn scene(audio: &str) -> Scene {
     serde_json::from_value(json!({"schema_version":1,"id":"cb000000-0000-4000-8000-000000000000","label":"Native player fixture","entities":{
  MOVING:{"label":"Mapped-input cube","parent":null,"components":{
  "engine.transform3d@1":{"translation":[-1,1,0],"rotation":[0,0,0,1],"scale":[1,1,1]},"engine.shape@1":{"kind":"box","color":[0.1,0.7,0.9]},
- "engine.input_map@1":{"bindings":[{"kind":"keyboard","code":"KeyD","action":"move","value":1},{"kind":"keyboard","code":"KeyA","action":"move","value":-1},{"kind":"keyboard","code":"KeyP","action":"pause","value":1},{"kind":"keyboard","code":"Enter","action":"confirm","value":1}]}}},
+ "engine.input_map@1":{"bindings":[{"kind":"keyboard","code":"KeyD","action":"move","value":1},{"kind":"keyboard","code":"KeyA","action":"move","value":-1},{"kind":"keyboard","code":"KeyP","action":"pause","value":1},{"kind":"keyboard","code":"Enter","action":"confirm","value":1},{"kind":"pointer_axis","axis":"x","action":"pointer_x","min":-10,"max":10}]}}},
  BODY:{"label":"Solver body","parent":null,"components":{"engine.transform3d@1":{"translation":[1,3,0],"rotation":[0,0,0,1],"scale":[0.7,0.7,0.7]},"engine.shape@1":{"kind":"box","color":[0.9,0.4,0.2]},"engine.rigid_body@1":{"kind":"dynamic","mass":1,"restitution":0.1,"friction":0.5,"velocity":[0,0,0],"gravity_scale":1},"engine.collider@1":{"shape":"box","sensor":false}}},
  BUTTON:{"label":"Native button","parent":null,"components":{"engine.ui@1":{"kind":"button","text":"Confirm","rect":[20,70,180,42],"font_size":20,"background":[0.15,0.25,0.45,1],"action":"confirm"}}},
  LABEL:{"label":"Native status","parent":null,"components":{"engine.ui@1":{"text":"Native fixture — A/D move, P pause, F5 save, F9 load","rect":[20,16,600,42],"font_size":18,"background":[0.04,0.05,0.09,0.9],"binding":{"resource":OBSERVATIONS,"pointer":"/confirmations","format":"Confirmations: {value}"}}}},

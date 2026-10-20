@@ -1257,6 +1257,11 @@ impl SceneRenderer {
     pub fn camera_json(&self) -> String {
         self.camera.json()
     }
+    /// Whether the active presentation camera uses the flat world-XY contract.
+    /// A general 3D orthographic camera is not a 2D pointer plane.
+    pub fn is_camera_2d(&self) -> bool {
+        self.camera.flat_2d
+    }
     /// Bounded world-to-canvas debug projection. Returned X/Y are normalized
     /// top-left coordinates; Z is clip depth. Null means behind or depth-clipped.
     /// This observes the render camera only and never reads or writes gameplay.

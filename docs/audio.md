@@ -495,3 +495,23 @@ on an ambience bus, started once and managed by their voice IDs. They may have
 different authored durations. Do not pad unrelated loops merely to fit the score
 contract. Device decoding must cover each authored duration; a decode failure or
 short file remains an explicit device diagnostic, never a gameplay clock change.
+
+## Admission probes and repeated requests
+
+`inspect_audio_cue(world, mixer_id, cue, &options)` returns an
+`AudioCueAdmission`. Check `accepted()` or its `reason` and `stolen_voice` before
+choosing to issue a play command. It runs the same cooldown, concurrency and
+priority policy as `play_cue`, validates the complete current mixer state, and
+consumes no request counter, variation index, receipt or event. It reserves
+nothing: another command or tick may change the answer. Invalid sources, stale
+source hashes, invalid options and exhausted counters still return errors.
+A rejected **play command** continues to record a decision and consume its
+variation index, preserving the existing deterministic contract.
+
+The runtime retains one immutable admitted mixer source and its hash, guarded by
+complete typed source equality. Commands and idle updates reuse that source,
+validate candidate state before publication, and avoid serializing an existing
+state component solely to replace it. The cache has no saved payload; restoration
+reconstructs admission from the saved source. Raw scene and checkpoint validation
+remain complete. This reduces repeated hashing and copying; it does not remove
+per-tick invariants or make probing free.

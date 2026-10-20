@@ -9,6 +9,78 @@ fn engine() -> Engine {
 fn state(run: &Engine) -> &AudioMixerState {
     run.world().get::<AudioMixerState>(demo::MIXER).unwrap()
 }
+#[test]
+fn admission_probe_is_read_only_and_matches_the_next_command() {
+    let run = engine();
+    let before = run.checkpoint().unwrap();
+    for _ in 0..32 {
+        assert!(
+            inspect_audio_cue(run.world(), demo::MIXER, "ping", &Default::default())
+                .unwrap()
+                .accepted()
+        );
+    }
+    assert!(inspect_audio_cue(run.world(), demo::MIXER, "absent", &Default::default()).is_err());
+    assert_eq!(run.checkpoint().unwrap(), before);
+    let candidate = run
+        .edited_candidate(|world| {
+            for cue in ["ping", "ping", "low", "low", "high", "spatial"] {
+                let options = AudioPlayOptions {
+                    position: (cue == "spatial").then_some([3., 0., 0.]),
+                    ..Default::default()
+                };
+                let before = world.get::<AudioMixerState>(demo::MIXER).unwrap().clone();
+                let observed = inspect_audio_cue(world, demo::MIXER, cue, &options)?;
+                assert_eq!(world.get::<AudioMixerState>(demo::MIXER).unwrap(), &before);
+                let played = play_cue(world, demo::MIXER, cue, options)?;
+                assert_eq!(observed.reason, played.reason);
+                assert_eq!(observed.stolen_voice, played.stolen_voice);
+            }
+            Ok(())
+        })
+        .unwrap();
+    let saved = candidate.checkpoint().unwrap();
+    let mut restored = engine();
+    restored.restore(saved.clone()).unwrap();
+    assert_eq!(restored.checkpoint().unwrap(), saved);
+    assert_eq!(
+        inspect_audio_cue(candidate.world(), demo::MIXER, "low", &Default::default()).unwrap(),
+        inspect_audio_cue(restored.world(), demo::MIXER, "low", &Default::default()).unwrap()
+    );
+}
+
+#[test]
+fn admitted_source_cache_cannot_hide_live_source_or_state_edits() {
+    let run = engine();
+    run.edited_candidate(|world| {
+        play_cue(world, demo::MIXER, "ping", Default::default())?;
+        let source = world.get::<AudioMixer>(demo::MIXER).unwrap().clone();
+        let before = world.get::<AudioMixerState>(demo::MIXER).unwrap().clone();
+        world
+            .get_mut::<AudioMixer>(demo::MIXER)
+            .unwrap()
+            .cues
+            .get_mut("ping")
+            .unwrap()
+            .cooldown_ticks += 1;
+        assert!(inspect_audio_cue(world, demo::MIXER, "ping", &Default::default()).is_err());
+        assert!(play_cue(world, demo::MIXER, "ping", Default::default()).is_err());
+        assert_eq!(world.get::<AudioMixerState>(demo::MIXER).unwrap(), &before);
+        *world.get_mut::<AudioMixer>(demo::MIXER).unwrap() = source;
+        world
+            .get_mut::<AudioMixerState>(demo::MIXER)
+            .unwrap()
+            .source_hash = "0".repeat(64);
+        assert!(inspect_audio_cue(world, demo::MIXER, "ping", &Default::default()).is_err());
+        *world.get_mut::<AudioMixerState>(demo::MIXER).unwrap() = before;
+        assert_eq!(
+            inspect_audio_cue(world, demo::MIXER, "ping", &Default::default())?.reason,
+            AudioDecisionReason::Cooldown
+        );
+        Ok(())
+    })
+    .unwrap();
+}
 fn checksum(cp: &mut engine_core::Checkpoint) {
     cp.checksum = engine_core::canonical_hash(&(
         cp.format,

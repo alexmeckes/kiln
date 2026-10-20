@@ -16,12 +16,16 @@ fn run() -> Result<Value, String> {
         } else {
             demo::input(action)
         })?;
-        frames.push(json!({"snapshot":run.snapshot()?,"mix":extract_audio_mix(run.world())?}));
+        frames.push(
+            json!({"snapshot":run.snapshot()?,"mix":extract_audio_mix(run.world())?,
+            "admission":inspect_audio_cue(run.world(),demo::MIXER,"ping",&Default::default())?}),
+        );
     }
     let checkpoint = run.checkpoint()?;
     let before = run.snapshot()?;
     for _ in 0..3 {
         extract_audio_mix(run.world())?;
+        inspect_audio_cue(run.world(), demo::MIXER, "ping", &Default::default())?;
     }
     if run.snapshot()? != before {
         return Err("Mix projection changed simulation".into());

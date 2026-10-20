@@ -194,6 +194,7 @@ def initial_script():
     # ownership, pause, saved input history and a post-load fresh key are explicit.
     return [
         {'op': 'step'},
+        {'op': 'pointer', 'x': 630, 'y': 270},
         {'op': 'key', 'code': 'KeyD', 'down': True},
         *[{'op': 'step'} for _ in range(3)],
         {'op': 'key', 'code': 'KeyD', 'down': False},
@@ -265,6 +266,9 @@ def check_native_behavior(native):
         for item in trace if item['operation']['op'] == 'step'
     ]
     check(moved.count(1) >= 4, f'Expected keyboard movement before and after load: {moved}')
+    check(all(item['operation']['input']['actions'].get('pointer_x', 0) == 0
+              for item in trace if item['operation']['op'] == 'step'),
+          'A 3D camera must not produce a world-XY PointerAxis value')
     paused_checks = 0
     load_checks = 0
     for index, item in enumerate(trace[:-1]):

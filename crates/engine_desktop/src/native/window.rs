@@ -254,7 +254,8 @@ impl Player {
             engine.presentation_ref(),
             engine_features::follow_camera_view(engine.world())?,
         );
-        let available = self.pointer_seen
+        let available = self.renderer.is_camera_2d()
+            && self.pointer_seen
             && self.focused
             && self.visible
             && !self.ui.pointer_captured()

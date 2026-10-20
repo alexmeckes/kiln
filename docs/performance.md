@@ -1504,3 +1504,24 @@ reference device. See [preview contract and prerequisites](effects-preview.md).
 Native desktop separately passed widgets, images/font admission, audio callbacks,
 disk save/relaunch and 17 exact Wasm replay states. Live mobile regression is
 pending; both mobile cross-target Clippy checks passed.
+
+## Audio command source admission — 2026-10-20
+
+`cargo run -p engine_features --example audio_commands_bench --locked` reuses the
+existing audio fixture with 38 cues. Each of 64 command samples makes six requests,
+including cooldown rejection, from the same initial mixer state. A separate
+64-tick sample measures a complete idle engine tick. No audio device, GPU, startup
+or candidate reconstruction is included in the command timing. Measurements use
+the default dev profile on this Mac and are not an FPS or release-build claim.
+
+| CPU measurement | Before | Admitted source reuse |
+| --- | ---: | ---: |
+| Six commands, median | 6.439 ms | 0.119 ms |
+| Six commands, p95 | 7.400 ms | 0.130 ms |
+| Complete idle tick, median | 3.670 ms | 1.347 ms |
+| Complete idle tick, p95 | 4.612 ms | 1.750 ms |
+
+The complete resulting mixer-state hash is unchanged:
+`d8d0169c816865099f38fe59c0ce819605132a47c4d259d96e9191adb3c050a0`.
+The private source cache has an empty saved payload and requires fresh admission
+after restore; source/state edits still undergo validation.

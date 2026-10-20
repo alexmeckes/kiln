@@ -20,7 +20,7 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | 12 | Quaternion observation contract | Documented verified transform contract: decomposed q/-q are equivalent; matrix/shortest-arc guidance added without rounding saved state. |
 | 13 | HDR particle intensity | Pending |
 | 14 | UI image tint/text alignment | Pending |
-| 15 | Audio command and idle scaling | Pending |
+| 15 | Audio command and idle scaling | Verified: immutable admitted source reuse, direct validated state publication and read-only inspect_audio_cue. 21 audio tests pass; six-command dev median 6.439 → 0.119 ms, same mixer-state hash. Exact native/Wasm audio continuation and real native/player/package acceptance pass. |
 | 16 | Audio cooldown semantics | Documented verified admission contract: zero cooldown allows same-tick overlap; nonzero cooldown rejects it and preserves decision counters. |
 | 17 | Music loop duration contract | Documented verified music contract: equal-length synchronized score layers; independent ambience uses ordinary looped cues. |
 | 18 | Offline native audio admission | Verified: doctor checks authored clip durations and unique decoded residency without startup/devices; 8 doctor tests, 20 desktop admission tests and actual native GPU/audio/save/relaunch acceptance pass. |
@@ -34,7 +34,7 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | 26 | Scene diagnostic formatting | Implemented: Diagnostic Display and format_diagnostics helper; documentation and verification pending. |
 | 27 | Profile invalidation outcome | Verified: profile reports invalidated separately from assertion/replay failure; profiling tests pass. |
 | 28 | Controlled performance evidence | Partial: isolated repeatable particle-command benchmark added; broader scale workloads pending. |
-| R1 | Pointer plane parity | Pending |
+| R1 | Pointer plane parity | Verified: native world-XY projection now requires the same 2D camera mode as web. Real native fixture outside-UI 3D pointer negative control and exact Wasm replay pass; packaged macOS save/relaunch acceptance passes. |
 | R2 | Stationary pointer camera movement | Verified with host regression and real browser click/keyboard: camera shift changed x=5 to x=15 without pointer motion; reset retained it. |
 | R3 | Player context menu | Verified real right-click: context event prevented and released mouse_buttons empty; host regression passes. |
 | R4 | Input validation whitespace | Implemented: missing input diagnostic spaces corrected. |
