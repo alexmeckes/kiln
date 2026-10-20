@@ -5,6 +5,12 @@ Run commands from the repository root. Start with the relevant row in the
 change. The [agent quickstart](../docs/agent-quickstart.md) describes public
 operations. Scripts are callers of those operations, not alternate engine APIs.
 
+Browser helpers using `performance-browser.mjs` resolve the pinned Playwright
+version from this checkout by default. For a read-only SDK, install the version
+in the SDK's `package.json` in a separate writable npm package, install Chromium
+there, and set `ENGINE_BROWSER_TOOLS=/absolute/package`. This variable selects
+the package directory containing `node_modules`, not the browser executable.
+
 Native window proofs share `native_desktop.py`: on macOS they reject a known
 locked console before building and recheck before launch. Unlock the Mac and
 retry in a fresh output directory after `native_desktop_locked`; headless and

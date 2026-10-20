@@ -142,12 +142,13 @@ pub(super) fn closures(
 /// Reconstruct derived geometry from producer-owned samples, never current live
 /// obstacle state during restore. Original region/link exclusions remain policy.
 pub(super) fn effective(
-    source: &NavigationBake,
+    prepared: &Arc<PreparedNavigation>,
     profile: NavigationQueryProfile,
     samples: &[NavigationObstacleSample],
     excluded_regions: &BTreeSet<String>,
     excluded_links: &BTreeSet<String>,
-) -> Result<(NavigationBake, BTreeSet<String>, BTreeSet<String>), String> {
+) -> Result<PreparedNavigationWithExclusions, String> {
+    let source = prepared.bake();
     let closed = closures(source, profile, samples)?;
     if excluded_regions
         .iter()
@@ -168,7 +169,7 @@ pub(super) fn effective(
         .collect();
     if boxes.is_empty() {
         return Ok((
-            source.clone(),
+            Arc::clone(prepared),
             closed.union(excluded_regions).cloned().collect(),
             excluded_links.clone(),
         ));
@@ -179,7 +180,7 @@ pub(super) fn effective(
         // Fully carved worlds have no eligible floor. Keep a valid immutable
         // source bake and close every region instead of inventing a dummy floor.
         return Ok((
-            source.clone(),
+            Arc::clone(prepared),
             source.regions.keys().cloned().collect(),
             excluded_links.clone(),
         ));
@@ -192,5 +193,9 @@ pub(super) fn effective(
         .intersection(&bake.links.keys().cloned().collect())
         .cloned()
         .collect();
-    Ok((bake, excluded, links))
+    Ok((
+        Arc::new(PreparedNavigation::from_bake(bake).map_err(|e| e.to_string())?),
+        excluded,
+        links,
+    ))
 }

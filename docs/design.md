@@ -369,6 +369,13 @@ Checkpoints occur only at a completed tick boundary after deferred structural mu
 
 A replay packages initial state or a compatible checkpoint, tick-indexed inputs and external events, and selected state hashes. Comparison reports the earliest differing tick and then a bounded component and event diff. GPU output and wall-clock profiler values are excluded from simulation hashes.
 
+The current `engine verify` implementation requires exact native/Wasm simulation
+state and checkpoint continuation for its supported application. Game code must
+use the pinned scalar-math/libm path for authoritative transcendentals, explicit
+matching seeds, and registered checkpointed random streams. See
+[the authoring quickstart](agent-quickstart.md) and [core primitives](core-primitives.md).
+GPU pixels and audio device output are separate host checks.
+
 The first guarantee is repeatability within a pinned build and declared execution environment. Native and browser runs must pass the same behavioral assertions; bitwise cross-platform identity is a separate, tested capability. Rapier distinguishes local determinism from cross-platform determinism and documents additional configuration and initialization requirements. That library capability does not establish determinism for the whole game. [Rapier determinism documentation](https://rapier.rs/docs/user_guides/rust/determinism/)
 
 The initial replay gate runs a 10,000-tick fixture ten times in the same build, target, and profile and requires matching authoritative-state hashes. Restoring an intermediate checkpoint must reach the same final hash as uninterrupted execution. Native and browser builds additionally pass identical behavioral assertions and event-order fixtures.
@@ -402,6 +409,13 @@ The first renderer should support a stylized arena well: reliable lighting, read
 M0 freezes a machine-readable minimum compatibility contract. The initial proposal includes sprites and shaped text, four skinning weights per vertex and 64 joints per mesh, one shadowed directional light, four unshadowed point lights, alpha-tested and blended materials, a HUD pass, and color capture with an entity-ID mapping pass. Resource limits, supported texture formats, and attachment formats are checked against the adapter. Missing advanced effects use explicitly declared visual substitutions; unsupported required content fails validation. Both reference games must exercise this minimum on a forced WebGL2 run before it becomes a support claim.
 
 Backend selection probes actual capabilities and handles adapter or device creation failure. A dual-profile export may contain separate Wasm payloads and fetch only the selected variant. A project declares its minimum profile. If fallback is unavailable or insufficient, the page presents a clear unsupported-device message. There is no silent substitution of gameplay behavior to make a render profile pass.
+
+Current input bounds: the browser player exposes a world XY pointer only for a
+2D camera. Native currently attempts XY projection for 3D cameras too; this is a
+tracked parity defect (R1 in the repair ledger), not usable 3D aiming. Unlocked
+mouse deltas and wheel observations are available; the
+pointer-lock responsibility below remains design intent, not an implemented
+player API. See implementation status and the input contract before relying on it.
 
 ### Browser platform responsibilities
 

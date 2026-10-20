@@ -391,3 +391,100 @@ fn freshly_spawned_controls_initialize_immediately_and_late_action_typos_fail() 
         }
     }
 }
+
+#[test]
+fn numeric_ui_bindings_are_readable_and_support_bounded_explicit_precision() {
+    let mut element = UiElement {
+        binding: Some(UiBinding {
+            resource: "demo.stats@1".into(),
+            pointer: "/value".into(),
+            format: "Speed {value}".into(),
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_ui_text(&element, Some(&json!({"value": 0.1_f32}))).unwrap(),
+        "Speed 0.1"
+    );
+    assert_eq!(
+        resolve_ui_text(&element, Some(&json!({"value": 0.123456789_f64}))).unwrap(),
+        "Speed 0.123456789"
+    );
+    element.binding.as_mut().unwrap().format = "{value:.2} / {value:.0}".into();
+    validate_ui(&element).unwrap();
+    assert_eq!(
+        resolve_ui_text(&element, Some(&json!({"value": 12.345}))).unwrap(),
+        "12.35 / 12"
+    );
+    assert!(resolve_ui_text(&element, Some(&json!({"value": "12"}))).is_err());
+    for invalid in ["{value:.7}", "{value:.99}", "{value:x}", "{value"] {
+        element.binding.as_mut().unwrap().format = invalid.into();
+        assert!(validate_ui(&element).is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn edge_center_anchors_use_axis_specific_margins_and_offsets() {
+    for (anchor, expected) in [
+        (UiAnchor::TopCenter, [360., 20., 100., 30.]),
+        (UiAnchor::BottomCenter, [360., 550., 100., 30.]),
+        (UiAnchor::CenterLeft, [10., 305., 100., 30.]),
+        (UiAnchor::CenterRight, [690., 305., 100., 30.]),
+    ] {
+        let mut element = UiElement {
+            anchor,
+            rect: [10., 20., 100., 30.],
+            ..Default::default()
+        };
+        assert_eq!(layout_ui(&element, [800., 600.]).unwrap(), expected);
+        element.fit_viewport = true;
+        let rect = layout_ui(&element, [40., 50.]).unwrap();
+        assert!(
+            rect[0] >= 0. && rect[1] >= 0. && rect[0] + rect[2] <= 40. && rect[1] + rect[3] <= 50.
+        );
+    }
+}
+
+#[test]
+fn hud_labels_share_one_resource_projection_per_update() {
+    use serde::{Deserialize, Serialize, Serializer};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SERIALIZATIONS: AtomicUsize = AtomicUsize::new(0);
+    #[derive(Clone, Deserialize)]
+    struct Hud {
+        value: u32,
+    }
+    impl Serialize for Hud {
+        fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            SERIALIZATIONS.fetch_add(1, Ordering::Relaxed);
+            json!({"value":self.value}).serialize(serializer)
+        }
+    }
+    fn measure(count: usize) -> usize {
+        let mut builder = EngineBuilder::new();
+        builder
+            .register_resource("test.hud@1", Hud { value: 7 }, |_| Ok(()))
+            .unwrap();
+        builder.add_plugin(FeaturesPlugin).unwrap();
+        let mut scene: engine_model::Scene = serde_json::from_value(json!({"schema_version":1,"id":"70000000-0000-4000-8000-000000000099","label":"HUD","entities":{}})).unwrap();
+        for index in 0..count {
+            scene.entities.insert(format!("70000000-0000-4000-8000-{index:012}"), engine_model::EntityDef {
+                label: "Label".into(), parent: None,
+                components: BTreeMap::from([(UI.into(), json!({"binding":{"resource":"test.hud@1","pointer":"/value","format":"{value}"}}))]),
+            });
+        }
+        let mut engine = builder.build(scene, 17).unwrap();
+        SERIALIZATIONS.store(0, Ordering::Relaxed);
+        engine.step(InputState::default()).unwrap();
+        let calls = SERIALIZATIONS.load(Ordering::Relaxed);
+        assert!(calls > 0);
+        assert!(
+            engine
+                .world()
+                .iter::<UiState>()
+                .all(|(_, state)| state.text == "7")
+        );
+        calls
+    }
+    assert_eq!(measure(1), measure(32));
+}

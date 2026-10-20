@@ -208,7 +208,7 @@ fn descriptor(name: &str) -> Value {
                         "default": [0, 0, 160, 32]
                     },
                     "anchor": {
-                        "enum": ["top_left", "top_right", "bottom_left", "bottom_right", "center"],
+                        "enum": ["top_left", "top_right", "bottom_left", "bottom_right", "center", "top_center", "bottom_center", "center_left", "center_right"],
                         "default": "top_left"
                     },
                     "color": {
@@ -252,7 +252,7 @@ fn descriptor(name: &str) -> Value {
                         "fields": {
                             "resource": "registered resource name",
                             "pointer": "JSON pointer to scalar",
-                            "format": "string containing {value}"
+                            "format": "string containing {value} or numeric {value:.0} through {value:.6}"
                         }
                     }
                 }

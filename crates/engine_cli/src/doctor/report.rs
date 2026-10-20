@@ -53,7 +53,7 @@ impl Report {
                 "GPU/audio devices, actual input and lifecycle",
                 "packaging, signing, tool versions and SDK usability",
                 "scenario execution and native/Wasm save parity",
-                "native audio duration/combined decoded residency and GPU capability admission",
+                "runtime-created audio residency and GPU capability admission",
                 "viewport layout, mobile input usability and paged residency",
             ],
         }

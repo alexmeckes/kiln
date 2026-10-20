@@ -134,3 +134,70 @@ fn late_same_uuid_recreation_cannot_publish_a_stale_solver_checkpoint() {
     assert!(e.step(InputState::default()).is_err());
     assert!(e.checkpoint().is_err());
 }
+
+#[test]
+fn ordinary_kinematic_bodies_report_fixed_sensor_contacts_and_restore_them() {
+    const SENSOR: &str = "ed000000-0000-4000-8000-000000000002";
+    fn builder() -> EngineBuilder {
+        let mut builder = EngineBuilder::new();
+        builder.add_plugin(PhysicsPlugin).unwrap();
+        builder
+            .register_action("leave", "Leave sensor", 0., 1.)
+            .unwrap();
+        builder
+            .add_system(
+                SystemDescriptor::new("fixture.leave").before("physics.step"),
+                |world, context| {
+                    if context.input.action("leave") > 0. {
+                        world.get_mut::<Transform>(BODY).unwrap().translation[0] = 10.;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        builder
+    }
+    let mut source = scene();
+    source
+        .entities
+        .get_mut(BODY)
+        .unwrap()
+        .components
+        .get_mut(RIGID_BODY)
+        .unwrap()["kind"] = json!("kinematic");
+    let mut sensor = source.entities[BODY].clone();
+    sensor.components.get_mut(RIGID_BODY).unwrap()["kind"] = json!("fixed");
+    sensor.components.get_mut(COLLIDER).unwrap()["sensor"] = json!(true);
+    source.entities.insert(SENSOR.into(), sensor);
+    let mut run = builder().build(source.clone(), 17).unwrap();
+    run.step(InputState::default()).unwrap();
+    assert_eq!(
+        run.world()
+            .events()
+            .iter()
+            .filter(|event| event.kind == "sensor.entered")
+            .count(),
+        1
+    );
+    let saved = run.checkpoint().unwrap();
+    let mut resumed = builder().restore_checkpoint(source, saved).unwrap();
+    let leave = InputState {
+        actions: BTreeMap::from([("leave".into(), 1.)]),
+        ..Default::default()
+    };
+    run.step(leave.clone()).unwrap();
+    resumed.step(leave).unwrap();
+    assert_eq!(run.checkpoint().unwrap(), resumed.checkpoint().unwrap());
+    // Position-based motion is committed by Rapier before its next contact sample.
+    run.step(InputState::default()).unwrap();
+    resumed.step(InputState::default()).unwrap();
+    assert_eq!(run.checkpoint().unwrap(), resumed.checkpoint().unwrap());
+    assert_eq!(
+        run.world()
+            .events()
+            .iter()
+            .filter(|event| event.kind == "sensor.exited")
+            .count(),
+        1
+    );
+}

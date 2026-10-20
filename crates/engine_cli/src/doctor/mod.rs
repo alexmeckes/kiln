@@ -169,12 +169,17 @@ impl Project {
                     );
                 }
                 let registry = crate::asset_references::application_registry()?;
+                let mut audio = BTreeMap::new();
                 for resolved in crate::asset_references::scene_references(&registry, &loaded.model)?
                 {
-                    if resolved.reference.kind.as_str() == "audio"
-                        && let Ok(bytes) = asset_bytes(&resolved.reference.asset_id)
-                        && let Err(message) = engine_desktop::capabilities::audio_bytes(&bytes)
-                    {
+                    if resolved.reference.kind.as_str() != "audio" {
+                        continue;
+                    }
+                    let id = &resolved.reference.asset_id;
+                    let Ok(bytes) = asset_bytes(id) else {
+                        continue;
+                    };
+                    if let Err(message) = engine_desktop::capabilities::audio_bytes(&bytes) {
                         let details = crate::asset_references::reference_details(&resolved);
                         report.finding(
                             "target",
@@ -184,7 +189,38 @@ impl Project {
                             &message,
                             details.clone(),
                         );
+                    } else if !audio.contains_key(id) {
+                        match engine_assets::audio::inspect_audio(&bytes) {
+                            Ok(info) => {
+                                audio.insert(id.clone(), info);
+                            }
+                            Err(error) => {
+                                let details = crate::asset_references::reference_details(&resolved);
+                                report.finding(
+                                    "target",
+                                    Some(relative),
+                                    "native_audio_metadata",
+                                    details["path"].as_str().unwrap_or(""),
+                                    &error.message,
+                                    details.clone(),
+                                );
+                            }
+                        }
                     }
+                }
+                for diagnostic in
+                    engine_desktop::capabilities::audio_scene_diagnostics(&loaded.model, &audio)
+                {
+                    let actual = if diagnostic.code == "native_audio_residency" {
+                        json!({"assets":audio.len(),"reserved_bytes":audio.values().map(|info| info.decoded_bytes).sum::<u64>()})
+                    } else {
+                        source
+                            .pointer(&diagnostic.path)
+                            .cloned()
+                            .unwrap_or(Value::Null)
+                    };
+                    report.finding("target", Some(relative), &diagnostic.code, &diagnostic.path, &diagnostic.message,
+                        json!({"expected":"native audio duration and residency bounds","actual":actual}));
                 }
                 report.passed_stage("target");
             }

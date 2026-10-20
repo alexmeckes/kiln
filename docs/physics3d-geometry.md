@@ -46,6 +46,20 @@ and rebinds joints; compatible dynamic replacement preserves angular velocity.
 
 ## Read-only runtime queries
 
+`filtered_ray_cast`, `shape_cast` and `overlap` inspect completed collider poses
+in stable entity order. They scan collider links (linear in collider count) and
+then run geometric tests; they do not use Rapier's broad phase. This also keeps
+queries available immediately after admitted zero-time edits and restoration,
+without advancing or rebuilding the solver.
+
+Prefer these filtered APIs for gameplay: sensors are excluded by default, and
+`excluded_entities` should explicitly include the querying character when a
+self-hit is unwanted. Collision group membership and filter masks are explicit.
+The legacy `ray_cast` uses Rapier's query pipeline, includes sensors, has no
+exclusion list/group filter and can report distance zero from inside the caster.
+“Compatible” preserves that legacy behavior; it does not imply these safer
+defaults. Query results are observations, not collision-event subscriptions.
+
 The public Rust API exports `shape_cast`, `overlap`, and `filtered_ray_cast` with
 named serializable request/result types:
 

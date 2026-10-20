@@ -282,3 +282,18 @@ guarded game publication evidence, browser/save checks and measured costs.
 
 For collisions, child emitters, trails, decals and sequences in one isolated
 experiment, use the [complete-scene effects preview](effects-preview.md).
+
+## Optional gameplay bursts
+
+Use `try_emit_particles(world, emitter, count, position)` for cosmetic requests
+that may be dropped under load. `Ok(false)` means the bounded pending queue is
+full; it leaves existing state unchanged. `Ok(true)` queues the burst. Invalid
+counts, positions, emitters or saved state still return an error. The existing
+`emit_particles` remains strict and returns an error on overflow. Neither API
+consumes gameplay randomness. Both retain normal source/state and tick validation.
+
+Commands now borrow and update the bounded pending queue without cloning and
+serializing the entire live particle pool. Repeat the command-only benchmark with
+`cargo run -p engine_features --example particle_commands_bench --locked`.
+It reports its scope, sample count and final checkpoint alongside timings; it
+excludes rendering, tick validation and restoration and is not an FPS measurement.

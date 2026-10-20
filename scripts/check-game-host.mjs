@@ -304,6 +304,19 @@ canvas.emit('pointerdown', { button: 0, pointerType: 'touch', clientX: 110, clie
 window.emit('pointerup', { button: 0 });
 const tap = host.sample();
 assert.deepEqual(tap.pointer_world, [5, 4]);
+host.pointerWorld = (x, y) => [x * 10 + 3, y * 8 - 2, 0];
+assert.deepEqual(host.sample().pointer_world, [8, 2], 'A stationary pointer follows camera motion');
+host.clearInput();
+assert.deepEqual(host.sample().pointer_world, [8, 2], 'A run reset preserves the observed cursor');
+let contextPrevented = false;
+canvas.emit('contextmenu', {
+  preventDefault() {
+    contextPrevented = true;
+  },
+});
+assert(contextPrevented, 'Gameplay right-click must not open the browser menu');
+window.emit('pointercancel');
+assert.equal(host.sample().pointer_world, null, 'Cancelled pointer observations must not return');
 assert.deepEqual(tap.mouse_buttons, [0]);
 assert.deepEqual(host.sample().mouse_buttons, []);
 console.log('Pointer/touch sampling passed');

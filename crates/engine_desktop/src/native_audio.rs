@@ -27,8 +27,7 @@ use std::{
 };
 
 pub const MAX_NATIVE_AUDIO_VOICES: usize = 64;
-pub const MAX_NATIVE_AUDIO_BYTES: usize = 128 * 1024 * 1024;
-pub const MAX_NATIVE_AUDIO_ASSETS: usize = 1024;
+pub use crate::capabilities::{MAX_NATIVE_AUDIO_ASSETS, MAX_NATIVE_AUDIO_BYTES};
 const MAX_DEVICE_ERROR_BYTES: usize = 512;
 
 /// The same complete clip admission without opening an OS audio device. Export
@@ -422,13 +421,7 @@ fn clip_for<'a>(
 }
 
 fn duration_end(clip: &Clip, seconds: Option<f64>) -> Result<f64, String> {
-    let end = seconds.map_or(clip.frames as f64, |time| {
-        time * f64::from(clip.sample_rate)
-    });
-    if !end.is_finite() || end <= 0. || end > clip.frames as f64 + 0.0001 {
-        return Err("Native audio authored duration exceeds decoded clip frames".into());
-    }
-    Ok(end.min(clip.frames as f64))
+    crate::capabilities::audio_duration_end(clip.frames as u64, clip.sample_rate, seconds)
 }
 
 fn prepare(

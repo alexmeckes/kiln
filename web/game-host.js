@@ -27,6 +27,7 @@ export class GameHost extends AudioDevice {
     this.assetUrl = assetUrl;
     this.pointerWorld = pointerWorld;
     this.pointer = null;
+    this.pointerCanvas = null;
     this.captureResetPending = false;
     this.pointerButtons = new Set();
     this.keys = new Set();
@@ -95,6 +96,7 @@ export class GameHost extends AudioDevice {
       this.buttons.clear();
       this.pointerButtons.clear();
       this.pointer = null;
+      this.pointerCanvas = null;
     });
     canvas.addEventListener('lostpointercapture', () => this.buttons.clear());
     canvas.addEventListener('pointermove', (event) => {
@@ -111,9 +113,16 @@ export class GameHost extends AudioDevice {
       },
       { passive: true },
     );
-    window.addEventListener('blur', () => this.clearInput());
+    canvas.addEventListener('contextmenu', (event) => {
+      if (this.enabled) event.preventDefault();
+    });
+    window.addEventListener('blur', () => {
+      this.pointerCanvas = null;
+      this.clearInput();
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        this.pointerCanvas = null;
         this.clearInput();
         this.stopVoices();
       }
@@ -142,8 +151,16 @@ export class GameHost extends AudioDevice {
       return;
     const nx = (event.clientX - rect.left) / rect.width,
       ny = (event.clientY - rect.top) / rect.height;
+    this.pointerCanvas = [nx, ny];
+    this.refreshPointer();
+  }
+  refreshPointer() {
+    if (!this.enabled || !this.pointerCanvas) {
+      this.pointer = null;
+      return;
+    }
     try {
-      const point = this.pointerWorld(nx, ny);
+      const point = this.pointerWorld(...this.pointerCanvas);
       this.pointer = point && point.slice(0, 2).every(Number.isFinite) ? point.slice(0, 2) : null;
     } catch (error) {
       this.pointer = null;
@@ -217,6 +234,9 @@ export class GameHost extends AudioDevice {
       );
   }
   sample() {
+    // Camera motion changes the world point even without a pointer event.
+    // Sample using the same camera observation as this fixed input boundary.
+    this.refreshPointer();
     const pads = this.sampleGamepads();
     this.ui.gamepads(
       pads,

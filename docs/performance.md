@@ -4,6 +4,24 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Particle command admission — 2026-10-20
+
+The repeatable `particle_commands_bench` example isolates twelve burst commands
+against 1,024 live particles (32 samples, same debug profile and fixture).
+Replacing full pool cloning/serialization with a borrowed bounded queue update
+reduced median command time from 29.687 ms to 0.673 ms and p95 from 33.395 ms to
+0.745 ms. Final checkpoint SHA256 was identical:
+`e56cc64ed22115349a6cd87e514415caf9156e039f5a5b16d565acedf16a8a0e`.
+Full state validation remains enabled. This single before/after cohort excludes
+whole ticks, restoration and GPU work; it is not a release FPS or cross-machine
+claim. Repeat with `cargo run -p engine_features --example particle_commands_bench --locked`.
+
+Historical measurements below are dated cohorts, not interchangeable estimates.
+In particular, the October 5 2.59 s counter edit build and the later 12.95 s
+packaging cohort used different source revisions and workload conditions. Use
+current phase receipts and an alternating same-fixture baseline for regressions;
+do not compare those two medians as a controlled regression measurement.
+
 ## Batch endpoint transport — 2026-10-19
 
 Phase attribution on the existing 165-entity stress scene identified endpoint

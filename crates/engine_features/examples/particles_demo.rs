@@ -60,10 +60,33 @@ fn run() -> Result<Value, String> {
     if run.snapshot()? != paused {
         return Err("Paused particle checkpoint continuation changed".into());
     }
+    // Admission overload is an ordinary cosmetic refusal, not a runtime fault.
+    run = run.edited_candidate(|world| {
+        for _ in 0..MAX_PARTICLE_BURSTS {
+            if !try_emit_particles(world, demo::EMITTER, 1, None)? {
+                return Err("Burst queue rejected below its documented capacity".into());
+            }
+        }
+        let before = world.get::<ParticleState>(demo::EMITTER).unwrap().clone();
+        if try_emit_particles(world, demo::EMITTER, 1, None)?
+            || world.get::<ParticleState>(demo::EMITTER) != Some(&before)
+        {
+            return Err("Optional burst rejection changed state".into());
+        }
+        Ok(())
+    })?;
+    let queued = run.checkpoint()?;
+    run.advance(4, InputState::default())?;
+    let admitted = run.snapshot()?;
+    run.restore(queued.clone())?;
+    run.advance(4, InputState::default())?;
+    if run.snapshot()? != admitted {
+        return Err("Queued burst continuation changed".into());
+    }
     let preview = preview_particles(&scene, demo::EMITTER, Some(19), 45, Some(100))?;
     let shaped_schedules = shaped_schedules()?;
     Ok(
-        json!({"catalog":run.catalog(),"frames":frames,"checkpoint":checkpoint,"after":expected,"particles":expected_particles,"paused_checkpoint":paused_checkpoint,"paused":paused,"preview":preview,"shaped_schedules":shaped_schedules,"observation_read_only":true,"checkpoint_roundtrip":true}),
+        json!({"catalog":run.catalog(),"frames":frames,"checkpoint":checkpoint,"after":expected,"particles":expected_particles,"paused_checkpoint":paused_checkpoint,"paused":paused,"preview":preview,"shaped_schedules":shaped_schedules,"queued":queued,"admitted":admitted,"observation_read_only":true,"checkpoint_roundtrip":true}),
     )
 }
 

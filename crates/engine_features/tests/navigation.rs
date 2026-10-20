@@ -265,3 +265,44 @@ fn source_identity_survives_json_signed_zero_normalization() {
     let baked = bake_navigation(&negative).unwrap();
     validate_navigation_bake(&source, &baked).unwrap();
 }
+
+#[test]
+fn prepared_queries_preserve_results_and_reject_untrusted_bakes_and_queries() {
+    let source = mesh();
+    let prepared = PreparedNavigation::from_mesh(&source).unwrap();
+    let query = request();
+    assert_eq!(
+        prepared.route(&query).unwrap(),
+        route_navigation(prepared.bake(), &query).unwrap()
+    );
+    assert_eq!(
+        prepared
+            .project(&query.profile, query.start, 1., &BTreeSet::new())
+            .unwrap(),
+        project_navigation(
+            prepared.bake(),
+            &query.profile,
+            query.start,
+            1.,
+            &BTreeSet::new()
+        )
+        .unwrap()
+    );
+    let restored = PreparedNavigation::from_bake(
+        serde_json::from_value(serde_json::to_value(prepared.bake()).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        restored.route(&query).unwrap(),
+        prepared.route(&query).unwrap()
+    );
+    let mut changed = prepared.bake().clone();
+    changed.regions.values_mut().next().unwrap().normal = [0.; 3];
+    assert!(PreparedNavigation::from_bake(changed).is_err());
+    let mut invalid = query;
+    invalid.start[0] = f32::NAN;
+    assert!(prepared.route(&invalid).is_err());
+    invalid = request();
+    invalid.max_visited = 0;
+    assert!(prepared.route(&invalid).is_err());
+}

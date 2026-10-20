@@ -8,6 +8,27 @@ fn map() -> GridMap {
     }
 }
 #[test]
+fn a_cell_that_becomes_impassable_has_no_route_without_faulting() {
+    let mut grid = map();
+    grid.costs[0] = 0;
+    assert_eq!(
+        grid.shortest_path([0, 0], [3, 0], &BTreeSet::new(), 10)
+            .unwrap(),
+        None
+    );
+    assert!(
+        grid.reachable([0, 0], &BTreeSet::new(), 10)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        grid.shortest_path([4, 0], [3, 0], &BTreeSet::new(), 10)
+            .is_err()
+    );
+    grid.costs.pop();
+    assert!(grid.reachable([0, 0], &BTreeSet::new(), 10).is_err());
+}
+#[test]
 fn weighted_navigation_obeys_blockers_budget_and_stable_ties() {
     let mut grid = map();
     grid.costs[1] = 9;

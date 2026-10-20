@@ -27,6 +27,45 @@ fn checksum(checkpoint: &mut engine_core::Checkpoint) {
     .unwrap();
 }
 #[test]
+fn optional_bursts_reject_overload_without_changing_existing_state() {
+    let run = engine(ParticleEmitter {
+        autoplay: false,
+        ..Default::default()
+    });
+    let mut candidate = run
+        .edited_candidate(|world| {
+            for _ in 0..MAX_PARTICLE_BURSTS {
+                assert!(try_emit_particles(world, demo::EMITTER, 1, None)?);
+            }
+            let before = serde_json::to_value(world.get::<ParticleState>(demo::EMITTER)).unwrap();
+            assert!(!try_emit_particles(world, demo::EMITTER, 1, None)?);
+            assert_eq!(
+                before,
+                serde_json::to_value(world.get::<ParticleState>(demo::EMITTER)).unwrap()
+            );
+            assert!(emit_particles(world, demo::EMITTER, 1, None).is_err());
+            assert!(try_emit_particles(world, demo::EMITTER, 0, None).is_err());
+            assert!(try_emit_particles(world, demo::EMITTER, 1, Some([f32::NAN, 0., 0.])).is_err());
+            Ok(())
+        })
+        .unwrap();
+    let cp = candidate.checkpoint().unwrap();
+    let mut restored = demo::builder()
+        .unwrap()
+        .restore_checkpoint(
+            demo::scene(ParticleEmitter {
+                autoplay: false,
+                ..Default::default()
+            }),
+            cp,
+        )
+        .unwrap();
+    candidate.step(InputState::default()).unwrap();
+    restored.step(InputState::default()).unwrap();
+    assert_eq!(candidate.snapshot().unwrap(), restored.snapshot().unwrap());
+    assert_eq!(state(&candidate).emitted, MAX_PARTICLE_BURSTS as u64);
+}
+#[test]
 fn rate_remainder_is_exact_and_capacity_drops_have_stable_serials() {
     let mut run = engine(ParticleEmitter {
         autoplay: true,

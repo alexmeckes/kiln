@@ -380,3 +380,18 @@ sampled frames, decision and physical receipts; restore replays the reducer.
 `node scripts/check-navigation-expansion.mjs NEW_OUTPUT` exercises carving with a
 pending edit, generated2D platformer execution,3D lifts/ferries, blocked carry and
 exact native/Wasm saved continuation. See the scripts guide for cache discipline.
+
+## Repeated Rust queries
+
+`PreparedNavigation::from_mesh(&mesh)` bakes and validates once;
+`PreparedNavigation::from_bake(bake)` validates an externally supplied bake before
+admitting it. Its `route` and `project` methods reuse immutable geometry while
+validating every request. `bake()` exposes only an immutable reference. Construct a
+new preparation when the source changes, and reconstruct it from saved sources
+after restore. This is a derived cache, not new save authority. The ordinary
+`route_navigation`/`project_navigation` entry points continue validating untrusted
+bakes on every call. Physical followers share admitted geometry with `Arc` across
+unchanged sources and uncarved agents, and query the prepared form when replanning.
+Source equality, sampled obstacles, profiles and exclusions guard that reuse.
+Caches are omitted from saves; restoration reconstructs geometry and validates
+routes against the saved samples before continuation.

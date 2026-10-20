@@ -203,3 +203,18 @@ startup and final lighting, material, font and scene validation remain in ordina
 candidate admission. See [world preloading](worlds.md#background-render-asset-preloading).
 
 [Area lighting and weighted transparency](area-transparency.md) adds rectangular emitters and the optional `transparency: "weighted"` pipeline mode, with explicit float-blend admission and per-view budgets.
+
+## Stylized colors and bloom
+
+Surface programs run before lighting, fog and final tone mapping. Writing a base
+color does not bypass those later stages. For an emission-driven palette, set the
+underlying material's PBR contribution deliberately and return linear emission;
+verify the result under the selected render pipeline. An inverse tone-map trick
+is not a general unlit mode: exposure, fog, bloom and output clipping still apply.
+
+Bloom extracts `max(linear_scene_rgb - threshold, 0)` before exposure and ACES.
+Its threshold is in pre-exposure scene units, not displayed brightness. Lowering
+exposure does not stop an HDR surface from contributing bloom. To debug colored
+halos, disable bloom first, inspect the linear emission/base values, then tune
+threshold/strength and exposure together. These semantics are shared by WebGL
+and WebGPU; the program cannot change picking, geometry or simulation.

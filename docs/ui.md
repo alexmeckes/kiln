@@ -259,3 +259,19 @@ node scripts/check-ui-browser.mjs --project PROJECT --web MATCHING_WEB \
 Smoke mode checks resolved rectangles and captures the HUD, without claiming
 control behavior or gameplay completion. Acceptance identities, commands and
 limits are recorded separately in `ui-acceptance.json` after actual runs.
+
+## HUD bindings and edge anchors
+
+Scalar bindings accept `{value}` and explicit decimal precision `{value:.0}`
+through `{value:.6}`. For example, `"Speed {value:.1} m/s"` requires a numeric
+resource field. Plain `{value}` preserves integers and genuine f64 precision;
+f32 fields use their shortest round-trip spelling instead of widened JSON digits.
+Expansion is limited to 8,192 bytes. Each resource is projected once per UI update,
+shared by all its bound labels; only one resource projection is retained at a time.
+
+Legacy anchors include `top_center`, `bottom_center`, `center_left` and
+`center_right`. On a centered axis the position is an offset from the center;
+on an edge axis it is an inset. `fit_viewport` reserves symmetric margins only on
+edge axes, then clamps the final rectangle. Container layouts remain the preferred
+way to align a group or give text padding; a parent panel's padding and a child's
+alignment are separate authored properties.

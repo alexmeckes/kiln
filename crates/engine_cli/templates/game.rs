@@ -15,6 +15,7 @@ pub fn build() -> Result<EngineBuilder, String> {
     let mut builder = EngineBuilder::new();
     // One pause authority for keyboard, player toolbar, scenarios and saves.
     builder.enable_player_controls("pause")?;
+    builder.add_plugin(engine_core::activation::ActivationPlugin)?;
     // Build one discoverable capability registry before feature registration.
     // Entity arguments use behavior bindings, so prefab/world remapping stays safe.
     let mut behaviors = engine_features::BehaviorRegistry::builtin();
@@ -83,7 +84,13 @@ fn advance(world: &mut EngineWorld, context: &TickContext) -> Result<(), String>
 /// Build identity is shared by native and Wasm and participates in checkpoint compatibility.
 pub fn application() -> Result<EngineBuilder, String> {
     let mut builder = build()?;
-    builder.set_application_identity(env!("ENGINE_PROJECT_BUILD_ID"))?;
-    builder.set_authoring_identity(env!("ENGINE_PROJECT_AUTHORING_ID"))?;
+    let local_identity = engine_core::canonical_hash(&"game-local-development-v1")?;
+    let local_authoring = engine_core::canonical_hash(&"game-local-authoring-v1")?;
+    builder.set_application_identity(
+        option_env!("ENGINE_PROJECT_BUILD_ID").unwrap_or(&local_identity),
+    )?;
+    builder.set_authoring_identity(
+        option_env!("ENGINE_PROJECT_AUTHORING_ID").unwrap_or(&local_authoring),
+    )?;
     Ok(builder)
 }

@@ -6,8 +6,9 @@ import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync, statfsSync } from 'node:fs';
 import { resolve, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { chromium, webkit } from 'playwright';
+import { loadBrowserTools } from './browser-tools.mjs';
 
+const { chromium, webkit } = loadBrowserTools();
 const root = fileURLToPath(new URL('../', import.meta.url));
 if (process.argv.length !== 3)
   throw new Error('Usage: node scripts/check-network-lifecycle.mjs NEW_OUTPUT');

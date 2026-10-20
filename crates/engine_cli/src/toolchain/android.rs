@@ -86,7 +86,7 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
         let mut metadata = Command::new("cargo");
         metadata
             .args([
-                "+1.98.1",
+                crate::toolchain::prerequisites::rust_selector(),
                 "metadata",
                 "--format-version=1",
                 "--filter-platform",
@@ -109,7 +109,7 @@ pub(crate) fn build_android_player(project: &Path, sdk: &Path) -> Result<Value, 
     };
     let mut command = Command::new("cargo");
     command.args([
-        "+1.98.1",
+        crate::toolchain::prerequisites::rust_selector(),
         "build",
         "--locked",
         "--release",

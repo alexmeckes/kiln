@@ -38,6 +38,10 @@ Checks reuse the selected application's strict scene parser, typed component and
 scene wiring validators, registered asset dependencies, hash/type/content validators,
 and declared regression-suite discovery. Native checks reuse the player's authored
 input, widget, text and audio restrictions through a device-independent module.
+They also inspect each unique declared audio asset, compare authored cue/source
+durations with its validated frame count, and aggregate the native 128 MiB
+reserved-byte / 1,024-asset budget per scene. Shared references count once;
+dormant variants are included. No audio device or game startup is required.
 Prerequisite checks inspect host compatibility, executable presence, installed
 pinned Rust target directories, Android SDK paths and 12 GiB build headroom;
 they do not execute tools to verify versions or SDK usability.
@@ -61,7 +65,8 @@ asset and target checks while other scenes continue.
 
 A pass establishes only the declared static checks. It does not establish gameplay,
 composed worlds, unused prefab sources, runtime-created content, viewport layout,
-GPU support, native decoded audio budgets, mobile input usability or paged residency.
+GPU support, runtime-created or composed-world audio residency, mobile input
+usability or paged residency.
 Web/WebView device capability checks are explicitly `not_checked`. Packaging,
 signing, actual SDK/tool usability, device input/lifecycle and save continuation
 remain separate acceptance checks. Run [game verification](game-verification.md)

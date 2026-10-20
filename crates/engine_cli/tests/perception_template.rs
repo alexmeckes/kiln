@@ -4,12 +4,7 @@
 mod fixture;
 #[allow(dead_code)]
 mod template {
-    // The real project compiler supplies this identity; the SDK fixture pins its own.
-    macro_rules! env {
-        ($name:literal) => {
-            "perception-template-fixture"
-        };
-    }
+    // Bare Cargo uses the generated factory's explicit local-development identity.
     include!("../templates/game.rs");
 }
 #[test]

@@ -48,16 +48,8 @@ fn default_samples() -> usize {
 impl ProfileRequest {
     pub fn validate(&self) -> Result<(), CliError> {
         crate::scenario::validate_request(&self.scenario)?;
-        if matches!(
-            self.scenario.response,
-            Some(crate::scenario::ScenarioResponse::Compact { .. })
-        ) {
-            return Err(CliError::new(
-                "profile_response",
-                "Scenario response selection applies to scenario; profiling retains full observations",
-                json!({}),
-            ));
-        }
+        // Response selection controls scenario transport only; profiling always
+        // retains full internal observations and exact reference comparisons.
         if self.scenario.playtest.is_some() {
             return Err(CliError::new(
                 "profile_playtest",
@@ -477,8 +469,9 @@ fn matches_reference(result: &Value, reference: &Value) -> bool {
     result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"]
 }
 
-pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, CliError> {
+pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Value, CliError> {
     request.validate()?;
+    request.scenario.response = None;
     let setup = Instant::now();
     let build_before = selected_identity(project)?;
     let native_sha256 = executable_digest()?;
@@ -548,6 +541,11 @@ pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, C
         "version": 1,
         "kind": "native_cpu_profile",
         "passed": scenario_passed && equivalent && measurements.clock_valid && provenance_unchanged,
+        "outcome": if !provenance_unchanged { "invalidated" }
+            else if !scenario_passed { "assertion_failed" }
+            else if !equivalent { "replay_mismatch" }
+            else if !measurements.clock_valid { "invalid_clock" }
+            else { "passed" },
         "identity": {
             "build": build_before,
             "native_sha256": native_sha256,

@@ -17,7 +17,7 @@ pub struct ScenarioRequest {
     pub ticks: u32,
     #[serde(default = "default_seed")]
     pub seed: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_actions")]
     pub actions: Vec<InputState>,
     pub assertions: Vec<Assertion>,
     /// Input-frame boundary for an exact JSON save/restore continuation proof.
@@ -29,6 +29,60 @@ pub struct ScenarioRequest {
     /// Output selection never changes execution, assertions or continuation checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ScenarioResponse>,
+}
+
+/// Expand compact holds once at admission. Messages are boundary events, so a
+/// held frame delivers them only on its first tick, exactly like Engine::advance.
+fn deserialize_actions<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<InputState>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Frame {
+        actions: std::collections::BTreeMap<String, f32>,
+        #[serde(default)]
+        messages: Vec<engine_core::InputMessage>,
+        #[serde(default = "one")]
+        hold: u32,
+    }
+    fn one() -> u32 {
+        1
+    }
+    let frames = Vec::<Frame>::deserialize(input)?;
+    let mut result = Vec::new();
+    let mut bytes = 0usize;
+    for frame in frames {
+        if frame.hold == 0 || frame.hold > 100_000 || result.len() + frame.hold as usize > 100_000 {
+            return Err(serde::de::Error::custom(
+                "Input holds must expand to at most 100000 frames; each hold must be positive",
+            ));
+        }
+        let mut state = InputState {
+            actions: frame.actions,
+            messages: frame.messages,
+        };
+        state.validate().map_err(serde::de::Error::custom)?;
+        let first_bytes = serde_json::to_vec(&state)
+            .map_err(serde::de::Error::custom)?
+            .len();
+        let held = InputState {
+            actions: state.actions.clone(),
+            messages: vec![],
+        };
+        let held_bytes = serde_json::to_vec(&held)
+            .map_err(serde::de::Error::custom)?
+            .len();
+        bytes = bytes
+            .saturating_add(first_bytes)
+            .saturating_add(held_bytes.saturating_mul(frame.hold as usize - 1));
+        if bytes > 16 * 1024 * 1024 {
+            return Err(serde::de::Error::custom(
+                "Expanded scenario inputs exceed 16 MiB",
+            ));
+        }
+        result.push(state.clone());
+        state.messages.clear();
+        result.extend(std::iter::repeat_n(state, frame.hold as usize - 1));
+    }
+    Ok(result)
 }
 
 /// A bounded action recording can become an ordinary declared regression case.
@@ -683,12 +737,13 @@ pub fn request_schema() -> Value {
             "actions": {
                 "type": "array",
                 "maxItems": 100000,
-                "description": "One input frame per tick; missing frames have no actions or messages. Action names must be registered in runtime_catalog.actions. Ordered messages are one-tick device events, validated by their owning plugin.",
+                "description": "One input frame per tick, or hold repeats its actions for 1..100000 ticks. Messages deliver only on the first held tick. Expanded input is limited to 100000 frames and 16 MiB. Missing frames are neutral; names must be registered.",
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["actions"],
                     "properties": {
+                        "hold": {"type":"integer","minimum":1,"maximum":100000,"default":1},
                         "messages": {
                             "type": "array",
                             "maxItems": 32,
@@ -822,6 +877,37 @@ pub(crate) fn semantic_equal(actual: &Value, expected: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_holds_expand_actions_but_not_ordered_messages() {
+        let authored = json!({
+            "path":"scene.json", "ticks":4, "assertions":[],
+            "actions":[
+                {"actions":{"move":1.}, "hold":3, "messages":[{
+                    "channel":"test.edit@1",
+                    "entity":"70000000-0000-4000-8000-000000000001",
+                    "payload":{"value":1}
+                }]},
+                {"actions":{}}
+            ]
+        });
+        let request: ScenarioRequest = serde_json::from_value(authored.clone()).unwrap();
+        assert_eq!(request.actions.len(), 4);
+        assert_eq!(request.actions[0].messages.len(), 1);
+        for index in [1, 2] {
+            assert!(request.actions[index].messages.is_empty());
+            assert_eq!(request.actions[index].action("move"), 1.);
+        }
+        assert_eq!(request.actions[3].action("move"), 0.);
+        let dispatched: ScenarioRequest =
+            serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
+        assert_eq!(dispatched.actions, request.actions);
+        for hold in [0, 100001] {
+            let mut invalid = authored.clone();
+            invalid["actions"][0]["hold"] = json!(hold);
+            assert!(serde_json::from_value::<ScenarioRequest>(invalid).is_err());
+        }
+    }
+
     #[test]
     fn factory_dispatch_preserves_missing_operands_and_explicit_null() {
         for authored in [

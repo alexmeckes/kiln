@@ -62,6 +62,13 @@ fn run() -> Result<Value, String> {
         .iter()
         .map(|q| route_navigation(&prepared.bake, q).map_err(|e| e.to_string()))
         .collect::<Result<_, _>>()?;
+    let reusable =
+        PreparedNavigation::from_bake(prepared.bake.clone()).map_err(|e| e.to_string())?;
+    for (request, expected) in queries.iter().zip(&routes) {
+        if reusable.route(request).map_err(|e| e.to_string())? != *expected {
+            return Err("Prepared query changed route evidence".into());
+        }
+    }
     if routes[0].status != NavigationRouteStatus::Found {
         return Err("Obstacle detour did not produce a route".into());
     }

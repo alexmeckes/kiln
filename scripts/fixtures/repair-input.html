@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>Input host repair fixture</title>
+<style>
+  body {
+    font: 16px system-ui;
+    margin: 24px;
+    background: #151b26;
+    color: #e9edf4;
+  }
+  canvas {
+    display: block;
+    background: #31455a;
+    border: 1px solid #7ab4db;
+  }
+  pre {
+    white-space: pre-wrap;
+  }
+</style>
+<h1>Input host repair fixture</h1>
+<p>
+  Click the canvas. ArrowRight moves the camera without moving the pointer; R resets the run.
+  Right-click checks context-menu suppression and release.
+</p>
+<canvas width="480" height="240" tabindex="0" role="button" aria-label="Input canvas"></canvas>
+<div id="ui"></div>
+<pre id="report">Loading</pre>
+<script type="module">
+  import { GameHost } from '../../web/game-host.js';
+  const canvas = document.querySelector('canvas');
+  let camera = 0;
+  let resets = 0;
+  let menus = 0;
+  let prevented = false;
+  const host = new GameHost(canvas, document.querySelector('#ui'), {
+    pointerWorld: (x, y) => [camera + x * 10, y * 10],
+  });
+  host.enabled = true;
+  window.addEventListener('keydown', (event) => {
+    if (event.code === 'ArrowRight') camera += 10;
+    if (event.code === 'KeyR') {
+      host.reset();
+      resets++;
+    }
+  });
+  canvas.addEventListener('contextmenu', (event) => {
+    menus++;
+    prevented = event.defaultPrevented;
+  });
+  function draw() {
+    document.querySelector('#report').textContent = JSON.stringify(
+      { camera, resets, menus, prevented, sample: host.sample() },
+      null,
+      2,
+    );
+    requestAnimationFrame(draw);
+  }
+  draw();
+</script>

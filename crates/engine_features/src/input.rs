@@ -87,7 +87,7 @@ fn name(value: &str) -> bool {
 }
 pub fn validate_input_map(map: &InputMap) -> Result<(), String> {
     if map.bindings.len() > 256 {
-        return Err("At most256 input bindings are supported".into());
+        return Err("At most 256 input bindings are supported".into());
     }
     for binding in &map.bindings {
         if !name(binding.action()) {
@@ -165,7 +165,7 @@ pub fn map_input(map: &InputMap, sample: &InputSample) -> Result<InputState, Str
 pub fn map_inputs(maps: &[InputMap], sample: &InputSample) -> Result<InputState, String> {
     validate_sample(sample)?;
     if maps.len() > 256 {
-        return Err("At most256 input maps are supported".into());
+        return Err("At most 256 input maps are supported".into());
     }
     let mut actions = BTreeMap::<String, f32>::new();
     for map in maps {

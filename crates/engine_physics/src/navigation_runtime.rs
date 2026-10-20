@@ -1,9 +1,7 @@
 //! Fixed-tick planning, capsule intent submission and post-sweep observations.
 use super::*;
 use engine_core::{TICK_HZ, TickContext};
-use engine_features::{
-    NavigationRouteRequest, NavigationRouteStatus, bake_navigation, route_navigation,
-};
+use engine_features::{NavigationRouteRequest, NavigationRouteStatus};
 use glam::Vec2;
 
 pub(super) fn displacement(start: [f32; 3], target: Option<[f32; 3]>, speed: f32) -> [f32; 3] {
@@ -66,7 +64,9 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 fn at_point(foot: [f32; 3], target: [f32; 3], radius: f32, vertical: f32) -> bool {
     distance(foot, target) <= radius && (foot[1] - target[1]).abs() <= vertical
 }
-fn mesh_bakes(world: &mut EngineWorld) -> Result<BTreeMap<String, NavigationBake>, String> {
+fn mesh_bakes(
+    world: &mut EngineWorld,
+) -> Result<BTreeMap<String, Arc<PreparedNavigation>>, String> {
     let ids = world.query::<NavigationAgent>();
     if ids.len() > MAX_NAVIGATION_AGENTS {
         return Err("At most 64 navigation agents are supported".into());
@@ -94,7 +94,7 @@ fn mesh_bakes(world: &mut EngineWorld) -> Result<BTreeMap<String, NavigationBake
             .get(&id)
             .is_some_and(|(source, _)| source == &mesh)
         {
-            let bake = bake_navigation(&mesh).map_err(|e| e.to_string())?;
+            let bake = Arc::new(PreparedNavigation::from_mesh(&mesh).map_err(|e| e.to_string())?);
             cache.meshes.insert(id.clone(), (mesh, bake));
         }
         result.insert(id.clone(), cache.meshes[&id].1.clone());
@@ -134,11 +134,11 @@ pub(super) fn reconcile_layers(
 
 fn plan(
     state: &mut NavigationAgentState,
-    bake: &NavigationBake,
+    prepared: &PreparedNavigation,
     request: NavigationRouteRequest,
     tick: u64,
 ) -> Result<(), String> {
-    let route = route_navigation(bake, &request).map_err(|e| e.to_string())?;
+    let route = prepared.route(&request).map_err(|e| e.to_string())?;
     state.status = if route.status == NavigationRouteStatus::Found {
         NavigationStatus::Following
     } else {
@@ -194,7 +194,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
         let result = world
             .resource::<NavigationCache>()
             .and_then(|c| c.carved.get(&id))
-            .filter(|c| c.matches(source, profile, &obstacle_samples, &agent))
+            .filter(|c| c.matches(source.bake(), profile, &obstacle_samples, &agent))
             .map(|c| c.result.clone());
         let (derived, excluded, excluded_links) = if let Some(result) = result {
             result
@@ -213,7 +213,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 .insert(
                     id.clone(),
                     NavigationCarveCache {
-                        source_hash: source.source_hash.clone(),
+                        source_hash: source.bake().source_hash.clone(),
                         profile,
                         obstacles: obstacle_samples.clone(),
                         excluded_regions: agent.excluded_regions.clone(),
@@ -223,7 +223,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 );
             result
         };
-        let bake = &derived;
+        let bake = derived.bake();
         let mut state = world
             .get::<NavigationAgentState>(&id)
             .cloned()
@@ -239,7 +239,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                 .is_some_and(|canonical| canonical == route)
             {
                 if route.source_hash == bake.source_hash
-                    && route_navigation(bake, &route.request).map_err(|e| e.to_string())? != *route
+                    && derived.route(&route.request).map_err(|e| e.to_string())? != *route
                 {
                     return Err("Live navigation route differs from its source query".into());
                 }
@@ -328,7 +328,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             };
             if route_invalidated || displaced_arrival || (goal_changed && interval_elapsed) {
                 state.replan_count = 0;
-                plan(&mut state, bake, request, context.tick)?;
+                plan(&mut state, &derived, request, context.tick)?;
             } else if state.status == NavigationStatus::Following
                 && state.traversal.is_none()
                 && state.blocked_ticks >= agent.blocked_ticks
@@ -336,7 +336,7 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             {
                 if state.replan_count < agent.max_replans {
                     state.replan_count += 1;
-                    plan(&mut state, bake, request, context.tick)?;
+                    plan(&mut state, &derived, request, context.tick)?;
                 } else {
                     state.status = NavigationStatus::Blocked;
                     state.reason="Physics made no progress; blockage retry budget exhausted. Change destination or region closures to request a new route.".into();
@@ -572,30 +572,36 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             .and_then(|cache| cache.meshes.get(&agent.mesh))
             .filter(|(source, _)| source == mesh)
             .map(|(_, bake)| bake);
-        let bake = if let Some(bake) = cached_bake {
-            std::borrow::Cow::Borrowed(bake)
+        let prepared = if let Some(prepared) = cached_bake {
+            Arc::clone(prepared)
         } else {
-            std::borrow::Cow::Owned(bake_navigation(mesh).map_err(|e| e.to_string())?)
+            Arc::new(PreparedNavigation::from_mesh(mesh).map_err(|e| e.to_string())?)
         };
         let state = world
             .get::<NavigationAgentState>(&id)
             .ok_or("Navigation state missing on restore")?;
         validate_state(state)?;
         let sampled_settings = state.settings.as_ref().unwrap_or(agent);
-        let (bake, expected_excluded, expected_links) = if let Some(cached) = cache
-            .and_then(|c| c.carved.get(&id))
-            .filter(|c| c.matches(&bake, current_profile, &state.obstacles, sampled_settings))
-        {
+        let (derived, expected_excluded, expected_links) = if let Some(cached) =
+            cache.and_then(|c| c.carved.get(&id)).filter(|c| {
+                c.matches(
+                    prepared.bake(),
+                    current_profile,
+                    &state.obstacles,
+                    sampled_settings,
+                )
+            }) {
             cached.result.clone()
         } else {
             obstacles::effective(
-                &bake,
+                &prepared,
                 current_profile,
                 &state.obstacles,
                 &sampled_settings.excluded_regions,
                 &sampled_settings.excluded_links,
             )?
         };
+        let bake = derived.bake();
         if let Some(submitted) = state.request.submitted_tick
             && (submitted > world.tick()
                 || submitted < state.admitted_tick
@@ -683,7 +689,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
             return Err("Navigation avoidance admission differs from sampled policy".into());
         }
         if let Some(carrier) = &sample.carrier {
-            carriers::validate_sample(carrier, &bake, sample.start, current_profile.radius)?;
+            carriers::validate_sample(carrier, bake, sample.start, current_profile.radius)?;
             if let Some(traversal) = &state.traversal {
                 if traversal.link != carrier.link
                     || traversal.carrier_phase != Some(carrier.decision.phase)
@@ -757,8 +763,7 @@ pub(super) fn validate_restored(world: &EngineWorld) -> Result<(), String> {
                         != capabilities(settings, world.get::<CharacterController>(&id).unwrap())
                     || (!(cached_bake.is_some()
                         && cache.and_then(|cache| cache.routes.get(&id)) == Some(route))
-                        && route_navigation(&bake, &route.request).map_err(|e| e.to_string())?
-                            != *route)
+                        && derived.route(&route.request).map_err(|e| e.to_string())? != *route)
                 {
                     return Err(
                         "Navigation checkpoint route differs from source geometry and query".into(),

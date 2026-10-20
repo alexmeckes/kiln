@@ -12,6 +12,26 @@ pub(super) fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
     for name in ["cargo", "rustup"] {
         require_tool(name, report);
     }
+    // All current independent builds publish a matching Wasm artifact, even
+    // when the eventual export host is native. Probe presence without executing.
+    if crate::toolchain::has_manifest(root) {
+        match crate::toolchain::manifest(root) {
+            Ok((_, manifest)) => {
+                let path = crate::toolchain::prerequisites::bindgen_path(&manifest);
+                if !executable(&path) {
+                    report.error(
+                        "prerequisites",
+                        None,
+                        crate::toolchain::prerequisites::bindgen_missing(
+                            &manifest,
+                            "missing or not executable",
+                        ),
+                    );
+                }
+            }
+            Err(error) => report.error("prerequisites", None, error),
+        }
+    }
     if matches!(request.target, ExportTarget::Android | ExportTarget::Ios) {
         require_tool("python3", report);
     }
@@ -97,7 +117,12 @@ pub(super) fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
             .flatten()
             .filter_map(Result::ok)
             .take(64)
-            .filter(|e| e.file_name().to_string_lossy().starts_with("1.98.1-"))
+            .filter(|e| {
+                e.file_name().to_string_lossy().starts_with(&format!(
+                    "{}-",
+                    crate::toolchain::prerequisites::rust_channel()
+                ))
+            })
             .map(|e| e.path())
             .collect();
         for target in targets {
@@ -105,7 +130,7 @@ pub(super) fn check(root: &Path, request: &DoctorRequest, report: &mut Report) {
                 .iter()
                 .any(|p| p.join("lib/rustlib").join(target).join("lib").is_dir())
             {
-                report.finding("prerequisites",None,"rust_target_missing","","Pinned Rust target standard library is not installed",json!({"expected":target,"toolchain":"1.98.1","actual":"absent","command":["rustup","target","add",target,"--toolchain","1.98.1"]}));
+                report.finding("prerequisites",None,"rust_target_missing","","Pinned Rust target standard library is not installed",json!({"expected":target,"toolchain":crate::toolchain::prerequisites::rust_channel(),"actual":"absent","command":["rustup","target","add",target,"--toolchain",crate::toolchain::prerequisites::rust_channel()]}));
             }
         }
     } else {
@@ -136,19 +161,22 @@ fn on_path(name: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|path| {
             let path = path.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
-            if !path.is_file() {
-                return false;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                path.metadata()
-                    .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-            }
-            #[cfg(not(unix))]
-            {
-                true
-            }
+            executable(&path)
         })
     })
+}
+fn executable(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }

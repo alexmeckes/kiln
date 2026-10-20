@@ -44,8 +44,12 @@ The small `game::application()` factory binds both build-tool values before
 returning its builder:
 
 ```rust
-builder.set_application_identity(env!("ENGINE_PROJECT_BUILD_ID"))?;
-builder.set_authoring_identity(env!("ENGINE_PROJECT_AUTHORING_ID"))?;
+let local_identity = engine_core::canonical_hash(&"game-local-development-v1")?;
+let local_authoring = engine_core::canonical_hash(&"game-local-authoring-v1")?;
+builder.set_application_identity(
+    option_env!("ENGINE_PROJECT_BUILD_ID").unwrap_or(&local_identity))?;
+builder.set_authoring_identity(
+    option_env!("ENGINE_PROJECT_AUTHORING_ID").unwrap_or(&local_authoring))?;
 ```
 
 Older projects need the second line added once. The shared runtime no longer
@@ -54,6 +58,13 @@ CLI/Wasm dependents on every gameplay edit. Both values stay compiled into the
 application, never read from mutable process environment at runtime. Wasm uses
 the simulation value for its authoring binding; native uses the separate authoring
 identity. The authoring field remains outside runtime catalogs and checkpoints.
+
+The fallback permits ordinary `cargo check`, `cargo test` and rust-analyzer
+outside the engine wrapper. It is a local development identity, not a verified
+publication. Bump it when directly creating incompatible local saves. Publication
+still rejects a factory using fallback values instead of its supplied identities.
+An implicit first build uses the dev profile; explicit `engine build` and export
+retain their release defaults. Later implicit builds preserve the selected profile.
 
 Before publication, a native factory probe with bounded output checks both values against
 the build's observed inputs. It registers the application but runs no gameplay

@@ -108,6 +108,10 @@ agent-productivity evaluation are tracked in [implementation status](docs/implem
 
 Install [Rust through rustup](https://rustup.rs/) and a native linker for your
 platform. The repository pins Rust and the Wasm target in `rust-toolchain.toml`.
+On a fresh Mac, install Xcode Command Line Tools (`xcode-select --install`).
+Install Node 22 or newer for browser checks and formatting; run `npm ci` in
+this checkout and `npx playwright install chromium` before browser verification.
+Ensure `~/.cargo/bin` is on `PATH` in the shell running the engine.
 Use a Bash-compatible shell and allow at least 12 GiB of free disk for build
 headroom. Clone the repository, then run:
 
@@ -140,6 +144,16 @@ rebuild both the native CLI and Wasm, then restart the service.
 ## Create an independent game
 
 With the CLI built, create a game in a fresh directory outside this checkout:
+
+Independent builds also require the pinned `wasm-bindgen` executable. The web
+build above installs it, or install it without building the bundled Studio:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools
+```
+
+`engine build` checks it before compilation. `engine doctor --project GAME`
+reports its missing path and installation command without compiling or installing.
 
 ```sh
 target/debug/engine new ../my-game --template game

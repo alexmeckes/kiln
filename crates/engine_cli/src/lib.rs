@@ -299,6 +299,9 @@ pub enum Command {
         port: u16,
         #[arg(long, default_value = "web")]
         web: PathBuf,
+        /// Internal supervisor lifetime channel; EOF on stdin terminates the service.
+        #[arg(long, hide = true)]
+        parent_watch: bool,
     },
     /// Export a selected scene, referenced assets, and built web runtime.
     Export {
@@ -313,10 +316,10 @@ pub enum Command {
         #[command(flatten)]
         options: export::ExportOptions,
     },
-    /// Create a new directory containing a playable sample scene.json.
+    /// Create a scene-only sample or an independent Rust game project.
     New {
         path: PathBuf,
-        #[arg(long, default_value = "scene")]
+        #[arg(long, default_value = "scene", value_parser = ["scene", "game"])]
         template: String,
     },
     /// Discover or mutate reusable prefab sources and instances.
@@ -688,7 +691,10 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
         Command::Profile { project, request } => {
             let request = serde_json::from_slice(&read_bounded(&request, MAX_DOCUMENT_BYTES)?)
                 .map_err(|error| {
-                    CliError::new("invalid_profile_request", error.to_string(), json!({}))
+                    CliError::new("invalid_profile_request", error.to_string(), json!({
+                        "hint":"scenario.actions contains complete input frames, not bare action maps",
+                        "example":{"scenario":{"path":"scenes/main.scene.json","ticks":1,"actions":[{"actions":{"move_x":1.0}}]}}
+                    }))
                 })?;
             project::Project::open(&project)?.profile(request)
         }
@@ -783,7 +789,12 @@ pub fn execute(cli: Cli) -> Result<Value, CliError> {
             port,
             proxy,
         } => cloud_progress::serve(&store, &credentials, port, proxy.as_deref()),
-        Command::Serve { project, port, web } => {
+        Command::Serve {
+            project,
+            port,
+            web,
+            parent_watch: _,
+        } => {
             if toolchain::has_manifest(&project) && !engine_runtime::has_application() {
                 return toolchain::serve_project(&project, port);
             }

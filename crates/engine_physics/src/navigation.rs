@@ -4,10 +4,12 @@ use crate::{CharacterController, CharacterMotion, CharacterMotionReceipt, Charac
 use engine_core::{Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, Transform};
 use engine_features::{
     NAVIGATION_MESH, NavigationBake, NavigationMesh, NavigationQueryProfile, NavigationRoute,
+    PreparedNavigation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[path = "navigation_avoidance.rs"]
 mod avoidance;
@@ -162,7 +164,7 @@ struct NavigationCache {
     #[serde(skip)]
     carved: BTreeMap<String, NavigationCarveCache>,
     #[serde(skip)]
-    meshes: BTreeMap<String, (NavigationMesh, NavigationBake)>,
+    meshes: BTreeMap<String, (NavigationMesh, Arc<PreparedNavigation>)>,
     #[serde(skip)]
     routes: BTreeMap<String, NavigationRoute>,
 }
@@ -174,8 +176,11 @@ struct NavigationCarveCache {
     obstacles: Vec<NavigationObstacleSample>,
     excluded_regions: BTreeSet<String>,
     excluded_links: BTreeSet<String>,
-    result: (NavigationBake, BTreeSet<String>, BTreeSet<String>),
+    result: PreparedNavigationWithExclusions,
 }
+/// Admitted geometry plus region/link policy; shared geometry is never mutable.
+type PreparedNavigationWithExclusions =
+    (Arc<PreparedNavigation>, BTreeSet<String>, BTreeSet<String>);
 impl NavigationCarveCache {
     fn matches(
         &self,

@@ -29,6 +29,7 @@ pub mod input_contexts;
 pub mod messages;
 pub mod processing;
 pub mod queries;
+pub mod random;
 pub mod reparent;
 pub mod time;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
@@ -750,6 +751,10 @@ impl EngineBuilder {
             .insert(name.into(), modifier);
         Ok(self)
     }
+    /// Add a complete-world invariant checker. Despite the historical name,
+    /// this also runs after startup, each completed tick and candidate edits.
+    /// It must be pure, bounded and safe to repeat; never perform I/O or gameplay
+    /// effects here. Expensive derived data should be prepared before validation.
     pub fn add_restore_validator(&mut self, validator: WorldValidator) -> &mut Self {
         self.restore_validators.push(validator);
         self
@@ -1111,6 +1116,30 @@ impl EngineWorld {
     pub fn ids(&self) -> Vec<String> {
         self.entities.keys().cloned().collect()
     }
+    /// Read-only authored registry for runtime fragment preparation. The live
+    /// registry cannot be changed after the application's schedule is built.
+    pub fn model_registry(&self) -> &ComponentRegistry {
+        &self.registry.model
+    }
+    /// Allocation-free, stable UUID order. Collect IDs first if the caller needs
+    /// to mutate this world; the iterator intentionally retains a shared borrow.
+    pub fn iter<T: Component>(&self) -> impl Iterator<Item = (&str, &T)> {
+        self.entities.iter().filter_map(|(id, meta)| {
+            self.ecs
+                .get::<T>(meta.entity)
+                .map(|value| (id.as_str(), value))
+        })
+    }
+    /// Read two components together without allocating or cloning UUIDs.
+    pub fn iter_pair<A: Component, B: Component>(&self) -> impl Iterator<Item = (&str, &A, &B)> {
+        self.entities.iter().filter_map(|(id, meta)| {
+            Some((
+                id.as_str(),
+                self.ecs.get::<A>(meta.entity)?,
+                self.ecs.get::<B>(meta.entity)?,
+            ))
+        })
+    }
     pub fn query<T: Component>(&self) -> Vec<String> {
         // Bevy registers a type when it first enters this world. An absent type
         // cannot match any entity; avoid scanning every UUID for dormant features.
@@ -1265,6 +1294,11 @@ impl EngineWorld {
     /// and events remain unchanged. This cannot undo external effects in custom
     /// Deserialize implementations, which must be pure like other codecs.
     pub fn spawn_batch(&mut self, entities: BTreeMap<String, EntityDef>) -> Result<(), String> {
+        // A no-op must not serialize unrelated entities or invalidate history.
+        // Normal tick validation still checks any earlier gameplay writes.
+        if entities.is_empty() {
+            return Ok(());
+        }
         if entities.keys().any(|id| self.entities.contains_key(id)) {
             return Err("Entity ID already exists".into());
         }

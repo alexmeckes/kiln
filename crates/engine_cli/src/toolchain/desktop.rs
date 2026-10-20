@@ -35,7 +35,7 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
     let before = fingerprint(&sdk, &host)?;
     let mut command = Command::new("cargo");
     command
-        .arg("+1.98.1")
+        .arg(crate::toolchain::prerequisites::rust_selector())
         .args([
             "build",
             "--locked",
@@ -97,7 +97,7 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
     Ok(json!({
         "format_version":1,"executable":snapshot_file,"sha256":sha256,"bytes":bytes.len(),
         "source_hash":source_hash,"target_os":std::env::consts::OS,"target_arch":host.split('-').next(),"target_triple":host,
-        "toolchain":"1.98.1","profile":"release","features":["shell"],"cargo_target_scope":"project_private_desktop",
+        "toolchain":crate::toolchain::prerequisites::rust_channel(),"profile":"release","features":["shell"],"cargo_target_scope":"project_private_desktop",
         "cargo_output":artifacts.report.summary(),"diagnostics":diagnostics,
         "identity_scope":"SDK shell sources, workspace manifests and lock, Cargo configuration and declared compiler environment"
     }))
@@ -108,7 +108,7 @@ pub(crate) fn build_shell(project: &Path, sdk: &Path) -> Result<Value, CliError>
 /// never be labeled as a runnable local package.
 fn compiler_host() -> Result<String, CliError> {
     let output = Command::new("rustc")
-        .args(["+1.98.1", "-vV"])
+        .args([crate::toolchain::prerequisites::rust_selector(), "-vV"])
         .output()
         .map_err(|error| CliError::new("rustc_missing", error.to_string(), json!({})))?;
     if !output.status.success() {
@@ -159,7 +159,7 @@ fn fingerprint(sdk: &Path, host: &str) -> Result<String, CliError> {
     )?;
     cargo_config_inputs(sdk, &mut files)?;
     let environment = compiler_environment();
-    Ok(digest(&serde_json::to_vec(&json!({"files":files,"environment":environment,"toolchain":"1.98.1","target_os":std::env::consts::OS,"target_triple":host,"profile":"release","features":["shell"]})).map_err(crate::serialization_error)?))
+    Ok(digest(&serde_json::to_vec(&json!({"files":files,"environment":environment,"toolchain":crate::toolchain::prerequisites::rust_channel(),"target_os":std::env::consts::OS,"target_triple":host,"profile":"release","features":["shell"]})).map_err(crate::serialization_error)?))
 }
 
 fn compiler_environment() -> BTreeMap<String, String> {
@@ -606,7 +606,11 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         crate::store::atomic_write(&directory.join("Cargo.lock"), &source_lock)?;
         let mut command = Command::new("cargo");
         command
-            .args(["+1.98.1", "metadata", "--format-version=1"])
+            .args([
+                crate::toolchain::prerequisites::rust_selector(),
+                "metadata",
+                "--format-version=1",
+            ])
             .arg("--filter-platform")
             .arg(&host)
             .current_dir(&directory);
@@ -636,7 +640,7 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
     let before = digest(&serde_json::to_vec(&json!({"sdk":files,"wrapper":wrapper_inputs,"simulation_identity":identity,"authoring_identity":authoring_identity,"project_source_hash":release["source_hash"],"target":host,"profile":"release","features":["native"]})).map_err(crate::serialization_error)?);
     let mut command = Command::new("cargo");
     command.args([
-        "+1.98.1",
+        crate::toolchain::prerequisites::rust_selector(),
         "build",
         "--locked",
         "--release",
@@ -692,7 +696,7 @@ pub(crate) fn build_native_player(project: &Path, sdk: &Path) -> Result<Value, C
         ));
     }
     Ok(
-        json!({"format_version":1,"executable":path,"sha256":sha256,"bytes":bytes.len(),"source_hash":before,"simulation_identity":identity,"target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"target_triple":host,"toolchain":"1.98.1","profile":"release","features":["native"],"runtime":"native","cargo_target_scope":if independent{"project_private_desktop"}else{"shared_sdk"},"lock_sha256":digest(&read_bounded(&directory.join("Cargo.lock"),4*1024*1024)?),"wrapper_inputs":wrapper_inputs,"cargo_output":artifacts.report.summary(),"diagnostics":diagnostics}),
+        json!({"format_version":1,"executable":path,"sha256":sha256,"bytes":bytes.len(),"source_hash":before,"simulation_identity":identity,"target_os":std::env::consts::OS,"target_arch":std::env::consts::ARCH,"target_triple":host,"toolchain":crate::toolchain::prerequisites::rust_channel(),"profile":"release","features":["native"],"runtime":"native","cargo_target_scope":if independent{"project_private_desktop"}else{"shared_sdk"},"lock_sha256":digest(&read_bounded(&directory.join("Cargo.lock"),4*1024*1024)?),"wrapper_inputs":wrapper_inputs,"cargo_output":artifacts.report.summary(),"diagnostics":diagnostics}),
     )
 }
 

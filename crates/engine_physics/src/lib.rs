@@ -459,6 +459,7 @@ impl Plugin for PhysicsTypesPlugin {
         builder.register_component::<Collider>(
             COLLIDER,
             json!({
+                "description": "Completed solver contacts include ordinary kinematic/fixed and kinematic/kinematic pairs, including sensors. Pair IDs are ordered by UUID.",
                 "requires": ["engine.transform3d@1", RIGID_BODY],
                 "fields": {
                     "shape": {
@@ -917,8 +918,9 @@ fn reconcile(world: &mut EngineWorld) -> Result<(), String> {
                 compound.as_ref(),
                 terrain.as_ref(),
             )?;
-            if character {
-                // Position-based characters must still produce fixed sensor events.
+            if config.kind == "kinematic" {
+                // Every kinematic body, not only character motors, must produce
+                // fixed/kinematic sensor events. Rapier still owns physical response.
                 shape = shape.active_collision_types(
                     ActiveCollisionTypes::default()
                         | ActiveCollisionTypes::KINEMATIC_FIXED
@@ -1139,6 +1141,35 @@ pub fn ray_cast(
                     point: (origin + ray.dir * distance).to_array(),
                 })
         }))
+}
+
+fn apply_activation(world: &mut EngineWorld) {
+    let activity: Vec<_> = world
+        .resource::<PhysicsState>()
+        .unwrap()
+        .links
+        .keys()
+        .map(|id| (id.clone(), world.is_entity_active(id)))
+        .collect();
+    let state = world.resource_mut::<PhysicsState>().unwrap();
+    for (id, enabled) in activity {
+        let link = state.links.get_mut(&id).unwrap();
+        let changed = state.world.bodies[link.body].is_enabled() != enabled
+            || state.world.colliders[link.collider].is_enabled() != enabled;
+        if state.world.bodies[link.body].is_enabled() != enabled {
+            state.world.bodies[link.body].set_enabled(enabled);
+        }
+        if state.world.colliders[link.collider].is_enabled() != enabled {
+            state.world.colliders[link.collider].set_enabled(enabled);
+        }
+        if changed {
+            // Collider activation changes solver mass participation. Complete
+            // this update at zero delta too, so saves have one canonical state.
+            state.world.bodies[link.body]
+                .recompute_mass_properties_from_colliders(&state.world.colliders);
+        }
+        link.enabled = enabled;
+    }
 }
 
 #[cfg(test)]
@@ -1528,34 +1559,5 @@ mod tests {
             assert_eq!(run.snapshot().unwrap(), from_raw.snapshot().unwrap());
             assert_eq!(run.snapshot().unwrap(), from_value.snapshot().unwrap());
         }
-    }
-}
-
-fn apply_activation(world: &mut EngineWorld) {
-    let activity: Vec<_> = world
-        .resource::<PhysicsState>()
-        .unwrap()
-        .links
-        .keys()
-        .map(|id| (id.clone(), world.is_entity_active(id)))
-        .collect();
-    let state = world.resource_mut::<PhysicsState>().unwrap();
-    for (id, enabled) in activity {
-        let link = state.links.get_mut(&id).unwrap();
-        let changed = state.world.bodies[link.body].is_enabled() != enabled
-            || state.world.colliders[link.collider].is_enabled() != enabled;
-        if state.world.bodies[link.body].is_enabled() != enabled {
-            state.world.bodies[link.body].set_enabled(enabled);
-        }
-        if state.world.colliders[link.collider].is_enabled() != enabled {
-            state.world.colliders[link.collider].set_enabled(enabled);
-        }
-        if changed {
-            // Collider activation changes solver mass participation. Complete
-            // this update at zero delta too, so saves have one canonical state.
-            state.world.bodies[link.body]
-                .recompute_mass_properties_from_colliders(&state.world.colliders);
-        }
-        link.enabled = enabled;
     }
 }

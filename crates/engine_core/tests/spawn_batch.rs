@@ -41,8 +41,21 @@ fn verify_valid_and_invalid_batches(
         (PARENT.into(), definition(None)),
     ]))?;
     assert_eq!(world.presentation_epoch(), 1);
+    assert_eq!(
+        world
+            .iter::<Transform>()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>(),
+        vec![CHILD, PARENT]
+    );
+    assert_eq!(world.iter_pair::<Transform, Transform>().count(), 2);
     assert_eq!(world.world_transform(CHILD)?.translation, [2., 0., 0.]);
     let before = world.scene()?;
+    assert!(
+        before
+            .validate_with_registry(world.model_registry())
+            .is_empty()
+    );
     assert!(
         world
             .spawn_batch(BTreeMap::from([(PARENT.into(), definition(None))]))

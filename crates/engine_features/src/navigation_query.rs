@@ -10,7 +10,6 @@ fn validate_query(
     max_distance: f32,
     excluded: &BTreeSet<String>,
 ) -> Result<(), NavigationError> {
-    validate_baked_input(bake)?;
     clearance(NavigationClearance {
         radius: profile.radius,
         height: profile.height,
@@ -124,6 +123,17 @@ pub fn project_navigation(
     max_distance: f32,
     excluded: &BTreeSet<String>,
 ) -> Result<NavigationProjectionReport, NavigationError> {
+    validate_baked_input(bake)?;
+    project_prepared(bake, profile, position, max_distance, excluded)
+}
+
+pub(super) fn project_prepared(
+    bake: &NavigationBake,
+    profile: &NavigationQueryProfile,
+    position: [f32; 3],
+    max_distance: f32,
+    excluded: &BTreeSet<String>,
+) -> Result<NavigationProjectionReport, NavigationError> {
     validate_query(bake, profile, max_distance, excluded)?;
     let p = point(position)?;
     Ok(project(
@@ -202,6 +212,14 @@ fn fill_path(
 /// an arrival portal AND region, so the cost of the next segment is well-defined.
 /// A route is not globally shortest over continuous portal crossing positions.
 pub fn route_navigation(
+    bake: &NavigationBake,
+    request: &NavigationRouteRequest,
+) -> Result<NavigationRoute, NavigationError> {
+    validate_baked_input(bake)?;
+    route_prepared(bake, request)
+}
+
+pub(super) fn route_prepared(
     bake: &NavigationBake,
     request: &NavigationRouteRequest,
 ) -> Result<NavigationRoute, NavigationError> {

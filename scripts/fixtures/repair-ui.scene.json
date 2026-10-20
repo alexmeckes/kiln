@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "id": "41000000-0000-4000-8000-999999999998",
+  "label": "Repair UI anchors",
+  "entities": {
+    "41000000-0000-4000-8000-000000000001": {
+      "label": "top_center",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "top_center",
+          "anchor": "top_center",
+          "rect": [
+            8,
+            8,
+            132,
+            32
+          ],
+          "fit_viewport": true,
+          "background": [
+            0.1,
+            0.2,
+            0.3,
+            1
+          ]
+        }
+      }
+    },
+    "41000000-0000-4000-8000-000000000002": {
+      "label": "bottom_center",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "bottom_center",
+          "anchor": "bottom_center",
+          "rect": [
+            8,
+            8,
+            132,
+            32
+          ],
+          "fit_viewport": true,
+          "background": [
+            0.1,
+            0.2,
+            0.3,
+            1
+          ]
+        }
+      }
+    },
+    "41000000-0000-4000-8000-000000000003": {
+      "label": "center_left",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "center_left",
+          "anchor": "center_left",
+          "rect": [
+            8,
+            8,
+            132,
+            32
+          ],
+          "fit_viewport": true,
+          "background": [
+            0.1,
+            0.2,
+            0.3,
+            1
+          ]
+        }
+      }
+    },
+    "41000000-0000-4000-8000-000000000004": {
+      "label": "center_right",
+      "parent": null,
+      "components": {
+        "engine.ui@1": {
+          "text": "center_right",
+          "anchor": "center_right",
+          "rect": [
+            8,
+            8,
+            132,
+            32
+          ],
+          "fit_viewport": true,
+          "background": [
+            0.1,
+            0.2,
+            0.3,
+            1
+          ]
+        }
+      }
+    }
+  }
+}

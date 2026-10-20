@@ -118,6 +118,26 @@ impl Diagnostic {
     }
 }
 
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} at {}: {}",
+            self.code, self.path, self.message
+        )
+    }
+}
+
+/// Format the complete structured validation result for a Rust error boundary.
+/// Keep the original diagnostics when returning JSON through authoring tools.
+pub fn format_diagnostics(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl Scene {
     /// Parses strict JSON, rejecting duplicate object keys before deserialization
     /// can overwrite them, then validates all supported authoring invariants.

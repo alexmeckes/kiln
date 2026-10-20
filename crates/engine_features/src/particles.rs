@@ -24,6 +24,7 @@ pub use presentation::{extract_particles, particle_mesh_ids, particle_texture_id
 pub use preview::{ParticlePreview, preview_particles};
 pub use runtime::{
     emit_particles, pause_particles, play_particles, restart_particles, stop_particles,
+    try_emit_particles,
 };
 pub(crate) use runtime::{initialize, update};
 pub(crate) use validation::validate_world;

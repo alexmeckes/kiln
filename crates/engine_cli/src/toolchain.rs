@@ -11,6 +11,7 @@ mod publication;
 pub(crate) use desktop::{build_native_player, build_shell};
 mod output;
 mod packaging;
+pub(crate) mod prerequisites;
 mod progress;
 mod service_process;
 
@@ -88,6 +89,9 @@ pub struct BuildRequest {
 }
 
 fn selected_profile(value: &Value) -> BuildProfile {
+    if value["status"] == "unbuilt" && value["profile"].is_null() {
+        return BuildProfile::Dev;
+    }
     serde_json::from_value(value["profile"].clone()).unwrap_or_default()
 }
 
@@ -662,17 +666,21 @@ pub(crate) fn guard_build_selection(root: &Path) -> Result<BuildSelectionGuard, 
 
 fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Value, CliError> {
     let (root, manifest) = manifest(path)?;
+    // Fail before dependency resolution or compilation, not after an expensive Wasm build.
+    prerequisites::check_bindgen(&manifest)?;
     let waiting = PhaseProgress::start("build_lock");
     let _build_guard = guard_build_selection(&root)?;
     drop(waiting);
     fs::create_dir_all(root.join(".engine/builds")).map_err(|e| CliError::io(&root, e))?;
     let resolving = PhaseProgress::start("dependency_resolution");
-    let metadata = Process::new("cargo")
-        .arg("+1.98.1")
+    let mut metadata_command = Process::new("cargo");
+    metadata_command
+        .arg(crate::toolchain::prerequisites::rust_selector())
         .args(["metadata", "--format-version", "1"])
-        .current_dir(&root)
+        .current_dir(&root);
+    let metadata = metadata_command
         .output()
-        .map_err(|e| CliError::new("cargo_metadata", e.to_string(), json!({})))?;
+        .map_err(|e| prerequisites::start_error("cargo_metadata", &metadata_command, e))?;
     drop(resolving);
     if !metadata.status.success() {
         let error = CliError::new(
@@ -974,26 +982,7 @@ fn publication_identity(source: &str, inputs: &str, native: &str, wasm: &str, we
 }
 
 fn bindgen_package(manifest: &Manifest, wasm: &Path, web: &Path) -> Result<(), CliError> {
-    let bindgen = std::env::var_os("WASM_BINDGEN")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            manifest
-                .engine_path
-                .join(".tools/bin")
-                .join(executable_name("wasm-bindgen"))
-        });
-    let version = Process::new(&bindgen)
-        .arg("--version")
-        .output()
-        .map_err(|error| CliError::new("bindgen_missing", error.to_string(), json!({})))?;
-    if String::from_utf8_lossy(&version.stdout).trim() != format!("wasm-bindgen {BINDGEN_VERSION}")
-    {
-        return Err(CliError::new(
-            "bindgen_version",
-            "Wasm bindgen version differs from the pinned runtime",
-            json!({"expected":BINDGEN_VERSION}),
-        ));
-    }
+    let bindgen = prerequisites::check_bindgen(manifest)?;
     let output = Process::new(&bindgen)
         .arg(wasm)
         .args(["--target", "web", "--out-name", "engine_web", "--out-dir"])
@@ -1456,7 +1445,9 @@ pub fn test_project(root: &Path) -> Result<Value, CliError> {
         let seconds = started.elapsed().as_secs_f64();
         progress::emit(
             json!({"phase":"scenario","status":"finished","path":file,"index":index+1,"total":total,
-            "seconds":seconds,"passed":result.as_ref().is_ok_and(|value| value["passed"] == true)}),
+            "seconds":seconds,"passed":result.as_ref().ok().map(|value| value["passed"] == true),
+            "outcome":match &result { Ok(value) if value["passed"] == true => "passed", Ok(_) => "failed", Err(_) => "error" },
+            "error":result.as_ref().err()}),
         );
         reports.push(json!({"path":file,"seconds":seconds,"result":result?}));
     }
@@ -1668,6 +1659,10 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         sdk_crate("engine_physics"),
         sdk_crate("engine_physics2d")
     );
+    let game = format!(
+        "{game}engine_model = {{ path = {} }}\nglam = {{ version = \"=0.30.10\", features = [\"scalar-math\", \"libm\"] }}\nlibm = \"=0.2.16\"\n",
+        sdk_crate("engine_model")
+    );
     let native = format!(
         "{}[[bin]]\nname = \"engine_project\"\npath = \"src/main.rs\"\n[dependencies]\ngame = {{ path = \"../game\" }}\nengine_runtime = {{ path = {} }}\nengine_cli = {{ path = {} }}\n",
         package("engine_project_native"),
@@ -1684,6 +1679,14 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         ("README.md", "# Game project\n\nBuild with `engine build --project .`, then author scenes through guarded project operations.\n\nImport source art with `engine asset-import --project . --path sources/asset.png`; use `result.asset_id` in components. `engine sprites --project . --request REQUEST.json` supports guarded pixel-based setup.\n\nAfter edits finish, run `engine verify --project . --output .engine/evidence/acceptance-01` (use a fresh output directory each time). This builds, tests, checks authored/live UI, compares native/Wasm simulation and save continuation, exports, and checks WebGL/WebGPU. Requires Python 3.9+, Node 22+, the SDK npm dependencies and Chromium.\n\nFor development, add `--mode iteration` to run dev build/tests/authored UI/native-Wasm parity/save checks without release export or a browser. Reports mark skipped coverage and `full_acceptance:false`. Full mode remains the default and requires both backends for full acceptance.\n\nOptional `verification.json` selects a project browser hook and UI viewports/explicit allowances. See the SDK's `docs/game-verification.md`, `docs/sprites.md`, and `docs/agent-quickstart.md`. The default browser check proves startup; write a project hook to exercise gameplay.\n".into()),
         ("engine.toml", toml::to_string_pretty(&manifest).unwrap()),
         ("Cargo.toml", workspace.into()),
+        // Seed resolution from the SDK's tested versions. The first build's
+        // metadata phase reconciles the new workspace members while retaining
+        // compatible registry pins; it must not start from today's registry.
+        (
+            "Cargo.lock",
+            String::from_utf8(read_bounded(&sdk.join("Cargo.lock"), 4 * 1024 * 1024)?)
+                .map_err(|error| CliError::new("sdk_lockfile", error.to_string(), json!({})))?,
+        ),
         ("game/Cargo.toml", game),
         ("app_native/Cargo.toml", native),
         ("app_web/Cargo.toml", web),
@@ -1701,7 +1704,7 @@ pub fn scaffold(path: &Path) -> Result<Value, CliError> {
         ),
         (
             "rust-toolchain.toml",
-            "[toolchain]\nchannel = \"1.98.1\"\ntargets = [\"wasm32-unknown-unknown\"]\n".into(),
+            include_str!("../../../rust-toolchain.toml").into(),
         ),
         (".gitignore", "/target/\n/.engine/\n/exports/\n".into()),
     ]);

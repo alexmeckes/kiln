@@ -87,6 +87,43 @@ pub struct NavigationBake {
     pub portals: BTreeMap<String, NavigationPortal>,
 }
 
+/// Immutable, admitted navigation geometry for repeated runtime queries.
+/// This derived cache is not checkpoint authority: reconstruct it from the saved
+/// mesh/bake after restore. Editing the source requires a new preparation.
+#[derive(Clone, Debug)]
+pub struct PreparedNavigation {
+    bake: NavigationBake,
+}
+impl PreparedNavigation {
+    pub fn from_mesh(mesh: &NavigationMesh) -> Result<Self, NavigationError> {
+        Ok(Self {
+            bake: bake_navigation(mesh)?,
+        })
+    }
+    pub fn from_bake(bake: NavigationBake) -> Result<Self, NavigationError> {
+        geometry::validate_baked_input(&bake)?;
+        Ok(Self { bake })
+    }
+    pub fn bake(&self) -> &NavigationBake {
+        &self.bake
+    }
+    pub fn route(
+        &self,
+        request: &NavigationRouteRequest,
+    ) -> Result<NavigationRoute, NavigationError> {
+        query::route_prepared(&self.bake, request)
+    }
+    pub fn project(
+        &self,
+        profile: &NavigationQueryProfile,
+        position: [f32; 3],
+        max_distance: f32,
+        excluded: &BTreeSet<String>,
+    ) -> Result<NavigationProjectionReport, NavigationError> {
+        query::project_prepared(&self.bake, profile, position, max_distance, excluded)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct NavigationQueryProfile {
