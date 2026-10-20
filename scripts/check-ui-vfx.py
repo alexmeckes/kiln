@@ -74,12 +74,12 @@ def prepare(output, artifacts):
         })
     font_bytes = (ROOT / 'crates/engine_features/assets/fonts/Roboto.ttf').read_bytes()
     add(91, 'Shared authored font', {'engine.ui_font@1': {'sha256': hashlib.sha256(font_bytes).hexdigest(), 'data_base64': base64.b64encode(font_bytes).decode(), 'license': 'Bundled Roboto, SIL Open Font License; see engine_features/assets/fonts/OFL.txt'}})
-    add(81, 'Shaped typography', {'engine.ui@1': {'rect': [235, 430, 350, 50], 'text': 'office — Café', 'font_size': 28}, 'engine.ui_text@1': {'shaping': {'font': uid(91)}}})
-    add(82, 'Atlas icon', {'engine.ui@1': {'rect': [30, 150, 48, 48]}, 'engine.ui_image@1': {**image, 'insets': [0, 0, 0, 0]}})
+    add(81, 'Shaped typography', {'engine.ui@1': {'rect': [235, 430, 350, 50], 'text': 'office — Café', 'font_size': 28}, 'engine.ui_text@1': {'shaping': {'font': uid(91)}, 'vertical_align': 'end'}, 'engine.ui_layout@1': {'padding': [3, 5, 4, 5]}})
+    add(82, 'Atlas icon', {'engine.ui@1': {'rect': [30, 150, 48, 48], 'background': [0, 0, 0, 1]}, 'engine.ui_image@1': {**image, 'insets': [0, 0, 0, 0], 'tint': [0, 0.5, 1, 0.5]}})
     # The original button exercises hover/press/focus and keeps its test action.
     button = entities['cb000000-0000-4000-8000-000000000003']['components']
     button['engine.ui_style@1'] = {'theme': uid(90), 'name': 'control'}
-    button['engine.ui_text@1'] = {}
+    button['engine.ui_text@1'] = {'vertical_align': 'center'}
     write(player / 'scene.json', scene)
     browser_scene = json.loads(json.dumps(scene))
     browser_scene['entities'] = {key: entity for key, entity in browser_scene['entities'].items() if any(name in entity['components'] for name in ['engine.ui@1', 'engine.ui_theme@1', 'engine.ui_font@1'])}

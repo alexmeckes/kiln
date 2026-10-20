@@ -335,9 +335,14 @@ export class GameHostUi {
       values.imageNode?.remove();
       delete values.imageNode;
       delete values.imageSignature;
+      delete values.imageTint;
+      delete values.imageTintMatrix;
+      delete values.imageSlices;
       return;
     }
-    const signature = JSON.stringify(image);
+    // Animated tint changes paint only; retain the bitmap and nine-slice DOM.
+    const { tint, ...geometry } = image;
+    const signature = JSON.stringify(geometry);
     if (values.imageSignature !== signature) {
       values.imageNode?.remove();
       const namespace = 'http://www.w3.org/2000/svg';
@@ -362,7 +367,21 @@ export class GameHostUi {
       bitmap.setAttribute('height', image.size[1]);
       bitmap.setAttribute('style', 'image-rendering:pixelated');
       defs.append(bitmap);
+      const filter = document.createElementNS(namespace, 'filter');
+      const filterId = `${imageId}-tint`;
+      filter.setAttribute('id', filterId);
+      filter.setAttribute('color-interpolation-filters', 'sRGB');
+      const matrix = document.createElementNS(namespace, 'feColorMatrix');
+      matrix.setAttribute('type', 'matrix');
+      filter.append(matrix);
+      defs.append(filter);
       svg.append(defs);
+      const slices = document.createElementNS(namespace, 'g');
+      values.imageFilterId = filterId;
+      values.imageTintMatrix = matrix;
+      values.imageSlices = slices;
+      delete values.imageTint;
+      svg.append(slices);
       for (const quad of image.quads) {
         const slice = document.createElementNS(namespace, 'svg');
         ['x', 'y', 'width', 'height'].forEach((key, i) => slice.setAttribute(key, quad.rect[i]));
@@ -371,10 +390,21 @@ export class GameHostUi {
         const use = document.createElementNS(namespace, 'use');
         use.setAttribute('href', `#${imageId}`);
         slice.append(use);
-        svg.append(slice);
+        slices.append(slice);
       }
       values.imageNode = svg;
       values.imageSignature = signature;
+    }
+    const tintSignature = tint.join(',');
+    if (values.imageTint !== tintSignature) {
+      const [r, g, b, a] = tint;
+      values.imageTintMatrix.setAttribute(
+        'values',
+        `${r} 0 0 0 0 0 ${g} 0 0 0 0 0 ${b} 0 0 0 0 0 ${a} 0`,
+      );
+      if (tint.every((value) => value === 1)) values.imageSlices.removeAttribute('filter');
+      else values.imageSlices.setAttribute('filter', `url(#${values.imageFilterId})`);
+      values.imageTint = tintSignature;
     }
     // Text replacement may detach the bitmap. Restore it underneath text.
     if (values.imageNode.parentNode !== node) node.prepend(values.imageNode);

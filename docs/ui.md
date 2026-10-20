@@ -78,6 +78,11 @@ Inspect and capture narrow and short viewports before claiming that a HUD fits.
 
 ## Measured and rich text
 
+Use `UiText.vertical_align` (`start`, `center`, `end`) to position the measured
+block within `UiLayout.padding`; `align` controls horizontal alignment. Overflow
+keeps its leading edge reachable. Image tint and alpha are separate from text
+paint; see [UI visuals](ui-visuals.md).
+
 Add `engine.ui_text@1` to opt into shared Rust font metrics and text layout. Plain
 legacy UI remains unchanged. Empty `spans` measure current bound `engine.ui_state@1`
 text, falling back to authored `engine.ui@1` text. Explicit spans replace plain

@@ -1061,7 +1061,9 @@ impl Canvas<'_> {
                     let offset = ((sy.min(image.height - 1) * image.width
                         + sx.min(image.width - 1))
                         * 4) as usize;
-                    let color = std::array::from_fn(|i| image.rgba[offset + i] as f32 / 255.);
+                    let color = std::array::from_fn(|i| {
+                        image.rgba[offset + i] as f32 / 255. * report.tint[i]
+                    });
                     let coverage = ((px as f32 + 1.)
                         .min(rect[0] + rect[2])
                         .min(clip[0] + clip[2])

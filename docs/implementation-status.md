@@ -599,7 +599,8 @@ Rectangular area emitters and opt-in weighted mesh/effect transparency are avail
 The [October 15 capability acceptance record](engine-expansion-acceptance.md) connects the expanded features to their recorded proofs and remaining bounds.
 
 The [UI visual layer](ui-visuals.md) adds typed image dependencies, shared
-nine-slice geometry, explicit named themes and device-selected state paints.
+nine-slice geometry, encoded-sRGB image tint/alpha, padded text-block vertical
+alignment, explicit named themes and device-selected state paints.
 Native desktop now paints authored-font glyphs and supports the five typed
 widgets through revision-guarded edits. Clipboard/accessibility integration and
 full platform text-editor behavior remain outside this bounded adapter.

@@ -37,7 +37,7 @@ This is an actively developed engine. The [design](docs/design.md) describes the
 larger direction; [implementation status](docs/implementation-status.md) is the
 reference for shipped contracts and their verification scope.
 
-UI authoring includes [images, nine-slice panels, themes and native typed controls](docs/ui-visuals.md).
+UI authoring includes [tinted images, nine-slice panels, themes and native typed controls](docs/ui-visuals.md).
 [UI/VFX acceptance](docs/ui-vfx-acceptance.json) records desktop/browser checks and
 explicit pending mobile device coverage. Use the
 [combined effects preview and cost check](docs/effects-preview.md) to test

@@ -219,3 +219,20 @@ fn form_widget_images_require_a_separate_background_element() {
     );
     assert!(resolve(&scene).unwrap_err().contains("separate element"));
 }
+
+#[test]
+fn image_tint_defaults_to_white_and_rejects_invalid_channels() {
+    let mut image: UiImage =
+        serde_json::from_value(fixture().entities[NODE].components[UI_IMAGE].clone()).unwrap();
+    assert_eq!(image.resolve([100., 40.]).tint, [1.; 4]);
+    image.tint = [0.25, 0.5, 1., 0.3];
+    validate_ui_image(&image).unwrap();
+    assert_eq!(image.resolve([100., 40.]).tint, image.tint);
+    for invalid in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+        for channel in 0..4 {
+            let mut candidate = image.clone();
+            candidate.tint[channel] = invalid;
+            assert!(validate_ui_image(&candidate).unwrap_err().contains("tint"));
+        }
+    }
+}

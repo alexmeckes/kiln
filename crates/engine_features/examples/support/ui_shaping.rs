@@ -13,8 +13,8 @@ pub fn scene() -> Scene {
         FONT:{"label":"Authored Arabic font","parent":null,"components":{UI_FONT:prepare_ui_font(ARABIC,include_str!("../../assets/fonts/noto-arabic/OFL.txt")).unwrap()}},
         LABEL:{"label":"Localized shaped label","parent":null,"components":{
             UI:{"text":"مرحبا بالعالم 123","font_size":32,"rect":[8,8,300,110],"background":[0.1,0.1,0.15,1]},
-            UI_TEXT:{"shaping":{"font":FONT,"direction":"auto"}},
-            UI_LAYOUT:{"padding":[4,8,4,8],"height":{"kind":"auto","value":0}},
+            UI_TEXT:{"shaping":{"font":FONT,"direction":"auto"},"vertical_align":"end"},
+            UI_LAYOUT:{"padding":[4,8,4,8],"height":{"kind":"px","value":110}},
             UI_LOCALIZED:{"catalog":LOCALE,"key":"items","arguments":{"n":"3"}}
         }},
         LOCALE:{"label":"Translation catalog","parent":null,"components":{UI_LOCALE:{"initial":"ar","fallbacks":["en"],"dictionaries":{

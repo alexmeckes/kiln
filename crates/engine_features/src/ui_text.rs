@@ -68,6 +68,8 @@ pub struct UiText {
     pub spans: Vec<UiTextSpan>,
     pub wrap: UiTextWrap,
     pub align: UiTextAlign,
+    /// Align the measured block inside the padded content rectangle.
+    pub vertical_align: UiTextAlign,
     pub line_height: f32,
     pub letter_spacing: f32,
     pub max_lines: usize,
@@ -79,6 +81,7 @@ impl Default for UiText {
             spans: Vec::new(),
             wrap: UiTextWrap::Word,
             align: UiTextAlign::Start,
+            vertical_align: UiTextAlign::Start,
             line_height: 1.2,
             letter_spacing: 0.,
             max_lines: MAX_TEXT_LINES,
@@ -380,6 +383,6 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<UiText>(UI_TEXT,json!({
         "requires":[crate::UI],"entity_references":["/shaping/font"],
         "description":"Measured rich text with the embedded OFL Roboto font. Empty spans use live bound text. Rust owns line breaks and positions; browser paints identical font bytes without kerning/ligatures. Optional shaping references an explicit hash-bound embedded UiFont entity; Rust emits glyph outlines with bidi/ligatures. No system-font fallback.",
-        "fields":{"shaping":"optional {font:font entity UUID,direction:auto|ltr|rtl}; explicit face, no synthetic bold/italic/letter spacing; up to16 shaped labels/32KiB logical text per UI tree","spans":"0..128 {text,color?:float4,font_size?:6..256,bold?:bool,italic?:bool,underline?:bool}; <=8192 UTF-8 bytes; explicit spans cannot coexist with UI binding","wrap":"none | word | character; default word","align":"start | center | end","line_height":"1..4; default 1.2","letter_spacing":"0..64 CSS pixels","max_lines":"1..256"}
+        "fields":{"shaping":"optional {font:font entity UUID,direction:auto|ltr|rtl}; explicit face, no synthetic bold/italic/letter spacing; up to16 shaped labels/32KiB logical text per UI tree","spans":"0..128 {text,color?:float4,font_size?:6..256,bold?:bool,italic?:bool,underline?:bool}; <=8192 UTF-8 bytes; explicit spans cannot coexist with UI binding","wrap":"none | word | character; default word","align":"start | center | end","vertical_align":"start | center | end; default start; inside layout padding","line_height":"1..4; default 1.2","letter_spacing":"0..64 CSS pixels","max_lines":"1..256"}
     }),validate_ui_text).map(|_| ())
 }

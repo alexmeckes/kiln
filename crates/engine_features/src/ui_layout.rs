@@ -1038,19 +1038,28 @@ impl Resolver<'_, '_> {
                 widget: node.widget_state.clone(),
                 localization: node.localization.clone(),
                 text: geometry.text.clone().map(|mut text| {
+                    // Only surplus space aligns. Overflow retains its leading edge and
+                    // the same scroll extent; measurement and automatic sizing stay unchanged.
+                    let surplus = (inner[3] - text.size[1]).max(0.);
+                    let alignment = match node.text.as_ref().map(|options| options.vertical_align) {
+                        Some(crate::UiTextAlign::Center) => surplus * 0.5,
+                        Some(crate::UiTextAlign::End) => surplus,
+                        _ => 0.,
+                    };
+                    let text_top = node.layout.padding[0] + alignment - scroll[1];
                     if let Some(shaped) = &mut text.shaped {
                         for glyph in &mut shaped.glyphs {
                             glyph.position[0] += node.layout.padding[3] - scroll[0];
-                            glyph.position[1] += node.layout.padding[0] - scroll[1];
+                            glyph.position[1] += text_top;
                         }
                         for decoration in &mut shaped.decorations {
                             decoration.rect[0] += node.layout.padding[3] - scroll[0];
-                            decoration.rect[1] += node.layout.padding[0] - scroll[1];
+                            decoration.rect[1] += text_top;
                         }
                     }
                     for fragment in &mut text.fragments {
                         fragment.position[0] += node.layout.padding[3] - scroll[0];
-                        fragment.position[1] += node.layout.padding[0] - scroll[1];
+                        fragment.position[1] += text_top;
                     }
                     text
                 }),
