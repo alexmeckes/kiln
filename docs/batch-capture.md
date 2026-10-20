@@ -80,6 +80,22 @@ replay, capture and total batch time. Replay timing excludes rendering and
 screenshots. Batch timing excludes final report writing and teardown.
 The Wasm memory value is **not total browser or GPU memory**.
 
+Each job also records `timings`, `finish_timings` and `transport_bytes`. Restore
+timing separates input serialization/previous-simulation teardown, runtime
+restoration, snapshot export and verification/catalog work. Endpoint timing
+separates browser JSON parsing, snapshot export, complete comparison and save
+export from the full round trip. `finish_boundary_overhead_ms` is round-trip
+wall time minus measured browser function time: it includes protocol encoding,
+transfer, decoding and scheduling, not just network I/O.
+The Node checkpoint-comparison span includes JSON parsing and receipt bookkeeping.
+Parent and child timings overlap; do not add them all together.
+
+Endpoint oracles cross the browser boundary as their original JSON text, and
+Wasm saves return as JSON text. This avoids recursive Playwright object encoding
+without removing fields or substituting hashes for complete state comparisons.
+The original numeric representation is preserved; there is no stringify pass
+that could silently normalize a supplied negative zero.
+
 Only successful batches publish `batch.json`. A failed batch can retain already
 written PNGs and bounded comparison diagnostics for inspection; those files
 alone are not passing evidence. A full-state endpoint check does not assert
@@ -127,8 +143,14 @@ The check compares separate cold runs, one warm serial batch and a two-worker
 batch; requires exact native endpoint state and matching PNG bytes; and rejects
 wrong initial state, output-budget exhaustion, deadline expiry and cancellation.
 It also rejects altered full snapshots and checkpoints with unchanged endpoint hashes.
-It writes `acceptance.json` with measured throughput, latency and memory.
+It rejects a checkpoint's signed-zero mismatch and checks simulation-only replay
+without an oracle. It writes `acceptance.json` with measured throughput, latency,
+per-phase distributions and memory.
 Use the same request with `backend: "webgpu"` to check that backend separately.
+Optionally add `--max-finish-boundary-ms 150` to gate warm serial endpoint
+boundary p95. This is a caller-selected budget: calibrate it against the fixture,
+hardware and load. The 150 ms value passed the recorded 165-entity dev fixture;
+it is not a universal engine guarantee.
 This check uses retained builds and never copies compiler caches.
 See [recorded measurements](performance.md#headless-replay-and-sparse-capture--2026-10-19)
 and the [acceptance record](batch-capture-acceptance.json).

@@ -94,6 +94,14 @@ if (options.has('request')) {
   }
   const one = { ...request, workers: 1, jobs: [request.jobs[0]] };
   assert.ok(one.jobs[0].capture_ticks.length, 'Failure checks need at least one capture');
+  const simulationJob = { ...one.jobs[0], capture_ticks: [] };
+  delete simulationJob.expected_bundle;
+  const simulationOnly = await run('simulation-only', { ...one, jobs: [simulationJob] });
+  assert.equal(simulationOnly.jobs[0].state_hash, baseline[0].jobs[0].state_hash);
+  assert.equal(simulationOnly.jobs[0].verification, 'restored_checkpoint_only');
+  assert.equal(simulationOnly.jobs[0].transport_bytes.oracle_json, 0);
+  assert.equal(simulationOnly.jobs[0].transport_bytes.checkpoint_json, 0);
+  assert.deepEqual(simulationOnly.jobs[0].frames, []);
   console.error('Output budget, deadline, cancellation and mismatch controls');
   await assert.rejects(run('budget', { ...one, max_output_bytes: 1 }), /output budget/);
   await assert.rejects(run('deadline', { ...one, timeout_ms: 100 }), /deadline/);
@@ -128,6 +136,41 @@ if (options.has('request')) {
     run('checkpoint-mismatch', mismatched),
     /complete native\/Wasm values differ/,
   );
+  // Alter only the sign of an existing checkpoint zero. A JSON stringify round
+  // trip or a lossy comparison could silently turn this corruption back into 0.
+  const numericEndpoint = JSON.parse(await readFile(one.jobs[0].expected_bundle, 'utf8'));
+  function markPositiveZero(value) {
+    if (!value || typeof value !== 'object') return false;
+    for (const key of Object.keys(value)) {
+      if (Object.is(value[key], 0)) {
+        value[key] = '__capture_negative_zero__';
+        return true;
+      }
+      if (markPositiveZero(value[key])) return true;
+    }
+    return false;
+  }
+  assert.ok(
+    markPositiveZero(
+      numericEndpoint.mode === 'session'
+        ? numericEndpoint.session_save
+        : numericEndpoint.checkpoint,
+    ),
+    'Numeric transport check needs a checkpoint with a positive zero',
+  );
+  await writeFile(
+    endpointPath,
+    JSON.stringify(numericEndpoint).replace('"__capture_negative_zero__"', '-0'),
+  );
+  await assert.rejects(run('signed-zero', mismatched), /complete native\/Wasm values differ/);
+  const difference = JSON.parse(
+    await readFile(
+      join(output, 'signed-zero', `${one.jobs[0].id}-checkpoint.difference.json`),
+      'utf8',
+    ),
+  ).first_difference;
+  assert.equal(difference.actual.binary64, '0000000000000000');
+  assert.equal(difference.expected.binary64, '8000000000000000');
   for (const name of [
     'budget',
     'deadline',
@@ -135,6 +178,7 @@ if (options.has('request')) {
     'mismatch',
     'snapshot-mismatch',
     'checkpoint-mismatch',
+    'signed-zero',
   ])
     await assert.rejects(access(join(output, name, 'batch.json')));
   const coldMs = baseline.reduce((sum, report) => sum + report.wall_ms, 0);
@@ -157,8 +201,19 @@ if (options.has('request')) {
     replay_ms: replayMs,
     replay_ticks_per_second: (replayTicks * 1000) / replayMs,
     capture_ms: distribution(warm.jobs.flatMap((job) => job.frames.map((f) => f.capture_ms))),
+    phase_ms: Object.fromEntries(
+      [
+        'restore_roundtrip_ms',
+        'oracle_read_ms',
+        'advance_roundtrip_ms',
+        'finish_roundtrip_ms',
+        'finish_boundary_overhead_ms',
+        'checkpoint_compare_ms',
+      ].map((phase) => [phase, distribution(warm.jobs.map((job) => job.timings[phase]))]),
+    ),
     wasm_memory_bytes: warm.jobs.map((job) => job.wasm_memory_bytes),
     exact_snapshot_checkpoint_and_png_match: true,
+    simulation_only_without_oracle_matched: true,
     negative_controls: [
       'output_budget',
       'deadline',
@@ -166,10 +221,20 @@ if (options.has('request')) {
       'wrong_initial_state',
       'full_snapshot_mismatch_with_correct_hash',
       'checkpoint_mismatch',
+      'checkpoint_signed_zero_mismatch',
     ],
     scope:
       'Local fixture measurement; cold/warm include publication verification, browser and Wasm setup. Replay timing excludes capture. No general game-speed or cross-device pixel guarantee.',
   };
+  if (options.has('max-finish-boundary-ms')) {
+    const budget = Number(options.get('max-finish-boundary-ms'));
+    assert.ok(Number.isFinite(budget) && budget > 0, 'Invalid finish-boundary budget');
+    assert.ok(
+      report.phase_ms.finish_boundary_overhead_ms.p95 <= budget,
+      'Warm endpoint browser-boundary p95 exceeds the requested budget',
+    );
+    report.finish_boundary_budget_ms = budget;
+  }
   await writeFile(join(output, 'acceptance.json'), JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify(report, null, 2));
 }

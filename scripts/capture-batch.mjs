@@ -174,8 +174,10 @@ canvas{width:100%;height:100%;display:block}#ui{position:absolute;inset:0;pointe
           }
           workerJobs++;
           const jobStarted = performance.now();
-          await page.evaluate(() => window.batchCapture.restore());
+          const restoreTimings = await page.evaluate(() => window.batchCapture.restore());
+          const restoredAt = performance.now();
           let expected = null;
+          let expectedJson = null;
           let expectedHash = null;
           if (job.expected_bundle) {
             const oracle = await boundedJson(
@@ -183,6 +185,9 @@ canvas{width:100%;height:100%;display:block}#ui{position:absolute;inset:0;pointe
               128 * MIB,
             );
             expected = oracle.value;
+            // Do not stringify the parsed oracle: that normalizes -0. Preserve
+            // the original JSON representation across the browser boundary.
+            expectedJson = oracle.bytes.toString('utf8');
             expectedHash = hash(oracle.bytes);
             validateBundle(expected);
             assert.equal(
@@ -198,13 +203,17 @@ canvas{width:100%;height:100%;display:block}#ui{position:absolute;inset:0;pointe
             );
             assert.ok(expected.snapshot, 'Exact replay oracle requires a full snapshot');
           }
+          const oracleReadAt = performance.now();
+          let advanceRoundtripMs = 0;
           const frames = [];
           const boundaries = [...new Set([...job.capture_ticks, job.ticks])];
           for (const target of boundaries) {
+            const advancing = performance.now();
             await page.evaluate((args) => window.batchCapture.advance(args), {
               target,
               actions: job.actions || [],
             });
+            advanceRoundtripMs += performance.now() - advancing;
             if (!job.capture_ticks.includes(target)) continue;
             const frameStarted = performance.now();
             const frame = await page.evaluate(
@@ -232,10 +241,12 @@ canvas{width:100%;height:100%;display:block}#ui{position:absolute;inset:0;pointe
               image: { path, bytes: image.length, sha256: hash(image) },
             });
           }
+          const finishing = performance.now();
           const result = await page.evaluate(
             (oracle) => window.batchCapture.finish(oracle),
-            expected,
+            expectedJson,
           );
+          const finishedAt = performance.now();
           assert.equal(
             result.tick,
             bundle.identity.tick + job.ticks,
@@ -243,16 +254,32 @@ canvas{width:100%;height:100%;display:block}#ui{position:absolute;inset:0;pointe
           );
           if (expected)
             await requireExactCaptureValue(
-              result.checkpoint,
+              JSON.parse(result.checkpoint_json),
               bundle.mode === 'session' ? expected.session_save : expected.checkpoint,
-              { output, name: `${job.id}-checkpoint` },
+              { output, name: `${job.id}-checkpoint`, actualText: result.checkpoint_json },
             );
-          delete result.checkpoint;
+          const transportBytes = {
+            oracle_json: expectedJson === null ? 0 : Buffer.byteLength(expectedJson),
+            checkpoint_json:
+              result.checkpoint_json === null ? 0 : Buffer.byteLength(result.checkpoint_json),
+          };
+          delete result.checkpoint_json;
+          const comparedAt = performance.now();
           jobs[index] = {
             id: job.id,
             ...result,
             wall_ms: performance.now() - jobStarted,
             initialization_ms: initializationMs,
+            transport_bytes: transportBytes,
+            timings: {
+              restore_roundtrip_ms: restoredAt - jobStarted,
+              restore_browser: restoreTimings,
+              oracle_read_ms: oracleReadAt - restoredAt,
+              advance_roundtrip_ms: advanceRoundtripMs,
+              finish_roundtrip_ms: finishedAt - finishing,
+              finish_boundary_overhead_ms: finishedAt - finishing - result.finish_timings.total_ms,
+              checkpoint_compare_ms: comparedAt - finishedAt,
+            },
             verification: expected ? 'exact_snapshot_and_checkpoint' : 'restored_checkpoint_only',
             expected_bundle_sha256: expectedHash,
             frames,

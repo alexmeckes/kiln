@@ -4,6 +4,44 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Batch endpoint transport — 2026-10-19
+
+Phase attribution on the existing 165-entity stress scene identified endpoint
+browser transport as the largest avoidable job cost. The scene contains animated
+sprites, rigid bodies, particles and a follow camera. It was admitted through
+public project operations into the existing counter project's compatible retained
+dev build. No game, runtime build or compiler cache was created.
+
+The initial instrumented run spent roughly 600 ms per warm job outside the
+endpoint browser function, versus about 33 ms inside it. Complete endpoint
+bundles were 2.27 MB and returned saves about 413 KB. Playwright's recursive
+object encoding dominated this boundary. Passing original oracle JSON text and
+returning the runtime's save JSON text preserves full comparisons while avoiding
+that encoding; no checks or simulation work are skipped.
+
+Five alternating baseline/candidate pairs used the same frozen publication,
+four independent 60-tick jobs per batch and captures at offsets 0, 30 and 60:
+
+| Measurement | Object transport | JSON text transport |
+| --- | ---: | ---: |
+| Median complete batch | 7.14 s | 4.83 s |
+| Median endpoint boundary overhead per job | 613.7 ms | 54.8 ms |
+| Median restore round trip per job | 149.7 ms | 149.9 ms |
+
+Batch time fell 32.4%; endpoint boundary overhead fell 91.1%. Every pair improved
+and retained identical complete native endpoint snapshots/checkpoints and PNG
+hashes. Both sides included the same phase instrumentation. The measurements are
+local dev-build WebGL cohorts on the M5 Pro, not general gameplay FPS or a
+release-runtime speed claim. Boundary overhead includes scheduling as well as
+encoding/transfer/decoding; restore timing did not improve.
+
+The [acceptance record](capture-transport-acceptance.json) retains all five pairs,
+source/publication hashes, and separate WebGL/WebGPU functional checks. The
+[batch check](batch-capture.md#repeatable-check) now reports phase distributions
+and accepts an explicit endpoint boundary budget. Corruption controls preserve
+the correct reported state hash while altering full state/save values, including
+a checkpoint zero's sign.
+
 ## Headless replay and sparse capture — 2026-10-19
 
 [Batch capture](batch-capture.md) reuses a verified browser publication, Wasm

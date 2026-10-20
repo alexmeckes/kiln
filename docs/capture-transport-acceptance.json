@@ -1,0 +1,726 @@
+{
+  "format": "engine-capture-transport-acceptance",
+  "version": 1,
+  "date": "2026-10-19",
+  "passed": true,
+  "baseline_commit": "d738f86",
+  "machine": {
+    "model": "Apple M5 Pro",
+    "logical_cpus": 18,
+    "memory_gib": 48
+  },
+  "method": {
+    "fixture": "Existing desktop performance scene, 165 entities: sprites, rigid bodies, particles and follow camera; reused in existing packaging-loop project through public asset import and scene transaction",
+    "publication_profile": "dev",
+    "pairs": 5,
+    "order": "Alternating baseline/candidate on one retained publication; no concurrent agent benchmark or Cargo work",
+    "jobs_per_batch": 4,
+    "ticks_per_job": 60,
+    "capture_offsets": [
+      0,
+      30,
+      60
+    ],
+    "viewport": [
+      640,
+      360
+    ],
+    "backend": "webgl",
+    "instrumentation": "Same restore/endpoint phase timers on baseline and candidate; baseline retains recursive Playwright object transport. Imported helper paths rewritten only to run retained scripts from the evidence directory.",
+    "scope": "Local small cohorts, not generic FPS or tail-latency guarantee. Browser boundary includes scheduling, encoding, transfer and decoding; whole-batch timing excludes final report writing and teardown."
+  },
+  "publication": {
+    "format_version": 2,
+    "build_id": "eef9c375c6d1dec47b659635542b69d5c0783c565d7325bfbf961f746e421800",
+    "web_sha256": "1ab92c8735bd0510275c1ce2e44a7a7f60b6ea2897ba6478be3215cc44d0ebbc",
+    "normalized_web_sha256": "f769a3a03e230eca98ae42441621409c49c2927ad82a2b9e55da9f010840c434",
+    "native_sha256": "4c83236968d6c1f11aeff2398f331de83a58f764598d9ff7066ac217bed9ebfc",
+    "wasm_sha256": "d9c8a20ac541aeb719dc4315f15f4ddc5541bca666a78bf38495166bd88e41c7",
+    "provenance_sha256": "ce95ff3eb5c04ec4ff4bb34ce3a89a313310285a837b0ea65312164ec7c44ea9",
+    "files": 39,
+    "bytes": 46908770,
+    "execution_source": "private snapshot of verified publication bytes",
+    "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+  },
+  "sources": {
+    "initial_bundle_sha256": "c04eb7c1cab0d4649a003e4d0ac236bf81551226e21ed2e2e0ba658c68f42e11",
+    "endpoint_bundle_sha256": "bb861b6cce596fd8da61c49bc5e6c1abf6cf3d0d8efd3ec51beeb869096fd0e9",
+    "request_sha256": "edf9e548e1b6c06d2aedd59244b85f80eca006b836ca75e0c62e657fc67b5054",
+    "baseline_script_sha256": "b1db8c881df6b9f1625698c731aace51375983e8866b4b692c3a0aec0563a4b3",
+    "baseline_worker_sha256": "d0e2c240a438d572f938730e235cc93f5b46e78e9f3e20fbec46b9bd76fbcd90",
+    "candidate_script_sha256": "eaa7759edf5a7c14a058b49f4cee4cfed06ff657451d9d879f0b7439797c74a6",
+    "candidate_worker_sha256": "99b56da3148c4974423284e9b13a2f8e00f307205f0b40093ab3f7190dd4a824",
+    "fixture_scene_sha256": "d7753cd0b254ea2eced985ba46e61647f86acdf20da2a67778a3a4ff3b1a0f45"
+  },
+  "transport_bytes": {
+    "oracle_json": 2271152,
+    "checkpoint_json": 412546
+  },
+  "summary": {
+    "baseline_batch_median_ms": 7141.061125,
+    "candidate_batch_median_ms": 4825.0055839999995,
+    "batch_reduction_percent": 32.432932591653184,
+    "baseline_boundary_median_ms": 613.6848744880792,
+    "candidate_boundary_median_ms": 54.79062552384198,
+    "boundary_reduction_percent": 91.0718631334124,
+    "all_pairs_improved": true
+  },
+  "pairs": [
+    {
+      "pair": 0,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "exact_native_endpoints_and_pngs_matched": true,
+      "baseline": {
+        "wall_ms": 7250.830833,
+        "job_ms": [
+          2048.8475000000003,
+          1362.3433329999998,
+          1372.239458,
+          1336.425209
+        ],
+        "finish_boundary_ms": [
+          771.6692080476837,
+          579.7485419999994,
+          590.1080419761574,
+          575.1840409523165
+        ],
+        "restore_ms": [
+          191.84395900000004,
+          148.34124999999995,
+          149.45650000000023,
+          148.05683399999998
+        ],
+        "finish_ms": [
+          801.469208,
+          614.2485419999994,
+          622.2080419999993,
+          606.8840410000003
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "d0e2c240a438d572f938730e235cc93f5b46e78e9f3e20fbec46b9bd76fbcd90"
+      },
+      "candidate": {
+        "wall_ms": 4825.0055839999995,
+        "job_ms": [
+          1327.9655830000002,
+          814.7821250000002,
+          817.0745830000001,
+          812.670083
+        ],
+        "finish_boundary_ms": [
+          58.42520802384206,
+          53.22983395231631,
+          53.8623750476836,
+          50.30233307152503
+        ],
+        "restore_ms": [
+          189.54470800000013,
+          147.53262499999983,
+          148.8499999999999,
+          149.96554200000082
+        ],
+        "finish_ms": [
+          90.3252080000002,
+          89.42983400000003,
+          90.16237499999988,
+          86.50233299999945
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "99b56da3148c4974423284e9b13a2f8e00f307205f0b40093ab3f7190dd4a824"
+      }
+    },
+    {
+      "pair": 1,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "exact_native_endpoints_and_pngs_matched": true,
+      "baseline": {
+        "wall_ms": 7679.297542,
+        "job_ms": [
+          2049.337334,
+          1454.4447080000004,
+          1466.1142920000002,
+          1655.0774170000004
+        ],
+        "finish_boundary_ms": [
+          763.0141249761582,
+          666.8330829284746,
+          673.8472920000004,
+          870.5283340953674
+        ],
+        "restore_ms": [
+          191.6468749999999,
+          145.59712500000023,
+          153.35291700000016,
+          154.0296670000007
+        ],
+        "finish_ms": [
+          795.6141250000001,
+          701.1330830000002,
+          706.3472920000004,
+          903.628334
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "d0e2c240a438d572f938730e235cc93f5b46e78e9f3e20fbec46b9bd76fbcd90"
+      },
+      "candidate": {
+        "wall_ms": 4873.289167,
+        "job_ms": [
+          1342.065833,
+          827.0675000000001,
+          819.0653750000001,
+          830.4502910000001
+        ],
+        "finish_boundary_ms": [
+          60.583832928474294,
+          54.27241595231635,
+          53.4652500000002,
+          55.710915928474606
+        ],
+        "restore_ms": [
+          191.68437500000005,
+          147.3487500000001,
+          149.90224999999964,
+          150.63766599999963
+        ],
+        "finish_ms": [
+          95.38383299999987,
+          90.47241600000007,
+          89.9652500000002,
+          90.51091600000018
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "99b56da3148c4974423284e9b13a2f8e00f307205f0b40093ab3f7190dd4a824"
+      }
+    },
+    {
+      "pair": 2,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "exact_native_endpoints_and_pngs_matched": true,
+      "baseline": {
+        "wall_ms": 7141.061125,
+        "job_ms": [
+          1887.845916,
+          1344.0397089999997,
+          1372.818416,
+          1340.4678750000003
+        ],
+        "finish_boundary_ms": [
+          624.6634589523164,
+          595.8992089761582,
+          621.070874928475,
+          594.7537080476841
+        ],
+        "restore_ms": [
+          193.4860409999999,
+          138.6547499999997,
+          148.64858300000014,
+          150.57549999999992
+        ],
+        "finish_ms": [
+          650.3634590000001,
+          629.9992090000001,
+          652.8708750000005,
+          627.0537080000004
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "d0e2c240a438d572f938730e235cc93f5b46e78e9f3e20fbec46b9bd76fbcd90"
+      },
+      "candidate": {
+        "wall_ms": 4817.440750000001,
+        "job_ms": [
+          1324.913291,
+          848.5258330000001,
+          829.6199580000002,
+          843.0586659999999
+        ],
+        "finish_boundary_ms": [
+          60.400042071525604,
+          54.73891700000013,
+          53.42870797615842,
+          49.05095800000072
+        ],
+        "restore_ms": [
+          189.83641599999987,
+          146.10450000000037,
+          150.34145799999988,
+          147.57583299999988
+        ],
+        "finish_ms": [
+          95.10004200000003,
+          91.23891700000013,
+          90.02870800000028,
+          84.55095800000072
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "99b56da3148c4974423284e9b13a2f8e00f307205f0b40093ab3f7190dd4a824"
+      }
+    },
+    {
+      "pair": 3,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "exact_native_endpoints_and_pngs_matched": true,
+      "baseline": {
+        "wall_ms": 7046.041582999999,
+        "job_ms": [
+          1977.172417,
+          1379.3582500000002,
+          1409.5393750000003,
+          1355.5251660000004
+        ],
+        "finish_boundary_ms": [
+          715.6824580476837,
+          608.2591659523164,
+          619.1105830238421,
+          595.3243749523162
+        ],
+        "restore_ms": [
+          194.12275,
+          148.25587499999983,
+          151.2415000000001,
+          149.88837499999954
+        ],
+        "finish_ms": [
+          746.982458,
+          642.9591660000001,
+          652.5105830000002,
+          626.524375
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "d0e2c240a438d572f938730e235cc93f5b46e78e9f3e20fbec46b9bd76fbcd90"
+      },
+      "candidate": {
+        "wall_ms": 4807.101,
+        "job_ms": [
+          1330.9842090000002,
+          828.607833,
+          819.7625830000002,
+          811.6827919999996
+        ],
+        "finish_boundary_ms": [
+          58.63241604768382,
+          52.86895800000002,
+          54.842334047683835,
+          51.9119579523167
+        ],
+        "restore_ms": [
+          188.526292,
+          148.7715000000003,
+          148.03979200000003,
+          149.49116700000013
+        ],
+        "finish_ms": [
+          92.4324160000001,
+          88.86895800000002,
+          91.14233400000012,
+          87.61195800000041
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "99b56da3148c4974423284e9b13a2f8e00f307205f0b40093ab3f7190dd4a824"
+      }
+    },
+    {
+      "pair": 4,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "exact_native_endpoints_and_pngs_matched": true,
+      "baseline": {
+        "wall_ms": 7137.314834,
+        "job_ms": [
+          2000.2811669999999,
+          1364.7589169999997,
+          1352.248917,
+          1360.9839160000001
+        ],
+        "finish_boundary_ms": [
+          719.595875,
+          600.5123330238416,
+          586.6313330000003,
+          597.9907079523164
+        ],
+        "restore_ms": [
+          191.261708,
+          147.8238339999998,
+          149.1944999999996,
+          147.98800000000028
+        ],
+        "finish_ms": [
+          751.095875,
+          634.9123329999998,
+          619.6313330000003,
+          631.1907080000001
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "d0e2c240a438d572f938730e235cc93f5b46e78e9f3e20fbec46b9bd76fbcd90"
+      },
+      "candidate": {
+        "wall_ms": 5306.553666999999,
+        "job_ms": [
+          1403.055292,
+          900.1123750000002,
+          884.4002500000001,
+          870.0010409999995
+        ],
+        "finish_boundary_ms": [
+          69.16904195231655,
+          67.43458395231619,
+          62.80945792847433,
+          59.04854197615805
+        ],
+        "restore_ms": [
+          193.8073750000001,
+          151.31600000000026,
+          148.883417,
+          151.07395799999995
+        ],
+        "finish_ms": [
+          103.36904200000026,
+          103.6345839999999,
+          98.1094579999999,
+          93.6485419999999
+        ],
+        "checkpoints_exact": true,
+        "worker_sha256": "99b56da3148c4974423284e9b13a2f8e00f307205f0b40093ab3f7190dd4a824"
+      }
+    }
+  ],
+  "attribution": {
+    "initial_baseline_jobs": [
+      {
+        "id": "stress0",
+        "wall_ms": 2151.673375,
+        "replay_ms": 421.3000000715256,
+        "timings": {
+          "restore_roundtrip_ms": 194.2211249999998,
+          "restore_browser": {
+            "input_serialization_ms": 1,
+            "runtime_restore_ms": 170.39999997615814,
+            "snapshot_ms": 14.200000047683716,
+            "verification_and_catalog_ms": 7,
+            "total_ms": 192.60000002384186
+          },
+          "oracle_read_ms": 8.388959000000114,
+          "advance_roundtrip_ms": 425.01462500000025,
+          "finish_roundtrip_ms": 749.8873330000001,
+          "finish_boundary_overhead_ms": 718.2873329761583,
+          "checkpoint_compare_ms": 3.3052920000000086
+        },
+        "finish_timings": {
+          "snapshot_ms": 12.200000047683716,
+          "comparison_ms": 2.899999976158142,
+          "checkpoint_export_ms": 16.5,
+          "total_ms": 31.600000023841858
+        }
+      },
+      {
+        "id": "stress1",
+        "wall_ms": 1399.5721249999997,
+        "replay_ms": 402.8000000715256,
+        "timings": {
+          "restore_roundtrip_ms": 150.3521249999999,
+          "restore_browser": {
+            "input_serialization_ms": 2.899999976158142,
+            "runtime_restore_ms": 129.39999997615814,
+            "snapshot_ms": 10.600000023841858,
+            "verification_and_catalog_ms": 4.399999976158142,
+            "total_ms": 147.29999995231628
+          },
+          "oracle_read_ms": 7.28491699999995,
+          "advance_roundtrip_ms": 406.0822920000005,
+          "finish_roundtrip_ms": 634.3210419999996,
+          "finish_boundary_overhead_ms": 599.8210419999996,
+          "checkpoint_compare_ms": 2.709541000000172
+        },
+        "finish_timings": {
+          "snapshot_ms": 13.299999952316284,
+          "comparison_ms": 3.700000047683716,
+          "checkpoint_export_ms": 17.5,
+          "total_ms": 34.5
+        }
+      },
+      {
+        "id": "stress2",
+        "wall_ms": 1364.2358329999997,
+        "replay_ms": 386.4999998807907,
+        "timings": {
+          "restore_roundtrip_ms": 148.01341599999978,
+          "restore_browser": {
+            "input_serialization_ms": 2.6999999284744263,
+            "runtime_restore_ms": 129.89999997615814,
+            "snapshot_ms": 10,
+            "verification_and_catalog_ms": 3.700000047683716,
+            "total_ms": 146.29999995231628
+          },
+          "oracle_read_ms": 6.858916999999565,
+          "advance_roundtrip_ms": 391.8518750000003,
+          "finish_roundtrip_ms": 648.6648749999995,
+          "finish_boundary_overhead_ms": 615.7648750238413,
+          "checkpoint_compare_ms": 2.8263340000003154
+        },
+        "finish_timings": {
+          "snapshot_ms": 13.199999928474426,
+          "comparison_ms": 2.899999976158142,
+          "checkpoint_export_ms": 16.800000071525574,
+          "total_ms": 32.89999997615814
+        }
+      },
+      {
+        "id": "stress3",
+        "wall_ms": 1341.5787499999997,
+        "replay_ms": 390.5,
+        "timings": {
+          "restore_roundtrip_ms": 150.74504199999956,
+          "restore_browser": {
+            "input_serialization_ms": 2.899999976158142,
+            "runtime_restore_ms": 131.70000004768372,
+            "snapshot_ms": 10.599999904632568,
+            "verification_and_catalog_ms": 4.300000071525574,
+            "total_ms": 149.5
+          },
+          "oracle_read_ms": 6.8015000000004875,
+          "advance_roundtrip_ms": 395.4542909999991,
+          "finish_roundtrip_ms": 625.4273749999993,
+          "finish_boundary_overhead_ms": 594.127375047683,
+          "checkpoint_compare_ms": 2.6152090000005046
+        },
+        "finish_timings": {
+          "snapshot_ms": 11.700000047683716,
+          "comparison_ms": 2.6999999284744263,
+          "checkpoint_export_ms": 16.899999976158142,
+          "total_ms": 31.299999952316284
+        }
+      }
+    ]
+  },
+  "webgl": {
+    "format": "engine-capture-batch-acceptance",
+    "version": 1,
+    "passed": true,
+    "publication": {
+      "format_version": 2,
+      "build_id": "eef9c375c6d1dec47b659635542b69d5c0783c565d7325bfbf961f746e421800",
+      "web_sha256": "1ab92c8735bd0510275c1ce2e44a7a7f60b6ea2897ba6478be3215cc44d0ebbc",
+      "normalized_web_sha256": "f769a3a03e230eca98ae42441621409c49c2927ad82a2b9e55da9f010840c434",
+      "native_sha256": "4c83236968d6c1f11aeff2398f331de83a58f764598d9ff7066ac217bed9ebfc",
+      "wasm_sha256": "d9c8a20ac541aeb719dc4315f15f4ddc5541bca666a78bf38495166bd88e41c7",
+      "provenance_sha256": "ce95ff3eb5c04ec4ff4bb34ce3a89a313310285a837b0ea65312164ec7c44ea9",
+      "files": 39,
+      "bytes": 46908770,
+      "execution_source": "private snapshot of verified publication bytes",
+      "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+    },
+    "browser": "155.0.8059.85",
+    "software_forced": false,
+    "jobs": 4,
+    "captures": 12,
+    "cold_total_ms": 8931.327374,
+    "warm_total_ms": 4707.181957999999,
+    "parallel_total_ms": 3495.841583999998,
+    "cold_over_warm": 1.8973830741386442,
+    "replay_ticks": 240,
+    "replay_ms": 1618.5999999046326,
+    "replay_ticks_per_second": 148.2762881589897,
+    "capture_ms": {
+      "count": 12,
+      "min": 45.45304100000067,
+      "median": 59.06949999999961,
+      "p95": 474.5254159999986,
+      "p99": 474.5254159999986,
+      "max": 474.5254159999986
+    },
+    "phase_ms": {
+      "restore_roundtrip_ms": {
+        "count": 4,
+        "min": 148.91062500000044,
+        "median": 149.03900000000067,
+        "p95": 191.30687500000022,
+        "p99": 191.30687500000022,
+        "max": 191.30687500000022
+      },
+      "oracle_read_ms": {
+        "count": 4,
+        "min": 6.199749999999767,
+        "median": 7.514707999998791,
+        "p95": 10.683999999999287,
+        "p99": 10.683999999999287,
+        "max": 10.683999999999287
+      },
+      "advance_roundtrip_ms": {
+        "count": 4,
+        "min": 398.2192500000001,
+        "median": 401.6476250000014,
+        "p95": 427.8705829999981,
+        "p99": 427.8705829999981,
+        "max": 427.8705829999981
+      },
+      "finish_roundtrip_ms": {
+        "count": 4,
+        "min": 87.77079199999935,
+        "median": 89.72629099999904,
+        "p95": 90.40358399999968,
+        "p99": 90.40358399999968,
+        "max": 90.40358399999968
+      },
+      "finish_boundary_overhead_ms": {
+        "count": 4,
+        "min": 51.57079195231563,
+        "median": 54.20816697615919,
+        "p95": 57.22629099999904,
+        "p99": 57.22629099999904,
+        "max": 57.22629099999904
+      },
+      "checkpoint_compare_ms": {
+        "count": 4,
+        "min": 3.150000000001455,
+        "median": 3.593665999998848,
+        "p95": 3.828457999999955,
+        "p99": 3.828457999999955,
+        "max": 3.828457999999955
+      }
+    },
+    "wasm_memory_bytes": [
+      20054016,
+      20971520,
+      20971520,
+      20971520
+    ],
+    "exact_snapshot_checkpoint_and_png_match": true,
+    "simulation_only_without_oracle_matched": true,
+    "negative_controls": [
+      "output_budget",
+      "deadline",
+      "cancellation",
+      "wrong_initial_state",
+      "full_snapshot_mismatch_with_correct_hash",
+      "checkpoint_mismatch",
+      "checkpoint_signed_zero_mismatch"
+    ],
+    "scope": "Local fixture measurement; cold/warm include publication verification, browser and Wasm setup. Replay timing excludes capture. No general game-speed or cross-device pixel guarantee.",
+    "finish_boundary_budget_ms": 150
+  },
+  "webgpu": {
+    "format": "engine-capture-batch-acceptance",
+    "version": 1,
+    "passed": true,
+    "publication": {
+      "format_version": 2,
+      "build_id": "eef9c375c6d1dec47b659635542b69d5c0783c565d7325bfbf961f746e421800",
+      "web_sha256": "1ab92c8735bd0510275c1ce2e44a7a7f60b6ea2897ba6478be3215cc44d0ebbc",
+      "normalized_web_sha256": "f769a3a03e230eca98ae42441621409c49c2927ad82a2b9e55da9f010840c434",
+      "native_sha256": "4c83236968d6c1f11aeff2398f331de83a58f764598d9ff7066ac217bed9ebfc",
+      "wasm_sha256": "d9c8a20ac541aeb719dc4315f15f4ddc5541bca666a78bf38495166bd88e41c7",
+      "provenance_sha256": "ce95ff3eb5c04ec4ff4bb34ce3a89a313310285a837b0ea65312164ec7c44ea9",
+      "files": 39,
+      "bytes": 46908770,
+      "execution_source": "private snapshot of verified publication bytes",
+      "scope": "Content address verified against input identities and complete native/Wasm/browser payloads. Descriptive provenance metadata is recorded by hash; it is not separately bound by the publication content address."
+    },
+    "browser": "155.0.8059.85",
+    "software_forced": false,
+    "jobs": 4,
+    "captures": 12,
+    "cold_total_ms": 7630.440543,
+    "warm_total_ms": 4456.7069169999995,
+    "parallel_total_ms": 3428.5924170000017,
+    "cold_over_warm": 1.7121252721137823,
+    "replay_ticks": 240,
+    "replay_ms": 1646.5000001192093,
+    "replay_ticks_per_second": 145.7637412588057,
+    "capture_ms": {
+      "count": 12,
+      "min": 47.0575000000008,
+      "median": 59.388082999999824,
+      "p95": 119.33095799999865,
+      "p99": 119.33095799999865,
+      "max": 119.33095799999865
+    },
+    "phase_ms": {
+      "restore_roundtrip_ms": {
+        "count": 4,
+        "min": 143.38774999999987,
+        "median": 145.3807080000006,
+        "p95": 190.21370800000113,
+        "p99": 190.21370800000113,
+        "max": 190.21370800000113
+      },
+      "oracle_read_ms": {
+        "count": 4,
+        "min": 7.0552499999994325,
+        "median": 7.97070899999926,
+        "p95": 12.08179200000086,
+        "p99": 12.08179200000086,
+        "max": 12.08179200000086
+      },
+      "advance_roundtrip_ms": {
+        "count": 4,
+        "min": 402.1994169999998,
+        "median": 404.0779589999984,
+        "p95": 451.94549899999765,
+        "p99": 451.94549899999765,
+        "max": 451.94549899999765
+      },
+      "finish_roundtrip_ms": {
+        "count": 4,
+        "min": 92.79049999999916,
+        "median": 100.75120900000002,
+        "p95": 118.05966699999954,
+        "p99": 118.05966699999954,
+        "max": 118.05966699999954
+      },
+      "finish_boundary_overhead_ms": {
+        "count": 4,
+        "min": 57.290499999999156,
+        "median": 65.35120902384188,
+        "p95": 75.45966709536697,
+        "p99": 75.45966709536697,
+        "max": 75.45966709536697
+      },
+      "checkpoint_compare_ms": {
+        "count": 4,
+        "min": 3.3948749999999563,
+        "median": 3.8302500000008877,
+        "p95": 4.872541000000638,
+        "p99": 4.872541000000638,
+        "max": 4.872541000000638
+      }
+    },
+    "wasm_memory_bytes": [
+      15990784,
+      15990784,
+      15990784,
+      15990784
+    ],
+    "exact_snapshot_checkpoint_and_png_match": true,
+    "simulation_only_without_oracle_matched": true,
+    "negative_controls": [
+      "output_budget",
+      "deadline",
+      "cancellation",
+      "wrong_initial_state",
+      "full_snapshot_mismatch_with_correct_hash",
+      "checkpoint_mismatch",
+      "checkpoint_signed_zero_mismatch"
+    ],
+    "scope": "Local fixture measurement; cold/warm include publication verification, browser and Wasm setup. Replay timing excludes capture. No general game-speed or cross-device pixel guarantee.",
+    "finish_boundary_budget_ms": 150
+  },
+  "storage": {
+    "new_compiler_caches": 0,
+    "sdk_target_gib_approx": 7.6,
+    "retained_evidence_mib_approx": 17,
+    "owned_temporary_publications": "All disposed; one preexisting October 9 temporary directory untouched."
+  }
+}

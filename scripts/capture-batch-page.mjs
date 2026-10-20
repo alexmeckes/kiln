@@ -35,19 +35,21 @@ async function admitTransition() {
 
 window.batchCapture = {
   restore() {
+    const started = performance.now();
     simulation?.free();
     simulation = null;
+    const sourceJson = JSON.stringify(bundle.mode === 'session' ? bundle.world : bundle.scene);
+    const saveJson = JSON.stringify(
+      bundle.mode === 'session' ? bundle.session_save : bundle.checkpoint,
+    );
+    const serialized = performance.now();
     simulation =
       bundle.mode === 'session'
-        ? module.WasmSimulation.from_session_save(
-            JSON.stringify(bundle.world),
-            JSON.stringify(bundle.session_save),
-          )
-        : module.WasmSimulation.from_checkpoint(
-            JSON.stringify(bundle.scene),
-            JSON.stringify(bundle.checkpoint),
-          );
+        ? module.WasmSimulation.from_session_save(sourceJson, saveJson)
+        : module.WasmSimulation.from_checkpoint(sourceJson, saveJson);
+    const restored = performance.now();
     const state = snapshot();
+    const snapshotted = performance.now();
     verifyDebugFrame(state, bundle);
     const catalog = JSON.parse(simulation.catalog_json());
     if (
@@ -57,6 +59,13 @@ window.batchCapture = {
       throw new Error('Application identity mismatch');
     currentTick = 0;
     replayMs = 0;
+    return {
+      input_serialization_ms: serialized - started,
+      runtime_restore_ms: restored - serialized,
+      snapshot_ms: snapshotted - restored,
+      verification_and_catalog_ms: performance.now() - snapshotted,
+      total_ms: performance.now() - started,
+    };
   },
 
   async advance({ target, actions }) {
@@ -111,22 +120,37 @@ window.batchCapture = {
     };
   },
 
-  finish(expected) {
+  finish(expectedJson) {
+    const started = performance.now();
+    // Transport JSON as text: Playwright's recursive object encoding is much
+    // slower for solver arrays. Parse original bytes, preserving numeric values
+    // (including signed zero), and retain the complete exact comparison.
+    const expected = expectedJson === null ? null : JSON.parse(expectedJson);
+    const parsed = performance.now();
     const state = snapshot();
+    const snapshotted = performance.now();
     if (expected) verifyDebugFrame(state, expected);
+    const verified = performance.now();
+    const checkpointJson = expected
+      ? bundle.mode === 'session'
+        ? simulation.save_game(expected.session_save.label)
+        : simulation.checkpoint_json()
+      : null;
+    const exported = performance.now();
     return {
       state_hash: state.state_hash,
       tick: state.session_tick ?? state.tick,
       replay_ms: replayMs,
       wasm_memory_bytes: wasm.memory?.buffer.byteLength ?? null,
       // Full state stays inside the worker unless requested as an exact oracle.
-      checkpoint: expected
-        ? JSON.parse(
-            bundle.mode === 'session'
-              ? simulation.save_game(expected.session_save.label)
-              : simulation.checkpoint_json(),
-          )
-        : null,
+      checkpoint_json: checkpointJson,
+      finish_timings: {
+        oracle_parse_ms: parsed - started,
+        snapshot_ms: snapshotted - parsed,
+        comparison_ms: verified - snapshotted,
+        checkpoint_export_ms: exported - verified,
+        total_ms: exported - started,
+      },
     };
   },
 };
