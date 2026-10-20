@@ -278,8 +278,17 @@ pub fn validate_audio_mixer_state(state: &AudioMixerState) -> Result<(), String>
 }
 pub(super) fn validate_pair(source: &AudioMixer, state: &AudioMixerState) -> Result<(), String> {
     validate_audio_mixer(source)?;
+    validate_admitted_pair(source, &audio_mixer_source_hash(source)?, state)
+}
+/// Only the private immutable source admission may supply a retained hash.
+/// Public/raw scene validation still validates and hashes the complete source.
+pub(super) fn validate_admitted_pair(
+    source: &AudioMixer,
+    source_hash: &str,
+    state: &AudioMixerState,
+) -> Result<(), String> {
     validate_audio_mixer_state(state)?;
-    if state.source_hash != audio_mixer_source_hash(source)?
+    if state.source_hash != source_hash
         || source.buses.keys().ne(state.buses.keys())
         || source.ducks.len() != state.ducks.len()
         || state.voices.len() > source.voice_limit as usize
@@ -407,7 +416,7 @@ pub(crate) fn validate_world(world: &EngineWorld) -> Result<(), String> {
         let state = world
             .get::<AudioMixerState>(id)
             .ok_or("Audio mixer state missing")?;
-        validate_pair(world.get::<AudioMixer>(id).unwrap(), state)?;
+        runtime::validate_runtime_pair(world, id, state)?;
     }
     for id in world.query::<AudioMixerState>() {
         if world.get::<AudioMixer>(&id).is_none() {

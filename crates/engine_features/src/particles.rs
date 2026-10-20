@@ -24,6 +24,7 @@ pub use presentation::{extract_particles, particle_mesh_ids, particle_texture_id
 pub use preview::{ParticlePreview, preview_particles};
 pub use runtime::{
     emit_particles, pause_particles, play_particles, restart_particles, stop_particles,
+    try_emit_particles,
 };
 pub(crate) use runtime::{initialize, update};
 pub(crate) use validation::validate_world;
@@ -304,7 +305,7 @@ pub struct ParticleRenderInstance {
     /// World-space diameter, independent of emitter transform scale.
     pub size: f32,
     pub rotation: f32,
-    /// Linear RGBA; the renderer applies its normal output transfer function.
+    /// Linear HDR RGB 0..64 and alpha 0..1; normal exposure/tone mapping applies.
     pub color: [f32; 4],
     pub uv_rect: [f32; 4],
     pub texture: Option<String>,
@@ -342,7 +343,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "collision":{"type":"object_or_null","description":"World-space point sweeps: dimension xy/xyz, response bounce/kill, restitution/friction 0..1, max_hits 1..16, memberships/filter u32. At most 512 reserved colliding particles/world. At most one sweep/hit per particle/tick; bounce discards unused tick displacement."},
             "sub_emitters":{"type":"array","max_length":2,"items":{"trigger":"collision/death","target":"emitter UUID","count":"1..16"},"description":"Acyclic references, delivered after the complete particle update for next-tick admission. Full target queues drop requests with source receipts."},
             "size":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"0..100 world metres"}},
-            "color":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"linear RGBA 0..1"}},
+            "color":{"type":"array","min_length":2,"max_length":16,"items":{"time":"strictly increasing 0..1, endpoints required","value":"linear HDR RGB 0..64, alpha 0..1; mesh RGB above1 becomes emissive excess"}},
             "rotation":{"type":"number_array","length":2},"angular_velocity":{"type":"number_array","length":2},
             "texture":{"type":"object_or_null","fields":{"asset":"sha256 PNG/JPEG","columns":"1..64","rows":"1..64","frame_ticks":"1..3600","looped":"boolean"}},
             "mesh":{"type":"string_or_null","format":"sha256","description":"Static GLB particle geometry, uniform world scale from size and world Z spin. Replaces quad; no skin/morph/atlas/additive/soft fade. At most 256 reserved mesh particles per world."},

@@ -62,6 +62,21 @@ fn run() -> Result<Value, String> {
         .iter()
         .map(|q| route_navigation(&prepared.bake, q).map_err(|e| e.to_string()))
         .collect::<Result<_, _>>()?;
+    let reusable =
+        PreparedNavigation::from_bake(prepared.bake.clone()).map_err(|e| e.to_string())?;
+    let boxes = [NavigationCarveBox {
+        min: [0., -1., 0.],
+        max: [2., 2., 2.],
+    }];
+    let carved = reusable.carve(profile, &boxes).map_err(|e| e.to_string())?;
+    if carved != carve_navigation(&prepared.bake, profile, &boxes).map_err(|e| e.to_string())? {
+        return Err("Prepared carving changed geometry or provenance".into());
+    }
+    for (request, expected) in queries.iter().zip(&routes) {
+        if reusable.route(request).map_err(|e| e.to_string())? != *expected {
+            return Err("Prepared query changed route evidence".into());
+        }
+    }
     if routes[0].status != NavigationRouteStatus::Found {
         return Err("Obstacle detour did not produce a route".into());
     }
@@ -174,6 +189,7 @@ fn run() -> Result<Value, String> {
         "recipe": recipe,
         "preparation": prepared,
         "routes": routes,
+        "carved": carved,
         "ramp_recipe": ramp_recipe,
         "ramp": ramp,
         "ramp_projection": ramp_projection,

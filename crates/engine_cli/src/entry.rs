@@ -50,10 +50,17 @@ pub fn main_entry_with_application(factory: engine_runtime::ApplicationFactory) 
 
 fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory>) {
     let mut protocol_stdout = false;
-    let mut doctor = false;
+    let mut check_outcome = false;
     let result = match Cli::try_parse() {
         Ok(cli) => {
-            doctor = matches!(&cli.command, crate::Command::Doctor { .. });
+            check_outcome = matches!(
+                &cli.command,
+                Command::Doctor { .. }
+                    | Command::Test { .. }
+                    | Command::Scenario { .. }
+                    | Command::Profile { .. }
+                    | Command::Verify(_)
+            );
             protocol_stdout = matches!(&cli.command, Command::Mcp { .. });
             execute_with_application(cli, factory)
         }
@@ -81,7 +88,7 @@ fn main_entry_for_application(factory: Option<engine_runtime::ApplicationFactory
     }
     let (value, success) = match result {
         Ok(value) => {
-            let success = !doctor || value["passed"] == true;
+            let success = !check_outcome || value["passed"] == true;
             (serde_json::json!({ "ok": true, "result": value }), success)
         }
         Err(error) => (serde_json::json!({ "ok": false, "error": error }), false),
@@ -99,6 +106,30 @@ pub(crate) fn execute_with_application(
     cli: Cli,
     factory: Option<engine_runtime::ApplicationFactory>,
 ) -> Result<serde_json::Value, CliError> {
+    if matches!(
+        &cli.command,
+        Command::Serve {
+            parent_watch: true,
+            ..
+        }
+    ) {
+        // Arm this before trusted registration/startup. The supervisor owns the
+        // only write end; even SIGKILL closes it. No PID polling or stale-PID kill.
+        std::thread::Builder::new()
+            .name("service-parent-watch".into())
+            .spawn(|| {
+                use std::io::Read;
+                let _ = std::io::stdin().read_exact(&mut [0u8; 1]);
+                std::process::exit(74);
+            })
+            .map_err(|error| {
+                CliError::new(
+                    "parent_watch_start",
+                    error.to_string(),
+                    serde_json::json!({}),
+                )
+            })?;
+    }
     let _attestation = ApplicationEntryAttestation::enter(factory.is_some());
     if matches!(
         &cli.command,

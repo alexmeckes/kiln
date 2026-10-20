@@ -45,6 +45,20 @@ pub struct NavigationSteeringSample {
     pub neighbors: Vec<NavigationNeighbor>,
 }
 
+/// The same completed-frame eligibility rule is used before retaining samples
+/// and while replaying them. Omitted agents cannot influence any candidate score.
+pub(crate) fn relevant_neighbor(
+    owner: &NavigationNeighbor,
+    neighbor: &NavigationNeighbor,
+    settings: &NavigationAvoidance,
+) -> bool {
+    neighbor.foot[1] < owner.foot[1] + owner.height
+        && owner.foot[1] < neighbor.foot[1] + neighbor.height
+        && (Vec2::new(neighbor.foot[0], neighbor.foot[2]) - Vec2::new(owner.foot[0], owner.foot[2]))
+            .length()
+            <= settings.neighbor_distance
+}
+
 pub(crate) fn steer(
     preferred: [f32; 3],
     sample: &NavigationSteeringSample,
@@ -60,7 +74,7 @@ pub(crate) fn steer(
             && n.velocity.iter().all(|v| v.is_finite() && v.abs() <= 120.)
     };
     if !valid(&sample.owner)
-        || sample.neighbors.len() > 63
+        || sample.neighbors.len() >= MAX_NAVIGATION_AGENTS
         || sample
             .neighbors
             .iter()
@@ -114,15 +128,10 @@ pub(crate) fn steer(
         }
         let mut penalty = (candidate - velocity).length_squared();
         for neighbor in &sample.neighbors {
-            if neighbor.foot[1] >= sample.owner.foot[1] + sample.owner.height
-                || sample.owner.foot[1] >= neighbor.foot[1] + neighbor.height
-            {
+            if !relevant_neighbor(&sample.owner, neighbor, &sample.settings) {
                 continue;
             }
             let offset = Vec2::new(neighbor.foot[0], neighbor.foot[2]) - origin;
-            if offset.length() > sample.settings.neighbor_distance {
-                continue;
-            }
             let relative = candidate - Vec2::from_array(neighbor.velocity);
             let time = if relative.length_squared() > 1e-8 {
                 (offset.dot(relative) / relative.length_squared())
@@ -145,4 +154,71 @@ pub(crate) fn steer(
         0.,
         best.1.y / engine_core::TICK_HZ as f32,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pruning_irrelevant_neighbors_preserves_exact_steering_and_boundaries() {
+        let owner = NavigationNeighbor {
+            entity: "98000000-0000-4000-8000-000000000000".into(),
+            foot: [0., 0., 0.],
+            radius: 0.4,
+            height: 1.8,
+            velocity: [1., 0.],
+        };
+        let settings = NavigationAvoidance {
+            neighbor_distance: 3.,
+            horizon_seconds: 1.,
+            margin: 0.1,
+        };
+        let neighbors: Vec<_> = [
+            [1., 0., 0.],
+            [3., 0., 0.],
+            [3.001, 0., 0.],
+            [1., 1.8, 0.],
+            [1., -1.8, 0.],
+            [1., 1.799, 0.],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, foot)| NavigationNeighbor {
+            entity: format!("98000000-0000-4000-8000-{:012}", i + 1),
+            foot,
+            velocity: [-1., 0.],
+            ..owner.clone()
+        })
+        .collect();
+        let sample = NavigationSteeringSample {
+            owner,
+            settings,
+            neighbors,
+            corridor: engine_features::NavigationBakedRegion {
+                vertices: vec![
+                    [-10., 0., -10.],
+                    [-10., 0., 10.],
+                    [10., 0., 10.],
+                    [10., 0., -10.],
+                ],
+                normal: [0., 1., 0.],
+                slope_degrees: 0.,
+                clearance: engine_features::NavigationClearance {
+                    radius: 0.5,
+                    height: 2.,
+                },
+            },
+        };
+        let mut pruned = sample.clone();
+        pruned
+            .neighbors
+            .retain(|n| relevant_neighbor(&sample.owner, n, &sample.settings));
+        assert_eq!(pruned.neighbors.len(), 3);
+        for preferred in [[0.02, 0., 0.], [0., 0., 0.02], [-0.02, 0., 0.], [0.; 3]] {
+            assert_eq!(
+                steer(preferred, &sample).unwrap().map(f32::to_bits),
+                steer(preferred, &pruned).unwrap().map(f32::to_bits)
+            );
+        }
+    }
 }

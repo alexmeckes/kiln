@@ -269,6 +269,62 @@ pub fn run_conformance() -> Result<Value, String> {
         return Err("Hull did not settle on solid floor".into());
     }
     Ok(
-        json!({"casts":casts,"overlap":overlap_result,"initial_overlap":initial_overlap,"ray":ray,"compound_gap":gap,"frames":frames,"checkpoint":engine.checkpoint()?,"continuation_ticks":100}),
+        json!({"casts":casts,"overlap":overlap_result,"initial_overlap":initial_overlap,"ray":ray,"compound_gap":gap,"frames":frames,"checkpoint":engine.checkpoint()?,"continuation_ticks":100,"kinematic_sensors":kinematic_sensors()?}),
     )
+}
+
+fn kinematic_sensors() -> Result<Value, String> {
+    fn configured() -> Result<EngineBuilder, String> {
+        let mut b = builder()?;
+        b.add_system(
+            engine_core::SystemDescriptor::new("fixture.kinematic_leave").before("physics.step"),
+            |world, context| {
+                if context.tick == 1 {
+                    world.get_mut::<Transform>(HULL).unwrap().translation[0] = 10.;
+                }
+                Ok(())
+            },
+        )?;
+        Ok(b)
+    }
+    let mut source = scene();
+    source.entities = BTreeMap::from([
+        (
+            HULL.into(),
+            body([0.; 3], [1.; 3], "kinematic", "box", false),
+        ),
+        (SENSOR.into(), body([0.; 3], [1.; 3], "fixed", "box", true)),
+    ]);
+    let mut run = configured()?.build(source.clone(), 17)?;
+    run.step(InputState::default())?;
+    if run
+        .world()
+        .events()
+        .iter()
+        .filter(|event| event.kind == "sensor.entered")
+        .count()
+        != 1
+    {
+        return Err("Ordinary kinematic body did not enter the fixed sensor".into());
+    }
+    let saved = run.checkpoint()?;
+    let mut restored = configured()?.restore_checkpoint(source, saved.clone())?;
+    for _ in 0..2 {
+        run.step(InputState::default())?;
+        restored.step(InputState::default())?;
+        if run.checkpoint()? != restored.checkpoint()? {
+            return Err("Kinematic sensor continuation changed".into());
+        }
+    }
+    if run
+        .world()
+        .events()
+        .iter()
+        .filter(|event| event.kind == "sensor.exited")
+        .count()
+        != 1
+    {
+        return Err("Ordinary kinematic body did not leave the fixed sensor".into());
+    }
+    Ok(json!({"saved":saved,"after":run.snapshot()?,"checkpoint":run.checkpoint()?}))
 }

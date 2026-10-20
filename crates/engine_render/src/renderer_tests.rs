@@ -1,9 +1,27 @@
 #![allow(dead_code)]
 #[cfg(feature = "native")]
 use super::{
-    Vertex, camera, glb, lighting, lighting2d, local_shadows, material, morph, particles,
+    Vertex, camera, debug, glb, lighting, lighting2d, local_shadows, material, morph, particles,
     primitives, program_shader, skin, sprites, texture, trails, transform,
 };
+#[cfg(not(feature = "native"))]
+struct LineVertex {
+    position: [f32; 3],
+    color: [f32; 3],
+}
+#[cfg(not(feature = "native"))]
+fn line(lines: &mut Vec<LineVertex>, a: glam::Vec3, b: glam::Vec3, color: [f32; 3]) {
+    lines.extend([
+        LineVertex {
+            position: a.to_array(),
+            color,
+        },
+        LineVertex {
+            position: b.to_array(),
+            color,
+        },
+    ]);
+}
 #[cfg(not(feature = "native"))]
 #[derive(Clone)]
 struct Vertex {
@@ -18,6 +36,9 @@ struct Vertex {
 #[cfg(not(feature = "native"))]
 #[path = "renderer_camera.rs"]
 mod camera;
+#[cfg(not(feature = "native"))]
+#[path = "renderer_debug.rs"]
+mod debug;
 #[cfg(not(feature = "native"))]
 #[path = "renderer_decals.rs"]
 mod decals;
@@ -1147,6 +1168,25 @@ fn particle_instance(emitter: &str) -> engine_features::ParticleRenderInstance {
 }
 
 #[test]
+fn hdr_particles_keep_quad_radiance_and_split_mesh_emission() {
+    let mut input = [particle_instance("effect")];
+    input[0].color = [4., 2., 0.5, 0.25];
+    let camera = camera::Camera::default();
+    let frame = particles::frame(&input, &camera, 1., &Default::default()).unwrap();
+    assert_eq!(frame.billboards[0].quad.instance.tint, input[0].color);
+    input[0].mesh = Some("a".repeat(64));
+    let meshes = particles::meshes(&input, &Default::default()).unwrap();
+    assert_eq!(meshes[0].color, [1., 1., 0.5]);
+    let material = meshes[0].material_features.as_ref().unwrap();
+    assert_eq!(material.emissive, [3., 1., 0.]);
+    assert_eq!(material.opacity, 0.25);
+    for color in [[64.01, 0., 0., 1.], [1., 1., 1., 1.01]] {
+        input[0].color = color;
+        assert!(particles::frame(&input, &camera, 1., &Default::default()).is_err());
+    }
+}
+
+#[test]
 fn billboard_quads_face_camera_preserve_center_size_color_and_atlas() {
     let camera = camera::Camera::default();
     let input = [particle_instance("effect")];
@@ -1788,4 +1828,81 @@ fn rectangular_emitters_use_world_orientation_four_shadow_origins_and_capacity()
     entity.world_matrix = None;
     entity.light.as_mut().unwrap().area_size = [0., 1.];
     assert!(lighting::extract(&[entity]).is_err());
+}
+
+#[test]
+fn curved_primitives_have_outward_triangles_and_geometric_holes() {
+    for kind in ["capsule", "cylinder", "ring"] {
+        let (vertices, indices) = primitives::curved_geometry(kind);
+        assert!(vertices.len() < u16::MAX as usize);
+        for vertex in &vertices {
+            let normal = Vec3::from_array(vertex.normal);
+            assert!((normal.length() - 1.).abs() < 1e-5);
+            assert!(
+                vertex
+                    .position
+                    .iter()
+                    .all(|x| x.is_finite() && x.abs() <= 0.500001)
+            );
+            assert!(vertex.uv.iter().all(|x| (0. ..=1.).contains(x)));
+        }
+        for tri in indices.as_chunks::<3>().0 {
+            let [a, b, c] = tri.map(|i| &vertices[i as usize]);
+            let cross = (Vec3::from_array(b.position) - Vec3::from_array(a.position))
+                .cross(Vec3::from_array(c.position) - Vec3::from_array(a.position));
+            assert!(
+                cross.dot(
+                    Vec3::from_array(a.normal)
+                        + Vec3::from_array(b.normal)
+                        + Vec3::from_array(c.normal)
+                ) >= -1e-7,
+                "{kind}"
+            );
+        }
+        let hit = |x: f32, z: f32| {
+            indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter_map(|tri| {
+                    let [a, b, c] = tri.map(|i| Vec3::from_array(vertices[i as usize].position));
+                    skin::ray_triangle(Vec3::new(x, 2., z), -Vec3::Y, a, b, c)
+                })
+                .min_by(f32::total_cmp)
+        };
+        if kind == "ring" {
+            assert!(
+                hit(0., 0.).is_none(),
+                "ring hole must not pick a bounding box"
+            );
+            assert!(hit(0.35, 0.).is_some());
+        } else {
+            assert!(hit(0., 0.).is_some());
+            assert!(hit(0.49, 0.49).is_none());
+        }
+    }
+}
+
+#[test]
+fn debug_geometry_respects_composed_frames_depth_and_complete_capacity() {
+    let mut entity = sprite_entity("debug", 0, 0.);
+    entity.translation = [10., 20., 30.];
+    entity.scale = [2., 3., 4.];
+    entity.debug_draw=Some(serde_json::from_value(serde_json::json!({"local":true,"lines":[{"start":[0,0,0],"end":[1,1,1],"color":[1,0,0]}],"circles":[{"center":[0,0,0],"normal":[0,1,0],"radius":1,"color":[0,1,0]}]})).unwrap());
+    let before = entity.clone();
+    let frame = debug::extract(&[entity.clone()]).unwrap();
+    assert_eq!(frame.depth.len(), 66);
+    assert!(frame.overlay.is_empty());
+    assert_eq!(frame.depth[0].position, [10., 20., 30.]);
+    assert_eq!(frame.depth[1].position, [12., 23., 34.]);
+    assert_eq!(frame.depth[2].position, frame.depth[65].position);
+    assert_eq!(entity, before);
+    entity.debug_draw.as_mut().unwrap().depth_test = false;
+    let frame = debug::extract(&[entity.clone()]).unwrap();
+    assert_eq!(frame.overlay.len(), 66);
+    assert!(frame.depth.is_empty());
+    entity.active = false;
+    entity.debug_draw.as_mut().unwrap().circles =
+        vec![entity.debug_draw.as_ref().unwrap().circles[0].clone(); 16];
+    assert!(debug::extract(&vec![entity; 9]).is_err());
 }

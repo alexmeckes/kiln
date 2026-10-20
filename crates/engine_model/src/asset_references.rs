@@ -145,6 +145,24 @@ impl ComponentRegistry {
         component: &str,
         value: &Value,
     ) -> Result<Vec<ResolvedAssetReference>, Vec<Diagnostic>> {
+        self.resolve_component_asset_references(component, value, true)
+    }
+
+    pub(crate) fn validate_component_asset_references(
+        &self,
+        component: &str,
+        value: &Value,
+    ) -> Result<(), Vec<Diagnostic>> {
+        self.resolve_component_asset_references(component, value, false)
+            .map(|_| ())
+    }
+
+    fn resolve_component_asset_references(
+        &self,
+        component: &str,
+        value: &Value,
+        collect: bool,
+    ) -> Result<Vec<ResolvedAssetReference>, Vec<Diagnostic>> {
         let spec = self.components.get(component).ok_or_else(|| {
             vec![Diagnostic::new(
                 "unknown_component",
@@ -153,7 +171,7 @@ impl ComponentRegistry {
             )]
         })?;
         let mut budget = ResolutionBudget::default();
-        let mut references = Vec::new();
+        let mut references = collect.then(Vec::new);
         resolve(
             component,
             spec.asset_references.as_deref().unwrap_or_default(),
@@ -162,6 +180,7 @@ impl ComponentRegistry {
             &mut references,
         )
         .map_err(|error| vec![error])?;
+        let mut references = references.unwrap_or_default();
         references.sort_by(|left, right| left.field.cmp(&right.field));
         Ok(references)
     }
@@ -173,8 +192,24 @@ impl ComponentRegistry {
         &self,
         entity: &EntityDef,
     ) -> Result<Vec<ResolvedAssetReference>, Vec<Diagnostic>> {
+        self.resolve_entity_asset_references(entity, true)
+    }
+
+    pub(crate) fn validate_entity_asset_references(
+        &self,
+        entity: &EntityDef,
+    ) -> Result<(), Vec<Diagnostic>> {
+        self.resolve_entity_asset_references(entity, false)
+            .map(|_| ())
+    }
+
+    fn resolve_entity_asset_references(
+        &self,
+        entity: &EntityDef,
+        collect: bool,
+    ) -> Result<Vec<ResolvedAssetReference>, Vec<Diagnostic>> {
         let mut budget = ResolutionBudget::default();
-        let mut references = Vec::new();
+        let mut references = collect.then(Vec::new);
         for (component, value) in &entity.components {
             let spec = self.components.get(component).ok_or_else(|| {
                 vec![Diagnostic::new(
@@ -195,6 +230,7 @@ impl ComponentRegistry {
                 vec![error]
             })?;
         }
+        let mut references = references.unwrap_or_default();
         references.sort_by(|left, right| {
             (&left.component, &left.field).cmp(&(&right.component, &right.field))
         });
@@ -280,7 +316,7 @@ fn resolve(
     declarations: &[AssetReferenceDeclaration],
     value: &Value,
     budget: &mut ResolutionBudget,
-    references: &mut Vec<ResolvedAssetReference>,
+    references: &mut Option<Vec<ResolvedAssetReference>>,
 ) -> Result<(), Diagnostic> {
     for declaration in declarations {
         walk(
@@ -332,7 +368,7 @@ fn walk(
     value: &Value,
     path: &str,
     budget: &mut ResolutionBudget,
-    references: &mut Vec<ResolvedAssetReference>,
+    references: &mut Option<Vec<ResolvedAssetReference>>,
 ) -> Result<(), Diagnostic> {
     budget.visits += 1;
     if budget.visits > MAX_ASSET_REFERENCE_VISITS {
@@ -366,12 +402,16 @@ fn walk(
                 "Asset resolution exceeds 4096 references per entity.",
             ));
         }
-        references.push(ResolvedAssetReference {
-            component: component.into(),
-            field: path.into(),
-            asset_id: asset_id.into(),
-            kind,
-        });
+        // Validation still walks every selector and enforces the complete shared
+        // budget. Only callers consuming dependencies need owned output strings.
+        if let Some(references) = references {
+            references.push(ResolvedAssetReference {
+                component: component.into(),
+                field: path.into(),
+                asset_id: asset_id.into(),
+                kind,
+            });
+        }
         return Ok(());
     };
     match segment {

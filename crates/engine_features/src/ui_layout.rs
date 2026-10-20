@@ -123,6 +123,8 @@ pub struct UiLayoutRequest {
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiResolvedElement {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::UiProgressReport>,
     /// Host-only paint for an explicit visual preview; absent in ordinary queries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub visual_preview: Option<crate::visual_preview::UiPreviewPatch>,
@@ -218,6 +220,8 @@ pub fn validate_ui_layout(layout: &UiLayout) -> Result<(), String> {
 }
 
 struct Node<'a> {
+    progress: Option<crate::UiProgress>,
+    world_anchor: Option<crate::UiWorldAnchor>,
     visual: Option<crate::UiVisualReport>,
     image: Option<crate::UiImage>,
     widget: Option<Cow<'a, UiWidget>>,
@@ -294,6 +298,15 @@ impl<'a> Tree<'a> {
                         }
                     }
                 }
+            }
+            let world_anchor = crate::ui_world_anchor::read(source, &id)?;
+            let progress = crate::ui_progress::resolve(source, &id)?;
+            if progress.is_some()
+                && source
+                    .component::<crate::UiWidget>(&id, crate::UI_WIDGET)?
+                    .is_some()
+            {
+                return Err("UI progress requires a separate element behind typed widgets".into());
             }
             let image = source
                 .component::<crate::UiImage>(&id, crate::UI_IMAGE)?
@@ -440,6 +453,8 @@ impl<'a> Tree<'a> {
             nodes.insert(
                 id.into_owned(),
                 Node {
+                    world_anchor,
+                    progress,
                     visual,
                     image,
                     widget,
@@ -1026,6 +1041,10 @@ impl Resolver<'_, '_> {
         self.report.elements.insert(
             id.into(),
             UiResolvedElement {
+                progress: node
+                    .progress
+                    .as_ref()
+                    .map(|p| p.resolve([rect[2], rect[3]])),
                 visual_preview: None,
                 visual: node.visual.clone().map(|mut visual| {
                     visual.disabled |= node.widget.as_ref().is_some_and(|w| w.disabled);
@@ -1038,19 +1057,28 @@ impl Resolver<'_, '_> {
                 widget: node.widget_state.clone(),
                 localization: node.localization.clone(),
                 text: geometry.text.clone().map(|mut text| {
+                    // Only surplus space aligns. Overflow retains its leading edge and
+                    // the same scroll extent; measurement and automatic sizing stay unchanged.
+                    let surplus = (inner[3] - text.size[1]).max(0.);
+                    let alignment = match node.text.as_ref().map(|options| options.vertical_align) {
+                        Some(crate::UiTextAlign::Center) => surplus * 0.5,
+                        Some(crate::UiTextAlign::End) => surplus,
+                        _ => 0.,
+                    };
+                    let text_top = node.layout.padding[0] + alignment - scroll[1];
                     if let Some(shaped) = &mut text.shaped {
                         for glyph in &mut shaped.glyphs {
                             glyph.position[0] += node.layout.padding[3] - scroll[0];
-                            glyph.position[1] += node.layout.padding[0] - scroll[1];
+                            glyph.position[1] += text_top;
                         }
                         for decoration in &mut shaped.decorations {
                             decoration.rect[0] += node.layout.padding[3] - scroll[0];
-                            decoration.rect[1] += node.layout.padding[0] - scroll[1];
+                            decoration.rect[1] += text_top;
                         }
                     }
                     for fragment in &mut text.fragments {
                         fragment.position[0] += node.layout.padding[3] - scroll[0];
-                        fragment.position[1] += node.layout.padding[0] - scroll[1];
+                        fragment.position[1] += text_top;
                     }
                     text
                 }),
@@ -1124,6 +1152,20 @@ pub fn resolve_world_ui_layout(
     resolve_from_source(UiSource::World(world), request)
 }
 
+/// Projected positions belong to this immutable device observation. Missing
+/// projections hide world-anchored roots and their descendants.
+pub fn resolve_world_ui_layout_projected(
+    world: &EngineWorld,
+    request: &UiLayoutRequest,
+    projections: &crate::UiWorldProjections,
+) -> Result<UiLayoutReport, String> {
+    resolve_from_source_projected(
+        UiSource::World(world),
+        request,
+        &BTreeMap::new(),
+        projections,
+    )
+}
 fn resolve_from_source(
     source: UiSource<'_>,
     request: &UiLayoutRequest,
@@ -1136,7 +1178,16 @@ pub(crate) fn resolve_world_ui_preview(
     request: &UiLayoutRequest,
     overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
 ) -> Result<UiLayoutReport, String> {
-    let mut report = resolve_from_source_preview(UiSource::World(world), request, overrides)?;
+    resolve_world_ui_preview_projected(world, request, overrides, &BTreeMap::new())
+}
+pub(crate) fn resolve_world_ui_preview_projected(
+    world: &EngineWorld,
+    request: &UiLayoutRequest,
+    overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
+    projections: &crate::UiWorldProjections,
+) -> Result<UiLayoutReport, String> {
+    let mut report =
+        resolve_from_source_projected(UiSource::World(world), request, overrides, projections)?;
     for (id, patch) in overrides {
         if let Some(element) = report.elements.get_mut(id) {
             element.visual_preview = Some(patch.clone());
@@ -1150,6 +1201,23 @@ fn resolve_from_source_preview(
     request: &UiLayoutRequest,
     overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
 ) -> Result<UiLayoutReport, String> {
+    resolve_from_source_projected(source, request, overrides, &BTreeMap::new())
+}
+fn resolve_from_source_projected(
+    source: UiSource<'_>,
+    request: &UiLayoutRequest,
+    overrides: &BTreeMap<String, crate::visual_preview::UiPreviewPatch>,
+    projections: &crate::UiWorldProjections,
+) -> Result<UiLayoutReport, String> {
+    if projections.len() > MAX_UI_ELEMENTS
+        || projections
+            .values()
+            .flatten()
+            .flatten()
+            .any(|v| !v.is_finite() || v.abs() > 1_000_000.)
+    {
+        return Err("World UI projections exceed bounded normalized coordinates".into());
+    }
     if !request.viewport.iter().all(|v| bounded(*v, 1., MAX_SIZE))
         || request.scroll.len() > MAX_UI_ELEMENTS
     {
@@ -1176,7 +1244,7 @@ fn resolve_from_source_preview(
     let mut boxes = BTreeMap::new();
     for id in &tree.roots {
         let node = &tree.nodes[id];
-        let rect = if node.has_layout {
+        let mut rect = if node.has_layout {
             crate::ui::anchored_rect(
                 &node.ui,
                 request.viewport,
@@ -1193,6 +1261,11 @@ fn resolve_from_source_preview(
         } else {
             layout_ui(&node.ui, request.viewport)?
         };
+        if let Some(anchor) = &node.world_anchor {
+            let point = projections.get(id).copied().flatten().unwrap_or([0.; 2]);
+            rect[0] = point[0] * request.viewport[0] + node.ui.rect[0] - anchor.pivot[0] * rect[2];
+            rect[1] = point[1] * request.viewport[1] + node.ui.rect[1] - anchor.pivot[1] * rect[3];
+        }
         geometry(&tree, id, rect, &mut boxes)?;
     }
     let mut resolver = Resolver {
@@ -1211,7 +1284,8 @@ fn resolve_from_source_preview(
             id,
             [0.; 2],
             [0., 0., request.viewport[0], request.viewport[1]],
-            true,
+            tree.nodes[id].world_anchor.is_none()
+                || projections.get(id).is_some_and(Option::is_some),
         );
     }
     let active = resolver

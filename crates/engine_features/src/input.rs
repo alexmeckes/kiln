@@ -6,7 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 #[serde(deny_unknown_fields)]
 pub struct InputMap {
     pub bindings: Vec<InputBinding>,
+    /// Opt in to device capture after an explicit primary-button gesture.
+    /// Capture ownership is host state, never simulation/checkpoint authority.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pointer_lock: bool,
 }
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputBinding {
@@ -27,6 +35,14 @@ pub enum InputBinding {
     },
     PointerAxis {
         axis: MouseAxis,
+        action: String,
+        min: f32,
+        max: f32,
+    },
+    PointerPlaneAxis {
+        axis: PointerAxis3d,
+        normal: [f32; 3],
+        offset: f32,
         action: String,
         min: f32,
         max: f32,
@@ -58,6 +74,7 @@ impl InputBinding {
             | Self::MouseButton { action, .. }
             | Self::MouseAxis { action, .. }
             | Self::PointerAxis { action, .. }
+            | Self::PointerPlaneAxis { action, .. }
             | Self::GamepadButton { action, .. }
             | Self::GamepadAxis { action, .. } => action,
         }
@@ -71,7 +88,68 @@ pub struct InputSample {
     pub mouse_delta: [f32; 2],
     pub wheel: f32,
     pub pointer_world: Option<[f32; 2]>,
+    pub pointer_ray: Option<PointerRay>,
     pub gamepads: Vec<GamepadSample>,
+}
+/// Device-observed world ray. It is recorded as input, never inferred during replay.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct PointerRay {
+    pub origin: [f32; 3],
+    pub direction: [f32; 3],
+}
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PointerAxis3d {
+    X,
+    Y,
+    Z,
+}
+impl PointerRay {
+    pub fn validate(&self) -> Result<(), String> {
+        let direction = glam::Vec3::from_array(self.direction);
+        if !self
+            .origin
+            .iter()
+            .all(|v| finite(*v, -1_000_000., 1_000_000.))
+            || !direction.is_finite()
+            || (direction.length_squared() - 1.).abs() > 0.001
+        {
+            return Err("Pointer ray requires a bounded origin and unit direction".into());
+        }
+        Ok(())
+    }
+}
+fn valid_plane(normal: [f32; 3], offset: f32) -> bool {
+    let normal = glam::Vec3::from_array(normal);
+    normal.is_finite()
+        && (normal.length_squared() - 1.).abs() <= 0.001
+        && finite(offset, -100_000., 100_000.)
+}
+/// Intersect normal.dot(point) = offset. Parallel, behind-eye or out-of-bounds
+/// intersections release the observation. Uses the same portable math on every host.
+pub fn pointer_plane_point(
+    ray: &PointerRay,
+    normal: [f32; 3],
+    offset: f32,
+) -> Result<Option<[f32; 3]>, String> {
+    ray.validate()?;
+    if !valid_plane(normal, offset) {
+        return Err("Pointer plane requires a unit normal and bounded offset".into());
+    }
+    let origin = glam::Vec3::from_array(ray.origin);
+    let direction = glam::Vec3::from_array(ray.direction);
+    let normal = glam::Vec3::from_array(normal);
+    let denominator = normal.dot(direction);
+    if denominator.abs() < 1e-6 {
+        return Ok(None);
+    }
+    let distance = (offset - normal.dot(origin)) / denominator;
+    if !finite(distance, 0., 1_000_000.) {
+        return Ok(None);
+    }
+    let point = origin + direction * distance;
+    Ok((point.is_finite() && point.abs().max_element() <= 100_000.).then(|| point.to_array()))
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
@@ -87,7 +165,7 @@ fn name(value: &str) -> bool {
 }
 pub fn validate_input_map(map: &InputMap) -> Result<(), String> {
     if map.bindings.len() > 256 {
-        return Err("At most256 input bindings are supported".into());
+        return Err("At most 256 input bindings are supported".into());
     }
     for binding in &map.bindings {
         if !name(binding.action()) {
@@ -108,6 +186,18 @@ pub fn validate_input_map(map: &InputMap) -> Result<(), String> {
             }
             InputBinding::PointerAxis { axis, min, max, .. } => {
                 *axis != MouseAxis::Wheel
+                    && finite(*min, -10000., 10000.)
+                    && finite(*max, -10000., 10000.)
+                    && max > min
+            }
+            InputBinding::PointerPlaneAxis {
+                normal,
+                offset,
+                min,
+                max,
+                ..
+            } => {
+                valid_plane(*normal, *offset)
                     && finite(*min, -10000., 10000.)
                     && finite(*max, -10000., 10000.)
                     && max > min
@@ -134,6 +224,9 @@ pub fn validate_input_map(map: &InputMap) -> Result<(), String> {
     Ok(())
 }
 fn validate_sample(sample: &InputSample) -> Result<(), String> {
+    if let Some(ray) = &sample.pointer_ray {
+        ray.validate()?;
+    }
     if sample.keys.len() > 256
         || sample.keys.iter().any(|s| s.len() > 64)
         || sample.mouse_buttons.iter().any(|b| *b >= 8)
@@ -165,7 +258,7 @@ pub fn map_input(map: &InputMap, sample: &InputSample) -> Result<InputState, Str
 pub fn map_inputs(maps: &[InputMap], sample: &InputSample) -> Result<InputState, String> {
     validate_sample(sample)?;
     if maps.len() > 256 {
-        return Err("At most256 input maps are supported".into());
+        return Err("At most 256 input maps are supported".into());
     }
     let mut actions = BTreeMap::<String, f32>::new();
     for map in maps {
@@ -202,6 +295,32 @@ pub fn map_inputs(maps: &[InputMap], sample: &InputSample) -> Result<InputState,
                         (2. * (value - min) / (max - min) - 1.).clamp(-1., 1.)
                     })
                     .unwrap_or(0.),
+                InputBinding::PointerPlaneAxis {
+                    axis,
+                    normal,
+                    offset,
+                    min,
+                    max,
+                    ..
+                } => {
+                    match sample
+                        .pointer_ray
+                        .as_ref()
+                        .map(|ray| pointer_plane_point(ray, *normal, *offset))
+                        .transpose()?
+                        .flatten()
+                    {
+                        Some(point) => {
+                            let coordinate = point[match axis {
+                                PointerAxis3d::X => 0,
+                                PointerAxis3d::Y => 1,
+                                PointerAxis3d::Z => 2,
+                            }];
+                            (2. * (coordinate - min) / (max - min) - 1.).clamp(-1., 1.)
+                        }
+                        None => 0.,
+                    }
+                }
                 InputBinding::GamepadButton {
                     gamepad, button, ..
                 } => sample

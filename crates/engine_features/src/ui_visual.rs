@@ -55,6 +55,12 @@ pub struct UiImage {
     /// Top/right/bottom/left. Zero gives one stretched image; otherwise nine-slice.
     #[serde(default)]
     pub insets: [u32; 4],
+    /// Multiplicative encoded-sRGB color and opacity, matching other UI paint.
+    #[serde(default = "white_tint")]
+    pub tint: [f32; 4],
+}
+fn white_tint() -> [f32; 4] {
+    [1.; 4]
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiImageQuad {
@@ -67,6 +73,7 @@ pub struct UiImageReport {
     pub texture: String,
     pub size: [u32; 2],
     pub quads: Vec<UiImageQuad>,
+    pub tint: [f32; 4],
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct UiVisualReport {
@@ -194,6 +201,13 @@ pub fn validate_ui_style(style: &UiStyle) -> Result<(), String> {
     validate_rule(&style.overrides)
 }
 pub fn validate_ui_image(image: &UiImage) -> Result<(), String> {
+    if !image
+        .tint
+        .iter()
+        .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+    {
+        return Err("UI image tint must be finite RGBA within [0,1]".into());
+    }
     let [x, y, w, h] = image.source;
     let [t, r, b, l] = image.insets;
     if image.texture.len() != 64
@@ -248,6 +262,7 @@ impl UiImage {
             texture: self.texture.clone(),
             size: self.size,
             quads,
+            tint: self.tint,
         }
     }
 }
@@ -336,7 +351,7 @@ pub fn ui_texture_ids(world: &EngineWorld) -> Vec<String> {
         .collect()
 }
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
-    builder.register_component::<UiImage>(UI_IMAGE,json!({"requires":[crate::UI],"description":"Atlas image or nine-slice panel; texture dimensions checked by devices; nearest sampling; insets top/right/bottom/left. All sources remain asset dependencies while hidden.","fields":{"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"source":{"type":"integer_array","length":4},"insets":{"type":"integer_array","length":4,"default":[0,0,0,0]}}}),validate_ui_image)?;
+    builder.register_component::<UiImage>(UI_IMAGE,json!({"requires":[crate::UI],"description":"Atlas image or nine-slice panel; texture dimensions checked by devices; nearest sampling; insets top/right/bottom/left. All sources remain asset dependencies while hidden.","fields":{"texture":{"type":"string","format":"sha256"},"size":{"type":"integer_array","length":2},"source":{"type":"integer_array","length":4},"insets":{"type":"integer_array","length":4,"default":[0,0,0,0]},"tint":{"type":"float_array","length":4,"range":[0,1],"default":[1,1,1,1]}}}),validate_ui_image)?;
     builder.register_component_asset_references(
         UI_IMAGE,
         vec![AssetReferenceDeclaration::new(

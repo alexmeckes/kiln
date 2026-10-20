@@ -383,6 +383,7 @@ impl Project {
                     playtest: None,
                     seed: 1,
                     actions: vec![],
+                    device_inputs: None,
                     assertions: vec![Assertion {
                         path: "/state_hash".into(),
                         op: Operator::Exists,

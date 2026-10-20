@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { chromium, webkit } from 'playwright';
+import { loadBrowserTools } from './browser-tools.mjs';
 
+const { chromium, webkit } = loadBrowserTools();
 const modules = new Map();
 for (const name of [
   'progress-storage.js',

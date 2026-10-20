@@ -346,6 +346,23 @@ try {
         'Particle renderer startup',
       );
       run.adapter = ready.renderer.adapter;
+      const dimWhite = await render(
+        'particle-white-low-exposure',
+        scene(emitter(2, [1, 1, 1, 1])),
+        {
+          environment: { ...environment, exposure: 0.34 },
+        },
+      );
+      const hdrWhite = await render('particle-hdr-low-exposure', scene(emitter(2, [4, 4, 4, 1])), {
+        environment: { ...environment, exposure: 0.34 },
+      });
+      check(
+        'HDR particle radiance survives low exposure on both GPU backends',
+        hdrWhite.center
+          .slice(0, 3)
+          .every((channel, index) => channel > dimWhite.center[index] + 25),
+        { ordinary: dimWhite.center, hdr: hdrWhite.center },
+      );
       await render('bootstrap', scene(box(1)));
       const baseline = await render('opaque-baseline', scene(box(1)));
       check('baseline visibly painted', baseline.center[2] > 80, { center: baseline.center });
@@ -546,10 +563,11 @@ try {
       );
       check(
         'billboard GPU instance buffer is bounded',
-        // Shared sprite instances include model (64), UV (16), tint (16)
-        // and the 2D lighting receiver fields (16), even for unlit particles.
+        // Shared sprite instances include model (64), UV (16), tint (16),
+        // 2D lighting (16), and skeletal triangle UV fields (32), even when
+        // this particular particle uses an unlit quad.
         measured.renderer.particles.billboard_instance_capacity === 8192 &&
-          measured.renderer.particles.billboard_instance_buffer_bytes === 8192 * 112,
+          measured.renderer.particles.billboard_instance_buffer_bytes === 8192 * 144,
         measured.renderer.particles,
       );
       assert.deepEqual(run.errors, []);

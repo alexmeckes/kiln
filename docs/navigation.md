@@ -203,7 +203,7 @@ no accumulated displacement to release when a blocker disappears.
 `unreachable` or `blocked`, the reason, complete planned route, next waypoint,
 planning tick, blockage counters and requested/applied physics receipt. The current
 policy destination can differ from the planned destination until the next planning
-interval. There are at most 64 followers. Derived mesh/route caches are omitted from
+interval. There are at most 128 followers. Derived mesh/route caches are omitted from
 saves and rebuilt from validated sources. Restore recomputes the route, validates
 cursor/status relationships, reconstructs submitted displacement and compares the
 last receipt exactly. Historical counters demonstrate internal consistency, not
@@ -302,7 +302,7 @@ walking corridor. The choice, neighbor samples and corridor are inspectable and
 checkpointed; exact restoration recomputes submitted motion. Avoidance is disabled
 while traversing. Physics remains final collision authority. This bounded local
 sampler is not ORCA, does not guarantee deadlock-free dense crowds, and supports
-the existing maximum of 64 agents.
+the existing maximum of 128 agents.
 
 Scene-layer reconciliation initializes newly admitted follower state without
 planning, consuming input, rerunning startup or advancing physics. Its admission
@@ -339,7 +339,7 @@ portals are admitted atomically. Capacity or unsupported fragment geometry is an
 error, not a partial carve. Derived envelopes only certify the profile used to
 carve them; this is an AABB subtraction, not arbitrary dynamic collider baking.
 `carve_navigation` exposes the same pure operation and descendant/link report.
-Private per-agent caches are bounded by the64-agent limit and absent from saves.
+Private per-agent caches are bounded by the 128-agent limit and absent from saves.
 Checkpoints retain sampled obstacle bounds and mode; restore reconstructs the
 same geometry even when a live obstacle enable/transform edit is pending.
 
@@ -380,3 +380,37 @@ sampled frames, decision and physical receipts; restore replays the reducer.
 `node scripts/check-navigation-expansion.mjs NEW_OUTPUT` exercises carving with a
 pending edit, generated2D platformer execution,3D lifts/ferries, blocked carry and
 exact native/Wasm saved continuation. See the scripts guide for cache discipline.
+
+## Repeated Rust queries
+
+`PreparedNavigation::from_mesh(&mesh)` bakes and validates once;
+`PreparedNavigation::from_bake(bake)` validates an externally supplied bake before
+admitting it. Its `route`, `project` and `carve` methods reuse immutable geometry
+while validating every request. Carving still validates the complete generated
+geometry and returns the same descendant/link report. `bake()` exposes only an
+immutable reference. Construct a
+new preparation when the source changes, and reconstruct it from saved sources
+after restore. This is a derived cache, not new save authority. The ordinary
+`route_navigation`/`project_navigation`/`carve_navigation` entry points continue validating untrusted
+bakes on every call. Physical followers share admitted geometry with `Arc` across
+unchanged sources and uncarved agents, and query the prepared form when replanning.
+Source equality, sampled obstacles, profiles and exclusions guard that reuse.
+Caches are omitted from saves; restoration reconstructs geometry and validates
+routes against the saved samples before continuation.
+
+### Crowd capacity and measurement
+
+The 3D physical follower and capsule-controller limits are 128 per scene. Local
+avoidance retains up to 127 UUID-sorted neighbor observations per agent so saved
+steering decisions replay exactly. It samples only agents with overlapping vertical
+intervals within `neighbor_distance`, using the same eligibility rule as steering.
+Distant observations cannot affect candidate scores and are not cloned into saves. This is a bounded local-steering facility, not
+a guarantee that a dense crowd can pass through a narrow opening. Full validation,
+solver work and saved neighbor data grow with content; raising capacity does not
+establish a frame budget. The dedicated 2D follower limit remains unchanged.
+
+`node crates/engine_physics/examples/verify_navigation_crowd.mjs` checks 100 and
+128 physical followers, movement, JSON save continuation, complete native/Wasm
+checkpoints and rejection at 129. `cargo run -p engine_physics --example
+character_scaling_bench --locked` measures complete CPU ticks at 1/64 controllers
+and 128/2,048 total bodies; GPU cost is separate.

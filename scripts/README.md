@@ -5,6 +5,12 @@ Run commands from the repository root. Start with the relevant row in the
 change. The [agent quickstart](../docs/agent-quickstart.md) describes public
 operations. Scripts are callers of those operations, not alternate engine APIs.
 
+Browser helpers using `performance-browser.mjs` resolve the pinned Playwright
+version from this checkout by default. For a read-only SDK, install the version
+in the SDK's `package.json` in a separate writable npm package, install Chromium
+there, and set `ENGINE_BROWSER_TOOLS=/absolute/package`. This variable selects
+the package directory containing `node_modules`, not the browser executable.
+
 Native window proofs share `native_desktop.py`: on macOS they reject a known
 locked console before building and recheck before launch. Unlock the Mac and
 retry in a fresh output directory after `native_desktop_locked`; headless and
@@ -35,6 +41,7 @@ does not establish physical keyboard/mouse coverage.
 | Rebuild the bundled browser runtime | `./scripts/build-web.sh` | Uses the pinned Rust/bindgen versions; generates `web/pkg`. Pair with a fresh native CLI after runtime changes. |
 | Replay and capture many frames headlessly | `node scripts/capture-batch.mjs --request FILE --output NEW_DIRECTORY` | Restores a retained native/Wasm debugger bundle into bounded warm workers, runs unpaced fixed ticks and captures only requested offsets. Optional complete native endpoint snapshot/save comparison; verified publication, PNG hashes, timings and cancellation. No build or service required; temporary web staging is removed. See [batch capture](../docs/batch-capture.md). |
 | Check batch replay speed and isolation | `node scripts/check-capture-batch.mjs --request FILE --output NEW_DIRECTORY` | Reuses 2–8 existing fixture jobs with native endpoint bundles. Cold/warm/two-worker runs must match complete endpoints and PNG bytes; checks output budget, deadlines, cancellation, state/save and signed-zero mismatches, plus oracle-free simulation. Reports phase timings; optional `--max-finish-boundary-ms N` gates warm serial endpoint boundary p95. Retains screenshots and compact acceptance evidence; no compiler caches. Without arguments, runs admission tests only. |
+| Verify suite pinning and capture during source edits | `python3.11 scripts/check-pinned-tooling.py --project EXISTING_COUNTER_FIXTURE --output NEW_DIRECTORY` | Uses one existing POSIX manifest fixture with an `advance` action, a shape and one-line `tests` declaration. Builds one current native/Wasm publication in its required private target; tests source/test-file/guarded-scene edits during admitted suites, then complete native endpoint parity and repeatable GPU captures on both backends while the authored scene differs. Restores fixture source/scene edits in `finally`; retains immutable publications/evidence. Measure and explicitly clean the generated private target after all children exit. No new game or shared-target override; `--skip-build` only reuses an already current matching publication. |
 | Inspect or clean completed project builds | `python3 scripts/clean-build-artifacts.py --project PROJECT [--apply]` | Dry-run by default. Offline POSIX cleanup with locks and `lsof`: removes compiler caches, retains selected builds plus two recent publications per profile. Historical debugger/change pins preserve all publications. Sources, reports, saves and exports remain. See [storage policy](../docs/build-storage.md). |
 | Verify shared resource loading and lifetime | `python3 scripts/check-resource-loading.py --output NEW_DIRECTORY` | Matching native/CLI/Wasm builds, interactive GPU/audio desktop and Chromium. Three-scene fixture, cancelled travel, repeated ownership/residency and exact browser save continuation on WebGPU/WebGL; delayed/corrupt HTTP controls use the real Wasm ledger. The browser proof also checks large texture/mesh transfer budgets, partial cancellation and exact staged/synchronous pixels. Reuses SDK target, no new game; child groups and proof cleanup in `finally`. `--skip-build` is iteration only. See [resource contract](../docs/resource-loading.md). |
 | Verify world asset preloading | `cargo run -p engine_runtime --example world_preload --locked > test-results/world-preload-native.json`, then `node scripts/check-world-preload-browser.mjs --native test-results/world-preload-native.json --output NEW_DIRECTORY` | Requires matching native and `web/pkg` builds and Chromium with WebGL/WebGPU; dev builds suffice. Small authored world fixture, no game/project clone or compiler cache. Exact native/Wasm transition/save comparison, slow/failed fetches, stable repeated residency, real shipped player stepping during prefetch. Writes only report/screenshots; closes browser/server in `finally`. `node scripts/check-world-preload.mjs` supplies deterministic budget/cancellation/stream-corruption controls and runs in `test:host`. |
@@ -44,6 +51,7 @@ does not establish physical keyboard/mouse coverage.
 | Check authored sources and local target prerequisites | `engine doctor --project ROOT --target web` (or `--target macos --backend native`) | Read-only, current selected application required; never builds or runs startup. Bounded structured diagnostics, no evidence directory or project compiler cache. Repeatable small fixture: `cargo test -p engine_cli --test project_doctor --locked`; local HTTP socket required. See [doctor](../docs/project-doctor.md). |
 | Verify the native Rust desktop player | `python3 scripts/check-native-player.py --output NEW_DIRECTORY` | Interactive macOS/Windows desktop, GPU/audio device, pinned Rust/Wasm/bindgen, Node and 12 GiB free. Reuses SDK caches for a small fixture; opens an actual native wgpu window, scripts shipped input/UI adapters, checks nonzero OS audio callbacks, saves/relaunches/loads and compares exact complete Wasm replay. Retains reports/saves/bindings and runs proof cleanup in `finally`; no new game or private target. `--skip-build` reuses binaries without establishing freshness. Scripted input is not physical device evidence; no pixel/audio-sample parity or performance claim. See [native contract](../docs/native-player.md). |
 | Verify desktop packaging and saved continuation | `python3 scripts/check-desktop-export.py --backend native --output NEW_DIRECTORY` | Uses the public export, relocates and verifies the package, and runs three native processes for save/load/resume. Requires a current CLI and matching browser build for shared content staging. Omit `--backend native` to check the existing WebView player. `--project ROOT --scene PATH` selects an existing custom factory; its owner must finish cache cleanup after the proof. Reports, saves and packages are retained. |
+| Verify headless native GPU readback | Included in `python3 scripts/check-native-player.py --output NEW_DIRECTORY` | Uses the same verified fixture/package and game factory. Creates no Tao window/event loop or surface for its separate `--offscreen` script. Checks odd-width RGBA row padding against PNG pixels, repeated image hashes, fractional entity/world-UI poses, exact native/Wasm state and fresh-path/bounds negative controls. Retains PNGs and receipts under `offscreen/`; device support is host-specific. See [offscreen capture](../docs/native-offscreen.md). |
 | Compare packaged simulation CPU | `node --expose-gc scripts/benchmark-packaged-simulation.mjs BASELINE_PACKAGE CANDIDATE_PACKAGE NEW_REPORT.json` | Requires two trusted, verified desktop exports of the same scene and Node; no builds or browser. Five pairs use 240 warmup/measured ticks per side in alternating 12-tick batches, require exact complete final states, and retain phase timings. Parent directory must exist; refuses an existing report. Passing means valid samples/state equality, not an automatic speedup. See [method and limits](../docs/performance.md#identical-animation-decoding--2026-10-16). |
 | Compare native runtime performance | `python3 scripts/compare-runtime-performance.py --baseline BASELINE_DIR --candidate CANDIDATE_DIR --output NEW_DIRECTORY` | Three alternating pairs of retained `runtime_hotpaths_bench` and `sprite_animation_bench` executables. Both versions must use the same current benchmark source, including flat and sixteen-level hierarchy presentation. No builds during timing; exact full state equality required. Fresh output only. See [method and build prerequisites](../docs/performance.md#validation-lookup-and-diagnostic-allocation--2026-10-16). |
 | Compare release CLI simulation profiles | `python3 scripts/compare-profile-performance.py --baseline RELEASE_ENGINE --candidate RELEASE_ENGINE --project FIXTURE --request PROFILE.json --output NEW_DIRECTORY` | Five alternating pairs by default, using the public profiler on an existing bundled **non-manifest** fixture. Build and retain both release CLIs before timing; stop competing builds and benchmarks. Rejects manifest projects because both CLIs would dispatch to the same selected worker. Requires equal workload, catalog, schedule and complete reference snapshot digest, passing validation and unchanged executable/request hashes. Retains full profiles and paired median/p95 changes; passing establishes valid evidence, not a speedup. No devices or builds. `python3 scripts/check-profile-performance.py` checks evidence rejection. See [runtime lookup measurements](../docs/performance.md#typed-runtime-lookups--2026-10-19). |
@@ -665,3 +673,27 @@ recordings, screenshots and reports, with no independent build cache or new game
 `node scripts/playtest-regression.mjs --recording FILE --path SCENE --assertions
 FILE --start fresh --pkg ORIGINAL_PKG --output NEW_CASE` creates an explicit
 scenario after exact original replay; see the [contract](../docs/playtest-recording.md).
+
+## Authored follow-camera repair check
+
+`node scripts/check-follow-camera-browser.mjs --output NEW_DIRECTORY` uses current
+SDK Wasm, pinned npm browser tools and real WebGPU/WebGL. A two-entity fixture
+checks perspective and orthographic views at two distances, fixed orthographic
+ground coverage, drawing without state changes, and exact saved continuation.
+It also uses real cursor/click/wheel events to verify plane aiming, stationary
+camera updates, viewport exit, logical-pixel motion and one-shot wheel delivery.
+It owns its loopback server/browser and retains eight PNGs plus a JSON report.
+It creates no game project or compiler cache. Run the matching CLI/Wasm build
+and `verify_rig_camera.mjs` first; see the [camera contract](../docs/cameras.md).
+
+`node crates/engine_physics/examples/verify_navigation_crowd.mjs` uses the shared
+SDK cache for a no-game 100/128-agent physical navigation fixture. It writes
+complete native/Wasm checkpoint evidence under `target/navigation-crowd-conformance`,
+checks exact save continuation and rejects 129 agents. It needs the pinned Rust
+and wasm-bindgen tools, but no browser, service or asset downloads.
+
+`node scripts/check-device-scenarios.mjs NEW_DIRECTORY` requires the current SDK
+CLI and Wasm builds. It reuses the arena scene as an input-wiring fixture and
+checks raw device mapping, logical holds, profiling and exact native/Wasm save
+continuation. It writes a small scene and evidence without a new game/cache.
+See [scenario input tapes](../docs/scenario-inputs.md).

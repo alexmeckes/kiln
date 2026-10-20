@@ -125,7 +125,8 @@ impl WasmSimulation {
             .map_err(error)?;
         if !report.ignored {
             self.presentation.network_observe(&authoritative, epoch);
-            self.snap_presentation();
+            self.presentation
+                .network_reconciled(self.runtime.simulation().engine());
         }
         serde_json::to_string(&report).map_err(error)
     }

@@ -12,8 +12,15 @@ use std::{
 use wgpu::util::DeviceExt;
 #[path = "renderer_camera.rs"]
 mod camera;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "renderer_capture.rs"]
+mod capture;
 #[path = "renderer_decals.rs"]
 mod decals;
+#[cfg(not(target_arch = "wasm32"))]
+pub use capture::{CapturedFrame, MAX_CAPTURE_PIXELS, MAX_CAPTURE_SIDE};
+#[path = "renderer_debug.rs"]
+mod debug;
 #[path = "renderer_gltf.rs"]
 mod glb;
 #[path = "renderer_lighting.rs"]
@@ -228,6 +235,7 @@ struct Asset {
 enum Geometry {
     Cube,
     Sphere,
+    Curved(String),
     Asset(String, usize),
     Morphed(String, usize, String),
     Terrain(String, usize),
@@ -329,7 +337,11 @@ pub struct SceneRenderer {
     logical_size: [f32; 2],
     #[cfg(not(target_arch = "wasm32"))]
     ui_overlay: ui_overlay::Overlay,
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    offscreen_output: Option<wgpu::TextureView>,
+    #[cfg(not(target_arch = "wasm32"))]
+    offscreen_ready: bool,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
@@ -338,6 +350,7 @@ pub struct SceneRenderer {
     oit: Option<oit::Pipelines>,
     shadow_pipeline: wgpu::RenderPipeline,
     overlay_pipeline: wgpu::RenderPipeline,
+    debug_depth_pipeline: wgpu::RenderPipeline,
     particle_buffer: wgpu::Buffer,
     particle_capacity: usize,
     particle_count: usize,
@@ -396,6 +409,7 @@ pub struct SceneRenderer {
     line_buffer: wgpu::Buffer,
     cube: Mesh,
     sphere: Mesh,
+    curved: BTreeMap<String, Mesh>,
     assets: BTreeMap<String, Asset>,
     terrain_meshes: BTreeMap<String, Vec<Mesh>>,
     terrain_active: BTreeSet<String>,
@@ -413,6 +427,7 @@ pub struct SceneRenderer {
     shadow_size: u32,
     grid: bool,
     gizmos: bool,
+    clear_color: [f32; 3],
     shadows: bool,
     light_direction: Vec3,
     light_color: Vec3,
@@ -455,7 +470,7 @@ impl SceneRenderer {
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
             .map_err(error)?;
         let size = [canvas.width(), canvas.height()];
-        Self::create_for_surface(instance, surface, size, backend, canvas).await
+        Self::create_for_surface(instance, Some(surface), size, backend, canvas).await
     }
 
     /// Create the same scene renderer on a host-owned native window surface.
@@ -466,12 +481,19 @@ impl SceneRenderer {
         surface: wgpu::Surface<'static>,
         size: [u32; 2],
     ) -> Result<Self, RenderError> {
-        Self::create_for_surface(instance, surface, size, "native").await
+        Self::create_for_surface(instance, Some(surface), size, "native").await
     }
 
+    /// Native GPU renderer with no window, display handle, surface or event loop.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn create_native_offscreen(size: [u32; 2]) -> Result<Self, RenderError> {
+        capture::dimensions(size)?;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        Self::create_for_surface(instance, None, size, "native_offscreen").await
+    }
     async fn create_for_surface(
         instance: wgpu::Instance,
-        surface: wgpu::Surface<'static>,
+        surface: Option<wgpu::Surface<'static>>,
         size: [u32; 2],
         backend: &str,
         #[cfg(target_arch = "wasm32")] canvas: web_sys::HtmlCanvasElement,
@@ -479,7 +501,7 @@ impl SceneRenderer {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::LowPower,
-                compatible_surface: Some(&surface),
+                compatible_surface: surface.as_ref(),
                 force_fallback_adapter: false,
                 apply_limit_buckets: false,
             })
@@ -522,18 +544,33 @@ impl SceneRenderer {
         });
         let width = size[0].clamp(1, max_dimension);
         let height = size[1].clamp(1, max_dimension);
-        let mut config = surface
-            .get_default_config(&adapter, width, height)
-            .ok_or_else(|| error("No supported surface format"))?;
-        if let Some(format) = surface
-            .get_capabilities(&adapter)
-            .formats
-            .into_iter()
-            .find(wgpu::TextureFormat::is_srgb)
-        {
-            config.format = format;
-        }
-        surface.configure(&device, &config);
+        let config = if let Some(surface) = &surface {
+            let mut config = surface
+                .get_default_config(&adapter, width, height)
+                .ok_or_else(|| error("No supported surface format"))?;
+            if let Some(format) = surface
+                .get_capabilities(&adapter)
+                .formats
+                .into_iter()
+                .find(wgpu::TextureFormat::is_srgb)
+            {
+                config.format = format;
+            }
+            surface.configure(&device, &config);
+            config
+        } else {
+            wgpu::SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                format: post::DISPLAY_FORMAT,
+                color_space: wgpu::SurfaceColorSpace::Auto,
+                width,
+                height,
+                present_mode: wgpu::PresentMode::Fifo,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: vec![],
+            }
+        };
         let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Scene lighting and camera"),
             contents: bytemuck::bytes_of(&Uniforms::zeroed()),
@@ -859,6 +896,13 @@ impl SceneRenderer {
         );
         let overlay_pipeline =
             line_pipeline(&device, &shader, &simple_layout, post::DISPLAY_FORMAT, true);
+        let debug_depth_pipeline = line_pipeline(
+            &device,
+            &shader,
+            &simple_layout,
+            post::DISPLAY_FORMAT,
+            false,
+        );
         let trail_capacity = 256;
         let trail_buffer = trails_gpu::vertex_buffer(&device, trail_capacity);
         let particle_capacity = 256;
@@ -906,11 +950,29 @@ impl SceneRenderer {
             0.65,
             0.0,
         );
+        let curved = ["capsule", "cylinder", "ring"]
+            .into_iter()
+            .map(|kind| {
+                let (v, i) = primitives::curved_geometry(kind);
+                (
+                    kind.to_string(),
+                    mesh(
+                        &device,
+                        v,
+                        i.into_iter().map(u32::from).collect(),
+                        [1.; 3],
+                        0.65,
+                        0.,
+                    ),
+                )
+            })
+            .collect();
         let instance_capacity = 256;
         let instance_buffer = instance_buffer(&device, instance_capacity);
         let line_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Editor world lines"),
-            size: 4096 * std::mem::size_of::<LineVertex>() as u64,
+            size: (4096 + 2 * engine_model::MAX_DEBUG_SEGMENTS) as u64
+                * std::mem::size_of::<LineVertex>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -918,7 +980,7 @@ impl SceneRenderer {
             "backend":format!("{:?}",info.backend), "adapter":info.name, "requested_backend":backend,
             "renderer":"Rust / wgpu 30.0.1", "profile":"scene renderer",
             "max_texture_dimension":max_dimension, "instancing":true, "depth_buffer":true,
-            "meshes":["box","sphere","GLB static triangle primitives","GLB weighted skinned primitives"],
+            "meshes":["box","sphere","capsule","cylinder","ring","GLB static triangle primitives","GLB weighted skinned primitives"],
             "lighting":"GGX metallic/roughness + directional + ambient + 16 authored point/spot/rect lights",
             "shadows":true, "shadow_map_size":shadow_size, "shadow_filter":"four-tap comparison PCF",
             "tone_mapping":"ACES approximation", "fog":"exponential squared",
@@ -943,6 +1005,10 @@ impl SceneRenderer {
         );
         #[cfg(not(target_arch = "wasm32"))]
         let ui_overlay = ui_overlay::Overlay::new(&device, config.format);
+        #[cfg(not(target_arch = "wasm32"))]
+        let offscreen_output = surface
+            .is_none()
+            .then(|| capture::target(&device, [width, height]));
         let mut result = Self {
             #[cfg(target_arch = "wasm32")]
             canvas,
@@ -951,6 +1017,10 @@ impl SceneRenderer {
             #[cfg(not(target_arch = "wasm32"))]
             ui_overlay,
             surface,
+            #[cfg(not(target_arch = "wasm32"))]
+            offscreen_output,
+            #[cfg(not(target_arch = "wasm32"))]
+            offscreen_ready: false,
             device,
             queue,
             config,
@@ -959,6 +1029,7 @@ impl SceneRenderer {
             oit,
             shadow_pipeline,
             overlay_pipeline,
+            debug_depth_pipeline,
             particle_buffer,
             particle_capacity,
             particle_count: 0,
@@ -1017,6 +1088,7 @@ impl SceneRenderer {
             line_buffer,
             cube,
             sphere,
+            curved,
             assets: BTreeMap::new(),
             terrain_meshes: BTreeMap::new(),
             terrain_active: BTreeSet::new(),
@@ -1035,6 +1107,7 @@ impl SceneRenderer {
             shadow_size,
             grid: true,
             gizmos: true,
+            clear_color: [0.04, 0.055, 0.08],
             shadows: true,
             light_direction: Vec3::new(-0.5, 0.8, 0.35).normalize(),
             light_color: Vec3::new(4.8, 4.5, 4.1),
@@ -1091,6 +1164,12 @@ impl SceneRenderer {
 
     pub fn capabilities_json(&self) -> String {
         let mut value = self.capabilities.clone();
+        value["debug_draw"] = serde_json::json!({"component":engine_model::DEBUG_DRAW,"max_segments":engine_model::MAX_DEBUG_SEGMENTS,"circle_segments":engine_model::DEBUG_CIRCLE_SEGMENTS,"lifetime":"explicit replacement/clear/destruction","picking":false,"depth_test":true});
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            value["offscreen_capture"] = serde_json::json!({"headless":self.surface.is_none(),"max_side":MAX_CAPTURE_SIDE,"max_pixels":MAX_CAPTURE_PIXELS,"format":"top-left packed RGBA8 sRGB","shared_native_ui":true,"gpu_wait_seconds":10,"surface_required":false});
+        }
+
         value["skinning"] = serde_json::json!({"gpu":true,"influences":4,"joints_per_skin":64,
             "passes":["color","shadow"],"palette":"immutable per-draw uniform buffer",
             "normal_transform":"inverse-transpose of blended skin linear transform, then mesh inverse-transpose",
@@ -1257,6 +1336,11 @@ impl SceneRenderer {
     pub fn camera_json(&self) -> String {
         self.camera.json()
     }
+    /// Whether the active presentation camera uses the flat world-XY contract.
+    /// A general 3D orthographic camera is not a 2D pointer plane.
+    pub fn is_camera_2d(&self) -> bool {
+        self.camera.flat_2d
+    }
     /// Bounded world-to-canvas debug projection. Returned X/Y are normalized
     /// top-left coordinates; Z is clip depth. Null means behind or depth-clipped.
     /// This observes the render camera only and never reads or writes gameplay.
@@ -1382,9 +1466,12 @@ impl SceneRenderer {
         if entities
             .iter()
             .any(|e| e.active && (e.sprite.is_some() || e.tilemap.is_some()))
-            && !entities
-                .iter()
-                .any(|e| e.active && (e.mesh_id.is_some() || e.kind == "box" || e.kind == "sphere"))
+            && !entities.iter().any(|e| {
+                e.active
+                    && (e.mesh_id.is_some()
+                        || ["box", "sphere", "capsule", "cylinder", "ring"]
+                            .contains(&e.kind.as_str()))
+            })
         {
             self.camera.perspective = false;
             self.camera.flat_2d = true;
@@ -1444,6 +1531,25 @@ impl SceneRenderer {
             return Ok("null".into());
         };
         Ok(skin::bounds(points).map(|(min,max)| serde_json::json!({"min":min.to_array(),"max":max.to_array(),"space":"world","deformed":entity.skin.is_some() || entity.sprite_skin.is_some() || entity.morph_weights.is_some()})).unwrap_or(serde_json::Value::Null).to_string())
+    }
+    /// Read-only camera ray for a normalized viewport coordinate. Hosts sample
+    /// it at their input boundary; replay retains the resulting device observation.
+    pub fn pointer_ray(
+        &self,
+        nx: f32,
+        ny: f32,
+    ) -> Result<Option<engine_features::PointerRay>, RenderError> {
+        finite_pair(nx, ny)?;
+        if !(0. ..1.).contains(&nx) || !(0. ..1.).contains(&ny) {
+            return Ok(None);
+        }
+        let (origin, direction) = self.camera.ray(self.aspect(), nx, ny);
+        let ray = engine_features::PointerRay {
+            origin: origin.to_array(),
+            direction: direction.to_array(),
+        };
+        ray.validate().map_err(error)?;
+        Ok(Some(ray))
     }
     pub fn ground_point(&self, nx: f32, ny: f32, plane_y: f32) -> Result<String, RenderError> {
         finite_pair(nx, ny)?;
@@ -1932,6 +2038,10 @@ impl SceneRenderer {
         serde_json::json!(missing).to_string()
     }
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.offscreen_output.is_some() {
+            capture::dimensions([width, height])?;
+        }
         if width == 0 || height == 0 {
             return Ok(());
         }
@@ -1987,7 +2097,14 @@ impl SceneRenderer {
             self.config.width = width;
             self.config.height = height;
             self.active_view_size = [width, height];
-            self.surface.configure(&self.device, &self.config);
+            if let Some(surface) = &self.surface {
+                surface.configure(&self.device, &self.config);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.offscreen_output.is_some() {
+                self.offscreen_output = Some(capture::target(&self.device, [width, height]));
+                self.offscreen_ready = false;
+            }
             self.update_camera();
         }
         Ok(())
@@ -2085,6 +2202,23 @@ impl SceneRenderer {
                         })
                         .min_by(f32::total_cmp)
                 })
+            } else if ["capsule", "cylinder", "ring"].contains(&entity.kind.as_str()) {
+                let geometry = &self.curved[&entity.kind];
+                geometry
+                    .triangles
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter_map(|t| {
+                        skin::ray_triangle(
+                            o,
+                            d,
+                            Vec3::from_array(geometry.cpu_vertices[t[0] as usize].position),
+                            Vec3::from_array(geometry.cpu_vertices[t[1] as usize].position),
+                            Vec3::from_array(geometry.cpu_vertices[t[2] as usize].position),
+                        )
+                    })
+                    .min_by(f32::total_cmp)
             } else if entity.kind == "sphere" {
                 ray_sphere(o, d)
             } else if entity.kind == "box" {
@@ -2703,7 +2837,10 @@ impl SceneRenderer {
         Ok(selected.unwrap_or_else(|| self.render_cache.borrow().manual.clone()))
     }
     pub fn render_pipeline_ready(&self, entities: &[RenderEntity]) -> bool {
-        if lighting2d::extract(entities).is_err() || sprites::validate(entities).is_err() {
+        if debug::extract(entities).is_err()
+            || lighting2d::extract(entities).is_err()
+            || sprites::validate(entities).is_err()
+        {
             return false;
         }
         self.selected_render_config(entities).is_ok_and(|config| {
@@ -2720,6 +2857,7 @@ impl SceneRenderer {
         entities: &[RenderEntity],
     ) -> Result<Admission, RenderError> {
         // Reject malformed raw presentation before touching the prepared target cache.
+        debug::extract(entities).map_err(error)?;
         lighting2d::extract(entities).map_err(error)?;
         sprites::validate(entities).map_err(error)?;
         terrain::sources(entities).map_err(error)?;
@@ -2847,6 +2985,7 @@ impl SceneRenderer {
                 lod.validate().map_err(error)?;
             }
         }
+        debug::extract(entities).map_err(error)?;
         self.prepare_terrain(entities)?;
         let config = self.selected_render_config(entities)?;
         let key = post::key(&config, [self.config.width, self.config.height]);
@@ -2860,6 +2999,29 @@ impl SceneRenderer {
             .ok_or_else(|| {
                 error("Render configuration is not prepared; await prepare_scene_render_pipeline before candidate admission")
             })?;
+        // Authored settings belong to this draw only. Restore host defaults even
+        // when a view fails, so later scenes cannot inherit a removed owner.
+        let host_environment = (
+            self.light_direction,
+            self.light_color,
+            self.ambient,
+            self.fog_color,
+            self.clear_color,
+            self.exposure,
+            self.fog_density,
+            self.shadows,
+        );
+        if let Some(environment) = &config.environment {
+            self.light_direction =
+                Vec3::from_array(environment.light_direction.map(|value| value as f32)).normalize();
+            self.light_color = Vec3::from_array(environment.light_color.map(|value| value as f32));
+            self.ambient = Vec3::from_array(environment.ambient.map(|value| value as f32));
+            self.fog_color = Vec3::from_array(environment.fog_color.map(|value| value as f32));
+            self.clear_color = environment.clear_color.map(|value| value as f32);
+            self.exposure = environment.exposure as f32;
+            self.fog_density = environment.fog_density as f32;
+            self.shadows = environment.shadows;
+        }
         let primary_camera = self.camera.clone();
         let primary_flags = (self.grid, self.gizmos);
         self.active_hdr = prepared.hdr;
@@ -2903,30 +3065,58 @@ impl SceneRenderer {
             )?;
             Ok(())
         })();
+        (
+            self.light_direction,
+            self.light_color,
+            self.ambient,
+            self.fog_color,
+            self.clear_color,
+            self.exposure,
+            self.fog_density,
+            self.shadows,
+        ) = host_environment;
         self.camera = primary_camera;
         self.grid = primary_flags.0;
         self.gizmos = primary_flags.1;
         self.active_view_size = [self.config.width, self.config.height];
         self.update_camera();
         result?;
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface.configure(&self.device, &self.config);
-                return Ok(());
+        let frame = if let Some(surface) = &self.surface {
+            Some(match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                wgpu::CurrentSurfaceTexture::Outdated => {
+                    surface.configure(&self.device, &self.config);
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Lost => {
+                    return Err(error("GPU surface lost; reload the renderer"));
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    return Err(error("GPU surface validation failed"));
+                }
+            })
+        } else {
+            None
+        };
+        let view = if let Some(frame) = &frame {
+            frame.texture.create_view(&Default::default())
+        } else {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.offscreen_output
+                    .as_ref()
+                    .ok_or_else(|| error("Missing offscreen output"))?
+                    .clone()
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
-                return Err(error("GPU surface lost; reload the renderer"));
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(error("GPU surface validation failed"));
+            #[cfg(target_arch = "wasm32")]
+            {
+                return Err(error("Browser renderer requires a surface"));
             }
         };
-        let view = frame.texture.create_view(&Default::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -2942,7 +3132,9 @@ impl SceneRenderer {
         #[cfg(not(target_arch = "wasm32"))]
         self.ui_overlay.draw(&mut encoder, &view);
         self.queue.submit([encoder.finish()]);
-        self.queue.present(frame);
+        if let Some(frame) = frame {
+            self.queue.present(frame);
+        }
         self.render_cache.borrow_mut().active_key = key;
         self.terrain_active = terrain::sources(entities)
             .map_err(error)?
@@ -2951,6 +3143,10 @@ impl SceneRenderer {
         self.terrain_meshes
             .retain(|key, _| self.terrain_active.contains(key));
         self.frame_count = self.frame_count.wrapping_add(1);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.offscreen_ready = self.offscreen_output.is_some();
+        }
         Ok(())
     }
     fn update_camera(&mut self) {
@@ -3071,7 +3267,9 @@ impl SceneRenderer {
             } else {
                 Some((asset.min, asset.max))
             }
-        } else if entity.kind == "box" || entity.kind == "sphere" {
+        } else if let Some(geometry) = self.curved.get(&entity.kind) {
+            Some(geometry.local_bounds)
+        } else if ["box", "sphere"].contains(&entity.kind.as_str()) {
             Some((Vec3::splat(-0.5), Vec3::splat(0.5)))
         } else {
             None
@@ -3083,12 +3281,12 @@ impl SceneRenderer {
             yaw: view.yaw,
             pitch: view.pitch,
             distance: view.distance,
-            perspective: true,
+            perspective: view.projection == engine_features::FollowCameraProjection::Perspective,
             flat_2d: false,
+            ortho_height: view.ortho_height,
             fov_y: view.fov_y,
             near: view.near,
             far: view.far,
-            ..Camera::default()
         };
         self.update_camera();
     }
@@ -3186,6 +3384,7 @@ impl SceneRenderer {
         match key {
             Geometry::Cube => &self.cube,
             Geometry::Sphere => &self.sphere,
+            Geometry::Curved(kind) => &self.curved[kind],
             Geometry::Terrain(id, tier) => &self.terrain_meshes[id][*tier],
             Geometry::Asset(id, index) | Geometry::Morphed(id, index, _) => {
                 &self.assets[id].parts[*index]
@@ -3420,6 +3619,7 @@ impl SceneRenderer {
                     match receiver.kind.as_str() {
                         "box" => Geometry::Cube,
                         "sphere" => Geometry::Sphere,
+                        "capsule" | "cylinder" | "ring" => Geometry::Curved(receiver.kind.clone()),
                         _ => return Err(error("Decal receiver has no supported geometry")),
                     }
                 };
@@ -3523,7 +3723,7 @@ impl SceneRenderer {
                 environment.select(entity_matrix(e).transform_point3(Vec3::ZERO));
             if e.mesh_id.is_some()
                 || e.terrain.is_some()
-                || ["box", "sphere"].contains(&e.kind.as_str())
+                || ["box", "sphere", "capsule", "cylinder", "ring"].contains(&e.kind.as_str())
             {
                 self.environment_receipts.push(serde_json::json!({"entity":e.id,"environment":selected_environment.map(|v|v.entity),"lightmap":e.lightmap.as_ref().map(|v| &v.texture)}));
             }
@@ -3686,6 +3886,7 @@ impl SceneRenderer {
                     match e.kind.as_str() {
                         "box" => Geometry::Cube,
                         "sphere" => Geometry::Sphere,
+                        "capsule" | "cylinder" | "ring" => Geometry::Curved(e.kind.clone()),
                         _ => continue,
                     }
                 };
@@ -3700,7 +3901,7 @@ impl SceneRenderer {
                     .any(|(map, transform)| *map != TextureKey::White && transform.tex_coord == 1)
                 {
                     return Err(error(
-                        "Generated box/sphere geometry has UV0 only; authored maps cannot select UV1",
+                        "Generated primitive geometry has UV0 only; authored maps cannot select UV1",
                     ));
                 }
                 let mut instance = Instance::new(e, e.color, e.roughness, e.metallic);
@@ -3935,9 +4136,16 @@ impl SceneRenderer {
             lighting2d.counts[0] as usize,
         ];
         let (mut lines, grid_count) = self.editor_lines(entities);
+        // This legacy bound applies only to editor grid/selection controls.
+        // Explicit runtime diagnostics are admitted separately and never truncated.
         if lines.len() > 4096 {
             lines.truncate(4096);
         }
+        let editor_count = lines.len() as u32;
+        let debug = debug::extract(entities).map_err(error)?;
+        lines.extend(debug.depth);
+        let debug_depth_end = lines.len() as u32;
+        lines.extend(debug.overlay);
         if !lines.is_empty() {
             self.queue
                 .write_buffer(&self.line_buffer, 0, bytemuck::cast_slice(&lines));
@@ -4091,9 +4299,9 @@ impl SceneRenderer {
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: clear_channel(0.04),
-                            g: clear_channel(0.055),
-                            b: clear_channel(0.08),
+                            r: clear_channel(f64::from(self.clear_color[0])),
+                            g: clear_channel(f64::from(self.clear_color[1])),
+                            b: clear_channel(f64::from(self.clear_color[2])),
                             a: 1.,
                         }),
                         store: wgpu::StoreOp::Store,
@@ -4290,11 +4498,18 @@ impl SceneRenderer {
                 }),
                 ..Default::default()
             });
-            if lines.len() as u32 > grid_count {
-                pass.set_vertex_buffer(0, self.line_buffer.slice(..));
-                pass.set_pipeline(&self.overlay_pipeline);
-                pass.set_bind_group(0, &self.camera_group, &[]);
-                pass.draw(grid_count..lines.len() as u32, 0..1);
+            pass.set_vertex_buffer(0, self.line_buffer.slice(..));
+            pass.set_bind_group(0, &self.camera_group, &[]);
+            if debug_depth_end > editor_count {
+                pass.set_pipeline(&self.debug_depth_pipeline);
+                pass.draw(editor_count..debug_depth_end, 0..1);
+            }
+            pass.set_pipeline(&self.overlay_pipeline);
+            if editor_count > grid_count {
+                pass.draw(grid_count..editor_count, 0..1);
+            }
+            if lines.len() as u32 > debug_depth_end {
+                pass.draw(debug_depth_end..lines.len() as u32, 0..1);
             }
         }
         self.queue.submit([encoder.finish()]);

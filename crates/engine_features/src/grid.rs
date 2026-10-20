@@ -114,14 +114,11 @@ impl GridMap {
     }
     fn check_query(&self, start: GridCell, blocked: &BTreeSet<GridCell>) -> Result<(), String> {
         validate_grid(self)?;
-        if !self.walkable(start)
+        if !self.contains(start)
             || blocked.len() > MAX_GRID_CELLS
             || blocked.iter().any(|cell| !self.contains(*cell))
         {
-            return Err(
-                "Navigation start must be walkable and dynamic blockers must be bounded grid cells"
-                    .into(),
-            );
+            return Err("Navigation start and dynamic blockers must be bounded grid cells".into());
         }
         Ok(())
     }
@@ -169,6 +166,9 @@ impl GridMap {
         budget: u32,
     ) -> Result<BTreeMap<GridCell, u32>, String> {
         self.check_query(start, blocked)?;
+        if !self.walkable(start) {
+            return Ok(BTreeMap::new());
+        }
         let (costs, _) = self.search(start, blocked, budget, None);
         Ok(costs
             .into_iter()
@@ -188,7 +188,10 @@ impl GridMap {
         if !self.contains(goal) {
             return Err("Navigation goal lies outside grid".into());
         }
-        if !self.walkable(goal) || (goal != start && blocked.contains(&goal)) {
+        if !self.walkable(start)
+            || !self.walkable(goal)
+            || (goal != start && blocked.contains(&goal))
+        {
             return Ok(None);
         }
         let (costs, previous) = self.search(start, blocked, budget, Some(goal));

@@ -337,3 +337,54 @@ fn clean_content_cli_exit_matches_report_and_doctor_is_discoverable() {
         .unwrap();
     assert!(discovery.to_string().contains("ios_platform"));
 }
+
+#[test]
+fn native_audio_duration_is_reported_without_startup_or_devices() {
+    fn audio_application() -> Result<EngineBuilder, String> {
+        let mut builder = application()?;
+        builder.add_plugin(engine_features::FeaturesPlugin)?;
+        Ok(builder)
+    }
+    std::thread::spawn(|| {
+        engine_runtime::install_application(audio_application).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let project = Project::open(dir.path()).unwrap();
+        let mut bytes = b"RIFF".to_vec();
+        bytes.extend(16036_u32.to_le_bytes());
+        bytes.extend(b"WAVEfmt ");
+        bytes.extend(16_u32.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(1_u16.to_le_bytes());
+        bytes.extend(8000_u32.to_le_bytes());
+        bytes.extend(16000_u32.to_le_bytes());
+        bytes.extend(2_u16.to_le_bytes());
+        bytes.extend(16_u16.to_le_bytes());
+        bytes.extend(b"data");
+        bytes.extend(16000_u32.to_le_bytes());
+        bytes.extend(vec![0; 16000]);
+        let asset = project.import_asset(&bytes).unwrap()["asset_id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut source =
+            scene(json!({"engine.audio_source@1":{"asset":asset,"duration_ticks":61}}));
+        write(dir.path(), "sound.scene.json", &source);
+        let request =
+            || serde_json::from_value(json!({"target":"macos","backend":"native"})).unwrap();
+        let report = project.doctor(request()).unwrap();
+        let finding = findings(&report)
+            .iter()
+            .find(|finding| finding["code"] == "native_audio_duration")
+            .expect("duration finding");
+        assert_eq!(finding["entity"], ENTITY);
+        assert_eq!(finding["component"], "engine.audio_source@1");
+        assert_eq!(finding["details"]["actual"], 61);
+        source["entities"][ENTITY]["components"]["engine.audio_source@1"]["duration_ticks"] =
+            json!(60);
+        write(dir.path(), "sound.scene.json", &source);
+        assert!(content_findings(&project.doctor(request()).unwrap()).is_empty());
+        assert!(!dir.path().join("target").exists());
+    })
+    .join()
+    .unwrap();
+}

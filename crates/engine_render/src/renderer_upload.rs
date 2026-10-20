@@ -429,7 +429,7 @@ mod tests {
             let mut remaining = size;
             while remaining > 0 {
                 let bytes = buffer_bytes(remaining, 262147);
-                assert!(bytes > 0 && bytes <= 262147 && bytes % 4 == 0);
+                assert!(bytes > 0 && bytes <= 262147 && bytes.is_multiple_of(4));
                 remaining -= bytes;
             }
         }

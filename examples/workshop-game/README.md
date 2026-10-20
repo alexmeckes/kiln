@@ -39,7 +39,7 @@ cargo run -p engine_cli -- export \
   --output exports/kinetic-workshop
 ```
 
-Serve the generated directory over HTTP and open its `?play=1` URL. The output path is relative to the shell's working directory, so the command above writes to the engine repository's `exports/kinetic-workshop`. It includes the selected scene, reachable assets and that project's compiled runtime. Browser save slots stay local to the browser, separately from authored project files.
+Serve the generated directory over HTTP and open its `index.html` URL. The output path is relative to the shell's working directory, so the command above writes to the engine repository's `exports/kinetic-workshop`. It includes the selected scene, reachable assets and that project's compiled runtime. Browser save slots stay local to the browser, separately from authored project files.
 
 For direct game-crate tests, which do not need the project server:
 

@@ -50,11 +50,15 @@ pub use terrain::{
 mod render_detail;
 mod render_extension_validation;
 pub use render_detail::{LodDefinition, MeshLevel, MeshLodDefinition};
+mod debug_draw;
 mod render_pipeline;
+pub use debug_draw::{
+    DEBUG_CIRCLE_SEGMENTS, DEBUG_DRAW, DebugCircle, DebugDraw, DebugLine, MAX_DEBUG_SEGMENTS,
+};
 pub use render_pipeline::{
-    BloomSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS, MAX_SURFACE_PARAMETERS,
-    PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera, SurfaceDefinition,
-    TransparencyMode, ViewProjection,
+    BloomSettings, EnvironmentSettings, HdrMode, MAX_RENDER_VIEW_PIXELS, MAX_RENDER_VIEWS,
+    MAX_SURFACE_PARAMETERS, PostProcessSettings, RenderPipeline, RenderView, RenderViewCamera,
+    SurfaceDefinition, TransparencyMode, ViewProjection,
 };
 mod physics_authoring;
 mod validation;
@@ -116,6 +120,26 @@ impl Diagnostic {
             message: message.into(),
         }
     }
+}
+
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} at {}: {}",
+            self.code, self.path, self.message
+        )
+    }
+}
+
+/// Format the complete structured validation result for a Rust error boundary.
+/// Keep the original diagnostics when returning JSON through authoring tools.
+pub fn format_diagnostics(diagnostics: &[Diagnostic]) -> String {
+    diagnostics
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl Scene {
@@ -259,7 +283,7 @@ impl Scene {
             // One shared budget covers all component selectors on this entity.
             // Unknown components already have precise diagnostics above.
             if entity.components.keys().all(|name| registry.contains(name))
-                && let Err(errors) = registry.entity_asset_references(entity)
+                && let Err(errors) = registry.validate_entity_asset_references(entity)
             {
                 diagnostics.extend(errors.into_iter().map(|mut error| {
                     error.path = format!("{path}{}", error.path);
@@ -470,6 +494,9 @@ struct Shape {
 enum ShapeKind {
     Box,
     Sphere,
+    Capsule,
+    Cylinder,
+    Ring,
 }
 
 #[derive(Deserialize)]
@@ -541,10 +568,10 @@ fn legacy_catalog() -> Value {
                 }
             },
             SHAPE: {
-                "description":"Primitive visual geometry; scale supplies its dimensions.",
+                "description":"Centered visual geometry with UV0. Box/sphere diameter 1; Y-axis cylinder radius .5 height 1; capsule radius .25 straight .5; Y-axis torus ring major radius .35 tube .15. Scale supplies dimensions; colliders are separate.",
                 "requires":[TRANSFORM],
                 "fields": {
-                    "kind":{"type":"string", "enum":["box", "sphere"]},
+                    "kind":{"type":"string", "enum":["box", "sphere", "capsule", "cylinder", "ring"]},
                     "color":{"type":"number_array", "length":3, "minimum":0, "maximum":1, "finite":true, "order":"RGB"}
                 }
             },
@@ -726,6 +753,21 @@ impl ComponentRegistry {
         spec.cache_decode = true;
         Ok(())
     }
+    /// Built-in fast path for validators that can inspect borrowed JSON without
+    /// decoding. Keep the typed registration available to validation-context
+    /// consumers; opting into shared decoding still uses its typed validator.
+    pub(crate) fn set_borrowed_validator(
+        &mut self,
+        name: &str,
+        validate: impl Fn(&Value, &str) -> Vec<Diagnostic> + Send + Sync + 'static,
+    ) {
+        let spec = self.components.get_mut(name).expect("registered built-in");
+        assert!(
+            spec.typed.is_some(),
+            "borrowed path retains a typed registration"
+        );
+        spec.validate = std::sync::Arc::new(validate);
+    }
     /// Also reuse the last identical value decoded for this component across
     /// entities during one immutable scene validation. This is an explicit
     /// promise that `T` deserializes deterministically from JSON alone and that
@@ -785,7 +827,7 @@ impl ComponentRegistry {
             )];
         };
         let mut diagnostics = (spec.validate)(value, "");
-        if let Err(errors) = self.component_asset_references(name, value) {
+        if let Err(errors) = self.validate_component_asset_references(name, value) {
             diagnostics.extend(errors);
         }
         diagnostics
@@ -1013,6 +1055,7 @@ pub fn builtin_registry() -> ComponentRegistry {
     environment::register(&mut registry);
     decals::register(&mut registry);
     render_pipeline::register(&mut registry);
+    debug_draw::register(&mut registry);
     render_extension_validation::register(&mut registry);
     presentation2d::register(&mut registry);
     lighting2d::register(&mut registry);

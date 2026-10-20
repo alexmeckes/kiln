@@ -1,8 +1,114 @@
 # Web packaging and performance evidence
 
+## Lifecycle and completed-query scaling — 2026-10-20
+
+The dev-profile `lifecycle_scaling_bench` fixture measures commands separately
+from candidate admission, restoration and checkpoint serialization. Two warmups
+and seven samples cover 64/512/2,048 entities, flat/broad/reverse-UUID chain
+hierarchies, direct and checked batch removal, empty batches and 32 insertions.
+Both removal paths now share one ephemeral parent-to-children traversal instead
+of repeatedly scanning every entity for each chain level. UUID-sorted removal,
+original hierarchy observation and reference validation remain intact. No cached
+hierarchy index requires invalidation.
+
+At 2,048 entities, the first quiet comparison measured reverse-chain direct
+removal at 1,533.958 versus 2.607 ms and checked batch removal at 1,133.360 versus
+5.452 ms. Broad removals measured 4.844 versus 1.344 ms directly and 5.909 versus
+3.964 ms through the checked batch. Flat checked removal remained about 15.4 ms;
+validation and world reconciliation still apply. All 27 overlapping baseline
+and candidate cases have byte-identical **complete** checkpoint JSON, including
+catalog and application identities; every measured candidate also restores
+exactly. Reversed-order repeats retain all 27 full checkpoint matches again
+(54 comparisons total), with 2,048-chain medians 1,149.104 versus 3.415 ms
+directly and 1,133.902 versus 7.272 ms through the checked batch. These are local command costs, not full-tick or release-frame budgets.
+
+The `query_scaling_bench` fixture separately measures completed-pose ray, sphere
+cast and overlap batches at 64/512/2,048 fixed colliders and 1/16/128 requests.
+Three warmups and seven samples include argument/result projection, but exclude
+startup, ticks, serialization and GPU work. At 128 requests, medians were:
+
+| Colliders | Rays | Sphere casts | Overlaps |
+| --- | ---: | ---: | ---: |
+| 64 | 0.572 ms | 0.817 ms | 0.698 ms |
+| 512 | 2.845 ms | 4.103 ms | 4.043 ms |
+| 2,048 | 11.954 ms | 16.466 ms | 16.501 ms |
+
+These APIs deliberately traverse the bounded completed collider set for each
+request. This confirms approximately linear collider/request scaling, rather
+than constant-time queries. Default sensor exclusion, explicit sensor opt-in and
+entity exclusion are checked; all query types replay identically after restore,
+and complete checkpoints remain unchanged. A separate repeat matched all 27
+complete query result batches and all three full checkpoint files. Character
+query-frame copies retain immutable per-character observations; this measurement does not justify changing
+that ownership contract. Large query batches remain a budget authors must measure.
+
+```sh
+cargo run -p engine_core --example lifecycle_scaling_bench --locked -- --output NEW_DIRECTORY
+cargo run -p engine_physics --example query_scaling_bench --locked -- --output NEW_DIRECTORY
+```
+
+Raw reports, full states, source hashes and comparison JSON are retained under
+`test-results/loot-goblins-repairs/`. Run timing binaries sequentially with no
+concurrent compilation or GPU acceptance. Deep-chain candidate validation and
+restore can dominate fixture duration and are intentionally outside command timing.
+
+## Loot Goblins validation and body scaling — 2026-10-20
+
+The repair fixtures use the SDK dev profile on the local Apple Silicon Mac,
+without GPU work or game startup in the timed section. Each body case warms
+150 ticks, measures 30 complete ticks, then restores and checks exact continuation.
+Two pairs ran old/new and new/old binaries, without concurrent Cargo jobs.
+All six body cases (64/512/2,048 fixed or sleeping dynamic bodies) retained the
+same complete checkpoint hash before and after skipping bit-identical writeback.
+
+For 2,048 sleeping dynamic bodies, median full-tick CPU time changed from
+69.16 to 61.74 ms and from 69.85 to 62.75 ms. Smaller cases and fixed bodies were
+noisier; these results do not establish a universal speedup or a release-frame
+budget. Changed transforms/body settings still pass insertion validation, and
+the complete kernel invariant check runs every tick.
+
+Surface admission now borrows ordinary JSON fields instead of allocating a typed
+copy. Malformed object shapes retain the original serde decoder and diagnostics.
+A same-process alternating comparison, including typed asset-reference checks,
+measured 3.145 to 2.481 µs per admission (12 samples of 10,000 calls). The
+260/1,000-entity full-tick fixture retained identical checkpoints but did not show
+a consistent overall improvement. Whole-world serialization, invariant checking
+and presentation remain substantial costs; this change does not lower their
+cadence or omit validation.
+
+Repeat with:
+
+```sh
+cargo run -p engine_physics --example body_scaling_bench --locked
+cargo run -p engine_core --example surface_validation_bench --locked
+cargo run -p engine_core --example surface_validation_bench --locked -- --component
+```
+
+These are bounded CPU fixtures, not a new game. Keep native/Wasm conformance
+separate from timing and do not compile other targets during measurements.
+Local raw paired reports are under `test-results/loot-goblins-repairs/`.
+
 Production export is a standalone player. It copies an explicit allowlist: player HTML/CSS/JavaScript, shared input/UI/audio host, the matching Wasm application, selected scene, content-addressed assets, and an export manifest. Studio source (`app.js`, `debug-panel.js`, editor CSS), HTTP/MCP services and project editing routes are absent. The common Wasm module still exports inspection/checkpoint bindings; this is package separation, not a sandbox or a promise that every development binding is dead-stripped.
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
+
+## Particle command admission — 2026-10-20
+
+The repeatable `particle_commands_bench` example isolates twelve burst commands
+against 1,024 live particles (32 samples, same debug profile and fixture).
+Replacing full pool cloning/serialization with a borrowed bounded queue update
+reduced median command time from 29.687 ms to 0.673 ms and p95 from 33.395 ms to
+0.745 ms. Final checkpoint SHA256 was identical:
+`e56cc64ed22115349a6cd87e514415caf9156e039f5a5b16d565acedf16a8a0e`.
+Full state validation remains enabled. This single before/after cohort excludes
+whole ticks, restoration and GPU work; it is not a release FPS or cross-machine
+claim. Repeat with `cargo run -p engine_features --example particle_commands_bench --locked`.
+
+Historical measurements below are dated cohorts, not interchangeable estimates.
+In particular, the October 5 2.59 s counter edit build and the later 12.95 s
+packaging cohort used different source revisions and workload conditions. Use
+current phase receipts and an alternating same-fixture baseline for regressions;
+do not compare those two medians as a controlled regression measurement.
 
 ## Batch endpoint transport — 2026-10-19
 
@@ -1486,3 +1592,96 @@ reference device. See [preview contract and prerequisites](effects-preview.md).
 Native desktop separately passed widgets, images/font admission, audio callbacks,
 disk save/relaunch and 17 exact Wasm replay states. Live mobile regression is
 pending; both mobile cross-target Clippy checks passed.
+
+## Audio command source admission — 2026-10-20
+
+`cargo run -p engine_features --example audio_commands_bench --locked` reuses the
+existing audio fixture with 38 cues. Each of 64 command samples makes six requests,
+including cooldown rejection, from the same initial mixer state. A separate
+64-tick sample measures a complete idle engine tick. No audio device, GPU, startup
+or candidate reconstruction is included in the command timing. Measurements use
+the default dev profile on this Mac and are not an FPS or release-build claim.
+
+| CPU measurement | Before | Admitted source reuse |
+| --- | ---: | ---: |
+| Six commands, median | 6.439 ms | 0.119 ms |
+| Six commands, p95 | 7.400 ms | 0.130 ms |
+| Complete idle tick, median | 3.670 ms | 1.347 ms |
+| Complete idle tick, p95 | 4.612 ms | 1.750 ms |
+
+The complete resulting mixer-state hash is unchanged:
+`d8d0169c816865099f38fe59c0ce819605132a47c4d259d96e9191adb3c050a0`.
+The private source cache has an empty saved payload and requires fresh admission
+after restore; source/state edits still undergo validation.
+
+### Validation-only asset-reference traversal (2026-10-20)
+
+Scene and component validation now share the dependency resolver without allocating
+owned reference lists that validation immediately discards. Export, reimport and
+queries still collect the complete sorted lists. Both paths visit the same values,
+validate hashes and shapes, and enforce the same shared entity limits and errors.
+No validator is skipped and no result is cached across ticks.
+
+The dev-profile, same-process alternating comparison measured collection versus
+validation-only traversal at 1.016 → 0.922 µs for one reference, 25.045 → 19.867 µs
+for 32 references, and 405.336 → 335.098 µs for 512 references. Each median uses
+12 samples of 1,000 calls. This isolates reference resolution; it is not a whole
+frame or release-build claim. The 260/1,000-entity surface full-tick fixture retained
+identical checkpoint checksums in all four cases; its small timing differences
+are insufficient to claim an overall tick improvement.
+
+```sh
+cargo run -p engine_model --example asset_reference_validation_bench --locked
+cargo test -p engine_model --test asset_references --locked
+```
+
+### Character query setup (2026-10-20)
+
+Character movement previously cloned a second complete collider set and built a
+second BVH even when the scene contained no moving platforms. Those scenes now
+reuse the first query frame for both sweeps. Sequential UUID-ordered character
+pose updates are retained. Moving-platform scenes still prepare the separate
+predicted frame; solver/checkpoint state is unchanged by the optimization.
+
+The dev-profile `character_scaling_bench` fixture measures 30 complete CPU ticks
+after 30 warmup ticks and verifies exact saved continuation. A before/after run
+and a reversed-order repeat produced these medians (milliseconds):
+
+| Controllers / total bodies | First before → after | Repeat before → after |
+| --- | --- | --- |
+| 1 / 128 | 3.396 → 3.323 | 3.281 → 3.333 |
+| 1 / 2,048 | 57.803 → 55.808 | 57.274 → 57.046 |
+| 64 / 128 | 7.093 → 5.675 | 8.626 → 5.607 |
+| 64 / 2,048 | 65.244 → 64.070 | 65.134 → 62.575 |
+
+All four complete checkpoint hashes match across both implementations and repeats.
+The strongest repeatable gain is the 64-controller/128-body workload. Single-
+controller changes are small/noisy; these are not release FPS or GPU measurements.
+The comparison was collected before raising the capacity declaration, because a
+catalog change intentionally changes checkpoint identity. Complete body/initial
+collider copies still exist; this removes the redundant predicted-frame copy.
+
+```sh
+cargo run -p engine_physics --example character_scaling_bench --locked
+node crates/engine_physics/examples/verify_navigation_crowd.mjs
+```
+
+The crowd fixture also exposed avoidable quadratic saved-data growth: every agent
+retained every other agent although steering ignored out-of-range and vertically
+separated agents. Sampling now applies that same eligibility predicate before
+cloning the observations. UUID order and all potentially influential neighbors
+remain; no approximate nearest-neighbor cap was introduced.
+
+With 100/128 agents, 4 warmup ticks and 20 measured complete dev-profile ticks,
+medians improved 88.902 → 26.034 ms / 138.818 → 34.751 ms. The reversed-order
+repeat measured 88.761 → 26.637 ms / 139.192 → 35.625 ms. Retained neighbor counts
+fell from 9,900/16,256 to 684/892 for these spaced fixtures. Dense large-radius
+crowds can still retain every neighbor. Both before/after comparisons preserve
+every checkpoint field except the intentionally filtered neighbor lists and
+catalog/checksum identity fields, including the complete solver state. The new
+implementation separately passes exact complete native/Wasm save continuation.
+These are dev CPU measurements, not a guarantee of 60 FPS on a target device.
+
+```sh
+cargo run -p engine_physics --example navigation_crowd --locked -- --benchmark
+```

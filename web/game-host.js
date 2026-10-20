@@ -13,6 +13,8 @@ export class GameHost extends AudioDevice {
       onAudioError = () => {},
       assetUrl = (id) => `./assets/${id}`,
       pointerWorld = () => null,
+      pointerRay = () => null,
+      projectWorldPoints = null,
       inspectAudio = null,
       decodeFlac = null,
       decodeCompressed = null,
@@ -26,8 +28,18 @@ export class GameHost extends AudioDevice {
     this.onError = onError;
     this.assetUrl = assetUrl;
     this.pointerWorld = pointerWorld;
+    this.pointerRay = pointerRay;
+    this.projectWorldPoints = projectWorldPoints;
     this.pointer = null;
+    this.ray = null;
+    this.pointerCanvas = null;
+    this.pointerClient = null;
     this.captureResetPending = false;
+    this.pointerLocked = false;
+    this.pointerLockAllowed = false;
+    this.pointerLockError = null;
+    this.pointerLockGeneration = 0;
+    this.pointerLockRequest = null;
     this.pointerButtons = new Set();
     this.keys = new Set();
     this.keysPressed = new Set();
@@ -49,6 +61,7 @@ export class GameHost extends AudioDevice {
       ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target?.tagName) ||
       event.target?.isContentEditable;
     window.addEventListener('keydown', (event) => {
+      if (event.code === 'Escape') this.releasePointerLock();
       if (editing(event)) return;
       // The player may route a registered pause command while gameplay input is
       // disabled. Rust still maps the physical sample to its logical action.
@@ -60,6 +73,7 @@ export class GameHost extends AudioDevice {
       }
       if (!this.enabled) return;
       if (this.ui.keyDown(event)) {
+        this.releasePointerForUi();
         this.keys.delete(event.code);
         this.keysPressed.delete(event.code);
         return;
@@ -79,6 +93,16 @@ export class GameHost extends AudioDevice {
     canvas.addEventListener('pointerdown', (event) => {
       if (this.enabled && !event.defaultPrevented) {
         this.ui.leaveFocus();
+        if (
+          event.button === 0 &&
+          event.pointerType !== 'touch' &&
+          this.pointerLockAllowed &&
+          !this.pointerLocked &&
+          this.requestPointerLock()
+        ) {
+          this.unlockAudio().catch(audioError);
+          return; // Consume acquisition immediately, including asynchronous grants.
+        }
         this.updatePointer(event);
         this.buttons.add(event.button);
         this.pointerButtons.add(event.button);
@@ -95,29 +119,157 @@ export class GameHost extends AudioDevice {
       this.buttons.clear();
       this.pointerButtons.clear();
       this.pointer = null;
+      this.ray = null;
+      this.pointerCanvas = null;
+      this.pointerClient = null;
     });
     canvas.addEventListener('lostpointercapture', () => this.buttons.clear());
+    canvas.addEventListener('pointerleave', () => {
+      if (this.pointerLocked) return;
+      this.pointerCanvas = null;
+      this.pointerClient = null;
+      this.pointer = null;
+      this.ray = null;
+    });
     canvas.addEventListener('pointermove', (event) => {
       if (this.enabled && !event.defaultPrevented) {
-        this.updatePointer(event);
-        this.delta[0] = clamp(this.delta[0] + (event.movementX || 0), -10000, 10000);
-        this.delta[1] = clamp(this.delta[1] + (event.movementY || 0), -10000, 10000);
+        if (this.pointerLocked) {
+          // Captured motion is relative and does not stop at the viewport edge.
+          // OS/browser acceleration and relative units remain device-specific.
+          for (const [axis, value] of [event.movementX, event.movementY].entries())
+            if (Number.isFinite(value))
+              this.delta[axis] = clamp(this.delta[axis] + value, -10000, 10000);
+          return;
+        }
+        const previous = this.pointerClient;
+        if (this.updatePointer(event) && previous) {
+          for (let axis = 0; axis < 2; axis++)
+            this.delta[axis] = clamp(
+              this.delta[axis] + this.pointerClient[axis] - previous[axis],
+              -10000,
+              10000,
+            );
+        }
       }
     });
     canvas.addEventListener(
       'wheel',
       (event) => {
-        if (this.enabled) this.wheel = clamp(this.wheel + event.deltaY, -10000, 10000);
+        if (!this.enabled) return;
+        this.wheel = clamp(
+          this.wheel + wheelPixels(event, this.canvas.getBoundingClientRect?.().height),
+          -10000,
+          10000,
+        );
+        if (this.wheelBound) event.preventDefault();
       },
-      { passive: true },
+      { passive: false },
     );
-    window.addEventListener('blur', () => this.clearInput());
+    canvas.addEventListener('contextmenu', (event) => {
+      if (this.enabled) event.preventDefault();
+    });
+    document.addEventListener('pointerlockchange', () => {
+      const locked = document.pointerLockElement === this.canvas;
+      const pending = this.pointerLockRequest;
+      if (
+        locked &&
+        (!this.enabled ||
+          !this.pointerLockAllowed ||
+          (!this.pointerLocked &&
+            (!pending || pending.cancelled || pending.generation !== this.pointerLockGeneration)))
+      ) {
+        this.releasePointerLock();
+        return;
+      }
+      if (locked) this.pointerLockRequest = null;
+      else {
+        this.pointerLockGeneration++;
+        this.pointerLockRequest = null;
+      }
+      if (locked !== this.pointerLocked) {
+        if (!locked) this.pointerCanvas = null;
+        // Acquisition/release are device ownership boundaries, just like blur.
+        // Clearing here prevents the click that acquired capture from firing.
+        this.pointerLocked = locked;
+        this.clearInput(false, true);
+        if (locked) this.pointerCanvas = [0.5, 0.5];
+      }
+    });
+    document.addEventListener('pointerlockerror', () => {
+      if (!this.pointerLockRequest?.cancelled)
+        this.pointerLockError = 'Pointer lock was refused by the browser';
+      this.pointerLockRequest = null;
+      this.clearInput();
+    });
+    window.addEventListener('blur', () => {
+      this.pointerCanvas = null;
+      this.clearInput();
+    });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) {
+        this.pointerCanvas = null;
         this.clearInput();
         this.stopVoices();
       }
     });
+  }
+  requestPointerLock() {
+    if (
+      !this.enabled ||
+      !this.pointerLockAllowed ||
+      this.pointerLocked ||
+      this.pointerLockError ||
+      this.ui.focused ||
+      this.ui.pointers.size ||
+      this.ui.widgets.active()
+    )
+      return false;
+    // A cancelled request can still grant later. Do not issue a replacement
+    // until its completion/error event settles ownership of this canvas.
+    if (this.pointerLockRequest) return !this.pointerLockRequest.cancelled;
+    if (!this.canvas.requestPointerLock || !document.exitPointerLock) {
+      this.pointerLockError = 'This browser does not support pointer lock';
+      return false;
+    }
+    const pending = { generation: this.pointerLockGeneration, cancelled: false };
+    this.pointerLockRequest = pending;
+    this.clearInput(false);
+    try {
+      const request = this.canvas.requestPointerLock();
+      request?.then?.(
+        () => {
+          if (
+            this.pointerLockRequest === pending &&
+            (pending.cancelled || pending.generation !== this.pointerLockGeneration)
+          )
+            this.releasePointerLock();
+        },
+        () => {
+          if (this.pointerLockRequest === pending) this.pointerLockRequest = null;
+          if (!pending.cancelled)
+            this.pointerLockError = 'Pointer lock requires an accepted user gesture';
+        },
+      );
+      return true;
+    } catch {
+      this.pointerLockRequest = null;
+      this.pointerLockError = 'Pointer lock requires an accepted user gesture';
+      return false;
+    }
+  }
+  releasePointerForUi() {
+    if (
+      (this.pointerLocked || (this.pointerLockRequest && !this.pointerLockRequest.cancelled)) &&
+      (this.ui.focused || this.ui.pointers.size || this.ui.widgets.active())
+    ) {
+      this.releasePointerLock();
+      this.clearInput(false, true); // Retain the UI focus/edit that took ownership.
+    }
+  }
+  releasePointerLock() {
+    this.pointerLockGeneration++;
+    if (this.pointerLockRequest) this.pointerLockRequest.cancelled = true;
+    if (document.pointerLockElement === this.canvas) document.exitPointerLock?.();
   }
   get enabled() {
     return this._enabled;
@@ -139,14 +291,32 @@ export class GameHost extends AudioDevice {
       !Number.isFinite(event.clientX) ||
       !Number.isFinite(event.clientY)
     )
-      return;
+      return false;
+    if (this.pointerLocked) {
+      this.pointerCanvas = [0.5, 0.5];
+      this.refreshPointer();
+      return true;
+    }
+    this.pointerClient = [event.clientX, event.clientY];
     const nx = (event.clientX - rect.left) / rect.width,
       ny = (event.clientY - rect.top) / rect.height;
+    this.pointerCanvas = [nx, ny];
+    this.refreshPointer();
+    return true;
+  }
+  refreshPointer() {
+    if (!this.enabled || !this.pointerCanvas) {
+      this.pointer = null;
+      this.ray = null;
+      return;
+    }
     try {
-      const point = this.pointerWorld(nx, ny);
+      const point = this.pointerWorld(...this.pointerCanvas);
       this.pointer = point && point.slice(0, 2).every(Number.isFinite) ? point.slice(0, 2) : null;
+      this.ray = this.pointerRay(...this.pointerCanvas);
     } catch (error) {
       this.pointer = null;
+      this.ray = null;
       this.onError(error);
     }
   }
@@ -155,6 +325,7 @@ export class GameHost extends AudioDevice {
     else this.configureAudio(scene);
     this.ui.reset();
     this.clearInput();
+    this.pointerLockError = null;
     this.keyboardCodes.clear();
     this.mapsPresent = false;
     this.syncInputMaps(scene);
@@ -167,31 +338,44 @@ export class GameHost extends AudioDevice {
       held_buttons: this.buttons.size,
       queued_pulses: Object.keys(this.pulses).length,
       ui_pointers: this.ui.pointers.size,
+      pointer_locked: this.pointerLocked,
+      pointer_lock_allowed: this.pointerLockAllowed,
+      pointer_lock_supported: Boolean(this.canvas.requestPointerLock && document.exitPointerLock),
+      pointer_lock_error: this.pointerLockError,
+      pointer_lock_pending: Boolean(this.pointerLockRequest && !this.pointerLockRequest.cancelled),
     };
   }
   syncInputMaps(scene) {
     this.keyboardCodes.clear();
     this.gamepadButtons.clear();
     this.mapsPresent = false;
+    this.wheelBound = false;
+    this.pointerLockAllowed = false;
     for (const entity of Object.values(scene.entities)) {
       const map = entity.components['engine.input_map@1'];
       if (map) {
         this.mapsPresent = true;
+        this.pointerLockAllowed ||= map.pointer_lock === true;
         for (const b of map.bindings) {
+          if (b.kind === 'mouse_axis' && b.axis === 'wheel') this.wheelBound = true;
           if (b.kind === 'keyboard') this.keyboardCodes.add(b.code);
           if (b.kind === 'gamepad_button') this.gamepadButtons.add(`${b.gamepad}:${b.button}`);
         }
       }
     }
+    if (!this.pointerLockAllowed) this.releasePointerLock();
   }
-  clearInput() {
+  clearInput(releasePointer = true, preserveUi = false) {
+    if (releasePointer) this.releasePointerLock();
+    this.pointerClient = null;
     this.captureResetPending = true;
-    this.ui.clearInput();
+    if (!preserveUi) this.ui.clearInput();
     this.keys.clear();
     this.keysPressed.clear();
     this.buttons.clear();
     this.pointerButtons.clear();
     this.pointer = null;
+    this.ray = null;
     this.delta = [0, 0];
     this.wheel = 0;
     this.pulses = {};
@@ -217,6 +401,10 @@ export class GameHost extends AudioDevice {
       );
   }
   sample() {
+    this.releasePointerForUi();
+    // Camera motion changes the world point even without a pointer event.
+    // Sample using the same camera observation as this fixed input boundary.
+    this.refreshPointer();
     const pads = this.sampleGamepads();
     this.ui.gamepads(
       pads,
@@ -231,6 +419,7 @@ export class GameHost extends AudioDevice {
       ).filter((code) => !this.ui.capturesKey(code)),
       mouse_buttons: [...new Set([...this.buttons, ...this.pointerButtons])],
       pointer_world: this.pointer,
+      pointer_ray: this.ray,
       mouse_delta: [...this.delta],
       wheel: this.wheel,
       gamepads: pads,
@@ -277,7 +466,14 @@ export class GameHost extends AudioDevice {
   }
   update(
     snapshot,
-    { simulation, running = false, audioRunning = running, playing = false, camera = null } = {},
+    {
+      simulation,
+      running = false,
+      audioRunning = running,
+      playing = false,
+      camera = null,
+      alpha = 1,
+    } = {},
   ) {
     this.enabled = playing && running;
     if (!playing) {
@@ -287,11 +483,12 @@ export class GameHost extends AudioDevice {
     }
     this.layer.hidden = false;
     this.syncInputMaps(snapshot.scene);
-    this.renderUi(snapshot.scene, simulation);
+    this.renderUi(snapshot.scene, simulation, alpha);
     this.updateAudio(snapshot, { running: audioRunning, playing, camera });
   }
-  renderUi(scene, simulation) {
-    this.ui.render(scene, simulation);
+  renderUi(scene, simulation, alpha = 1) {
+    this.ui.render(scene, simulation, this.projectWorldPoints, alpha);
+    this.releasePointerForUi();
   }
 }
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
@@ -369,4 +566,13 @@ export class SaveSlots {
   async remove(slot) {
     await this.operation('readwrite', (store) => store.delete(this.key(slot)));
   }
+}
+
+// Match native logical-pixel units, independent of framebuffer pixel density.
+// A physical notch has no portable magnitude; line-mode observations use 24 px.
+export function wheelPixels(event, viewportHeight) {
+  const mode = event.deltaMode ?? 0;
+  const factor = mode === 0 ? 1 : mode === 1 ? 24 : mode === 2 ? viewportHeight : 0;
+  const value = event.deltaY * factor;
+  return Number.isFinite(value) ? clamp(value, -10000, 10000) : 0;
 }

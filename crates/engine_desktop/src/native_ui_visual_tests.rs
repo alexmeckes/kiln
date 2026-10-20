@@ -129,7 +129,7 @@ fn shaped_font_and_nine_slice_paint_without_advancing_the_world() {
     builder.add_plugin(FeaturesPlugin).unwrap();
     let font = prepare_ui_font(ui_font_bytes(false), "Fixture: bundled Roboto OFL").unwrap();
     let scene=serde_json::from_value(json!({"schema_version":1,"id":"d4000000-0000-4000-8000-000000000000","label":"Native visuals fixture","entities":{
-        ID:{"label":"Panel","parent":null,"components":{UI:{"text":"office","rect":[8,8,200,100]},UI_TEXT:{"shaping":{"font":FONT}},UI_STYLE:{"overrides":{"normal":{"background":[0,0,0,1]},"hover":{"background":[1,0,0,1]}}},UI_IMAGE:{"texture":"a".repeat(64),"size":[4,4],"source":[0,0,4,4],"insets":[1,1,1,1]}}},
+        ID:{"label":"Panel","parent":null,"components":{UI:{"text":"office","rect":[8,8,200,100]},UI_TEXT:{"shaping":{"font":FONT},"vertical_align":"end"},UI_STYLE:{"overrides":{"normal":{"background":[0,0,0,1]},"hover":{"background":[1,0,0,1]}}},UI_IMAGE:{"texture":"a".repeat(64),"size":[4,4],"source":[0,0,4,4],"insets":[1,1,1,1],"tint":[1,0.5,1,0.5]}}},
         FONT:{"label":"Font","parent":null,"components":{UI_FONT:font}}
     }})).unwrap();
     let engine = builder.build(scene, 1).unwrap();
@@ -152,6 +152,17 @@ fn shaped_font_and_nine_slice_paint_without_advancing_the_world() {
         .render_with_images(engine.world(), 320, 180, &images)
         .unwrap();
     assert!(frame.rgba.iter().any(|v| *v != 0));
+    // The green image is tinted to 100 and half blended over opaque black.
+    let offset = (10 * 320 + 10) * 4;
+    assert_eq!(&frame.rgba[offset..offset + 4], &[0, 50, 0, 255]);
+    let shaped = frame.layout.elements[ID]
+        .text
+        .as_ref()
+        .unwrap()
+        .shaped
+        .as_ref()
+        .unwrap();
+    assert!(shaped.glyphs[0].position[1] > 50.);
     assert!(
         frame.layout.elements[ID]
             .text

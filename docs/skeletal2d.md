@@ -112,7 +112,7 @@ skinning, renderer framing and picking read them. Colliders do not deform.
 
 At each presentation sample the engine retains source geometry and sampled bone
 matrices. The renderer evaluates the same bounded linear skinning helper used by
-admission. Browser interpolation first interpolates local bone poses and composes
+admission. Shared native/browser interpolation first interpolates local bone poses and composes
 hierarchies, then resamples the palette; it does not blend already-deformed
 vertices. Topology, bind or weight changes snap interpolation. Saves store the
 ordinary authored mesh and bone-animation state; render palettes are derived.

@@ -48,6 +48,15 @@ not a physics solver or trajectory constraint. Use zero Z velocity/acceleration
 for a planar effect. `layer` participates in 2D ordering. Both dimensions use the
 same deterministic simulation and linear RGBA curves.
 
+Color keys accept **linear HDR RGB 0–64 and alpha 0–1**. Values above one can
+keep sparks bright under low scene exposure and contribute to HDR bloom. For
+example `[4, 2, 0.5, 1]` is bright orange, not an opacity above one. Quads use
+the RGB values directly; mesh particles cap reflectance at one and put the
+excess into emissive RGB. Existing 0–1 colors keep their prior behavior. Exposure,
+tone mapping and bloom thresholds still apply; HDR is not a display-space
+brightness bypass. As with other emitter source edits, restart the effect when
+changing an admitted color curve.
+
 Spawn position and velocity distributions default to axis-aligned ranges in the
 emitter's local frame. Optional disk/sphere position shapes, cone velocity and
 authored timed bursts are described in [shaped emission](vfx-expansion.md).
@@ -282,3 +291,18 @@ guarded game publication evidence, browser/save checks and measured costs.
 
 For collisions, child emitters, trails, decals and sequences in one isolated
 experiment, use the [complete-scene effects preview](effects-preview.md).
+
+## Optional gameplay bursts
+
+Use `try_emit_particles(world, emitter, count, position)` for cosmetic requests
+that may be dropped under load. `Ok(false)` means the bounded pending queue is
+full; it leaves existing state unchanged. `Ok(true)` queues the burst. Invalid
+counts, positions, emitters or saved state still return an error. The existing
+`emit_particles` remains strict and returns an error on overflow. Neither API
+consumes gameplay randomness. Both retain normal source/state and tick validation.
+
+Commands now borrow and update the bounded pending queue without cloning and
+serializing the entire live particle pool. Repeat the command-only benchmark with
+`cargo run -p engine_features --example particle_commands_bench --locked`.
+It reports its scope, sample count and final checkpoint alongside timings; it
+excludes rendering, tick validation and restoration and is not an FPS measurement.

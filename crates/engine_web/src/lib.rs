@@ -311,7 +311,7 @@ impl WasmSimulation {
         let engine = self.simulation().engine();
         serde_json::to_string(&serde_json::json!({
             "alpha":alpha, "entities":self.visual_entities(alpha).map_err(error)?,
-            "camera":self.presentation.camera(engine, alpha)
+            "camera":self.presentation.camera(engine, alpha).map_err(error)?
         }))
         .map_err(error)
     }
@@ -422,6 +422,50 @@ impl WasmSimulation {
         let report = match self.active_visual_overrides() {
             Some(preview) => preview.ui_layout(self.simulation().engine(), &request),
             None => engine_features::resolve_world_ui_layout(world, &request),
+        }
+        .map_err(error)?;
+        serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)
+    }
+
+    /// World-anchor points use the same transient local-TRS bracket as drawing.
+    pub fn ui_world_anchor_points(&self, alpha: f32) -> Result<String, JsValue> {
+        let engine = self.simulation().engine();
+        presentation::checked_alpha(alpha).map_err(error)?;
+        if engine
+            .world()
+            .query::<engine_features::UiWorldAnchor>()
+            .is_empty()
+        {
+            return Ok("{}".into());
+        }
+        let matrices = self
+            .presentation
+            .world_matrices(engine, alpha)
+            .map_err(error)?;
+        let points = engine_features::ui_world_anchor_points(engine.world(), Some(&matrices))
+            .map_err(error)?;
+        serde_json::to_string(&serde_json::to_value(points).map_err(error)?).map_err(error)
+    }
+    pub fn ui_layout_projected(
+        &self,
+        request_json: &str,
+        projections_json: &str,
+    ) -> Result<String, JsValue> {
+        if request_json.len() > 64 * 1024 || projections_json.len() > 64 * 1024 {
+            return Err(error("UI query exceeds 64 KiB"));
+        }
+        let request: engine_features::UiLayoutRequest =
+            serde_json::from_str(request_json).map_err(error)?;
+        let projections: engine_features::UiWorldProjections =
+            serde_json::from_str(projections_json).map_err(error)?;
+        let engine = self.simulation().engine();
+        let report = match self.active_visual_overrides() {
+            Some(preview) => preview.ui_layout_projected(engine, &request, &projections),
+            None => engine_features::resolve_world_ui_layout_projected(
+                engine.world(),
+                &request,
+                &projections,
+            ),
         }
         .map_err(error)?;
         serde_json::to_string(&serde_json::to_value(report).map_err(error)?).map_err(error)

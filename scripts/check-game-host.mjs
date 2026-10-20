@@ -1,6 +1,6 @@
 // Real host module against device/DOM mocks; GPU and IndexedDB need browser acceptance.
 import assert from 'node:assert/strict';
-import { GameHost, cameraListener, wavDecodedBytes } from '../web/game-host.js';
+import { GameHost, cameraListener, wavDecodedBytes, wheelPixels } from '../web/game-host.js';
 class Surface {
   constructor(tag = 'DIV') {
     this.tagName = tag;
@@ -101,7 +101,9 @@ const resumes = host.audioContext.resumes;
 window.emit('keydown', { code: 'KeyQ', target: { tagName: 'INPUT' } });
 assert(!host.keys.has('KeyQ'));
 assert.equal(host.audioContext.resumes, resumes);
-canvas.emit('pointermove', { movementX: 12, movementY: -4 });
+canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 });
+canvas.emit('pointermove', { clientX: 20, clientY: 30, movementX: 900, movementY: 900 });
+canvas.emit('pointermove', { clientX: 32, clientY: 26, movementX: 900, movementY: 900 });
 host.pulse('interact', 1);
 let sample;
 const input = host.input({
@@ -299,11 +301,33 @@ console.log(
 // A tap that ends before the next tick is still delivered once, at its world point.
 canvas.getBoundingClientRect = () => ({ left: 10, top: 20, width: 200, height: 100 });
 host.pointerWorld = (x, y) => [x * 10, y * 8, 0];
+host.pointerRay = (x, y) => ({ origin: [x * 10, 10, y * 8], direction: [0, -1, 0] });
 host.enabled = true;
 canvas.emit('pointerdown', { button: 0, pointerType: 'touch', clientX: 110, clientY: 70 });
 window.emit('pointerup', { button: 0 });
 const tap = host.sample();
 assert.deepEqual(tap.pointer_world, [5, 4]);
+assert.deepEqual(tap.pointer_ray, { origin: [5, 10, 4], direction: [0, -1, 0] });
+host.pointerRay = (x, y) => ({ origin: [x * 10 + 3, 10, y * 8 - 2], direction: [0, -1, 0] });
+host.pointerWorld = (x, y) => [x * 10 + 3, y * 8 - 2, 0];
+assert.deepEqual(host.sample().pointer_world, [8, 2], 'A stationary pointer follows camera motion');
+host.clearInput();
+assert.deepEqual(host.sample().pointer_world, [8, 2], 'A run reset preserves the observed cursor');
+assert.deepEqual(
+  host.sample().pointer_ray,
+  { origin: [8, 10, 2], direction: [0, -1, 0] },
+  'A reset resamples the retained cursor ray',
+);
+let contextPrevented = false;
+canvas.emit('contextmenu', {
+  preventDefault() {
+    contextPrevented = true;
+  },
+});
+assert(contextPrevented, 'Gameplay right-click must not open the browser menu');
+window.emit('pointercancel');
+assert.equal(host.sample().pointer_world, null, 'Cancelled pointer observations must not return');
+assert.equal(host.sample().pointer_ray, null);
 assert.deepEqual(tap.mouse_buttons, [0]);
 assert.deepEqual(host.sample().mouse_buttons, []);
 console.log('Pointer/touch sampling passed');
@@ -389,3 +413,188 @@ assert.equal(followingFrame.messages.length, 1);
 assert.equal(followingFrame.messages[0].channel, 'test.widget');
 assert.equal(host.ui.widgets.pending.size, 0);
 console.log('Capture reset is delivered once without overflowing or dropping queued UI edits');
+
+// CSS/logical coordinates, rather than browser-dependent movementX/Y units.
+canvas.emit('pointermove', { clientX: 50, clientY: 50 });
+assert.deepEqual(
+  host.sample().mouse_delta,
+  [0, 0],
+  'First motion after cancel establishes an origin',
+);
+canvas.emit('pointermove', { clientX: 55.5, clientY: 48.25, movementX: 500, movementY: 500 });
+assert.deepEqual(host.sample().mouse_delta, [5.5, -1.75]);
+host.clearInput();
+canvas.emit('pointermove', { clientX: 150, clientY: 90 });
+assert.deepEqual(
+  host.sample().mouse_delta,
+  [0, 0],
+  'Reset cannot turn an old position into a jump',
+);
+canvas.emit('pointerleave');
+canvas.emit('pointermove', { clientX: 100, clientY: 50 });
+assert.deepEqual(host.sample().mouse_delta, [0, 0], 'Re-entry establishes a fresh motion origin');
+for (const [deltaY, deltaMode, expected] of [
+  [12, 0, 12],
+  [1, 1, 24],
+  [-0.5, 1, -12],
+  [1, 2, 100],
+  [NaN, 0, 0],
+  [1, 7, 0],
+  [1e8, 0, 10000],
+]) {
+  assert.equal(wheelPixels({ deltaY, deltaMode }, 100), expected);
+}
+let wheelPrevented = false;
+host.syncInputMaps({
+  entities: {
+    input: {
+      components: {
+        'engine.input_map@1': {
+          bindings: [{ kind: 'mouse_axis', axis: 'wheel', action: 'zoom', sensitivity: 0.01 }],
+        },
+      },
+    },
+  },
+});
+canvas.emit('wheel', {
+  deltaY: 1,
+  deltaMode: 1,
+  preventDefault() {
+    wheelPrevented = true;
+  },
+});
+assert.equal(host.sample().wheel, 24);
+assert.equal(host.sample().wheel, 0, 'Wheel is consumed once');
+assert.equal(wheelPrevented, true, 'Bound wheel input cannot also scroll the page');
+
+// Pointer capture requires authored opt-in and a primary gesture. Device
+// ownership resets must clear click/motion history and never enter saves.
+let lockRequests = 0;
+canvas.requestPointerLock = () => {
+  lockRequests++;
+  document.pointerLockElement = canvas;
+  queueMicrotask(() => document.emit('pointerlockchange'));
+  return Promise.resolve();
+};
+document.exitPointerLock = () => {
+  document.pointerLockElement = null;
+  queueMicrotask(() => document.emit('pointerlockchange'));
+};
+canvas.emit('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+assert.equal(lockRequests, 0, 'Legacy maps never request pointer lock');
+host.syncInputMaps({
+  entities: {
+    input: {
+      components: {
+        'engine.input_map@1': { pointer_lock: true, bindings: [] },
+      },
+    },
+  },
+});
+canvas.emit('pointerdown', { button: 2, clientX: 50, clientY: 50 });
+assert.equal(lockRequests, 0, 'Only primary gestures acquire capture');
+canvas.emit('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+await Promise.resolve();
+assert.equal(host.deviceState().pointer_locked, true);
+assert.deepEqual(host.sample().mouse_buttons, [], 'Acquisition cannot leak its click');
+canvas.emit('pointerleave');
+canvas.emit('pointermove', { movementX: 12.5, movementY: -7.25, clientX: 10000, clientY: 10000 });
+assert.deepEqual(host.sample().mouse_delta, [12.5, -7.25]);
+assert.deepEqual(host.sample().mouse_delta, [0, 0], 'Relative deltas are consumed once');
+host.enabled = false;
+await Promise.resolve();
+assert.equal(host.deviceState().pointer_locked, false, 'Pause revokes capture');
+host.enabled = true;
+canvas.emit('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+await Promise.resolve();
+window.emit('blur');
+await Promise.resolve();
+assert.equal(host.deviceState().pointer_locked, false, 'Focus loss revokes capture');
+canvas.emit('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+await Promise.resolve();
+host.clearInput();
+await Promise.resolve();
+assert.equal(host.deviceState().pointer_locked, false, 'Save/load/reset revoke capture');
+host.syncInputMaps(scene);
+assert.equal(host.deviceState().pointer_lock_allowed, false);
+
+// A reset while a browser request is pending must reject a delayed grant, even
+// when the same scene is still enabled and allows capture.
+host.configure({
+  entities: {
+    input: {
+      components: {
+        'engine.input_map@1': { pointer_lock: true, bindings: [] },
+      },
+    },
+  },
+});
+let grantLate;
+canvas.requestPointerLock = () =>
+  new Promise((resolve) => {
+    grantLate = () => {
+      document.pointerLockElement = canvas;
+      document.emit('pointerlockchange');
+      resolve();
+    };
+  });
+canvas.emit('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+assert.deepEqual(
+  host.sample().mouse_buttons,
+  [],
+  'Pending acquisition click is consumed immediately',
+);
+assert.equal(host.deviceState().pointer_lock_pending, true);
+host.clearInput();
+canvas.emit('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+assert.deepEqual(
+  host.sample().mouse_buttons,
+  [0],
+  'Cancelled request leaves ordinary input usable',
+);
+grantLate();
+await Promise.resolve();
+await Promise.resolve();
+assert.equal(host.deviceState().pointer_locked, false);
+assert.equal(
+  document.pointerLockElement,
+  null,
+  'Late capture cannot reacquire without a fresh gesture',
+);
+canvas.requestPointerLock = () => Promise.reject(new Error('denied'));
+canvas.emit('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+await Promise.resolve();
+canvas.emit('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+assert.deepEqual(host.sample().mouse_buttons, [0], 'Rejected capture falls back to ordinary input');
+
+host.configure({
+  entities: {
+    input: {
+      components: {
+        'engine.input_map@1': { pointer_lock: true, bindings: [] },
+      },
+    },
+  },
+});
+canvas.requestPointerLock = () => {
+  document.pointerLockElement = canvas;
+  queueMicrotask(() => document.emit('pointerlockchange'));
+  return Promise.resolve();
+};
+canvas.emit('pointerdown', { button: 0, clientX: 50, clientY: 50 });
+await Promise.resolve();
+const originalUiKeyDown = host.ui.keyDown;
+host.ui.keyDown = () => {
+  host.ui.focused = 'menu';
+  return true;
+};
+window.emit('keydown', { code: 'Tab', repeat: false });
+await Promise.resolve();
+assert.equal(
+  host.deviceState().pointer_locked,
+  false,
+  'UI keyboard focus revokes gameplay capture',
+);
+assert.equal(host.ui.focused, 'menu', 'Capture release must preserve newly acquired UI focus');
+assert.deepEqual(host.sample().mouse_delta, [0, 0]);
+host.ui.keyDown = originalUiKeyDown;

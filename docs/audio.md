@@ -480,3 +480,38 @@ fixture served by `serve-render-capabilities.py --port 4197 --audio-data PROOF/e
 output through production AudioDevice and current Wasm decoders. Tests and browser
 reports remain scoped to their recorded builds; mocked contexts alone do not prove
 sound output.
+
+## Repeated cues and independent ambience
+
+A nonzero `cooldown_ticks` rejects another accepted request for the same cue in
+the same mixer clock tick. A value of zero permits same-tick overlap subject to
+concurrency and total voice limits. Rejections return an `AudioDecision` and still
+consume the private request counter; they are not simulation errors. Inspect the
+decision reason rather than duplicating admission policy in game code.
+
+A synchronized music score intentionally requires equal loop durations and a
+shared phase. Unrelated rain/wind/room-tone loops should be ordinary `looped` cues
+on an ambience bus, started once and managed by their voice IDs. They may have
+different authored durations. Do not pad unrelated loops merely to fit the score
+contract. Device decoding must cover each authored duration; a decode failure or
+short file remains an explicit device diagnostic, never a gameplay clock change.
+
+## Admission probes and repeated requests
+
+`inspect_audio_cue(world, mixer_id, cue, &options)` returns an
+`AudioCueAdmission`. Check `accepted()` or its `reason` and `stolen_voice` before
+choosing to issue a play command. It runs the same cooldown, concurrency and
+priority policy as `play_cue`, validates the complete current mixer state, and
+consumes no request counter, variation index, receipt or event. It reserves
+nothing: another command or tick may change the answer. Invalid sources, stale
+source hashes, invalid options and exhausted counters still return errors.
+A rejected **play command** continues to record a decision and consume its
+variation index, preserving the existing deterministic contract.
+
+The runtime retains one immutable admitted mixer source and its hash, guarded by
+complete typed source equality. Commands and idle updates reuse that source,
+validate candidate state before publication, and avoid serializing an existing
+state component solely to replace it. The cache has no saved payload; restoration
+reconstructs admission from the saved source. Raw scene and checkpoint validation
+remain complete. This reduces repeated hashing and copying; it does not remove
+per-tick invariants or make probing free.

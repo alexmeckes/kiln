@@ -67,6 +67,8 @@ pub(super) struct CargoReport {
     pub stdout: CapturedOutput,
     pub stderr: CapturedOutput,
     pub messages: CargoMessageStats,
+    /// Libtest failure headers and panic introductions survive huge assertion diffs.
+    pub test_failures: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -162,7 +164,7 @@ pub(super) fn run_cargo(
 ) -> Result<CargoArtifacts, CliError> {
     let mut command = Process::new("cargo");
     command
-        .arg("+1.98.1")
+        .arg(crate::toolchain::prerequisites::rust_selector())
         .args(args)
         .args(["--profile", profile.name()])
         .arg("--message-format=json")
@@ -198,7 +200,9 @@ fn run_command_with_reader(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|error| {
-            CliError::new("cargo_start", error.to_string(), json!({"phase": phase}))
+            let mut error = super::prerequisites::start_error("cargo_start", &command, error);
+            error.details["phase"] = json!(phase);
+            error
         })?;
     let stderr = child.stderr.take().expect("Cargo stderr was piped");
     let stderr_thread = start_stderr(stderr).map_err(|error| {
@@ -277,6 +281,7 @@ fn failure_details(
     json!({
         "phase": phase,
         "diagnostics": diagnostics,
+        "test_failures": report.test_failures,
         "exit_code": exit_code,
         "stdout": report.stdout.text,
         "stderr": report.stderr.text,
@@ -348,6 +353,7 @@ impl CargoLines {
     }
 
     fn finish_line(&mut self, artifacts: &mut CargoArtifacts, diagnostics: &mut Vec<Value>) {
+        observe_test_failure(&self.bytes, &mut artifacts.report);
         if self.oversized {
             artifacts.report.messages.oversized_lines += 1;
         } else if !self.bytes.is_empty() {
@@ -389,10 +395,45 @@ fn parse_line(bytes: &[u8], artifacts: &mut CargoArtifacts, diagnostics: &mut Ve
     }
 }
 
+fn observe_test_failure(bytes: &[u8], report: &mut CargoReport) {
+    let line = String::from_utf8_lossy(bytes);
+    let text = line.trim();
+    if (text.starts_with("---- ") && text.ends_with(" ----"))
+        || (text.starts_with("thread '") && text.contains(" panicked at "))
+        || (text.starts_with("test ") && text.ends_with(" ... FAILED"))
+        || text.starts_with("assertion ")
+    {
+        // Keep failure identity independent of the bounded output tail. Retain
+        // at most 128 entries of 1,024 characters even when a test puts its giant diff on the same line.
+        if report.test_failures.len() < 128 {
+            report.test_failures.push(text.chars().take(1024).collect());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{fs, io::Cursor};
+
+    #[test]
+    fn assertion_identity_survives_a_large_scene_diff() {
+        let bytes = format!(
+            "test scene_view ... FAILED\n---- scene_view stdout ----\nthread 'scene_view' panicked at tests/view.rs:12:3:\nassertion `left == right` failed\nleft: {}\nright: {}\n",
+            "x".repeat(700_000),
+            "y".repeat(700_000)
+        );
+        let report = read_stdout(Cursor::new(bytes), &mut vec![]).report;
+        assert!(report.stdout.truncated);
+        assert!(!report.stdout.text.contains("scene_view"));
+        assert!(
+            report
+                .test_failures
+                .iter()
+                .any(|s| s.contains("tests/view.rs:12:3"))
+        );
+        assert!(report.test_failures.iter().any(|s| s.contains("assertion")));
+    }
 
     #[test]
     fn compiler_records_distinguish_reused_and_compiled_artifacts() {

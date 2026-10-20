@@ -11,6 +11,14 @@ pub const FOLLOW_CAMERA: &str = "engine.follow_camera@1";
 pub const FOLLOW_CAMERA_STATE: &str = "engine.follow_camera_state@1";
 pub const CAMERA_OBSTRUCTION_STATE: &str = "engine.camera_obstruction_state@1";
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FollowCameraProjection {
+    #[default]
+    Perspective,
+    Orthographic,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct CameraObstruction {
@@ -57,6 +65,9 @@ pub struct FollowCamera {
     pub yaw_action: Option<String>,
     pub pitch_action: Option<String>,
     pub fov_y: f32,
+    pub projection: FollowCameraProjection,
+    /// Visible vertical world extent for the orthographic projection.
+    pub ortho_height: f32,
     pub near: f32,
     pub far: f32,
     pub enabled: bool,
@@ -77,6 +88,8 @@ impl Default for FollowCamera {
             yaw_action: None,
             pitch_action: None,
             fov_y: std::f32::consts::FRAC_PI_4,
+            projection: FollowCameraProjection::Perspective,
+            ortho_height: 22.,
             near: 0.05,
             far: 4000.,
             enabled: true,
@@ -99,6 +112,8 @@ pub struct FollowCameraView {
     pub pitch: f32,
     pub distance: f32,
     pub fov_y: f32,
+    pub projection: FollowCameraProjection,
+    pub ortho_height: f32,
     pub near: f32,
     pub far: f32,
 }
@@ -141,6 +156,8 @@ pub fn validate_follow_camera(camera: &FollowCamera) -> Result<(), String> {
         || !(0.001..=1.).contains(&camera.orbit_speed)
         || !camera.fov_y.is_finite()
         || !(0.1..=3.).contains(&camera.fov_y)
+        || !camera.ortho_height.is_finite()
+        || !(0.1..=4000.).contains(&camera.ortho_height)
         || !camera.near.is_finite()
         || !(0.001..=100.).contains(&camera.near)
         || !camera.far.is_finite()
@@ -190,6 +207,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
             "yaw_action":{"type":"string_or_null","default":null},
             "pitch_action":{"type":"string_or_null","default":null},
             "fov_y":{"type":"number","minimum":0.1,"maximum":3,"default":std::f32::consts::FRAC_PI_4},
+            "projection":{"enum":["perspective","orthographic"],"default":"perspective"},
+            "ortho_height":{"type":"number","minimum":0.1,"maximum":4000,"default":22,"units":"vertical world extent"},
             "near":{"type":"number","minimum":0.001,"maximum":100,"default":0.05},
             "far":{"type":"number","maximum":100000,"default":4000,"constraint":"greater than near"},
             "enabled":{"type":"boolean","default":true},
@@ -347,6 +366,8 @@ pub fn follow_camera_view(world: &EngineWorld) -> Result<Option<FollowCameraView
                 camera.distance
             },
             fov_y: camera.fov_y,
+            projection: camera.projection,
+            ortho_height: camera.ortho_height,
             near: camera.near,
             far: camera.far,
         }));

@@ -152,3 +152,41 @@ Both helpers reuse the SDK build, require fresh evidence directories, and create
 no disposable game project or copied Cargo cache. The build helper requires
 12 GiB free. See [recorded acceptance](core-primitives-acceptance.json) and
 [storage discipline](build-storage.md).
+
+## Gameplay randomness and validation callbacks
+
+`engine_core::random::RandomStream::seeded(seed)` provides a portable xoshiro128**
+stream with `next_u32()`, `unit_f32()` in `[0,1)`, and unbiased
+`below(NonZeroU32)`. Store it inside a registered game resource or component:
+its four u32 words serialize exactly through JSON and ordinary checkpoints retain
+continuation. All-zero or out-of-range saved states reject. Keep independent
+streams for gameplay and cosmetic decisions. This stream is not cryptographic.
+Initializing it from `world.seed()` is explicit game policy; it does not mutate
+particle/audio private streams. Pass the same explicit scenario/player seed when
+comparing runs. Fresh Studio/player, native and default scenario runs now use 1;
+historical browser recordings used 17, so retain their recorded seed.
+
+Use the workspace's scalar-math/libm glam configuration and libm transcendentals
+for authoritative game math. Do not repair parity failures by rounding checkpoints.
+Decomposed world quaternions may change sign: `q` and `-q` represent the same
+rotation. Use the composed world matrix for geometry; when measuring angular
+change use quaternion-aware shortest-arc operations, not component subtraction.
+
+`add_restore_validator` is a historical name for a repeated invariant checker:
+it runs after startup, completed ticks, restore and candidate edits. Callbacks
+must be pure and bounded, without I/O or gameplay effects. Whole-world and wire
+validation remain enabled. A failure quarantines the run; hiding NaNs with zero
+scale, zero-size UI or invalid material values is not an invisibility mechanism.
+Use visibility/activation and supported component controls.
+
+For ordinary Rust error boundaries, parse scenes with
+`Scene::from_json_with_registry(...).map_err(|errors| engine_model::format_diagnostics(&errors))?`.
+The helper retains every code/path/message in readable text. Public authoring tools
+should retain the original structured diagnostics instead of flattening them.
+
+Presentation history distinguishes local structural edits from explicit global
+pose discontinuities. Committed spawn/despawn, away-and-back reparenting and
+component removal invalidate affected incarnation/ancestor chains; unrelated
+entities can continue interpolating. `mark_presentation_discontinuity` still
+snaps every pose for a teleport. Per-entity presentation versions and global
+reset epochs are bounded, transient observations and never enter checkpoints.

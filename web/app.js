@@ -138,6 +138,9 @@ const gameHost = new GameHost(canvas, $('game-ui'), {
     notify(`Sound warning: ${error.message}`, true);
   },
   assetUrl: (id) => (state.connected ? `/assets/${id}` : `./assets/${id}`),
+  projectWorldPoints: (points) =>
+    state.renderer ? JSON.parse(state.renderer.project_world_points(JSON.stringify(points))) : [],
+  pointerRay: (x, y) => (state.renderer ? JSON.parse(state.renderer.pointer_ray(x, y)) : null),
   pointerWorld: (x, y) =>
     state.renderer && JSON.parse(state.renderer.camera_json()).projection === '2d'
       ? JSON.parse(state.renderer.screen_to_world_2d(x, y, 0))
@@ -357,7 +360,7 @@ async function loadAssets(scene, options = {}) {
 async function activateScene(scene, revision = '', preserveHistory = false) {
   audioPanel.invalidate();
   const token = runtimeGeneration.begin(state.editor);
-  const candidate = WasmSimulation.editor(JSON.stringify(scene), 17);
+  const candidate = WasmSimulation.editor(JSON.stringify(scene), 1);
   try {
     await loadAssets(scene, token);
     await loadRenderAssets(state.renderer, candidate, runtimeAssetUrl, token);
@@ -454,7 +457,7 @@ const spritesPanel = new SpritesPanel({
   api,
   context: content2dContext,
   createRenderer: (canvas) => ArenaRenderer.create(canvas, query.get('backend') || 'auto'),
-  createSimulation: (scene) => WasmSimulation.editor(JSON.stringify(scene), 17),
+  createSimulation: (scene) => WasmSimulation.editor(JSON.stringify(scene), 1),
   publish: async (report) => {
     if (!matchesContentObservation(report, content2dContext()))
       throw new Error('Sprite preview is stale. Preview again before applying.');
@@ -679,7 +682,7 @@ async function commit(operations, label = 'Scene edited') {
   const before = clone(state.scene);
   try {
     const candidate = applyLocally(before, operations);
-    const check = WasmSimulation.editor(JSON.stringify(candidate), 17);
+    const check = WasmSimulation.editor(JSON.stringify(candidate), 1);
     check.free();
     if (state.connected) {
       const request = {
@@ -1676,7 +1679,7 @@ async function startGame() {
     if (!token.isCurrent()) throw new DOMException('Superseded game start', 'AbortError');
     candidate = profiler.span(
       'start.candidate_construct',
-      () => new WasmSimulation(JSON.stringify(source), 17),
+      () => new WasmSimulation(JSON.stringify(source), 1),
     );
     candidate.set_profiling?.(profiler.enabled);
     retainRenderAssets(state.renderer, [state.editor, state.game, candidate]);
@@ -1834,6 +1837,7 @@ function syncState(frame = null) {
   const hostStarted = performance.now();
   gameHost.update(state.hostSnapshot, {
     simulation: live(),
+    alpha: state.presentationAlpha ?? 1,
     running: studioRunning() && !studioControlsBusy(),
     audioRunning: studioRunning() && (!studioControlsBusy() || state.transitionLoading),
     playing: state.playing,
@@ -2378,7 +2382,7 @@ $('export-form').addEventListener('submit', async (event) => {
         : {}),
       message: desktop
         ? 'Desktop app exported. Save slots stay on this device under the app identifier.'
-        : 'Ready to serve on a static host. Open ?play=1 to play.',
+        : 'Ready to serve on a static host. Open index.html to play.',
     });
     record('export', result.output);
     notify(
@@ -2747,6 +2751,9 @@ function animate(now) {
             else state.renderer.set_scene_camera(live());
           }
           frame.camera_ms = performance.now() - cameraStarted;
+          state.presentationAlpha = alpha;
+          if (state.playing && state.hostSnapshot)
+            gameHost.renderUi(state.hostSnapshot.scene, live(), alpha);
           const renderStarted = performance.now();
           drawSubmitted(live(), alpha);
           frame.render_submit_ms = performance.now() - renderStarted;
@@ -2905,6 +2912,7 @@ $('component-json-form').addEventListener('submit', async (event) => {
 });
 // Save slots and prefab operations reuse the validated runtime/project contracts.
 async function saveGame(slot = 'quick') {
+  gameHost.clearInput();
   if (!state.playing) throw new Error('Start the game before saving.');
   const json = profiler.span('save.serialize', () => state.game.save_game(slot));
   const result = await profiler.spanAsync('save.storage', () => state.saves.write(slot, json));
@@ -2932,7 +2940,7 @@ async function loadGameJson(json, checkpoint = false, preparationHash = null) {
     if (checkpoint) {
       candidate = profiler.span(
         'load.candidate_construct',
-        () => new WasmSimulation(owner.scene_json(), 17),
+        () => new WasmSimulation(owner.scene_json(), 1),
       );
       profiler.span('load.restore', () => candidate.restore_checkpoint(json));
     } else if (preparationHash !== null) {
@@ -3289,7 +3297,9 @@ async function boot() {
     $('renderer-label').textContent = backend.toUpperCase();
     $('backend-status').textContent = backend;
     let loadedScene;
-    if (!playMode || query.has('scene')) {
+    {
+      // Connected play-only views still select the project's entry scene. Static
+      // previews fall back below when no project service is available.
       try {
         state.project = await api('/api/project');
         state.connected = true;

@@ -84,6 +84,12 @@ Sensor events describe overlap at completed tick boundaries. They are not contin
 trigger sweeps: a sufficiently fast character can cross a thin sensor between two
 ticks without an enter/exit event. Use suitably sized triggers for the configured speed.
 
+Ordinary kinematic bodies also enable kinematic/fixed and kinematic/kinematic
+sensor pairs. Published pair IDs are sorted lexicographically; neither endpoint
+is implicitly “the sensor.” The diagnostic event ring retains only 256 events
+across ticks. Filter its tick and both endpoints when inspecting it; use explicit
+queries or producer-owned state when gameplay requires lossless delivery.
+
 Default controller settings are 12 m/s planar speed, 7 m/s jump speed, 20 m/s²
 downward gravity, 50 m/s terminal fall speed, a 45-degree walkable slope, 0.3-meter
 autostep, 0.15-meter downward ground snap, and 0.02-meter skin. Controller gravity is
@@ -95,7 +101,7 @@ or snap to zero disables that behavior.
 Sweeps exclude the character itself and all sensors. Characters resolve in stable
 entity-ID order and later sweeps see the earlier characters' resolved positions.
 This is deterministic priority, not a symmetric crowd solver. There are at most
-64 controllers and 2,048 total bodies. Dynamic bodies can obstruct movement; there is
+128 controllers and 2,048 total bodies. Dynamic bodies can obstruct movement; there is
 optional bounded virtual-mass pushing as described below. Moving kinematic obstacles use Rapier's
 contact/friction behavior, rather than an authored platform attachment system.
 

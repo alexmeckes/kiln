@@ -30,14 +30,13 @@ pub(super) fn initial_state(
 fn ensure_state(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     let source = world
         .get::<ParticleEmitter>(id)
-        .ok_or("Entity has no particle emitter")?
-        .clone();
+        .ok_or("Entity has no particle emitter")?;
     if world.get::<ParticleState>(id).is_none() {
-        let mut state = initial_state(&source, 0)?;
+        let mut state = initial_state(source, 0)?;
         if source.autoplay && source.burst > 0 {
             state.pending.push(ParticleBurst {
                 count: source.burst,
-                birth_frame: birth_frame(world, id, &source, None)?,
+                birth_frame: birth_frame(world, id, source, None)?,
             });
         }
         world.insert(id, state)?;
@@ -81,29 +80,47 @@ pub fn emit_particles(
     count: u32,
     world_position: Option<[f32; 3]>,
 ) -> Result<(), String> {
+    if try_emit_particles(world, id, count, world_position)? {
+        Ok(())
+    } else {
+        Err("Particle pending commands exceed 32 bursts or 8192 requested particles".into())
+    }
+}
+
+/// Queue a visual burst if capacity permits. `false` is ordinary overload, not
+/// a system failure. Invalid arguments/state still return an error. A rejected
+/// burst consumes neither sampler serials nor simulation clocks.
+pub fn try_emit_particles(
+    world: &mut EngineWorld,
+    id: &str,
+    count: u32,
+    world_position: Option<[f32; 3]>,
+) -> Result<bool, String> {
     if count == 0 || count > MAX_WORLD_PARTICLES {
         return Err("Particle burst count must be 1..8192".into());
     }
     let source = world
         .get::<ParticleEmitter>(id)
-        .ok_or("Entity has no particle emitter")?
-        .clone();
-    let frame = birth_frame(world, id, &source, world_position)?;
+        .ok_or("Entity has no particle emitter")?;
+    let frame = birth_frame(world, id, source, world_position)?;
     ensure_state(world, id)?;
-    let mut state = world.get::<ParticleState>(id).unwrap().clone();
+    let state = world.get::<ParticleState>(id).unwrap();
+    // Validate the retained state before mutation. Appending a bounded,
+    // validated frame and setting `playing` cannot invalidate any other field;
+    // there is no need to clone/serialize every live particle for this command.
+    validation::validate_particle_state(state)?;
     if state.pending.len() >= MAX_PARTICLE_BURSTS
         || state.pending.iter().map(|b| b.count).sum::<u32>() + count > MAX_WORLD_PARTICLES
     {
-        return Err(
-            "Particle pending commands exceed 32 bursts or 8192 requested particles".into(),
-        );
+        return Ok(false);
     }
+    let state = world.get_mut::<ParticleState>(id).unwrap();
     state.playing = true;
     state.pending.push(ParticleBurst {
         count,
         birth_frame: frame,
     });
-    world.insert(id, state)
+    Ok(true)
 }
 pub fn play_particles(world: &mut EngineWorld, id: &str) -> Result<(), String> {
     ensure_state(world, id)?;

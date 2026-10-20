@@ -7,7 +7,7 @@ mod widgets;
 use engine_features::{
     UiControl, UiControlSample, UiElement, UiInputSample, UiLayout, UiLayoutReport,
     UiLayoutRequest, UiResolvedElement, UiState, UiText, UiTextReport, UiWidget,
-    map_world_ui_input, measure_ui_text, resolve_world_ui_layout, ui_font_bytes,
+    map_world_ui_input, measure_ui_text, ui_font_bytes,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use ttf_parser::{Face, OutlineBuilder, Tag};
@@ -60,6 +60,7 @@ pub struct NativeUi {
     widgets: widgets::Widgets,
     shortcut: [bool; 4],
     frame: NativeUiFrame,
+    world_projections: engine_features::UiWorldProjections,
     scroll: BTreeMap<String, [f32; 2]>,
     focused: Option<String>,
     painted_focus: Option<String>,
@@ -94,6 +95,7 @@ impl NativeUi {
                     diagnostics: Vec::new(),
                 },
             },
+            world_projections: BTreeMap::new(),
             scroll: BTreeMap::new(),
             focused: None,
             painted_focus: None,
@@ -167,6 +169,16 @@ impl NativeUi {
         height: u32,
         images: &NativeUiImages,
     ) -> Result<&NativeUiFrame, String> {
+        self.render_with_projected_images(world, width, height, images, &BTreeMap::new())
+    }
+    pub fn render_with_projected_images(
+        &mut self,
+        world: &EngineWorld,
+        width: u32,
+        height: u32,
+        images: &NativeUiImages,
+        projections: &engine_features::UiWorldProjections,
+    ) -> Result<&NativeUiFrame, String> {
         Self::validate(world)?;
         if width == 0
             || height == 0
@@ -181,13 +193,15 @@ impl NativeUi {
                 .get::<UiLayout>(id)
                 .is_some_and(|layout| layout.overflow == engine_features::UiOverflow::Scroll)
         });
-        let report = resolve_world_ui_layout(
+        let report = engine_features::resolve_world_ui_layout_projected(
             world,
             &UiLayoutRequest {
                 viewport: [width as f32, height as f32],
                 scroll: self.scroll.clone(),
             },
+            projections,
         )?;
+        self.world_projections = projections.clone();
         // The solver can clamp offsets after a resize or content change. Keep
         // the event accumulator aligned with the last admitted layout.
         for (id, offset) in &mut self.scroll {
@@ -388,6 +402,14 @@ impl NativeUi {
                     continue;
                 }
                 canvas.rect(node.resolved.rect, node.resolved.clip, node.ui.background);
+                if let Some(progress) = &node.resolved.progress {
+                    let [x, y, w, h] = progress.rect;
+                    canvas.rect(
+                        [node.resolved.rect[0] + x, node.resolved.rect[1] + y, w, h],
+                        node.resolved.clip,
+                        progress.color,
+                    );
+                }
                 if let Some(image) = &node.resolved.image {
                     canvas.image(
                         image,
@@ -810,12 +832,13 @@ impl NativeUi {
 
     pub fn take_input(&mut self, world: &EngineWorld) -> Result<InputState, String> {
         if !world.query::<UiWidget>().is_empty() {
-            let layout = resolve_world_ui_layout(
+            let layout = engine_features::resolve_world_ui_layout_projected(
                 world,
                 &UiLayoutRequest {
                     viewport: self.frame.layout.viewport,
                     scroll: self.scroll.clone(),
                 },
+                &self.world_projections,
             )?;
             self.widgets.reconcile(world, &layout);
         } else {
@@ -830,7 +853,7 @@ impl NativeUi {
             || self.key_owner.is_some()
             || !self.touches.is_empty()
         {
-            let current = resolve_world_ui_layout(
+            let current = engine_features::resolve_world_ui_layout_projected(
                 world,
                 &UiLayoutRequest {
                     viewport: self.frame.layout.viewport,
@@ -845,6 +868,7 @@ impl NativeUi {
                         .map(|(id, offset)| (id.clone(), *offset))
                         .collect(),
                 },
+                &self.world_projections,
             )?;
             let eligible = |id: &String| {
                 self.nodes.get(id).is_some_and(|old| {
@@ -1061,7 +1085,9 @@ impl Canvas<'_> {
                     let offset = ((sy.min(image.height - 1) * image.width
                         + sx.min(image.width - 1))
                         * 4) as usize;
-                    let color = std::array::from_fn(|i| image.rgba[offset + i] as f32 / 255.);
+                    let color = std::array::from_fn(|i| {
+                        image.rgba[offset + i] as f32 / 255. * report.tint[i]
+                    });
                     let coverage = ((px as f32 + 1.)
                         .min(rect[0] + rect[2])
                         .min(clip[0] + clip[2])
@@ -1304,6 +1330,7 @@ impl OutlineBuilder for Outline {
 mod tests {
     use super::*;
     use engine_core::EngineBuilder;
+    use engine_features::resolve_world_ui_layout;
     use engine_features::{FeaturesPlugin, UI, UI_LAYOUT, UI_TEXT};
     use serde_json::json;
     const BUTTON: &str = "d2000000-0000-4000-8000-000000000001";
@@ -1428,6 +1455,40 @@ mod tests {
         assert!(ui.take_input(engine.world()).unwrap().actions.is_empty());
         assert_eq!(engine.checkpoint().unwrap(), checkpoint);
     }
+    #[test]
+    fn progress_fill_paints_shared_rectangle_without_changing_checkpoint() {
+        let engine = engine()
+            .edited_candidate(|world| {
+                let ui = world.get_mut::<UiElement>(BUTTON).unwrap();
+                ui.text.clear();
+                ui.background = [0., 0., 1., 1.];
+                world.insert(
+                    BUTTON,
+                    UiState {
+                        text: String::new(),
+                        visible: true,
+                    },
+                )?;
+                world.insert(
+                    BUTTON,
+                    engine_features::UiProgress {
+                        value: 0.5,
+                        color: [1., 0., 0., 1.],
+                        ..Default::default()
+                    },
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let before = engine.checkpoint().unwrap();
+        let mut ui = NativeUi::new();
+        let frame = ui.render(engine.world(), 320, 180).unwrap();
+        let pixel = |x: usize, y: usize| &frame.rgba[(y * 320 + x) * 4..(y * 320 + x) * 4 + 4];
+        assert_eq!(pixel(20, 20), [255, 0, 0, 255]);
+        assert_eq!(pixel(120, 20), [0, 0, 255, 255]);
+        assert_eq!(engine.checkpoint().unwrap(), before);
+    }
+
     #[test]
     fn pixels_and_hits_share_clipping_and_overlay_has_hard_bounds() {
         let engine = engine();

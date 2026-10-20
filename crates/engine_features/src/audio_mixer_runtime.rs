@@ -1,12 +1,62 @@
 //! Commands and fixed-tick state transitions; device projection lives separately.
 use super::{
-    AudioBusState, AudioDecision, AudioDecisionReason, AudioFade, AudioMixer, AudioMixerState,
-    AudioPlayOptions, AudioVoice, MAX_AUDIO_DECISIONS, MAX_AUDIO_DURATION, MusicState,
-    MusicTransition, SoundCue, audio_mixer_source_hash, validate_audio_mixer, validate_world,
-    validation,
+    AudioBusState, AudioCueAdmission, AudioDecision, AudioDecisionReason, AudioFade, AudioMixer,
+    AudioMixerState, AudioPlayOptions, AudioVoice, MAX_AUDIO_DECISIONS, MAX_AUDIO_DURATION,
+    MusicState, MusicTransition, SoundCue, audio_mixer_source_hash, validate_audio_mixer,
+    validate_world, validation,
 };
 use engine_core::{EngineWorld, MAX_TICK, TickContext};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::ops::Deref;
+use std::sync::Arc;
+
+/// One immutable source admission, never checkpoint authority. Exact typed
+/// source equality guards reuse; a restored world starts with an empty cache.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub(super) struct AudioSourceCache {
+    #[serde(skip)]
+    source: Option<Arc<AdmittedMixer>>,
+}
+struct AdmittedMixer {
+    source: AudioMixer,
+    hash: String,
+}
+impl Deref for AdmittedMixer {
+    type Target = AudioMixer;
+    fn deref(&self) -> &Self::Target {
+        &self.source
+    }
+}
+impl AdmittedMixer {
+    fn validate(&self, state: &AudioMixerState) -> Result<(), String> {
+        validation::validate_admitted_pair(&self.source, &self.hash, state)
+    }
+}
+fn admitted_source(world: &EngineWorld, id: &str) -> Result<Arc<AdmittedMixer>, String> {
+    let source = world
+        .get::<AudioMixer>(id)
+        .ok_or("Entity has no audio mixer")?;
+    if let Some(cached) = world
+        .resource::<AudioSourceCache>()
+        .and_then(|c| c.source.as_ref())
+        && cached.source == *source
+    {
+        return Ok(Arc::clone(cached));
+    }
+    validate_audio_mixer(source)?;
+    Ok(Arc::new(AdmittedMixer {
+        hash: audio_mixer_source_hash(source)?,
+        source: source.clone(),
+    }))
+}
+pub(super) fn validate_runtime_pair(
+    world: &EngineWorld,
+    id: &str,
+    state: &AudioMixerState,
+) -> Result<(), String> {
+    admitted_source(world, id)?.validate(state)
+}
 
 fn next_safe_counter(value: u64) -> Result<u64, String> {
     value
@@ -137,39 +187,62 @@ fn initial_state(source: &AudioMixer) -> Result<AudioMixerState, String> {
     Ok(state)
 }
 fn load_validated_mixer(
-    world: &EngineWorld,
+    world: &mut EngineWorld,
     id: &str,
-) -> Result<(AudioMixer, AudioMixerState), String> {
+) -> Result<(Arc<AdmittedMixer>, AudioMixerState), String> {
     // Commands mutate this detached candidate. Validation and publication happen
     // together below, so an error cannot leak a partially updated mixer state.
-    let source = world
-        .get::<AudioMixer>(id)
-        .ok_or("Entity has no audio mixer")?
-        .clone();
-    validate_audio_mixer(&source)?;
+    let source = admitted_source(world, id)?;
     let state = match world.get::<AudioMixerState>(id) {
         Some(s) => s.clone(),
         None => initial_state(&source)?,
     };
-    validation::validate_pair(&source, &state)?;
+    source.validate(&state)?;
+    world
+        .resource_mut::<AudioSourceCache>()
+        .ok_or("Missing audio source admission cache")?
+        .source = Some(Arc::clone(&source));
     Ok((source, state))
 }
 fn publish_validated_state(
     world: &mut EngineWorld,
     id: &str,
-    source: &AudioMixer,
+    source: &AdmittedMixer,
     state: AudioMixerState,
 ) -> Result<(), String> {
-    validation::validate_pair(source, &state)?;
-    world.insert(id, state)
+    source.validate(&state)?;
+    // The same complete typed validator just ran. Avoid a second JSON encoding
+    // on an existing runtime component; initial insertion still uses the registry.
+    if let Some(current) = world.get_mut::<AudioMixerState>(id) {
+        *current = state;
+        Ok(())
+    } else {
+        world.insert(id, state)
+    }
 }
-pub fn play_cue(
-    world: &mut EngineWorld,
+/// Observe the exact current admission policy without consuming a request,
+/// variation counter, voice or diagnostic event. This is not a reservation.
+pub fn inspect_audio_cue(
+    world: &EngineWorld,
     id: &str,
     cue_name: &str,
-    options: AudioPlayOptions,
-) -> Result<AudioDecision, String> {
-    let (source, mut state) = load_validated_mixer(world, id)?;
+    options: &AudioPlayOptions,
+) -> Result<AudioCueAdmission, String> {
+    let source = admitted_source(world, id)?;
+    let state = match world.get::<AudioMixerState>(id) {
+        Some(state) => std::borrow::Cow::Borrowed(state),
+        None => std::borrow::Cow::Owned(initial_state(&source)?),
+    };
+    source.validate(&state)?;
+    admission(&source, &state, cue_name, options)
+}
+
+fn admission(
+    source: &AudioMixer,
+    state: &AudioMixerState,
+    cue_name: &str,
+    options: &AudioPlayOptions,
+) -> Result<AudioCueAdmission, String> {
     let cue = source.cues.get(cue_name).ok_or("Unknown sound cue")?;
     if !validation::gain(options.gain)
         || !validation::position(&options.position)
@@ -180,13 +253,9 @@ pub fn play_cue(
                 .into(),
         );
     }
-    state.request_counter = next_safe_counter(state.request_counter)?;
-    let mut decision = AudioDecision {
-        request: state.request_counter,
-        clock: state.clock,
-        cue: cue_name.into(),
+    next_safe_counter(state.request_counter)?;
+    let mut decision = AudioCueAdmission {
         reason: AudioDecisionReason::Accepted,
-        voice: None,
         stolen_voice: None,
     };
     if state
@@ -213,17 +282,41 @@ pub fn play_cue(
             .min_by_key(|v| (source.cues[&v.cue].priority, v.id))
             .map(|v| v.id);
         if let Some(victim) = victim {
-            state.voices.retain(|v| v.id != victim);
             decision.reason = AudioDecisionReason::Stolen;
             decision.stolen_voice = Some(victim);
         } else {
             decision.reason = AudioDecisionReason::VoiceLimit;
         }
     }
-    if matches!(
-        decision.reason,
-        AudioDecisionReason::Accepted | AudioDecisionReason::Stolen
-    ) {
+    if decision.accepted() {
+        next_safe_counter(state.next_voice_id)?;
+    }
+    Ok(decision)
+}
+
+pub fn play_cue(
+    world: &mut EngineWorld,
+    id: &str,
+    cue_name: &str,
+    options: AudioPlayOptions,
+) -> Result<AudioDecision, String> {
+    let (source, mut state) = load_validated_mixer(world, id)?;
+    let allowed = admission(&source, &state, cue_name, &options)?;
+    let accepted = allowed.accepted();
+    state.request_counter = next_safe_counter(state.request_counter)?;
+    let mut decision = AudioDecision {
+        request: state.request_counter,
+        clock: state.clock,
+        cue: cue_name.into(),
+        reason: allowed.reason,
+        voice: None,
+        stolen_voice: allowed.stolen_voice,
+    };
+    if let Some(victim) = decision.stolen_voice {
+        state.voices.retain(|v| v.id != victim);
+    }
+    if accepted {
+        let cue = &source.cues[cue_name];
         let (variant, random_gain) = variation(source.seed, state.request_counter, cue);
         let voice_id = state.next_voice_id;
         state.next_voice_id = next_safe_counter(voice_id)?;

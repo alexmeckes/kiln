@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tao::{
-    event::{ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{DeviceEvent, ElementState, Event, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ControlFlow, EventLoop},
     window::{Window, WindowBuilder},
 };
@@ -26,6 +26,25 @@ const FIXED_DT: f64 = 1. / engine_core::TICK_HZ as f64;
 // framebuffer dimensions remain independent, including Retina/HiDPI displays.
 const MAX_LOGICAL_WINDOW_SIDE: u32 = 2896;
 const MAX_TRACE_BYTES: usize = 32 * 1024 * 1024;
+
+// Tao's positive Y means away/up; DOM and UI scroll offsets increase downwards.
+// Normalize before both UI routing and gameplay mapping, once per event.
+fn logical_wheel(delta: MouseScrollDelta, scale: f64) -> [f32; 2] {
+    let value = match delta {
+        MouseScrollDelta::LineDelta(x, y) => [x * 24., -y * 24.],
+        MouseScrollDelta::PixelDelta(point) => {
+            [(point.x / scale) as f32, (-point.y / scale) as f32]
+        }
+        _ => [0.; 2],
+    };
+    value.map(|v| {
+        if v.is_finite() {
+            v.clamp(-10000., 10000.)
+        } else {
+            0.
+        }
+    })
+}
 
 fn accepts_window_event(scripted: bool, event: &WindowEvent<'_>) -> bool {
     // A proof tape exclusively owns gameplay input. Ambient typing or pointer
@@ -58,6 +77,20 @@ enum Operation {
     },
     Button {
         down: bool,
+    },
+    /// Scripted Tao wheel observations: positive Y is away/up, as on the OS path.
+    Wheel {
+        delta: [f32; 2],
+        #[serde(default)]
+        lines: bool,
+    },
+    /// Scripted relative device observations; ignored without captured ownership.
+    RelativeMotion {
+        delta: [f32; 2],
+    },
+    /// Lifecycle observation injected by the native acceptance harness.
+    Focus {
+        focused: bool,
     },
     Step,
     Text {
@@ -102,6 +135,32 @@ enum CameraPlacement {
 /// Startup, restored saves and world transitions use identical device admission.
 /// The UI and audio projections remain detached until the runtime accepts the
 /// candidate. Rendering checks may warm immutable GPU caches but never step it.
+pub(super) fn world_ui_projections(
+    renderer: &SceneRenderer,
+    engine: &Engine,
+    matrices: Option<&engine_runtime::presentation::PresentationMatrices>,
+) -> Result<engine_features::UiWorldProjections> {
+    let points = engine_features::ui_world_anchor_points(engine.world(), matrices)?;
+    let present: Vec<_> = points
+        .iter()
+        .filter_map(|(id, point)| point.map(|point| (id, point)))
+        .collect();
+    let mut projections: engine_features::UiWorldProjections =
+        points.keys().map(|id| (id.clone(), None)).collect();
+    if !present.is_empty() {
+        let input: Vec<_> = present.iter().map(|(_, point)| point).collect();
+        let projected: Vec<Option<[f32; 3]>> = serde_json::from_str(
+            &renderer
+                .project_world_points(&serde_json::to_string(&input).map_err(|e| e.to_string())?)?,
+        )
+        .map_err(|e| e.to_string())?;
+        for ((id, _), point) in present.into_iter().zip(projected) {
+            projections.insert(id.clone(), point.map(|p| [p[0], p[1]]));
+        }
+    }
+    Ok(projections)
+}
+
 fn prepare_devices(
     renderer: &mut SceneRenderer,
     audio: &NativeAudio,
@@ -129,7 +188,16 @@ fn prepare_devices(
     }
     renderer.validate_particle_mesh_assets(&engine_features::particle_mesh_ids(engine.world()))?;
     let mut ui = NativeUi::new();
-    let frame = ui.render_with_images(engine.world(), size[0], size[1], images)?;
+    let previous_camera = renderer.camera_json();
+    renderer.set_scene_camera(
+        engine.presentation_ref(),
+        engine_features::follow_camera_view(engine.world())?,
+    );
+    let projected = world_ui_projections(renderer, engine, None);
+    renderer.set_camera(&previous_camera)?;
+    let projections = projected?;
+    let frame =
+        ui.render_with_projected_images(engine.world(), size[0], size[1], images, &projections)?;
     pollster::block_on(renderer.prepare_scene_render_pipeline(engine.presentation_ref())?)?;
 
     // A failed manual load must not leave the active game's device camera aimed
@@ -175,6 +243,8 @@ struct Player {
     pending: Option<PendingAdmission>,
     pending_record: Option<Value>,
     runtime: PlayerRuntime,
+    presentation: engine_runtime::presentation::PresentationHistory,
+    presentation_alpha: f32,
     renderer: SceneRenderer,
     audio: NativeAudio,
     ui: NativeUi,
@@ -184,6 +254,8 @@ struct Player {
     size: [u32; 2],
     pointer: [f32; 2],
     pointer_seen: bool,
+    pointer_motion_origin: Option<[f32; 2]>,
+    pointer_locked: bool,
     scale: f64,
     shift: [bool; 2],
     focused: bool,
@@ -220,11 +292,22 @@ impl Player {
             .sync(self.runtime.engine().world(), FIXED_DT, self.audio_paused())
     }
 
-    fn reset_capture(&mut self) {
+    fn reset_pointer_device(&mut self) {
+        if self.pointer_locked {
+            self.pointer_seen = false;
+        }
+        self.pointer_locked = false;
+        self.pointer_motion_origin = None;
         self.input.reset();
+        self.input
+            .set_keyboard_captured(self.ui.focused().is_some());
+        self.shift = [false; 2];
+    }
+
+    fn reset_capture(&mut self) {
+        self.reset_pointer_device();
         self.ui.clear_input();
         self.input.set_keyboard_captured(false);
-        self.shift = [false; 2];
     }
 
     fn record(&mut self, operation: Value) -> Result<()> {
@@ -249,11 +332,6 @@ impl Player {
     }
 
     fn refresh_pointer_world(&mut self) -> Result<()> {
-        let engine = self.runtime.engine();
-        self.renderer.set_scene_camera(
-            engine.presentation_ref(),
-            engine_features::follow_camera_view(engine.world())?,
-        );
         let available = self.pointer_seen
             && self.focused
             && self.visible
@@ -262,7 +340,7 @@ impl Player {
             && self.pointer[1] >= 0.
             && self.pointer[0] < self.size[0] as f32
             && self.pointer[1] < self.size[1] as f32;
-        let point = if available {
+        let point = if available && self.renderer.is_camera_2d() {
             self.renderer
                 .screen_to_world_2d(
                     self.pointer[0] / self.size[0] as f32,
@@ -283,7 +361,16 @@ impl Player {
         };
         // A failed/nonplanar projection explicitly releases the old observation.
         // Recompute even without CursorMoved: the camera can move every tick.
-        self.input.pointer_world(point)
+        self.input.pointer_world(point)?;
+        let ray = if available {
+            self.renderer.pointer_ray(
+                self.pointer[0] / self.size[0] as f32,
+                self.pointer[1] / self.size[1] as f32,
+            )?
+        } else {
+            None
+        };
+        self.input.pointer_ray(ray)
     }
 
     fn step(&mut self, record: bool) -> Result<()> {
@@ -301,6 +388,7 @@ impl Player {
         if !skipped {
             self.runtime.step(mapped.clone())?;
             self.activate_pending_world()?;
+            self.presentation.observe(self.runtime.engine());
         }
         if self.pending.is_none()
             && engine_features::needs_chunk_pages(self.runtime.engine().world())?
@@ -592,6 +680,9 @@ impl Player {
     }
 
     fn accept_devices(&mut self, devices: PreparedDevices, camera: CameraPlacement) -> Result<()> {
+        self.presentation.set_enabled(true, self.runtime.engine());
+        self.presentation.snap(self.runtime.engine());
+        self.presentation_alpha = 1.;
         self.ui = devices.ui;
         self.audio.reset()?;
         self.audio.commit(devices.audio)?;
@@ -702,6 +793,7 @@ impl Player {
                 }
             }
             Operation::Save => {
+                self.reset_capture();
                 self.runtime.write_slot(&self.store, &self.app_id)?;
                 if record {
                     self.record(json!({"op":"save"}))?;
@@ -753,6 +845,9 @@ impl Player {
     }
 
     fn key(&mut self, code: &str, down: bool, repeat: bool) -> Result<()> {
+        if code == "Escape" && down && !repeat {
+            self.reset_capture();
+        }
         if code == "Escape" && down && !repeat && self.pending.is_some() {
             return self.cancel_admission();
         }
@@ -826,27 +921,32 @@ impl Player {
     }
 
     fn pointer(&mut self, position: [f32; 2]) -> Result<()> {
+        if self.pointer_locked {
+            return Ok(());
+        }
         if position.iter().any(|value| !value.is_finite()) {
             return Err("Native pointer coordinates must be finite".into());
         }
-        let delta = [position[0] - self.pointer[0], position[1] - self.pointer[1]];
-        if self.pointer_seen && !self.ui.pointer_captured() {
-            self.input.motion(delta)?;
+        let motion_available = self.focused && self.visible && !self.ui.pointer_captured();
+        if let Some(previous) = self.pointer_motion_origin.filter(|_| motion_available) {
+            self.input
+                .motion([position[0] - previous[0], position[1] - previous[1]])?;
         }
+        self.pointer_motion_origin = motion_available.then_some(position);
         self.pointer = position;
         self.pointer_seen = true;
         self.ui.pointer_move(position);
         Ok(())
     }
 
-    fn button(&mut self, button: u8, down: bool) -> Result<()> {
+    fn button(&mut self, button: u8, down: bool) -> Result<bool> {
         let captured = button == 0 && self.ui.pointer_button(down);
         self.input
             .set_keyboard_captured(self.ui.focused().is_some());
         if !captured || !down {
             self.input.mouse_button(button, down)?;
         }
-        Ok(())
+        Ok(captured)
     }
 
     fn resize(&mut self, width: u32, height: u32) -> Result<()> {
@@ -872,20 +972,27 @@ impl Player {
     fn draw(&mut self) -> Result<()> {
         let engine = self.runtime.engine();
         NativeInput::validate(engine.world())?;
-        let frame = self.ui.render_with_images(
+        let has_anchors = !engine
+            .world()
+            .query::<engine_features::UiWorldAnchor>()
+            .is_empty();
+        let sample = self
+            .presentation
+            .sample(engine, self.presentation_alpha, has_anchors)?;
+        let camera = self.presentation.camera(engine, self.presentation_alpha)?;
+        self.renderer.set_scene_camera(&sample.entities, camera);
+        let projections = world_ui_projections(&self.renderer, engine, sample.matrices.as_ref())?;
+        let frame = self.ui.render_with_projected_images(
             engine.world(),
             self.size[0],
             self.size[1],
             &self.resources.ui_images,
+            &projections,
         )?;
         self.renderer
             .set_ui_overlay(frame.width, frame.height, &frame.rgba)?;
         self.input
             .set_keyboard_captured(self.ui.focused().is_some());
-        self.renderer.set_scene_camera(
-            engine.presentation_ref(),
-            engine_features::follow_camera_view(engine.world())?,
-        );
         self.renderer.set_presentation_time(
             (engine.tick() % 60_000_000) as f32 / engine_core::TICK_HZ as f32,
         )?;
@@ -899,7 +1006,7 @@ impl Player {
             )?;
         }
         self.renderer.draw_entities_with_trails(
-            engine.presentation_ref(),
+            &sample.entities,
             &engine_features::extract_particles(engine.world())?,
             &engine_features::extract_trails(engine.world())?,
         )
@@ -931,6 +1038,9 @@ struct HostLoop {
     accumulator: Duration,
     frames: u64,
     max_backlog_seconds: f64,
+    cursor_grabbed: bool,
+    pointer_lock_acquisitions: u64,
+    pointer_lock_releases: u64,
 }
 
 impl HostLoop {
@@ -952,18 +1062,102 @@ impl HostLoop {
         self.accumulator = Duration::ZERO;
     }
 
+    fn pointer_lock_allowed(&self) -> bool {
+        self.player.focused
+            && self.player.visible
+            && !self.player.paused()
+            && self.player.pending.is_none()
+            && !self.player.ui.pointer_captured()
+            && self.player.ui.focused().is_none()
+            && self
+                .player
+                .runtime
+                .engine()
+                .world()
+                .query::<engine_features::InputMap>()
+                .iter()
+                .any(|id| {
+                    self.player
+                        .runtime
+                        .engine()
+                        .world()
+                        .get::<engine_features::InputMap>(id)
+                        .is_some_and(|map| map.pointer_lock)
+                })
+    }
+
+    fn pointer_button(&mut self, button: u8, down: bool, window: &Window) -> Result<()> {
+        let captured = self.player.button(button, down)?;
+        if button == 0
+            && down
+            && !captured
+            && !self.player.pointer_locked
+            && self.pointer_lock_allowed()
+        {
+            // OS capture is requested only by a primary-button gesture. Refusal
+            // leaves ordinary input usable and does not quarantine simulation.
+            match window.set_cursor_grab(true) {
+                Ok(()) => {
+                    self.player.reset_capture();
+                    self.player.pointer_locked = true;
+                    self.player.pointer = [
+                        self.player.size[0] as f32 * 0.5,
+                        self.player.size[1] as f32 * 0.5,
+                    ];
+                    self.player.pointer_seen = true;
+                    self.cursor_grabbed = true;
+                    self.pointer_lock_acquisitions += 1;
+                    window.set_cursor_visible(false);
+                }
+                Err(error) => eprintln!("Native pointer capture refused: {error}"),
+            }
+        }
+        Ok(())
+    }
+
+    fn relative_motion(&mut self, delta: [f32; 2]) -> Result<()> {
+        if self.player.pointer_locked && self.pointer_lock_allowed() {
+            // Tao relative units are unspecified; do not divide these device
+            // deltas by display density or pretend they are physical pixels.
+            self.player.input.motion(delta)?;
+        }
+        Ok(())
+    }
+
+    fn sync_pointer_lock(&mut self, window: &Window) -> Result<()> {
+        if self.player.pointer_locked && !self.pointer_lock_allowed() {
+            self.player.reset_pointer_device();
+        }
+        if self.cursor_grabbed && !self.player.pointer_locked {
+            // All reset paths (pause, focus, save/load, scene/device replacement)
+            // revoke desired ownership. The event-loop device adapter releases it.
+            window.set_cursor_visible(true);
+            window
+                .set_cursor_grab(false)
+                .map_err(|error| error.to_string())?;
+            self.cursor_grabbed = false;
+            self.pointer_lock_releases += 1;
+        }
+        Ok(())
+    }
+
+    fn focus(&mut self, focused: bool) -> Result<()> {
+        if focused != self.player.focused {
+            self.player.focused = focused;
+            self.player.reset_capture();
+            self.reset_clock(Instant::now());
+            self.player.sync_audio()?;
+        }
+        Ok(())
+    }
+
     fn window_event(&mut self, event: WindowEvent<'_>, window: &Window) -> Result<bool> {
         if !accepts_window_event(self.script.is_some(), &event) {
             return Ok(false);
         }
         match event {
             WindowEvent::CloseRequested => return Ok(true),
-            WindowEvent::Focused(focused) if focused != self.player.focused => {
-                self.player.focused = focused;
-                self.player.reset_capture();
-                self.reset_clock(Instant::now());
-                self.player.sync_audio()?;
-            }
+            WindowEvent::Focused(focused) => self.focus(focused)?,
             WindowEvent::Resized(size) => {
                 self.player.scale = window.scale_factor();
                 self.player.resize(size.width, size.height)?;
@@ -1005,9 +1199,11 @@ impl HostLoop {
                 (position.x / self.player.scale) as f32,
                 (position.y / self.player.scale) as f32,
             ])?,
-            WindowEvent::CursorLeft { .. } => {
+            WindowEvent::CursorLeft { .. } if !self.player.pointer_locked => {
                 self.player.pointer_seen = false;
+                self.player.pointer_motion_origin = None;
                 self.player.input.pointer_world(None)?;
+                self.player.input.pointer_ray(None)?;
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 self.player.physical_clicks += 1;
@@ -1017,17 +1213,10 @@ impl HostLoop {
                     MouseButton::Middle => 1,
                     _ => return Ok(false),
                 };
-                self.player.button(button, state == ElementState::Pressed)?;
+                self.pointer_button(button, state == ElementState::Pressed, window)?;
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let [x, y] = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => [x * 24., y * 24.],
-                    MouseScrollDelta::PixelDelta(point) => [
-                        (point.x / self.player.scale) as f32,
-                        (point.y / self.player.scale) as f32,
-                    ],
-                    _ => return Ok(false),
-                };
+                let [x, y] = logical_wheel(delta, self.player.scale);
                 if !self.player.ui.scroll([x, y]) {
                     self.player.input.wheel(y)?;
                 }
@@ -1053,7 +1242,27 @@ impl HostLoop {
         match operation {
             Operation::Key { code, down, repeat } => self.player.key(&code, down, repeat),
             Operation::Pointer { x, y } => self.player.pointer([x, y]),
-            Operation::Button { down } => self.player.button(0, down),
+            Operation::Button { down } => self.pointer_button(0, down, window),
+            Operation::RelativeMotion { delta } => self.relative_motion(delta),
+            Operation::Focus { focused } => self.focus(focused),
+            Operation::Wheel { delta, lines } => {
+                if delta.iter().any(|value| !value.is_finite()) {
+                    return Err("Scripted wheel must be finite".into());
+                }
+                let observed = if lines {
+                    MouseScrollDelta::LineDelta(delta[0], delta[1])
+                } else {
+                    MouseScrollDelta::PixelDelta(tao::dpi::PhysicalPosition::new(
+                        f64::from(delta[0]) * self.player.scale,
+                        f64::from(delta[1]) * self.player.scale,
+                    ))
+                };
+                let logical = logical_wheel(observed, self.player.scale);
+                if !self.player.ui.scroll(logical) {
+                    self.player.input.wheel(logical[1])?;
+                }
+                Ok(())
+            }
             Operation::Text { text } => {
                 if text.len() > 8192 {
                     return Err("Scripted UI text exceeds 8192 bytes".into());
@@ -1149,6 +1358,11 @@ impl HostLoop {
             window.set_ime_position(tao::dpi::LogicalPosition::new(f64::from(x), f64::from(y)));
         }
         if self.player.visible && !matches!(self.player.pending, Some(PendingAdmission::Active)) {
+            self.player.presentation_alpha = if self.script.is_none() && !self.player.paused() {
+                (self.accumulator.as_secs_f64() / FIXED_DT).clamp(0., 1.) as f32
+            } else {
+                1.
+            };
             self.player.draw()?;
             self.frames += 1;
         }
@@ -1175,6 +1389,9 @@ impl HostLoop {
                 "physical_key_events":self.player.physical_keys, "physical_mouse_events":self.player.physical_clicks,
                 "rejected_save_controls":self.player.rejected_save_controls, "last_save_error":self.player.last_save_error,
                 "max_backlog_seconds":self.max_backlog_seconds,
+                "pointer_locked":self.player.pointer_locked,
+                "pointer_lock_acquisitions":self.pointer_lock_acquisitions,
+                "pointer_lock_releases":self.pointer_lock_releases,
                 "resources":self.player.resources.ledger.status(),
                 "resource_loads":self.player.resources.loads,
                 "page_loading":self.player.pages.status(),
@@ -1353,6 +1570,8 @@ pub(super) fn run(
         pending: None,
         pending_record: None,
         runtime,
+        presentation: Default::default(),
+        presentation_alpha: 1.,
         renderer,
         audio,
         ui: NativeUi::new(),
@@ -1362,6 +1581,8 @@ pub(super) fn run(
         size,
         pointer: [0.; 2],
         pointer_seen: false,
+        pointer_motion_origin: None,
+        pointer_locked: false,
         scale,
         shift: [false; 2],
         focused: true,
@@ -1399,14 +1620,27 @@ pub(super) fn run(
         accumulator: Duration::ZERO,
         frames: 0,
         max_backlog_seconds: 0.,
+        cursor_grabbed: false,
+        pointer_lock_acquisitions: 0,
+        pointer_lock_releases: 0,
     };
     event_loop.run(move |event, _, control| {
         *control = ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(8));
         let outcome = match event {
             Event::WindowEvent { event, .. } => host.window_event(event, &window),
             Event::MainEventsCleared => host.advance(&window),
+            Event::DeviceEvent {
+                event: DeviceEvent::MouseMotion { delta, .. },
+                ..
+            } if host.script.is_none() => host
+                .relative_motion([delta.0 as f32, delta.1 as f32])
+                .map(|_| false),
             _ => Ok(false),
-        };
+        }
+        .and_then(|finished| {
+            host.sync_pointer_lock(&window)?;
+            Ok(finished)
+        });
         host.refresh_title(&window);
         match outcome {
             Ok(false) => {}
@@ -1418,6 +1652,25 @@ pub(super) fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wheel_units_and_direction_match_logical_downward_pixels() {
+        use super::*;
+        assert_eq!(
+            logical_wheel(MouseScrollDelta::LineDelta(0.5, -1.), 2.),
+            [12., 24.]
+        );
+        assert_eq!(
+            logical_wheel(
+                MouseScrollDelta::PixelDelta(tao::dpi::PhysicalPosition::new(24., -48.)),
+                2.
+            ),
+            [12., 24.]
+        );
+        assert_eq!(
+            logical_wheel(MouseScrollDelta::LineDelta(0., f32::NAN), 1.),
+            [0., 0.]
+        );
+    }
     use super::*;
     #[test]
     #[allow(deprecated)]

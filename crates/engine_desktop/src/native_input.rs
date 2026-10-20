@@ -88,6 +88,14 @@ impl NativeInput {
         Ok(())
     }
 
+    pub fn pointer_ray(&mut self, ray: Option<engine_features::PointerRay>) -> Result<(), String> {
+        if let Some(ray) = &ray {
+            ray.validate()?;
+        }
+        self.physical.pointer_ray = ray;
+        Ok(())
+    }
+
     /// Call on focus loss, pause/load and scene replacement. Queued UI device
     /// edits must be cancelled separately by NativeUi::clear_input.
     pub fn reset(&mut self) {
@@ -153,6 +161,28 @@ mod tests {
     use engine_core::EngineBuilder;
     use engine_features::{FeaturesPlugin, INPUT_MAP};
     use serde_json::json;
+
+    #[test]
+    fn pointer_ray_rejects_invalid_updates_and_reset_releases_it() {
+        let mut input = NativeInput::default();
+        let ray = engine_features::PointerRay {
+            origin: [1., 5., -3.],
+            direction: [0., -1., 0.],
+        };
+        input.pointer_ray(Some(ray.clone())).unwrap();
+        assert!(
+            input
+                .pointer_ray(Some(engine_features::PointerRay {
+                    direction: [0.; 3],
+                    ..ray.clone()
+                }))
+                .is_err()
+        );
+        assert_eq!(input.physical.pointer_ray, Some(ray));
+        input.reset();
+        assert_eq!(input.physical.pointer_ray, None);
+        assert!(input.reset_pending);
+    }
 
     fn engine() -> engine_core::Engine {
         let mut builder = EngineBuilder::new();

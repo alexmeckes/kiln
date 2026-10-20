@@ -5,6 +5,15 @@ expansion). It validates the final hierarchy and components before inserting any
 entity, and rolls back the whole fragment if a runtime codec fails. IDs are
 canonical UUIDs; labels and ECS indices are not identity.
 
+Batch related spawns: each nonempty call projects and validates the complete
+candidate scene. Spawning N entities one at a time repeats that work N times.
+An empty `spawn_batch` returns immediately without projection or history changes.
+Gameplay systems can prepare prefab fragments against `world.model_registry()`;
+do not construct a second registry that can drift from the active application.
+`world.iter::<T>()` and `world.iter_pair::<A, B>()` borrow components in stable UUID
+order without allocating IDs. Collect IDs before mutation; `query::<T>()` remains
+the allocating convenience API.
+
 Use `EngineWorld::apply_entity_batch(EntityBatch { spawn, replace, despawn })` when
 creation or removal also needs reference repair. `replace` contains complete
 surviving entity definitions. `despawn` contains roots; their **original** descendant

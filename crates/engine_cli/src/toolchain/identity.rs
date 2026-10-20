@@ -215,7 +215,7 @@ impl SourceObservation {
             domains,
             boundary,
         } = self;
-        let context = json!({"format_version":FORMAT_VERSION,"toolchain":"1.98.1","bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
+        let context = json!({"format_version":FORMAT_VERSION,"toolchain":crate::toolchain::prerequisites::rust_channel(),"bindgen":BINDGEN_VERSION,"profile":profile,"build_environment":environment,"native_os":std::env::consts::OS,"native_arch":std::env::consts::ARCH});
         let subset = |selected| {
             files
                 .iter()

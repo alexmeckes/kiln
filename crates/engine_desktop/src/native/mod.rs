@@ -1,5 +1,7 @@
 //! Native desktop entrypoint: Rust simulation, shared wgpu renderer and OS devices.
 mod admission;
+#[cfg(feature = "native")]
+mod offscreen;
 mod pages;
 mod resources;
 pub use pages::PageLoader;
@@ -22,6 +24,7 @@ pub struct Options {
     pub resources: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     pub verify: bool,
+    pub offscreen: bool,
     pub script: Option<PathBuf>,
     pub report: Option<PathBuf>,
 }
@@ -51,10 +54,14 @@ fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
                 options.data_dir = Some(args.next().ok_or("Missing save directory")?.into())
             }
             "--verify" => options.verify = true,
+            "--offscreen" => options.offscreen = true,
             "--script" => options.script = Some(args.next().ok_or("Missing script")?.into()),
             "--report" => options.report = Some(args.next().ok_or("Missing report")?.into()),
             _ => return Err(format!("Unknown native player argument: {arg}")),
         }
+    }
+    if options.offscreen && (options.script.is_none() || options.report.is_none()) {
+        return Err("--offscreen requires --script and --report".into());
     }
     if options.script.is_some() && options.report.is_none() {
         return Err("Script requires --report".into());
@@ -90,7 +97,11 @@ fn run(factory: Option<engine_runtime::ApplicationFactory>) -> Result<()> {
         );
         return Ok(());
     }
-    window::run(package, runtime, options)
+    if options.offscreen {
+        offscreen::run(package, runtime, options)
+    } else {
+        window::run(package, runtime, options)
+    }
 }
 #[cfg(feature = "native")]
 pub(super) fn data_dir(app_id: &str) -> Result<PathBuf> {

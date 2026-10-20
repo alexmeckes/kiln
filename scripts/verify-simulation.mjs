@@ -1,5 +1,6 @@
 // Exact final-state parity and serialized save continuation for declared scenarios.
 import assert from 'node:assert/strict';
+import { expandScenarioInputs, scenarioInputAt } from './scenario-inputs.mjs';
 import { readFileSync, writeFileSync, mkdirSync, realpathSync, renameSync } from 'node:fs';
 import { resolve, relative, isAbsolute, join } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
@@ -53,6 +54,7 @@ export function replayCase(Simulation, source, request, native, retain) {
   assert.equal(native.passed, true, 'Native assertions or continuation failed');
   assert.equal(native.continuation?.passed, true, 'Native continuation proof is missing or failed');
   assert.equal(native.continuation.checkpoint_at, request.checkpoint_at);
+  const tape = expandScenarioInputs(request);
   const simulation = request.playtest?.checkpoint
       ? Simulation.from_checkpoint(source, JSON.stringify(request.playtest.checkpoint))
       : new Simulation(source, request.seed ?? 1),
@@ -78,8 +80,8 @@ export function replayCase(Simulation, source, request, native, retain) {
           same(state(simulation), state(candidate), `restore-${i}-frame-${frame}`, retain);
       }
       if (frame === request.ticks) break;
-      const input = request.actions?.[frame] ?? { actions: {} };
-      for (const owner of [simulation, ...restored]) step(owner, input, request.mode === 'session');
+      for (const owner of [simulation, ...restored])
+        step(owner, scenarioInputAt(owner, tape, frame), request.mode === 'session');
     }
     const actual = state(simulation);
     same(native.snapshot, actual, 'native-wasm-final', retain);

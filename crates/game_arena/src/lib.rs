@@ -297,6 +297,7 @@ impl ArenaSimulation {
                     environment_lighting: None,
                     reflection_probe: None,
                     lightmap: None,
+                    debug_draw: None,
                     decal: None,
                     skin: None,
                     sprite_skin: None,

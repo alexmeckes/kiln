@@ -4,10 +4,12 @@ use crate::{CharacterController, CharacterMotion, CharacterMotionReceipt, Charac
 use engine_core::{Component, EngineBuilder, EngineWorld, Plugin, SystemDescriptor, Transform};
 use engine_features::{
     NAVIGATION_MESH, NavigationBake, NavigationMesh, NavigationQueryProfile, NavigationRoute,
+    PreparedNavigation,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 #[path = "navigation_avoidance.rs"]
 mod avoidance;
@@ -27,7 +29,7 @@ mod runtime;
 pub use avoidance::{NavigationAvoidance, NavigationNeighbor, NavigationSteeringSample};
 pub const NAV_AGENT: &str = "engine.navigation_agent@1";
 pub const NAVIGATION_AGENT_STATE: &str = "engine.navigation_agent_state@1";
-pub const MAX_NAVIGATION_AGENTS: usize = 64;
+pub const MAX_NAVIGATION_AGENTS: usize = 128;
 
 #[derive(Component, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -162,7 +164,7 @@ struct NavigationCache {
     #[serde(skip)]
     carved: BTreeMap<String, NavigationCarveCache>,
     #[serde(skip)]
-    meshes: BTreeMap<String, (NavigationMesh, NavigationBake)>,
+    meshes: BTreeMap<String, (NavigationMesh, Arc<PreparedNavigation>)>,
     #[serde(skip)]
     routes: BTreeMap<String, NavigationRoute>,
 }
@@ -174,8 +176,11 @@ struct NavigationCarveCache {
     obstacles: Vec<NavigationObstacleSample>,
     excluded_regions: BTreeSet<String>,
     excluded_links: BTreeSet<String>,
-    result: (NavigationBake, BTreeSet<String>, BTreeSet<String>),
+    result: PreparedNavigationWithExclusions,
 }
+/// Admitted geometry plus region/link policy; shared geometry is never mutable.
+type PreparedNavigationWithExclusions =
+    (Arc<PreparedNavigation>, BTreeSet<String>, BTreeSet<String>);
 impl NavigationCarveCache {
     fn matches(
         &self,
@@ -347,6 +352,8 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
     builder.register_component::<NavigationAgent>(NAV_AGENT,json!({
         "requires":[crate::CHARACTER_CONTROLLER,crate::CHARACTER_MOTOR,crate::CHARACTER_MOTION],
         "entity_references":["/mesh"],
+        "scene_limit":MAX_NAVIGATION_AGENTS,
+        "neighbor_sampling":"completed pre-follow frame, overlapping vertical interval and within neighbor_distance; stable UUID order",
         "description":"World-foot destinations on a static navigation surface. Physics capsule dimensions determine clearance. Owns per-tick CharacterMotion; conflicts with root-motion authority. Explicit region closures and bounded blockage retries; moving goals are throttled by replan_interval.",
         "fields":{"traversal":"bool, default false","max_drop":"0..100 meters","excluded_links":"up to256 existing link UUIDs","avoidance":"optional {neighbor_distance,horizon_seconds,margin}","mesh":{"type":"entity_id","requires":[NAVIGATION_MESH]},"destination":"world foot float3 or null","speed":"0..120, also <= controller max_speed","arrival_radius":"0.01..2 metres, final waypoint only","projection_distance":"0..10 metres","blocked_ticks":"1..3600 consecutive no-progress samples","replan_interval":"1..3600 ticks","max_replans":"0..32 blockage retries","enabled":"boolean","excluded_regions":"up to 512 region UUIDs"}
     }),validate_agent)?;
@@ -381,7 +388,7 @@ pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
                 diagnostics.push(engine_model::Diagnostic::new("navigation_authority",format!("/entities/{id}/components"),"Navigation and character root motion cannot own the same displacement motor"));
             }
         }
-        if count>MAX_NAVIGATION_AGENTS {diagnostics.push(engine_model::Diagnostic::new("navigation_capacity","/entities","At most 64 navigation agents are supported"));}
+        if count>MAX_NAVIGATION_AGENTS {diagnostics.push(engine_model::Diagnostic::new("navigation_capacity","/entities",format!("At most {MAX_NAVIGATION_AGENTS} navigation agents are supported")));}
         diagnostics
     })?;
     Ok(())

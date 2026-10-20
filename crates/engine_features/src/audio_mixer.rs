@@ -28,8 +28,8 @@ pub use presentation::{audio_spatial_gain, extract_audio_mix};
 pub use preview::{AudioMixerPreview, AudioPreviewCommand, preview_audio_mixer};
 pub(crate) use runtime::{initialize, update};
 pub use runtime::{
-    play_cue, set_audio_bus, set_audio_bus_flags, set_audio_mixer_paused, set_music_state,
-    stop_audio_voice,
+    inspect_audio_cue, play_cue, set_audio_bus, set_audio_bus_flags, set_audio_mixer_paused,
+    set_music_state, stop_audio_voice,
 };
 pub(crate) use validation::validate_world;
 pub use validation::{audio_mixer_source_hash, validate_audio_mixer, validate_audio_mixer_state};
@@ -282,6 +282,21 @@ pub enum AudioDecisionReason {
     VoiceLimit,
     Stolen,
 }
+/// Immediate read-only observation; it reserves nothing and consumes no random
+/// variation index or decision receipt. Another command can change admission.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AudioCueAdmission {
+    pub reason: AudioDecisionReason,
+    pub stolen_voice: Option<u64>,
+}
+impl AudioCueAdmission {
+    pub fn accepted(&self) -> bool {
+        matches!(
+            self.reason,
+            AudioDecisionReason::Accepted | AudioDecisionReason::Stolen
+        )
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct AudioDecision {
@@ -387,6 +402,11 @@ pub struct AudioMixFrame {
 }
 
 pub(crate) fn register(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_resource(
+        "engine.audio_source_cache@1",
+        runtime::AudioSourceCache::default(),
+        |_| Ok(()),
+    )?;
     environment::register(builder)?;
     rooms::register(builder)?;
     builder.register_component::<AudioMixer>(AUDIO_MIXER,json!({

@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadBrowserTools } from './browser-tools.mjs';
+
+const root = mkdtempSync(join(tmpdir(), 'engine-browser-tools-'));
+try {
+  assert.equal(typeof loadBrowserTools().chromium.launch, 'function');
+  const external = join(root, 'external');
+  mkdirSync(external);
+  writeFileSync(join(external, 'package.json'), '{"private":true}');
+  symlinkSync(
+    fileURLToPath(new URL('../node_modules', import.meta.url)),
+    join(external, 'node_modules'),
+    'dir',
+  );
+  assert.equal(typeof loadBrowserTools(external).chromium.launch, 'function');
+  const wrong = join(root, 'wrong');
+  mkdirSync(join(wrong, 'node_modules/playwright'), { recursive: true });
+  writeFileSync(join(wrong, 'package.json'), '{}');
+  writeFileSync(
+    join(wrong, 'node_modules/playwright/package.json'),
+    '{"name":"playwright","version":"0.0.1"}',
+  );
+  assert.throws(() => loadBrowserTools(wrong), /Expected Playwright .*found 0.0.1/);
+  assert.throws(() => loadBrowserTools(join(root, 'absent')), /ENGINE_BROWSER_TOOLS/);
+  console.log('Browser tools: SDK and external roots resolve; missing/wrong versions reject.');
+} finally {
+  rmSync(root, { recursive: true, force: true });
+}

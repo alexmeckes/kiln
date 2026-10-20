@@ -187,3 +187,59 @@ try {
 console.log(
   'Simulation verifier: successful replay, native failure, mismatched state, corrupt save, divergent continuation and exact mismatch evidence passed.',
 );
+
+// Holds are expanded before replay, and each restored runtime maps raw samples
+// itself. These negative controls catch a verifier that reuses live mapped input.
+const { expandScenarioInputs } = await import('./scenario-inputs.mjs');
+const logicalHold = expandScenarioInputs({
+  ticks: 3,
+  actions: [{ actions: { move: 1 }, messages: [{ channel: 'x' }], hold: 3 }],
+});
+assert.equal(logicalHold.actions[0].messages.length, 1);
+assert.deepEqual(logicalHold.actions[1].messages, []);
+assert.equal(logicalHold.actions.length, 3);
+const physicalRequest = {
+  ticks: 4,
+  checkpoint_at: 2,
+  device_inputs: [{ sample: { keys: ['KeyD'], wheel: 2 }, hold: 3 }],
+};
+const physicalTape = expandScenarioInputs(physicalRequest);
+assert.equal(physicalTape.device_inputs[0].wheel, 2);
+assert.equal(physicalTape.device_inputs[1].wheel, 0);
+assert.deepEqual(physicalTape.device_inputs[2].keys, ['KeyD']);
+assert.throws(() => expandScenarioInputs({ ...physicalRequest, actions: [{ actions: {} }] }));
+assert.throws(() => expandScenarioInputs({ ticks: 2, actions: [{ actions: {}, hold: 3 }] }));
+class DeviceSimulation extends Simulation {
+  map_input(input) {
+    const sample = JSON.parse(input);
+    return JSON.stringify({
+      actions: { move: sample.keys?.includes('KeyD') ? (this.tick < 2 ? 1 : -1) : 0 },
+    });
+  }
+}
+const deviceSnapshot = { tick: 4, resources: { n: 1 } };
+const deviceNative = {
+  passed: true,
+  snapshot: deviceSnapshot,
+  continuation: {
+    passed: true,
+    checkpoint_at: 2,
+    save: { tick: 2, resources: { n: 2 } },
+    restored_snapshot: deviceSnapshot,
+  },
+};
+assert(replayCase(DeviceSimulation, '{}', physicalRequest, deviceNative, () => {}).passed);
+class BadDeviceRestore extends DeviceSimulation {
+  saved_candidate(json) {
+    const copy = super.saved_candidate(json);
+    copy.bad = true;
+    return copy;
+  }
+  map_input(input) {
+    return this.bad ? JSON.stringify({ actions: { move: 1 } }) : super.map_input(input);
+  }
+}
+assert.throws(
+  () => replayCase(BadDeviceRestore, '{}', physicalRequest, deviceNative, () => {}),
+  /continuation.*mismatch/,
+);

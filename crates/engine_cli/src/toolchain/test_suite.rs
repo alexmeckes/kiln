@@ -1,0 +1,271 @@
+//! One selected application and one authored observation for a complete test run.
+use super::{observe_current_build, progress};
+use crate::{
+    CliError,
+    project::Project,
+    regression_suite::{self, SuitePin},
+    scenario::PreparedScenario,
+};
+use serde_json::{Value, json};
+use std::{fs, io::Write, time::Instant};
+
+pub(super) fn invalidated(args: &Value, cause: CliError, reports: Vec<Value>) -> Value {
+    json!({"passed":null,"outcome":"invalidated","build_id":args["build_id"],
+        "suite_id":args["suite_id"],"invalidation":cause,"tests":reports})
+}
+
+pub(super) fn failure(args: &Value, cause: CliError) -> Value {
+    if matches!(
+        cause.code.as_str(),
+        "build_not_fresh" | "test_build_conflict"
+    ) {
+        return invalidated(args, cause, Vec::new());
+    }
+    json!({"passed":null,"outcome":"error","build_id":args["build_id"],
+        "suite_id":args["suite_id"],"error":cause,"tests":[]})
+}
+
+fn verify_build(project: &Project, args: &Value) -> Result<(), CliError> {
+    let build = observe_current_build(project.root())?;
+    let current = std::env::current_exe()
+        .and_then(fs::canonicalize)
+        .map_err(|cause| CliError::new("test_executable", cause.to_string(), json!({})))?;
+    let selected = build["native"]
+        .as_str()
+        .and_then(|path| fs::canonicalize(path).ok());
+    if build["build_id"] != args["build_id"] || selected.as_ref() != Some(&current) {
+        return Err(CliError::new(
+            "test_build_conflict",
+            "Selected application changed; rerun the complete test suite",
+            json!({"expected_build_id":args["build_id"],"actual_build_id":build["build_id"]}),
+        ));
+    }
+    Ok(())
+}
+
+fn observe_suite(project: &Project, args: &Value) -> Result<SuitePin, CliError> {
+    let suite = regression_suite::observe(project.root()).map_err(|cause| {
+        CliError::new(
+            "test_suite_conflict",
+            "Declared regression sources no longer match the original suite observation",
+            json!({"expected_suite_id":args["suite_id"],"cause":cause}),
+        )
+    })?;
+    if suite.suite_id != args["suite_id"] {
+        return Err(CliError::new(
+            "test_suite_conflict",
+            "Declared regression sources changed; rerun the complete test suite",
+            json!({"expected_suite_id":args["suite_id"],"actual_suite_id":suite.suite_id}),
+        ));
+    }
+    Ok(suite)
+}
+
+fn verify_sources(project: &Project, prepared: &[PreparedScenario]) -> Result<(), CliError> {
+    for original in prepared {
+        let current = PreparedScenario::observe(project, original.request.clone()).map_err(|cause| {
+            CliError::new("test_source_conflict",
+                "Scenario sources no longer match the original preparation",
+                json!({"path":original.request.path,"expected":original.identity(),"cause":cause}))
+        })?;
+        if current.identity() != original.identity() {
+            return Err(CliError::new(
+                "test_source_conflict",
+                "Scenario sources changed; rerun the complete test suite",
+                json!({"path":original.request.path,"expected":original.identity(),"actual":current.identity()}),
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn execute(project: &Project, args: &Value) -> Result<Value, CliError> {
+    let admission = (|| {
+        // Dispatch precedes this guard. Nested observations share it, and all
+        // source locks are released before trusted startup/stepping callbacks.
+        let _guard = project.observation_guard()?;
+        verify_build(project, args)?;
+        let suite = observe_suite(project, args)?;
+        for case in &suite.scenarios {
+            crate::scenario::validate_request(&case.request)?;
+        }
+        let prepared = suite
+            .scenarios
+            .iter()
+            .map(|case| PreparedScenario::observe(project, case.request.clone()))
+            .collect::<Result<Vec<_>, _>>()?;
+        // External writers do not honor project locks. Detect changes during
+        // admission as well as changes during execution; never refresh a pin.
+        verify_build(project, args)?;
+        observe_suite(project, args)?;
+        verify_sources(project, &prepared)?;
+        Ok::<_, CliError>((suite, prepared))
+    })();
+    let (suite, prepared) = match admission {
+        Ok(value) => value,
+        Err(cause)
+            if matches!(
+                cause.code.as_str(),
+                "build_not_fresh"
+                    | "test_build_conflict"
+                    | "test_suite_conflict"
+                    | "test_source_conflict"
+                    | "invalid_regression_suite"
+            ) =>
+        {
+            return Ok(invalidated(args, cause, Vec::new()));
+        }
+        Err(cause) => return Ok(failure(args, cause)),
+    };
+    let mut reports = Vec::new();
+    let mut evidence_bytes = EvidenceBytes(0);
+    for (index, (case, scenario)) in suite.scenarios.iter().zip(&prepared).enumerate() {
+        let started = Instant::now();
+        progress::emit(
+            json!({"phase":"scenario","status":"started","path":case.path(),
+            "index":index+1,"total":prepared.len()}),
+        );
+        // Direct execution consumes the prepared source, never Project.scenario
+        // (which could redispatch and rebuild a different selected application).
+        let result = scenario.execute_selected();
+        let seconds = started.elapsed().as_secs_f64();
+        let outcome = match &result {
+            Ok(value) if value["passed"] == true => "passed",
+            Ok(_) => "failed",
+            Err(_) => "error",
+        };
+        progress::emit(
+            json!({"phase":"scenario","status":"finished","path":case.path(),
+            "index":index+1,"total":prepared.len(),"seconds":seconds,
+            "passed":result.as_ref().ok().map(|value| value["passed"] == true),
+            "outcome":outcome,"error":result.as_ref().err()}),
+        );
+        let report = match result {
+            Ok(result) => {
+                json!({"path":case.path(),"seconds":seconds,"outcome":outcome,"result":result})
+            }
+            Err(error) => {
+                json!({"path":case.path(),"seconds":seconds,"outcome":"error","error":error})
+            }
+        };
+        if serde_json::to_writer(&mut evidence_bytes, &report).is_err() {
+            let mut failed = failure(
+                args,
+                CliError::new(
+                    "test_evidence_limit",
+                    "Suite evidence exceeds 96 MiB; select compact scenario responses",
+                    json!({"maximum_bytes":96*1024*1024,"completed_cases":reports.len()}),
+                ),
+            );
+            failed["tests"] = json!(reports);
+            return Ok(failed);
+        }
+        reports.push(report);
+    }
+    let verification = (|| {
+        let _guard = project.observation_guard()?;
+        verify_build(project, args)?;
+        observe_suite(project, args)?;
+        verify_sources(project, &prepared)
+    })();
+    if let Err(cause) = verification {
+        return Ok(invalidated(args, cause, reports));
+    }
+    let errored = reports.iter().any(|case| case["outcome"] == "error");
+    let passed = !reports.is_empty() && reports.iter().all(|case| case["result"]["passed"] == true);
+    Ok(
+        json!({"passed":if errored {Value::Null} else {json!(passed)},
+        "outcome":if errored {"error"} else if passed {"passed"} else {"failed"},
+        "build_id":args["build_id"],"suite_id":suite.suite_id,"tests":reports}),
+    )
+}
+
+// Count serialized evidence without allocating another copy of large snapshots.
+struct EvidenceBytes(usize);
+impl Write for EvidenceBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        if self.0 > 96 * 1024 * 1024 {
+            return Err(std::io::Error::other("suite evidence limit"));
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn prepared_suite_keeps_original_scene_and_invalidates_changed_sources() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("main.scene.json");
+        let scene =
+            json!({"schema_version":1,"id":uuid::Uuid::new_v4(),"label":"Before","entities":{}});
+        fs::write(&path, serde_json::to_vec(&scene).unwrap()).unwrap();
+        let project = Project::open(directory.path()).unwrap();
+        let request = serde_json::from_value(json!({"path":"main.scene.json","ticks":0,
+            "assertions":[{"path":"/tick","op":"eq","value":0}],
+            "response":{"mode":"compact","paths":[]}}))
+        .unwrap();
+        let prepared = vec![PreparedScenario::observe(&project, request).unwrap()];
+        let original = prepared[0].identity().clone();
+        verify_sources(&project, &prepared).unwrap();
+        let mut edited = scene;
+        edited["label"] = json!("After");
+        fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+        assert_eq!(
+            verify_sources(&project, &prepared).unwrap_err().code,
+            "test_source_conflict"
+        );
+        assert_eq!(prepared[0].identity(), &original);
+        // Even the second case's execution uses the original admission, and
+        // compact response selection remains part of its original request.
+        let result = prepared[0].execute_selected().unwrap();
+        assert_eq!(result["document_revision"], original["document_revision"]);
+        assert_eq!(result["passed"], true);
+        assert!(result.get("snapshot").is_none());
+        fs::write(&path, b"{malformed").unwrap();
+        assert_eq!(
+            verify_sources(&project, &prepared).unwrap_err().code,
+            "test_source_conflict"
+        );
+        fs::remove_file(path).unwrap();
+        let error = verify_sources(&project, &prepared).unwrap_err();
+        assert_eq!(error.code, "test_source_conflict");
+        assert_eq!(
+            invalidated(&json!({}), error, vec![])["outcome"],
+            "invalidated"
+        );
+    }
+
+    #[test]
+    fn suite_changes_are_conflicts_instead_of_new_requests() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("engine.toml"),
+            "format_version=1\nname='fixture'\ngame_crate='game'\nengine_path='.'\nentry_scene='main.scene.json'\ntests=['case.json']\n").unwrap();
+        fs::write(directory.path().join("case.json"),
+            r#"{"path":"main.scene.json","ticks":0,"assertions":[{"path":"/tick","op":"eq","value":0}]}"#).unwrap();
+        let project = Project::open(directory.path()).unwrap();
+        let suite = regression_suite::observe(project.root()).unwrap();
+        let args = json!({"suite_id":suite.suite_id,"build_id":"original"});
+        observe_suite(&project, &args).unwrap();
+        fs::write(directory.path().join("case.json"),
+            r#"{"path":"main.scene.json","ticks":1,"assertions":[{"path":"/tick","op":"eq","value":1}]}"#).unwrap();
+        let error = observe_suite(&project, &args).unwrap_err();
+        assert_eq!(error.code, "test_suite_conflict");
+        let result = invalidated(&args, error, vec![]);
+        assert_eq!(result["passed"], Value::Null);
+        assert_eq!(result["outcome"], "invalidated");
+        assert_eq!(suite.scenarios[0].request.ticks, 0);
+        fs::remove_file(directory.path().join("case.json")).unwrap();
+        assert_eq!(
+            observe_suite(&project, &args).unwrap_err().code,
+            "test_suite_conflict"
+        );
+    }
+}

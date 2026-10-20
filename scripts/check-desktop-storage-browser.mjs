@@ -3,8 +3,9 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { chromium, webkit } from 'playwright';
+import { loadBrowserTools } from './browser-tools.mjs';
 
+const { chromium, webkit } = loadBrowserTools();
 const adapter = await readFile(new URL('../web/desktop-storage.js', import.meta.url), 'utf8');
 const token = 'b'.repeat(32);
 const requests = [];

@@ -8,7 +8,8 @@ import { request as httpRequest } from 'node:http';
 import { createHash, randomBytes } from 'node:crypto';
 import { readFile, writeFile, mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { chromium, webkit } from 'playwright';
+import { loadBrowserTools } from './browser-tools.mjs';
+const { chromium, webkit } = loadBrowserTools();
 if (process.argv.length !== 4)
   throw new Error('Usage: node scripts/check-progress-cloud-browser.mjs NEW_OUTPUT SAVES_JSON');
 const output = resolve(process.argv[2]);

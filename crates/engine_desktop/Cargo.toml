@@ -7,7 +7,7 @@ publish = false
 [features]
 default = []
 shell = ["dep:wry", "dep:tao"]
-capabilities = ["dep:engine_model", "dep:engine_features", "dep:ttf-parser"]
+capabilities = ["dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:ttf-parser"]
 native = ["dep:tao", "player"]
 mobile = ["player", "dep:winit"]
 player = ["capabilities", "dep:cpal", "dep:ttf-parser", "dep:pollster", "dep:wgpu", "dep:engine_core", "dep:engine_model", "dep:engine_features", "dep:engine_assets", "dep:engine_runtime", "dep:engine_render", "engine_render/native"]

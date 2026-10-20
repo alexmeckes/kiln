@@ -99,6 +99,9 @@ try {
     pipeline = {},
     parameters = {},
     intense = false,
+    kind = 'box',
+    floor = false,
+    debugDraw = null,
   } = {}) {
     const components = {
       'engine.transform3d@1': { translation: [0, 0, 0], scale: [2, 2, 2], rotation: [0, 0, 0, 1] },
@@ -106,7 +109,7 @@ try {
     if (pipeline !== null) components['engine.render_pipeline@1'] = pipeline;
     if (sprite) components['engine.sprite@1'] = { texture: textureId, size: [2, 2] };
     else {
-      components['engine.shape@1'] = { kind: 'box', color: [0.8, 0.8, 0.8] };
+      components['engine.shape@1'] = { kind, color: [0.8, 0.8, 0.8] };
       components['engine.material@1'] = {
         color: [0.8, 0.8, 0.8],
         roughness: 0.65,
@@ -116,12 +119,29 @@ try {
       };
     }
     if (effect) components['engine.surface@1'] = { program: programId, parameters };
+    if (debugDraw) components['engine.debug_draw@1'] = debugDraw;
     return {
       schema_version: 1,
       id: uuid(999),
       label: 'Renderer proof',
       entities: {
         [uuid(1)]: { label: 'Diagnostic surface', parent: null, components },
+        ...(floor
+          ? {
+              [uuid(3)]: {
+                label: 'Shadow receiver',
+                parent: null,
+                components: {
+                  'engine.transform3d@1': {
+                    translation: [0, -1.2, 0],
+                    scale: [8, 0.1, 8],
+                    rotation: [0, 0, 0, 1],
+                  },
+                  'engine.shape@1': { kind: 'box', color: [0.8, 0.8, 0.8] },
+                },
+              },
+            }
+          : {}),
         ...(intense
           ? {
               [uuid(2)]: {
@@ -153,6 +173,7 @@ try {
     const simulation = WasmSimulation.editor(JSON.stringify(scene(options)), 17);
     try {
       const before = simulation.state_json();
+      const checkpoint = simulation.checkpoint_json();
       await renderer.prepare_scene_render_pipeline(simulation);
       renderer.set_camera(JSON.stringify(camera));
       const pixels = await new Promise((resolve, reject) =>
@@ -168,6 +189,10 @@ try {
         }),
       );
       check(before === simulation.state_json(), `${name}: rendering changed simulation state`);
+      check(checkpoint === simulation.checkpoint_json(), `${name}: rendering changed checkpoint`);
+      simulation.restore_checkpoint(checkpoint);
+      check(before === simulation.state_json(), `${name}: restore changed presentation components`);
+      check(checkpoint === simulation.checkpoint_json(), `${name}: restore changed checkpoint`);
       let luminance = 0;
       for (let i = 0; i < pixels.length; i += 4)
         luminance += pixels[i] + pixels[i + 1] + pixels[i + 2];
@@ -175,6 +200,8 @@ try {
       const evidence = {
         name,
         unchanged_state: true,
+        unchanged_checkpoint: true,
+        exact_restore: true,
         pixel_sha256: await hash(pixels),
         mean_rgb: luminance / ((pixels.length / 4) * 3),
         capabilities: (() => {
@@ -192,6 +219,16 @@ try {
       simulation.free();
     }
   }
+  const authoredEnvironment = {
+    light_direction: [0.4, 0.8, 1],
+    light_color: [1.4, 1.4, 1.4],
+    ambient: [0.3, 0.3, 0.3],
+    fog_density: 0,
+    exposure: 1,
+    shadows: true,
+  };
+  const diagnosticLine = { start: [-0.4, 0, 0], end: [0.4, 0, 0], color: [1, 0, 0] };
+  const diagnosticCircle = { center: [0, 0, 0], normal: [0, 0, 1], radius: 0.3, color: [0, 1, 0] };
   const cases = [
     ['3D baseline', {}],
     ['3D authored tint', { effect: true, parameters: { tint: [0.15, 0.8, 0.35] } }],
@@ -240,6 +277,45 @@ try {
         pipeline: { post: { bloom: { enabled: true, strength: 1, radius: 6 } } },
       },
     ],
+    ['Capsule geometry', { kind: 'capsule' }],
+    ['Cylinder geometry', { kind: 'cylinder' }],
+    ['Ring geometry', { kind: 'ring' }],
+    ['Authored environment baseline', { pipeline: { environment: authoredEnvironment } }],
+    [
+      'Authored sun',
+      { pipeline: { environment: { ...authoredEnvironment, light_color: [4, 0.1, 0.1] } } },
+    ],
+    [
+      'Authored ambient',
+      { pipeline: { environment: { ...authoredEnvironment, ambient: [0.1, 2, 0.1] } } },
+    ],
+    [
+      'Authored fog',
+      {
+        pipeline: {
+          environment: { ...authoredEnvironment, fog_color: [0.2, 0.8, 0.1], fog_density: 1 },
+        },
+      },
+    ],
+    [
+      'Authored clear',
+      { pipeline: { environment: { ...authoredEnvironment, clear_color: [0.7, 0.1, 0.2] } } },
+    ],
+    ['Authored exposure', { pipeline: { environment: { ...authoredEnvironment, exposure: 0.2 } } }],
+    ['Host environment restored', {}],
+    ['Authored shadows enabled', { floor: true, pipeline: { environment: authoredEnvironment } }],
+    [
+      'Authored shadows disabled',
+      { floor: true, pipeline: { environment: { ...authoredEnvironment, shadows: false } } },
+    ],
+
+    [
+      'Depth-tested debug inside solid',
+      { debugDraw: { lines: [diagnosticLine], circles: [diagnosticCircle] } },
+    ],
+    ['Overlay debug line', { debugDraw: { depth_test: false, lines: [diagnosticLine] } }],
+    ['Overlay debug circle', { debugDraw: { depth_test: false, circles: [diagnosticCircle] } }],
+    ['Explicitly empty debug geometry', { debugDraw: {} }],
   ];
   async function runAll() {
     for (const button of controls.children) button.disabled = true;
@@ -261,6 +337,36 @@ try {
         [0, 10],
       ])
         different(...pair);
+      different(25, 26);
+      check(
+        observations[0].pixel_sha256 === observations[27].pixel_sha256,
+        'Depth-tested interior debug geometry must be occluded by the solid',
+      );
+      different(0, 28);
+      different(0, 29);
+      check(
+        observations[0].pixel_sha256 === observations[30].pixel_sha256,
+        'Cleared debug geometry must not leave retained GPU lines',
+      );
+      const ring = WasmSimulation.editor(JSON.stringify(scene({ kind: 'ring' })), 17);
+      try {
+        const before = ring.state_json();
+        renderer.set_camera(JSON.stringify({ ...camera, yaw: 0, pitch: 1.54 }));
+        check(renderer.pick(ring, 0.5, 0.5) === '', 'Ring center picked bounding geometry');
+        check(
+          renderer.pick(ring, 0.573, 0.5) === uuid(1),
+          'Ring tube was not geometrically picked',
+        );
+        check(before === ring.state_json(), 'Geometric picking changed simulation state');
+      } finally {
+        ring.free();
+      }
+      for (const index of [15, 16, 17]) different(0, index);
+      for (const index of [19, 20, 21, 22, 23]) different(18, index);
+      check(
+        observations[0].pixel_sha256 === observations[24].pixel_sha256,
+        'Authored environment leaked into a later host-owned scene',
+      );
       if (observations[7].capabilities.render_pipeline.bloom_active) different(6, 7);
       else
         check(
@@ -385,6 +491,13 @@ try {
     controls.append(control);
   }
   button('Run full suite', runAll);
+  button('Download result JSON', async () => {
+    const anchor = document.createElement('a');
+    anchor.download = `render-extensibility-${backend}.json`;
+    anchor.href = URL.createObjectURL(new Blob([result.textContent], { type: 'application/json' }));
+    anchor.click();
+    URL.revokeObjectURL(anchor.href);
+  });
   for (const [name, options] of cases) button(name, () => drawCase(name, options));
   await drawCase(...cases[1]);
 } catch (error) {

@@ -1,6 +1,7 @@
 use engine_core::{Component, EngineWorld, TickContext};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum UiKind {
@@ -15,6 +16,10 @@ pub enum UiAnchor {
     #[default]
     TopLeft,
     TopRight,
+    TopCenter,
+    BottomCenter,
+    CenterLeft,
+    CenterRight,
     BottomLeft,
     BottomRight,
     Center,
@@ -97,10 +102,10 @@ pub fn validate_ui(element: &UiElement) -> Result<(), String> {
             || binding.pointer.len() > 512
             || (!binding.pointer.is_empty() && !binding.pointer.starts_with('/'))
             || binding.format.len() > 4096
-            || !binding.format.contains("{value}"))
+            || binding_tokens(&binding.format).is_err())
     {
         return Err(
-            "UI binding needs bounded resource/JSON pointer and a format containing {value}".into(),
+            "UI binding needs bounded resource/JSON pointer and a format containing {value} or {value:.0} through {value:.6}".into(),
         );
     }
     Ok(())
@@ -112,6 +117,60 @@ pub fn validate_ui_state(state: &UiState) -> Result<(), String> {
         Ok(())
     }
 }
+/// Find bounded substitution tokens without treating surrounding text as code.
+/// Other braces remain literal, but misspelled value tokens are rejected.
+fn binding_tokens(format: &str) -> Result<Vec<(usize, usize, Option<usize>)>, String> {
+    let mut tokens = Vec::new();
+    let mut offset = 0;
+    while let Some(start) = format[offset..].find("{value") {
+        let start = offset + start;
+        let end = start + format[start..].find('}').ok_or("Unclosed UI value token")? + 1;
+        let token = &format[start..end];
+        let precision = if token == "{value}" {
+            None
+        } else if token.len() == 10
+            && token.starts_with("{value:.")
+            && (b'0'..=b'6').contains(&token.as_bytes()[8])
+        {
+            Some(usize::from(token.as_bytes()[8] - b'0'))
+        } else {
+            return Err("UI numeric format requires {value:.0} through {value:.6}".into());
+        };
+        tokens.push((start, end, precision));
+        offset = end;
+    }
+    if tokens.is_empty() {
+        return Err("UI format requires a value token".into());
+    }
+    Ok(tokens)
+}
+
+fn scalar_text(value: &Value, precision: Option<usize>) -> Result<String, String> {
+    if let Some(precision) = precision {
+        let number = value
+            .as_f64()
+            .ok_or("UI precision requires a numeric scalar")?;
+        return Ok(format!("{number:.precision$}"));
+    }
+    Ok(match value {
+        Value::String(value) => value.clone(),
+        Value::Null => String::new(),
+        Value::Number(number) if number.is_f64() => {
+            let wide = number.as_f64().unwrap();
+            let narrow = wide as f32;
+            // serde_json widens f32 resource values to f64. Recover their shortest
+            // round-trip spelling without rounding genuine f64 values or integers.
+            if f64::from(narrow) == wide {
+                narrow.to_string()
+            } else {
+                number.to_string()
+            }
+        }
+        Value::Number(_) | Value::Bool(_) => value.to_string(),
+        _ => return Err("UI bindings must resolve to a scalar value".into()),
+    })
+}
+
 /// Resolve a bound scalar. Missing paths fail explicitly, without evaluating code.
 pub fn resolve_ui_text(element: &UiElement, resource: Option<&Value>) -> Result<String, String> {
     let Some(binding) = &element.binding else {
@@ -121,22 +180,29 @@ pub fn resolve_ui_text(element: &UiElement, resource: Option<&Value>) -> Result<
         .ok_or("UI binding resource is missing")?
         .pointer(&binding.pointer)
         .ok_or("UI binding JSON pointer is missing")?;
-    let text = match value {
-        Value::String(value) => value.clone(),
-        Value::Null => String::new(),
-        Value::Number(_) | Value::Bool(_) => value.to_string(),
-        _ => return Err("UI bindings must resolve to a scalar value".into()),
-    };
-    // Bound the expansion before allocation: a small format can repeat a
-    // resource string hundreds of times.
-    let occurrences = binding.format.matches("{value}").count();
-    let expanded_len = text.len().checked_mul(occurrences).and_then(|length| {
-        length.checked_add(binding.format.len() - occurrences * "{value}".len())
-    });
-    if expanded_len.is_none_or(|length| length > 8192) {
-        return Err("Resolved UI text exceeds8192 bytes".into());
+    let tokens = binding_tokens(&binding.format)?;
+    let mut result = String::new();
+    let mut offset = 0;
+    for (start, end, precision) in tokens {
+        let text = scalar_text(value, precision)?;
+        let literal = &binding.format[offset..start];
+        if result
+            .len()
+            .saturating_add(literal.len())
+            .saturating_add(text.len())
+            > 8192
+        {
+            return Err("Resolved UI text exceeds 8192 bytes".into());
+        }
+        result.push_str(literal);
+        result.push_str(&text);
+        offset = end;
     }
-    Ok(binding.format.replace("{value}", &text))
+    if result.len().saturating_add(binding.format.len() - offset) > 8192 {
+        return Err("Resolved UI text exceeds 8192 bytes".into());
+    }
+    result.push_str(&binding.format[offset..]);
+    Ok(result)
 }
 /// Browser hosts can use this exact layout rule for viewport-relative anchors.
 pub fn layout_ui(element: &UiElement, viewport: [f32; 2]) -> Result<[f32; 4], String> {
@@ -159,11 +225,24 @@ pub(crate) fn anchored_rect(element: &UiElement, viewport: [f32; 2], size: [f32;
     let [x, y, _, _] = element.rect;
     let [mut w, mut h] = size;
     if element.fit_viewport {
-        let margins = if element.anchor == UiAnchor::Center {
-            [0., 0.]
-        } else {
-            [2. * x.max(0.), 2. * y.max(0.)]
-        };
+        let margins = [
+            if matches!(
+                element.anchor,
+                UiAnchor::Center | UiAnchor::TopCenter | UiAnchor::BottomCenter
+            ) {
+                0.
+            } else {
+                2. * x.max(0.)
+            },
+            if matches!(
+                element.anchor,
+                UiAnchor::Center | UiAnchor::CenterLeft | UiAnchor::CenterRight
+            ) {
+                0.
+            } else {
+                2. * y.max(0.)
+            },
+        ];
         // Padded responsive containers can have zero inner space. Keep legacy
         // fitting exact for ordinary viewports while allowing a collapsed box.
         w = w.min((viewport[0] - margins[0]).max(1.).min(viewport[0]));
@@ -171,6 +250,10 @@ pub(crate) fn anchored_rect(element: &UiElement, viewport: [f32; 2], size: [f32;
     }
     let [x, y] = match element.anchor {
         UiAnchor::TopLeft => [x, y],
+        UiAnchor::TopCenter => [(viewport[0] - w) / 2. + x, y],
+        UiAnchor::BottomCenter => [(viewport[0] - w) / 2. + x, viewport[1] - h - y],
+        UiAnchor::CenterLeft => [x, (viewport[1] - h) / 2. + y],
+        UiAnchor::CenterRight => [viewport[0] - w - x, (viewport[1] - h) / 2. + y],
         UiAnchor::TopRight => [viewport[0] - w - x, y],
         UiAnchor::BottomLeft => [x, viewport[1] - h - y],
         UiAnchor::BottomRight => [viewport[0] - w - x, viewport[1] - h - y],
@@ -187,24 +270,29 @@ pub(crate) fn anchored_rect(element: &UiElement, viewport: [f32; 2], size: [f32;
     [x, y, w, h]
 }
 pub(crate) fn update(world: &mut EngineWorld, _: &TickContext) -> Result<(), String> {
-    for id in world.query::<UiElement>() {
-        let element = world.get::<UiElement>(&id).unwrap().clone();
-        let resource = element
-            .binding
+    // Project each shared resource once, retaining only one projected resource
+    // at a time. UI writes do not mutate the resources or locale catalogs read here.
+    let mut groups = BTreeMap::<Option<String>, Vec<String>>::new();
+    for (id, element) in world.iter::<UiElement>() {
+        groups
+            .entry(element.binding.as_ref().map(|b| b.resource.clone()))
+            .or_default()
+            .push(id.into());
+    }
+    for (resource_name, ids) in groups {
+        let resource = resource_name
             .as_ref()
-            .map(|b| world.resource_json(&b.resource))
+            .map(|name| world.resource_json(name))
             .transpose()?;
-        let text = crate::ui_locale::world_localization(world, &id)?.map_or_else(
-            || resolve_ui_text(&element, resource.as_ref()),
-            |report| Ok(report.text),
-        )?;
-        world.insert(
-            &id,
-            UiState {
-                text,
-                visible: element.visible,
-            },
-        )?;
+        for id in ids {
+            let element = world.get::<UiElement>(&id).unwrap();
+            let visible = element.visible;
+            let text = crate::ui_locale::world_localization(world, &id)?.map_or_else(
+                || resolve_ui_text(element, resource.as_ref()),
+                |report| Ok(report.text),
+            )?;
+            world.insert(&id, UiState { text, visible })?;
+        }
     }
     Ok(())
 }

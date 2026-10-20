@@ -47,6 +47,9 @@ const host = new GameHost(canvas, document.getElementById('game-ui'), {
   decodeFlac: (bytes) => WasmSimulation.decode_flac_audio(bytes),
   decodeCompressed: (bytes) => WasmSimulation.decode_compressed_audio(bytes),
   onAudioError: audioWarning,
+  projectWorldPoints: (points) =>
+    renderer ? JSON.parse(renderer.project_world_points(JSON.stringify(points))) : [],
+  pointerRay: (x, y) => (renderer ? JSON.parse(renderer.pointer_ray(x, y)) : null),
   pointerWorld: (x, y) => {
     if (!renderer || JSON.parse(renderer.camera_json()).projection !== '2d') return null;
     return JSON.parse(renderer.screen_to_world_2d(x, y, 0));
@@ -267,7 +270,7 @@ async function prepareSimulation(json = null, preparationHash = null) {
       json === null
         ? profiler.span(
             'load.candidate_construct',
-            () => new WasmSimulation(JSON.stringify(scene), 17),
+            () => new WasmSimulation(JSON.stringify(scene), 1),
           )
         : preparationHash !== null
           ? profiler.span('load.progress_candidate', () =>
@@ -405,6 +408,7 @@ function selectedSlot() {
   return slot;
 }
 async function saveSlot() {
+  host.clearInput();
   return playerOperation(async () => {
     if (faulted) throw new Error('Restart or load a valid save before saving');
     const slot = selectedSlot();
@@ -540,6 +544,7 @@ function draw(now) {
     const hostStart = performance.now();
     host.update(snapshot, {
       simulation,
+      alpha,
       running: playing() && !loadingAssets,
       audioRunning: playing() && (!loadingAssets || transitionLoading),
       playing: true,

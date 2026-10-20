@@ -5,7 +5,9 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { resolve, sep, extname } from 'node:path';
 import { brotliCompressSync, constants } from 'node:zlib';
-import { chromium } from 'playwright';
+import { loadBrowserTools } from './browser-tools.mjs';
+
+const { chromium } = loadBrowserTools();
 
 const types = {
   '.html': 'text/html; charset=utf-8',

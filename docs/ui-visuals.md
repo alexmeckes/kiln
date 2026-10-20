@@ -14,7 +14,8 @@ Add this component beside `engine.ui@1`:
   "texture": "CONTENT_SHA256",
   "size": [128, 128],
   "source": [0, 0, 128, 128],
-  "insets": [12, 12, 12, 12]
+  "insets": [12, 12, 12, 12],
+  "tint": [1, 1, 1, 1]
 }
 ```
 
@@ -23,7 +24,17 @@ Replace the placeholder with the imported texture's immutable hash.
 `insets` is top/right/bottom/left in source pixels. Zero insets give a stretched
 icon. Otherwise the center and edges stretch while corners retain their size.
 Very small destinations proportionally shrink opposing borders. Sampling is
-nearest; use appropriately sized source art.
+nearest; use appropriately sized source art. `tint` defaults to white and
+multiplies encoded-sRGB image RGB and alpha independently, matching UI paint.
+All four channels must be finite within 0–1. For a fade, lower tint alpha; the
+rectangle, hit geometry and asset ownership remain unchanged.
+
+Measured `engine.ui_text@1` supports `vertical_align: "start" | "center" | "end"`
+(default `start`). It aligns the complete measured block inside the element's
+`engine.ui_layout@1` padding, including shaped glyphs and decorations. Padding
+uses top/right/bottom/left order. Horizontal `align` is independent. Overflowing
+text retains its leading edge and scroll range; automatic height still follows
+measured content. These are shared layout operations, not CSS-only adjustments.
 
 The runtime produces at most nine local rectangles, and both adapters apply
 ancestor clipping. Images paint behind text. Typed form widgets use a separate image element

@@ -5,6 +5,7 @@ use engine_runtime::Simulation;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
+pub(crate) mod device;
 mod response;
 pub use response::ScenarioResponse;
 
@@ -17,8 +18,16 @@ pub struct ScenarioRequest {
     pub ticks: u32,
     #[serde(default = "default_seed")]
     pub seed: u64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_actions")]
     pub actions: Vec<InputState>,
+    /// Complete physical observations, mapped against the live world each tick.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "device::deserialize",
+        serialize_with = "device::serialize"
+    )]
+    pub device_inputs: Option<Vec<engine_features::InputSample>>,
     pub assertions: Vec<Assertion>,
     /// Input-frame boundary for an exact JSON save/restore continuation proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,6 +38,60 @@ pub struct ScenarioRequest {
     /// Output selection never changes execution, assertions or continuation checks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response: Option<ScenarioResponse>,
+}
+
+/// Expand compact holds once at admission. Messages are boundary events, so a
+/// held frame delivers them only on its first tick, exactly like Engine::advance.
+fn deserialize_actions<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<InputState>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Frame {
+        actions: std::collections::BTreeMap<String, f32>,
+        #[serde(default)]
+        messages: Vec<engine_core::InputMessage>,
+        #[serde(default = "one")]
+        hold: u32,
+    }
+    fn one() -> u32 {
+        1
+    }
+    let frames = Vec::<Frame>::deserialize(input)?;
+    let mut result = Vec::new();
+    let mut bytes = 0usize;
+    for frame in frames {
+        if frame.hold == 0 || frame.hold > 100_000 || result.len() + frame.hold as usize > 100_000 {
+            return Err(serde::de::Error::custom(
+                "Input holds must expand to at most 100000 frames; each hold must be positive",
+            ));
+        }
+        let mut state = InputState {
+            actions: frame.actions,
+            messages: frame.messages,
+        };
+        state.validate().map_err(serde::de::Error::custom)?;
+        let first_bytes = serde_json::to_vec(&state)
+            .map_err(serde::de::Error::custom)?
+            .len();
+        let held = InputState {
+            actions: state.actions.clone(),
+            messages: vec![],
+        };
+        let held_bytes = serde_json::to_vec(&held)
+            .map_err(serde::de::Error::custom)?
+            .len();
+        bytes = bytes
+            .saturating_add(first_bytes)
+            .saturating_add(held_bytes.saturating_mul(frame.hold as usize - 1));
+        if bytes > 16 * 1024 * 1024 {
+            return Err(serde::de::Error::custom(
+                "Expanded scenario inputs exceed 16 MiB",
+            ));
+        }
+        result.push(state.clone());
+        state.messages.clear();
+        result.extend(std::iter::repeat_n(state, frame.hold as usize - 1));
+    }
+    Ok(result)
 }
 
 /// A bounded action recording can become an ordinary declared regression case.
@@ -124,6 +187,18 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
         return Err(CliError::new(
             "tick_limit",
             "Scenarios permit at most 100000 ticks and no extra input frames",
+            json!({}),
+        ));
+    }
+    device::validate_tape(
+        request.device_inputs.as_deref(),
+        &request.actions,
+        request.ticks,
+    )?;
+    if request.device_inputs.is_some() && request.playtest.is_some() {
+        return Err(CliError::new(
+            "invalid_device_inputs",
+            "Playtest recordings contain logical inputs; device_inputs cannot be combined with playtest",
             json!({}),
         ));
     }
@@ -273,6 +348,10 @@ impl PreparedScenario {
         Ok(run)
     }
 
+    pub(crate) fn execute_selected(&self) -> Result<Value, CliError> {
+        response::select(self.execute()?, self.request.response.as_ref())
+    }
+
     pub fn execute(&self) -> Result<Value, CliError> {
         let mut run = self.start()?;
         let mut continuation: Option<ScenarioRun> = None;
@@ -314,19 +393,17 @@ impl PreparedScenario {
             if boundary == self.request.ticks {
                 break;
             }
-            let input = self
-                .request
-                .actions
-                .get(boundary as usize)
-                .cloned()
-                .unwrap_or_default();
-            if !run.step(input.clone()) {
+            let input = run.runtime.input_at(&self.request, boundary as usize)?;
+            if !run.step(input) {
                 break;
             }
-            if let Some(restored) = &mut continuation
-                && !restored.step(input)
-            {
-                break;
+            if let Some(restored) = &mut continuation {
+                let input = restored
+                    .runtime
+                    .input_at(&self.request, boundary as usize)?;
+                if !restored.step(input) {
+                    break;
+                }
             }
         }
         let mut result = run.finish(&self.request)?;
@@ -346,6 +423,22 @@ impl PreparedScenario {
 }
 
 impl ScenarioRuntime {
+    pub(crate) fn input_at(
+        &self,
+        request: &ScenarioRequest,
+        index: usize,
+    ) -> Result<InputState, CliError> {
+        let world = match self {
+            Self::Scene(simulation) => simulation.engine().world(),
+            Self::Session(session) => session.active().engine().world(),
+        };
+        device::input_at(
+            world,
+            request.device_inputs.as_deref(),
+            &request.actions,
+            index,
+        )
+    }
     fn set_playtest_pause(&mut self, paused: bool) -> Result<(), CliError> {
         let Self::Scene(simulation) = self else {
             return Err(CliError::new(
@@ -552,8 +645,7 @@ pub(crate) fn activate_session(
 
 pub fn run(project: &Project, request: ScenarioRequest) -> Result<Value, CliError> {
     let prepared = PreparedScenario::load(project, request)?;
-    let result = prepared.execute()?;
-    response::select(result, prepared.request.response.as_ref())
+    prepared.execute_selected()
 }
 
 pub(crate) fn validate_assertions(assertions: &[Assertion]) -> Result<(), CliError> {
@@ -680,15 +772,32 @@ pub fn request_schema() -> Value {
                 "maximum": u32::MAX,
                 "default": 1
             },
+            "device_inputs": {
+                "type":"array", "maxItems":100000,
+                "description":"Alternative to actions; each sample is mapped by the current world InputMaps at its tick. Missing frames are neutral. Holds retain keys/buttons/axes/positions but deliver mouse_delta and wheel only once. Expanded limit: 100000 frames and 16 MiB; each sample at most 64 KiB. Cannot combine with playtest.",
+                "items":{"type":"object","additionalProperties":false,"required":["sample"],"properties":{
+                    "hold":{"type":"integer","minimum":1,"maximum":100000,"default":1},
+                    "sample":{"type":"object","additionalProperties":false,"properties":{
+                        "keys":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":64}},
+                        "mouse_buttons":{"type":"array","maxItems":8,"items":{"type":"integer","minimum":0,"maximum":7}},
+                        "mouse_delta":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-10000,"maximum":10000}},
+                        "wheel":{"type":"number","minimum":-10000,"maximum":10000},
+                        "pointer_world":{"description":"Optional world XY point; finite coordinates within ±10000."},
+                        "pointer_ray":{"description":"Optional recorded world ray: bounded origin and unit direction; see pointer-input.md."},
+                        "gamepads":{"type":"array","maxItems":8,"description":"Bounded InputSample gamepad buttons (32) and axes (16)."}
+                    }}
+                }}
+            },
             "actions": {
                 "type": "array",
                 "maxItems": 100000,
-                "description": "One input frame per tick; missing frames have no actions or messages. Action names must be registered in runtime_catalog.actions. Ordered messages are one-tick device events, validated by their owning plugin.",
+                "description": "One input frame per tick, or hold repeats its actions for 1..100000 ticks. Messages deliver only on the first held tick. Expanded input is limited to 100000 frames and 16 MiB. Missing frames are neutral; names must be registered.",
                 "items": {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["actions"],
                     "properties": {
+                        "hold": {"type":"integer","minimum":1,"maximum":100000,"default":1},
                         "messages": {
                             "type": "array",
                             "maxItems": 32,
@@ -822,6 +931,37 @@ pub(crate) fn semantic_equal(actual: &Value, expected: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_holds_expand_actions_but_not_ordered_messages() {
+        let authored = json!({
+            "path":"scene.json", "ticks":4, "assertions":[],
+            "actions":[
+                {"actions":{"move":1.}, "hold":3, "messages":[{
+                    "channel":"test.edit@1",
+                    "entity":"70000000-0000-4000-8000-000000000001",
+                    "payload":{"value":1}
+                }]},
+                {"actions":{}}
+            ]
+        });
+        let request: ScenarioRequest = serde_json::from_value(authored.clone()).unwrap();
+        assert_eq!(request.actions.len(), 4);
+        assert_eq!(request.actions[0].messages.len(), 1);
+        for index in [1, 2] {
+            assert!(request.actions[index].messages.is_empty());
+            assert_eq!(request.actions[index].action("move"), 1.);
+        }
+        assert_eq!(request.actions[3].action("move"), 0.);
+        let dispatched: ScenarioRequest =
+            serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
+        assert_eq!(dispatched.actions, request.actions);
+        for hold in [0, 100001] {
+            let mut invalid = authored.clone();
+            invalid["actions"][0]["hold"] = json!(hold);
+            assert!(serde_json::from_value::<ScenarioRequest>(invalid).is_err());
+        }
+    }
+
     #[test]
     fn factory_dispatch_preserves_missing_operands_and_explicit_null() {
         for authored in [

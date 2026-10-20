@@ -56,10 +56,12 @@ pub mod ui;
 pub mod ui_control;
 pub mod ui_layout;
 pub mod ui_locale;
+pub mod ui_progress;
 pub mod ui_shaping;
 mod ui_source;
 pub mod ui_text;
 pub mod ui_visual;
+pub mod ui_world_anchor;
 pub use ui_shaping::*;
 pub mod ui_widgets;
 pub mod visual_preview;
@@ -102,9 +104,11 @@ pub use ui::*;
 pub use ui_control::*;
 pub use ui_layout::*;
 pub use ui_locale::*;
+pub use ui_progress::*;
 pub use ui_text::*;
 pub use ui_visual::*;
 pub use ui_widgets::*;
+pub use ui_world_anchor::*;
 pub use world::*;
 pub use world_archive::{WORLD_ARCHIVE, WorldArchive};
 pub use world_layer_archive::{WORLD_LAYER_ARCHIVE, WorldLayerArchive};
@@ -208,7 +212,7 @@ fn descriptor(name: &str) -> Value {
                         "default": [0, 0, 160, 32]
                     },
                     "anchor": {
-                        "enum": ["top_left", "top_right", "bottom_left", "bottom_right", "center"],
+                        "enum": ["top_left", "top_right", "bottom_left", "bottom_right", "center", "top_center", "bottom_center", "center_left", "center_right"],
                         "default": "top_left"
                     },
                     "color": {
@@ -252,7 +256,7 @@ fn descriptor(name: &str) -> Value {
                         "fields": {
                             "resource": "registered resource name",
                             "pointer": "JSON pointer to scalar",
-                            "format": "string containing {value}"
+                            "format": "string containing {value} or numeric {value:.0} through {value:.6}"
                         }
                     }
                 }
@@ -333,6 +337,7 @@ fn descriptor(name: &str) -> Value {
             json!({
                 "description": "Maps device samples to registered logical actions; merge contributions then clamp[-1,1]. Gamepad axes use rescaled deadzones.",
                 "fields": {
+                    "pointer_lock": {"type":"boolean", "default":false, "description":"Optional browser/native-desktop relative capture after a primary gesture; unsupported hosts keep ordinary input. Mobile does not capture; WebView support varies. Escape, focus loss, pause, save/load and reset release it."},
                     "bindings": {
                         "type": "array",
                         "max_length": 256,
@@ -356,6 +361,14 @@ fn descriptor(name: &str) -> Value {
                                 },
                                 "pointer_axis": {
                                     "axis": "x|y",
+                                    "action": "registered action",
+                                    "min": "finite world minimum [-10000,10000]",
+                                    "max": "finite world maximum greater than minimum; normalized to [-1,1]"
+                                },
+                                "pointer_plane_axis": {
+                                    "axis": "x|y|z",
+                                    "normal": "unit world float3; XZ ground uses [0,1,0]",
+                                    "offset": "normal.dot(point), finite [-100000,100000]",
                                     "action": "registered action",
                                     "min": "finite world minimum [-10000,10000]",
                                     "max": "finite world maximum greater than minimum; normalized to [-1,1]"
@@ -425,6 +438,8 @@ impl Plugin for FeaturesTypesPlugin {
         builder.register_component::<UiElement>(UI, descriptor(UI), validate_ui)?;
         builder.register_component::<UiState>(UI_STATE, descriptor(UI_STATE), validate_ui_state)?;
         ui_visual::register(builder)?;
+        ui_progress::register(builder)?;
+        ui_world_anchor::register(builder)?;
         ui_layout::register(builder)?;
         ui_text::register(builder)?;
         ui_shaping::register(builder)?;

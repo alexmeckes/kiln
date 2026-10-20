@@ -285,6 +285,10 @@ Run `cargo engine scenario --project . --request examples/physics.scenario.json`
 
 Use only action names declared in `runtime_catalog.actions`. Frames are indexed by tick; missing frames are neutral. Unknown names and out-of-range values fail with evidence. Input names are an engine facility; this example's actions belong to the arena plugin.
 
+Use alternative `device_inputs: [{"sample":{"keys":["KeyD"]},"hold":60}]`
+to exercise the current world's InputMap bindings, including after save/restore.
+See [scenario input tapes](scenario-inputs.md) for impulse, bounds and replay rules.
+
 Assertions address the generic snapshot with JSON pointers, including `/scene/entities/<uuid>/components/<component>/<field>` and `/resources/<resource>/<field>`. Operations are `eq`, `lt`, `lte`, `gt`, `gte`, and `exists`. An assertion failure is a completed run with `passed:false`, expected/actual values, and the state hash. **Always check `passed`**, even when the transport envelope says `ok:true`. A runtime fault reports the completed tick and diagnostic; it does not masquerade as a passing assertion.
 
 Scenarios accept up to 100,000 ticks on CLI/MCP and 10,000 over HTTP. Seed range is 0–4,294,967,295. Event observations are bounded recent history, so long-run assertions should prefer durable component/resource counters when available.
@@ -450,3 +454,63 @@ and promote a separate fresh-start or checkpoint regression. Confirm the failure
 repair through guarded project operations, then run the scenario and target-aware
 verification. Fresh promotion is verified with the original Wasm before the fix;
 never force an old checkpoint onto changed gameplay or silently replace its guards.
+
+## Reliable iteration and bug evidence
+
+- Build prerequisites are checked before compiling an independent project.
+  `engine doctor` reports a missing pinned bindgen executable; launch errors name
+  the Cargo executable/arguments and PATH remediation. A first implicit build uses
+  dev; request release explicitly for production measurements.
+- CLI `test`, `scenario`, `profile`, `doctor` and `verify` exit nonzero when their
+  completed result does not pass. A completed failed assertion can still have
+  `ok:true`; inspect `result.passed` and failure details. HTTP/MCP transport success
+  is likewise distinct from assertion success. Profile/test `outcome:invalidated`
+  and test `outcome:error` have `passed:null`; they are source/provenance or
+  infrastructure failures, rather than failed gameplay assertions. Project tests
+  pin the complete declared suite and selected executable before Rust tests;
+  scene/world sources pin at scenario admission, after Rust tests and before any
+  scenario startup or stepping callbacks. They never rebuild between cases, and source
+  or selection changes invalidate the suite instead of refreshing its guards.
+  Retained per-case results describe the pinned inputs; rerun the complete suite
+  after a conflict. Compact scenario response selection is accepted by profile;
+  it always retains complete internal state for comparisons.
+- Scenario frames use `{"actions":{"move":1},"hold":60}` for a 60-tick hold.
+  Optional messages fire on the first held tick only. Release with a neutral
+  `{"actions":{}}` frame. Expansion is bounded to 100,000 frames and 16 MiB; this
+  logical-input tape does not exercise InputMap bindings. Use alternative
+  [device input samples](scenario-inputs.md) for headless binding checks, and real
+  host input checks for OS/device routing. Pass an explicit seed in reproducibility
+  evidence rather than relying on different hosts' historical defaults.
+- Source freshness is an admission guard, including newly discovered authored
+  files that can alter dependency closure. Finish edits, build, then run tests.
+  A stale publication is not evidence of a gameplay failure. Never disable source
+  or checksum validation to keep an old capture running.
+- For exact screenshots during active development, use a pinned debugger bundle
+  and [batch capture](batch-capture.md), rather than Studio's live-reload tab.
+  `capture-debug-session.mjs --width 960 --height 540` renders a dedicated canvas
+  at that size without editor chrome or advancing a tick. Captures verify the
+  state before and after rendering and retain the matching publication. Editing
+  or rebuilding the project does not mutate that retained runtime.
+- Checkpoints are exact continuation artifacts with checksums and compatibility
+  guards. Do not hand-edit them or call Play/startup after restoring a checkpoint.
+  Use a guarded scene edit for authored changes, an isolated debugger experiment
+  for runtime experiments, or the explicit progress-save migration contract.
+  Studio's **Preview exact state** is the controlled handoff for a compatible run.
+- GLB imports now pass the shared runtime decoder before publication. Unsupported
+  extensions/attributes fail with decoder diagnostics rather than waiting until
+  rendering. Container validity alone does not establish runtime support.
+
+The [repair ledger](loot-goblins-repairs.md) records the Loot Goblins findings,
+verified fixes, and remaining work without treating review hypotheses as confirmed
+runtime bugs.
+
+New Studio/player runs now use seed **1**, matching native packages and omitted
+CLI/HTTP/MCP scenario seeds. Historical browser runs used 17; recordings and saves
+carry their explicit seed. Set an explicit scenario seed when reproducing older
+runs, and retain exact save compatibility checks.
+
+For Rust callers, scene parsing returns `Vec<engine_model::Diagnostic>`. Preserve
+that structured list for tooling, or use
+`.map_err(|diagnostics| engine_model::format_diagnostics(&diagnostics))?` at a
+string-error boundary. Each diagnostic also implements `Display` with its code,
+JSON pointer and message.

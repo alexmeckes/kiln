@@ -48,16 +48,8 @@ fn default_samples() -> usize {
 impl ProfileRequest {
     pub fn validate(&self) -> Result<(), CliError> {
         crate::scenario::validate_request(&self.scenario)?;
-        if matches!(
-            self.scenario.response,
-            Some(crate::scenario::ScenarioResponse::Compact { .. })
-        ) {
-            return Err(CliError::new(
-                "profile_response",
-                "Scenario response selection applies to scenario; profiling retains full observations",
-                json!({}),
-            ));
-        }
+        // Response selection controls scenario transport only; profiling always
+        // retains full internal observations and exact reference comparisons.
         if self.scenario.playtest.is_some() {
             return Err(CliError::new(
                 "profile_playtest",
@@ -419,7 +411,6 @@ fn measure_session_step(
 /// admission and final assertions, so profiling cannot change scenario semantics.
 fn measure_run(
     prepared: &PreparedScenario,
-    inputs: &[InputState],
     run_index: u32,
     max_samples: usize,
     measurements: &mut Measurements,
@@ -432,7 +423,10 @@ fn measure_run(
     )?;
     let clock_start = Instant::now();
     let mut clock = || elapsed(clock_start);
-    for (input_index, input) in inputs.iter().enumerate() {
+    for input_index in 0..prepared.request.ticks as usize {
+        let mapping = Instant::now();
+        let input = run.runtime.input_at(&prepared.request, input_index)?;
+        measurements.add("outside_tick.input_mapping".into(), elapsed(mapping))?;
         let location = SampleLocation {
             run: run_index,
             input_index: input_index as u32,
@@ -477,25 +471,17 @@ fn matches_reference(result: &Value, reference: &Value) -> bool {
     result["snapshot"] == reference["snapshot"] && result["fault"] == reference["fault"]
 }
 
-pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, CliError> {
+pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Value, CliError> {
     request.validate()?;
+    request.scenario.response = None;
     let setup = Instant::now();
     let build_before = selected_identity(project)?;
     let native_sha256 = executable_digest()?;
     let prepared = PreparedScenario::observe(project, request.scenario.clone())?;
     let source = prepared.identity().clone();
-    let inputs = (0..request.scenario.ticks)
-        .map(|index| {
-            request
-                .scenario
-                .actions
-                .get(index as usize)
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect::<Vec<InputState>>();
-    let input_digest =
-        hash(&json!({"seed":request.scenario.seed,"mode":request.scenario.mode,"actions":inputs}))?;
+    let input_digest = hash(
+        &json!({"seed":request.scenario.seed,"mode":request.scenario.mode,"actions":request.scenario.actions,"device_inputs":request.scenario.device_inputs}),
+    )?;
     let setup_ms = elapsed(setup);
     let reference_start = Instant::now();
     let reference = prepared.execute()?;
@@ -518,13 +504,7 @@ pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, C
     let mut measurements = Measurements::new();
     let mut runs = Vec::new();
     for run_index in 0..request.runs {
-        let result = measure_run(
-            &prepared,
-            &inputs,
-            run_index,
-            request.max_samples,
-            &mut measurements,
-        )?;
+        let result = measure_run(&prepared, run_index, request.max_samples, &mut measurements)?;
         let replay_start = Instant::now();
         let matches = matches_reference(&result, &reference);
         equivalent &= matches;
@@ -548,6 +528,11 @@ pub(crate) fn run(project: &Project, request: ProfileRequest) -> Result<Value, C
         "version": 1,
         "kind": "native_cpu_profile",
         "passed": scenario_passed && equivalent && measurements.clock_valid && provenance_unchanged,
+        "outcome": if !provenance_unchanged { "invalidated" }
+            else if !scenario_passed { "assertion_failed" }
+            else if !equivalent { "replay_mismatch" }
+            else if !measurements.clock_valid { "invalid_clock" }
+            else { "passed" },
         "identity": {
             "build": build_before,
             "native_sha256": native_sha256,

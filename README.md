@@ -37,7 +37,7 @@ This is an actively developed engine. The [design](docs/design.md) describes the
 larger direction; [implementation status](docs/implementation-status.md) is the
 reference for shipped contracts and their verification scope.
 
-UI authoring includes [images, nine-slice panels, themes and native typed controls](docs/ui-visuals.md).
+UI authoring includes [tinted images, nine-slice panels, themes and native typed controls](docs/ui-visuals.md).
 [UI/VFX acceptance](docs/ui-vfx-acceptance.json) records desktop/browser checks and
 explicit pending mobile device coverage. Use the
 [combined effects preview and cost check](docs/effects-preview.md) to test
@@ -108,6 +108,10 @@ agent-productivity evaluation are tracked in [implementation status](docs/implem
 
 Install [Rust through rustup](https://rustup.rs/) and a native linker for your
 platform. The repository pins Rust and the Wasm target in `rust-toolchain.toml`.
+On a fresh Mac, install Xcode Command Line Tools (`xcode-select --install`).
+Install Node 22 or newer for browser checks and formatting; run `npm ci` in
+this checkout and `npx playwright install chromium` before browser verification.
+Ensure `~/.cargo/bin` is on `PATH` in the shell running the engine.
 Use a Bash-compatible shell and allow at least 12 GiB of free disk for build
 headroom. Clone the repository, then run:
 
@@ -140,6 +144,16 @@ rebuild both the native CLI and Wasm, then restart the service.
 ## Create an independent game
 
 With the CLI built, create a game in a fresh directory outside this checkout:
+
+Independent builds also require the pinned `wasm-bindgen` executable. The web
+build above installs it, or install it without building the bundled Studio:
+
+```sh
+cargo install wasm-bindgen-cli --version 0.2.129 --locked --root .tools
+```
+
+`engine build` checks it before compilation. `engine doctor --project GAME`
+reports its missing path and installation command without compiling or installing.
 
 ```sh
 target/debug/engine new ../my-game --template game
@@ -258,9 +272,9 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | 2D | Sprites/clips, skeletal sprite meshes, animated tilemaps, swept motors, joints, moving platforms, weighted navigation, platformer routes and lighting | [Skeletal sprites](docs/skeletal2d.md) · [Tilesets](docs/tilesets.md) · [Physics](docs/physics2d.md) · [Navigation](docs/navigation-expansion.md) · [Lighting](docs/lighting2d.md) |
 | 3D | Rigid bodies, hull/compound colliders, capsule movement, joints/ropes, navigation/carriers, terrain, ragdolls and suspension vehicles | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
 | Animation | Rigs/clips, controllers, blend spaces/layers, root motion, retargeting, IK, motion warping, foot planting, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
-| Rendering | PBR, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, camera targets, HDR/post-processing and fragment programs | [Capabilities](docs/render-capabilities.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) |
-| UI and input | Context stacks, shared action edges/buffering, responsive layout, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Input contexts](docs/input-contexts.md) · [UI](docs/ui.md) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
-| Effects | Pooled particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, trails and clipped decals | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) |
+| Rendering | PBR, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, perspective/orthographic follow cameras, camera targets, HDR/post-processing and fragment programs | [Capabilities](docs/render-capabilities.md) · [Cameras](docs/cameras.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) |
+| UI and input | Context stacks, shared action edges/buffering, 3D cursor-plane bindings, responsive layout, world-anchored roots, progress fills, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Input contexts](docs/input-contexts.md) · [Pointer planes](docs/pointer-input.md) · [UI](docs/ui.md) · [World roots](docs/ui.md#world-space-roots) · [Progress fills](docs/ui.md#progress-fills) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
+| Effects | Pooled HDR particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, trails and clipped decals | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) |
 | Audio | Clip/stream playback, mixing/buses, fades/ducking, synchronized music, spatial audio, room/reverb and occlusion contracts | [Audio and device bounds](docs/audio.md) |
 | Assets and prefabs | Guarded import/reimport, declared asset dependencies, atlas packing, rig mapping, nested prefabs, variants and typed instance parameters | [Assets](docs/asset-pipeline.md) · [Dependencies](docs/asset-dependencies.md) · [Atlases](docs/atlas-packing.md) · [Prefabs](docs/prefab-composition.md) |
 | Worlds and resources | Additive scenes, persistent groups, region/page streaming, reduced offscreen models, background loading, shared ownership, byte budgets and cancellation | [Worlds](docs/worlds.md) · [Offscreen models](docs/background-regions.md) · [Resource lifetime](docs/resource-loading.md) |
@@ -390,6 +404,10 @@ input/audio/UI/save adapters; see the [supported native surface and fixture
 check](docs/native-player.md). Saves are app-scoped. Packages use the host
 architecture and are unsigned; installers, signing and notarization are separate
 distribution steps.
+
+Native packages also provide [offscreen PNG capture](docs/native-offscreen.md)
+without a window/surface. Game systems can author persistent bounded
+[debug lines and circles](docs/debug-draw.md) through typed components.
 
 Mobile exports use the same Rust runtime and renderer. Both currently support
 single scenes. Supply a stable app ID and a new output directory:

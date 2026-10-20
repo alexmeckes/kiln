@@ -894,6 +894,15 @@ pub fn asset_format(bytes: &[u8]) -> Result<(&'static str, &'static str), CliErr
     }
     if bytes.starts_with(b"glTF") {
         validate_glb(bytes)?;
+        // Successful import promises runtime-decodable content, not merely a
+        // well-formed container. Use the same bounded decoder as inspection.
+        engine_assets::CharacterAsset::parse(bytes).map_err(|diagnostics| {
+            CliError::new(
+                "unsupported_glb",
+                "GLB cannot be decoded by this engine; inspect diagnostics before re-exporting",
+                json!({"diagnostics": diagnostics}),
+            )
+        })?;
         return Ok(("glb", asset_mime("glb")));
     }
     let dimension = |value: u32| value > 0 && value <= 4096;

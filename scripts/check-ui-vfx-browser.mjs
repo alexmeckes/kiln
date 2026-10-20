@@ -37,7 +37,12 @@ window.ready=(async()=>{
  await loadRenderAssets(renderer,sim);
  const draw=()=>{resizeRenderer(canvas,renderer,1);renderer.draw(sim);host.update(JSON.parse(sim.game_host_state_json()),{simulation:sim,running:true,playing:true,camera:JSON.parse(renderer.camera_json())});};
  draw();let saved;
- window.lab={draw,tick:()=>{sim.action_step(1,JSON.stringify(host.input(sim)));draw();},
+ window.lab={draw, tintPaint:(tint)=>{
+   const id='d6000000-0000-4000-8000-000000000082';
+   const node=host.nodes.get(id);const bitmap=node.querySelector('defs image');
+   host.ui.writeImage(node,{...host.uiState().elements[id].image,tint},sim);
+   return {retained:bitmap===node.querySelector('defs image'),filter:node.querySelector('g').getAttribute('filter')};
+ },tick:()=>{sim.action_step(1,JSON.stringify(host.input(sim)));draw();},
    observation:()=>({layout:host.uiState(),state:JSON.parse(sim.state_json()),errors}),
    save:()=>{saved=sim.checkpoint_json();return saved;},
    restore:()=>{host.clearInput();sim.restore_checkpoint(saved);draw();return sim.checkpoint_json();},
@@ -150,14 +155,35 @@ try {
       const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
       const context = canvas.getContext('2d');
       context.drawImage(bitmap, 0, 0);
-      const pixel = [...context.getImageData(216, 66, 1, 1).data];
+      const pixel = {
+        corner: [...context.getImageData(216, 66, 1, 1).data],
+        tinted: [...context.getImageData(31, 151, 1, 1).data],
+      };
       bitmap.close();
       return pixel;
     }, capture.toString('base64'));
     assert.deepEqual(
-      corner,
+      corner.corner,
       [240, 80, 60, 255],
       'Negative-layer nine-slice corner must paint above the game canvas',
+    );
+    assert.deepEqual(
+      corner.tinted,
+      [0, 20, 30, 255],
+      'Tint multiplies encoded RGB and opacity over black',
+    );
+    const shaped = first.layout.elements[uid(81)].text;
+    assert.ok(shaped.shaped.glyphs[0].position[1] > 10, 'Shaped text uses vertical alignment');
+    assert.deepEqual(first.layout.elements[uid(82)].image.tint, [0, 0.5, 1, 0.5]);
+    const whitePaint = await page.evaluate(() => lab.tintPaint([1, 1, 1, 1]));
+    assert.deepEqual(whitePaint, { retained: true, filter: null });
+    const fadedPaint = await page.evaluate(() => lab.tintPaint([0, 0.5, 1, 0.5]));
+    assert.equal(fadedPaint.retained, true, 'Animated tint must retain bitmap/slice DOM');
+    assert.ok(fadedPaint.filter?.includes('-tint'));
+    assert.equal(
+      await page.evaluate(() => lab.save()),
+      saved,
+      'Paint-only tint changes must not mutate the checkpoint',
     );
     const fx = await page.evaluate(() => lab.effects());
     assert.deepEqual(

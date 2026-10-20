@@ -153,10 +153,11 @@ impl ServiceChild {
     pub(super) fn spawn(request: ServiceRequest<'_>, mode: ServiceMode) -> Result<Self, CliError> {
         let mut command = Command::new(request.native);
         command
-            .args(["serve", "--project"])
+            .args(["serve", "--parent-watch", "--project"])
             .arg(request.project)
             .args(["--port", &request.port.to_string(), "--web"])
-            .arg(request.web);
+            .arg(request.web)
+            .stdin(Stdio::piped());
         Self::spawn_command(command, mode, io::stderr())
     }
 

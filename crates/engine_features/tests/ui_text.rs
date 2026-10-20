@@ -305,3 +305,46 @@ fn scene_validation_rejects_ambiguous_text_sources_and_invalid_intrinsic_contrac
         reject(invalid_grid);
     }
 }
+
+#[test]
+fn vertical_alignment_uses_padded_space_without_changing_size_or_overflow() {
+    let mut scene = fixture();
+    let components = &mut scene.entities.get_mut(&id(1)).unwrap().components;
+    components.get_mut(UI).unwrap()["text"] = json!("Hello");
+    components.get_mut(UI_LAYOUT).unwrap()["height"] = json!({"kind":"px","value":100});
+    components.get_mut(UI_LAYOUT).unwrap()["padding"] = json!([10, 4, 20, 4]);
+    let start = resolve(&scene);
+    let start_text = start.elements[&id(1)].text.as_ref().unwrap();
+    for (align, factor) in [("center", 0.5), ("end", 1.)] {
+        scene
+            .entities
+            .get_mut(&id(1))
+            .unwrap()
+            .components
+            .get_mut(UI_TEXT)
+            .unwrap()["vertical_align"] = json!(align);
+        let report = resolve(&scene);
+        let element = &report.elements[&id(1)];
+        let text = element.text.as_ref().unwrap();
+        assert_eq!(element.rect, start.elements[&id(1)].rect);
+        assert_eq!(element.content_size, start.elements[&id(1)].content_size);
+        assert_eq!(text.size, start_text.size);
+        assert_eq!(
+            text.fragments[0].position[1],
+            start_text.fragments[0].position[1] + (70. - text.size[1]).max(0.) * factor
+        );
+    }
+    // An overflowing block must remain reachable from its leading edge.
+    scene
+        .entities
+        .get_mut(&id(1))
+        .unwrap()
+        .components
+        .get_mut(UI_LAYOUT)
+        .unwrap()["height"] = json!({"kind":"px","value":35});
+    let report = resolve(&scene);
+    assert_eq!(
+        report.elements[&id(1)].text.as_ref().unwrap().fragments[0].position[1],
+        start_text.fragments[0].position[1]
+    );
+}

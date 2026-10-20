@@ -166,7 +166,7 @@ export class GameHostUi {
       rejected_edits: this.widgets.rejected,
     };
   }
-  render(scene, simulation) {
+  render(scene, simulation, projectWorldPoints = null, alpha = 1) {
     if (
       (this.scene && this.scene.id !== scene.id) ||
       (this.simulation && this.simulation !== simulation)
@@ -182,19 +182,30 @@ export class GameHostUi {
     const hasUi = Object.values(scene.entities).some((entity) => entity.components[UI]);
     if (hasUi && !simulation?.ui_layout)
       throw new Error('This runtime does not provide the Rust UI layout capability');
-    this.report = hasUi
-      ? JSON.parse(
-          simulation.ui_layout(
-            JSON.stringify({
-              viewport: [
-                clamp(this.layer.clientWidth || 1, 1, 32768),
-                clamp(this.layer.clientHeight || 1, 1, 32768),
-              ],
-              scroll: this.scroll,
-            }),
-          ),
-        )
-      : emptyReport();
+    const request = JSON.stringify({
+      viewport: [
+        clamp(this.layer.clientWidth || 1, 1, 32768),
+        clamp(this.layer.clientHeight || 1, 1, 32768),
+      ],
+      scroll: this.scroll,
+    });
+    let projections = {};
+    if (hasUi && simulation.ui_world_anchor_points && projectWorldPoints) {
+      const points = Object.entries(JSON.parse(simulation.ui_world_anchor_points(alpha)));
+      const present = points.filter(([, point]) => point !== null);
+      const projected = present.length ? projectWorldPoints(present.map(([, point]) => point)) : [];
+      projections = Object.fromEntries(points.map(([id]) => [id, null]));
+      present.forEach(([id], index) => {
+        projections[id] = projected[index]?.slice(0, 2) ?? null;
+      });
+    }
+    this.report = !hasUi
+      ? emptyReport()
+      : JSON.parse(
+          simulation.ui_layout_projected
+            ? simulation.ui_layout_projected(request, JSON.stringify(projections))
+            : simulation.ui_layout(request),
+        );
     this.focusIds = new Set(this.report.focus_order);
     this.scrollTargets.clear();
     const alive = new Set();
@@ -303,6 +314,7 @@ export class GameHostUi {
         'boxShadow',
         paint ? `inset 0 0 0 ${paint.border_width}px ${rgba(paint.border_color)}` : '',
       );
+      this.writeProgress(node, resolved.progress);
       this.writeImage(node, resolved.image, simulation);
       this.write(node, 'style', 'zIndex', String(resolved.z_index));
       const scrollTarget = this.scrollTarget(id);
@@ -329,15 +341,45 @@ export class GameHostUi {
       }
     if (this.focused && !this.focusIds.has(this.focused)) this.focus(null);
   }
+  writeProgress(node, progress) {
+    const values = this.values(node);
+    if (!progress) {
+      values.progressNode?.remove();
+      delete values.progressNode;
+      return;
+    }
+    if (!values.progressNode) {
+      values.progressNode = document.createElement('div');
+      values.progressNode.style.position = 'absolute';
+      values.progressNode.style.pointerEvents = 'none';
+      node.prepend(values.progressNode);
+    }
+    if (values.progressNode.parentNode !== node) node.prepend(values.progressNode);
+    const [x, y, width, height] = progress.rect;
+    for (const [name, value] of Object.entries({
+      left: `${x}px`,
+      top: `${y}px`,
+      width: `${width}px`,
+      height: `${height}px`,
+      background: rgba(progress.color),
+    }))
+      this.write(values.progressNode, 'style', name, value);
+  }
+
   writeImage(node, image, simulation) {
     const values = this.values(node);
     if (!image) {
       values.imageNode?.remove();
       delete values.imageNode;
       delete values.imageSignature;
+      delete values.imageTint;
+      delete values.imageTintMatrix;
+      delete values.imageSlices;
       return;
     }
-    const signature = JSON.stringify(image);
+    // Animated tint changes paint only; retain the bitmap and nine-slice DOM.
+    const { tint, ...geometry } = image;
+    const signature = JSON.stringify(geometry);
     if (values.imageSignature !== signature) {
       values.imageNode?.remove();
       const namespace = 'http://www.w3.org/2000/svg';
@@ -362,7 +404,21 @@ export class GameHostUi {
       bitmap.setAttribute('height', image.size[1]);
       bitmap.setAttribute('style', 'image-rendering:pixelated');
       defs.append(bitmap);
+      const filter = document.createElementNS(namespace, 'filter');
+      const filterId = `${imageId}-tint`;
+      filter.setAttribute('id', filterId);
+      filter.setAttribute('color-interpolation-filters', 'sRGB');
+      const matrix = document.createElementNS(namespace, 'feColorMatrix');
+      matrix.setAttribute('type', 'matrix');
+      filter.append(matrix);
+      defs.append(filter);
       svg.append(defs);
+      const slices = document.createElementNS(namespace, 'g');
+      values.imageFilterId = filterId;
+      values.imageTintMatrix = matrix;
+      values.imageSlices = slices;
+      delete values.imageTint;
+      svg.append(slices);
       for (const quad of image.quads) {
         const slice = document.createElementNS(namespace, 'svg');
         ['x', 'y', 'width', 'height'].forEach((key, i) => slice.setAttribute(key, quad.rect[i]));
@@ -371,10 +427,21 @@ export class GameHostUi {
         const use = document.createElementNS(namespace, 'use');
         use.setAttribute('href', `#${imageId}`);
         slice.append(use);
-        svg.append(slice);
+        slices.append(slice);
       }
       values.imageNode = svg;
       values.imageSignature = signature;
+    }
+    const tintSignature = tint.join(',');
+    if (values.imageTint !== tintSignature) {
+      const [r, g, b, a] = tint;
+      values.imageTintMatrix.setAttribute(
+        'values',
+        `${r} 0 0 0 0 0 ${g} 0 0 0 0 0 ${b} 0 0 0 0 0 ${a} 0`,
+      );
+      if (tint.every((value) => value === 1)) values.imageSlices.removeAttribute('filter');
+      else values.imageSlices.setAttribute('filter', `url(#${values.imageFilterId})`);
+      values.imageTint = tintSignature;
     }
     // Text replacement may detach the bitmap. Restore it underneath text.
     if (values.imageNode.parentNode !== node) node.prepend(values.imageNode);

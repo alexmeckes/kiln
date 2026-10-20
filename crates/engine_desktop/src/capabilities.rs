@@ -2,6 +2,89 @@
 //! These checks inspect authored data; they never create a device or run systems.
 use engine_features::{AudioDsp, InputBinding, InputMap, SoundCue, UiText};
 use engine_model::{Diagnostic, Scene};
+use std::collections::BTreeMap;
+
+pub const MAX_NATIVE_AUDIO_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_NATIVE_AUDIO_ASSETS: usize = 1024;
+
+/// Shared authored-duration admission. Inspectors use validated metadata; the
+/// device adapter uses its fully decoded clip. Neither changes the game clock.
+pub fn audio_duration_end(
+    frames: u64,
+    sample_rate: u32,
+    seconds: Option<f64>,
+) -> Result<f64, String> {
+    let end = seconds.map_or(frames as f64, |time| time * f64::from(sample_rate));
+    if !end.is_finite() || end <= 0. || end > frames as f64 + 0.0001 {
+        return Err("Native audio authored duration exceeds decoded clip frames".into());
+    }
+    Ok(end.min(frames as f64))
+}
+
+/// Offline checks over the scene's complete declared audio dependency set.
+/// This does not open a speaker, start gameplay or predict runtime-created assets.
+pub fn audio_scene_diagnostics(
+    scene: &Scene,
+    metadata: &BTreeMap<String, engine_assets::audio::AudioInfo>,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let bytes = metadata
+        .values()
+        .fold(0u64, |sum, info| sum.saturating_add(info.decoded_bytes));
+    if metadata.len() > MAX_NATIVE_AUDIO_ASSETS || bytes > MAX_NATIVE_AUDIO_BYTES as u64 {
+        diagnostics.push(Diagnostic::new(
+            "native_audio_residency", "/entities",
+            format!("Declared audio needs {} unique assets and {bytes} reserved bytes; native limits are {MAX_NATIVE_AUDIO_ASSETS} assets and {MAX_NATIVE_AUDIO_BYTES} bytes", metadata.len()),
+        ));
+    }
+    let mut check = |asset: &str, ticks: Option<u32>, path: String| {
+        // Missing/malformed assets are diagnosed by the shared asset validator.
+        if let Some(info) = metadata.get(asset)
+            && let Err(message) = audio_duration_end(
+                info.frames,
+                info.sample_rate,
+                ticks.map(|value| f64::from(value) * (1. / 60.)),
+            )
+        {
+            diagnostics.push(Diagnostic::new("native_audio_duration", path, message));
+        }
+    };
+    for (id, entity) in &scene.entities {
+        if let Some(value) = entity.components.get(engine_features::AUDIO_SOURCE)
+            && let Ok(source) =
+                serde_json::from_value::<engine_features::AudioSource>(value.clone())
+        {
+            check(
+                &source.asset,
+                source.duration_ticks,
+                format!(
+                    "/entities/{}/components/{}/duration_ticks",
+                    escape(id),
+                    escape(engine_features::AUDIO_SOURCE)
+                ),
+            );
+        }
+        if let Some(value) = entity.components.get(engine_features::AUDIO_MIXER)
+            && let Ok(mixer) = serde_json::from_value::<engine_features::AudioMixer>(value.clone())
+        {
+            for (cue, source) in &mixer.cues {
+                for (index, variant) in source.variants.iter().enumerate() {
+                    check(
+                        &variant.asset,
+                        Some(variant.duration_ticks),
+                        format!(
+                            "/entities/{}/components/{}/cues/{}/variants/{index}/duration_ticks",
+                            escape(id),
+                            escape(engine_features::AUDIO_MIXER),
+                            escape(cue)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    diagnostics
+}
 
 pub fn input_map(map: &InputMap) -> Result<(), String> {
     engine_features::validate_input_map(map)?;
@@ -88,4 +171,49 @@ pub fn scene_diagnostics(scene: &Scene) -> Vec<Diagnostic> {
 }
 fn escape(text: &str) -> String {
     text.replace('~', "~0").replace('/', "~1")
+}
+
+#[cfg(test)]
+mod repair_tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn offline_audio_detects_duration_and_counts_shared_clips_once() {
+        let asset = "a".repeat(64);
+        let scene: Scene = serde_json::from_value(json!({"schema_version":1,"id":"41000000-0000-4000-8000-999999999998","label":"Audio metadata","entities":{
+            "41000000-0000-4000-8000-000000000001":{"label":"Loop","parent":null,"components":{
+                "engine.audio_source@1":{"asset":asset,"duration_ticks":61,"looped":true}
+            }}
+        }})).unwrap();
+        let mut metadata = BTreeMap::from([(
+            asset.clone(),
+            engine_assets::audio::AudioInfo {
+                codec: "wav".into(),
+                sample_rate: 48000,
+                channels: 2,
+                frames: 48000,
+                decoded_bytes: MAX_NATIVE_AUDIO_BYTES as u64,
+            },
+        )]);
+        let diagnostics = audio_scene_diagnostics(&scene, &metadata);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, "native_audio_duration");
+        assert!(diagnostics[0].path.ends_with("/duration_ticks"));
+        metadata.get_mut(&asset).unwrap().frames = 96000;
+        assert!(audio_scene_diagnostics(&scene, &metadata).is_empty());
+        metadata.insert(
+            "b".repeat(64),
+            engine_assets::audio::AudioInfo {
+                decoded_bytes: 1,
+                ..metadata[&asset].clone()
+            },
+        );
+        assert_eq!(
+            audio_scene_diagnostics(&scene, &metadata)[0].code,
+            "native_audio_residency"
+        );
+        assert_eq!(audio_duration_end(48000, 48000, Some(1.)).unwrap(), 48000.);
+        assert!(audio_duration_end(48000, 48000, Some(2.)).is_err());
+        assert!(audio_duration_end(48000, 48000, Some(f64::NAN)).is_err());
+    }
 }

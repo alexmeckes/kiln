@@ -239,3 +239,198 @@ fn authored_tree_limit_precedes_decoding_the_first_excess_element() {
         "UI tree exceeds256 elements"
     );
 }
+
+#[test]
+fn progress_layout_is_read_only_and_survives_checkpoint_restore() {
+    let mut scene = fixture();
+    scene.entities.get_mut(LEGACY).unwrap().components.insert(
+        UI_PROGRESS.into(),
+        json!({"value":30,"min":10,"max":50,"direction":"left","color":[0.2,0.8,0.3,1]}),
+    );
+    let mut engine = builder().build(scene, 17).unwrap();
+    let saved = engine.checkpoint().unwrap();
+    let req = request([640., 480.], [0., 0.]);
+    let report = resolve_world_ui_layout(engine.world(), &req).unwrap();
+    let fill = report.elements[LEGACY].progress.as_ref().unwrap();
+    assert_eq!(fill.fraction, 0.5);
+    assert_eq!(fill.rect, [160., 0., 160., 24.]);
+    assert_eq!(engine.checkpoint().unwrap(), saved);
+    engine.step(InputState::default()).unwrap();
+    engine.restore(saved).unwrap();
+    assert_eq!(
+        resolve_world_ui_layout(engine.world(), &req).unwrap(),
+        report
+    );
+    assert_eq!(
+        resolve_ui_layout(&ui_scene(engine.world()).unwrap(), &req).unwrap(),
+        report
+    );
+}
+
+#[test]
+fn progress_resource_binding_has_one_value_authority() {
+    #[derive(Clone, serde::Serialize, serde::Deserialize)]
+    struct Stats {
+        health: f32,
+    }
+    let mut scene = fixture();
+    scene.entities.get_mut(LEGACY).unwrap().components.insert(
+        UI_PROGRESS.into(),
+        json!({"value":0.9,"binding":{"resource":"test.progress@1","pointer":"/health"}}),
+    );
+    let mut builder = builder();
+    builder
+        .register_resource("test.progress@1", Stats { health: 0.25 }, |_| Ok(()))
+        .unwrap();
+    let mut engine = builder.build(scene, 17).unwrap();
+    let req = request([640., 480.], [0., 0.]);
+    let before = engine.checkpoint().unwrap();
+    assert_eq!(
+        resolve_world_ui_layout(engine.world(), &req)
+            .unwrap()
+            .elements[LEGACY]
+            .progress
+            .as_ref()
+            .unwrap()
+            .fraction,
+        0.25
+    );
+    assert_eq!(engine.checkpoint().unwrap(), before);
+    engine.step(InputState::default()).unwrap();
+    engine.restore(before.clone()).unwrap();
+    assert_eq!(engine.checkpoint().unwrap(), before);
+    assert_eq!(
+        resolve_world_ui_layout(engine.world(), &req)
+            .unwrap()
+            .elements[LEGACY]
+            .progress
+            .as_ref()
+            .unwrap()
+            .fraction,
+        0.25
+    );
+}
+
+#[test]
+fn projected_world_roots_move_and_clip_the_complete_subtree_without_save_authority() {
+    let mut scene = fixture();
+    let target = "82000000-0000-4000-8000-000000000007";
+    scene.entities.insert(target.into(),serde_json::from_value(json!({"label":"Non-UI target","parent":null,"components":{"engine.transform3d@1":{"translation":[4,5,6],"rotation":[0,0,0,1],"scale":[1,1,1]}}})).unwrap());
+    scene.entities.get_mut(LEGACY).unwrap().components.insert(
+        UI_WORLD_ANCHOR.into(),
+        json!({"target":target,"offset":[0,2,0]}),
+    );
+    let child = "82000000-0000-4000-8000-000000000006";
+    scene.entities.insert(child.into(),serde_json::from_value(json!({"label":"World child","parent":null,"components":{
+        UI:{"kind":"panel","rect":[0,0,40,8]},UI_LAYOUT:{"parent":LEGACY},UI_PROGRESS:{"value":0.5}
+    }})).unwrap());
+    let engine = builder().build(scene, 17).unwrap();
+    let before = engine.checkpoint().unwrap();
+    let projected_scene = ui_scene(engine.world()).unwrap();
+    assert!(projected_scene.entities.contains_key(target));
+    assert!(projected_scene.entities[target].components.is_empty());
+    resolve_ui_layout(&projected_scene, &request([640., 480.], [0., 0.])).unwrap();
+    assert_eq!(
+        ui_world_anchor_points(engine.world(), None).unwrap()[LEGACY],
+        Some([4., 7., 6.])
+    );
+    let req = request([640., 480.], [0., 0.]);
+    assert!(
+        !resolve_world_ui_layout(engine.world(), &req)
+            .unwrap()
+            .elements[LEGACY]
+            .visible
+    );
+    let projections = BTreeMap::from([(LEGACY.into(), Some([0.25, 0.5]))]);
+    let report = resolve_world_ui_layout_projected(engine.world(), &req, &projections).unwrap();
+    assert_eq!(report.elements[LEGACY].rect, [7.5, 221.25, 320., 24.]);
+    assert!(report.elements[LEGACY].visible);
+    assert_eq!(report.elements[child].rect[..2], [7.5, 221.25]);
+    assert!(report.elements[child].visible);
+    let hidden = resolve_world_ui_layout_projected(
+        engine.world(),
+        &req,
+        &BTreeMap::from([(LEGACY.into(), None)]),
+    )
+    .unwrap();
+    assert!(!hidden.elements[LEGACY].visible);
+    assert!(!hidden.elements[child].visible);
+    let resized = resolve_world_ui_layout_projected(
+        engine.world(),
+        &request([1280., 720.], [0., 0.]),
+        &projections,
+    )
+    .unwrap();
+    assert_eq!(resized.elements[LEGACY].rect, [167.5, 341.25, 320., 24.]);
+    assert_eq!(engine.checkpoint().unwrap(), before);
+}
+
+#[test]
+fn world_anchor_live_references_require_explicit_target_cleanup() {
+    let mut scene = fixture();
+    scene
+        .entities
+        .get_mut(LEGACY)
+        .unwrap()
+        .components
+        .insert(UI_WORLD_ANCHOR.into(), json!({"target":BUTTON}));
+    let engine = builder().build(scene.clone(), 17).unwrap();
+    assert!(
+        engine
+            .edited_candidate(|world| {
+                world.despawn(BUTTON)?;
+                Ok(())
+            })
+            .is_err()
+    );
+    let mut invalid_save = engine.checkpoint().unwrap();
+    invalid_save.scene.entities.remove(BUTTON);
+    invalid_save.checksum = engine_core::canonical_hash(&(
+        invalid_save.format,
+        &invalid_save.engine,
+        &invalid_save.catalog_hash,
+        &invalid_save.scene_revision,
+        invalid_save.tick,
+        invalid_save.seed,
+        &invalid_save.scene,
+        &invalid_save.resources,
+        &invalid_save.events,
+    ))
+    .unwrap();
+    let restore_error = engine
+        .restored_candidate(invalid_save)
+        .err()
+        .expect("Dangling anchor checkpoint must reject");
+    assert!(restore_error.contains("target"), "{restore_error}");
+    let repaired = engine
+        .edited_candidate(|world| {
+            world.despawn(BUTTON)?;
+            assert_eq!(ui_world_anchor_points(world, None)?[LEGACY], None);
+            let report = resolve_world_ui_layout_projected(
+                world,
+                &request([640., 480.], [0., 0.]),
+                &BTreeMap::from([(LEGACY.into(), None)]),
+            )?;
+            assert!(!report.elements[LEGACY].visible);
+            world.remove_component::<UiWorldAnchor>(LEGACY)?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(!repaired.world().contains(BUTTON));
+    scene
+        .entities
+        .get_mut(LEGACY)
+        .unwrap()
+        .components
+        .get_mut(UI_WORLD_ANCHOR)
+        .unwrap()["target"] = json!("82000000-0000-4000-8000-000000000099");
+    assert!(builder().build(scene, 17).is_err());
+    assert!(
+        validate_ui_world_anchor(&UiWorldAnchor {
+            target: "wrong".into(),
+            offset: [0.; 3],
+            pivot: [0.5, 1.]
+        })
+        .is_err()
+    );
+}
