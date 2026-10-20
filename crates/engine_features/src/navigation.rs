@@ -107,6 +107,15 @@ impl PreparedNavigation {
     pub fn bake(&self) -> &NavigationBake {
         &self.bake
     }
+    /// Subtract sampled boxes without readmitting this immutable source.
+    /// The profile, boxes and complete generated result are still validated.
+    pub fn carve(
+        &self,
+        profile: NavigationQueryProfile,
+        boxes: &[NavigationCarveBox],
+    ) -> Result<NavigationCarve, NavigationError> {
+        carve::carve_prepared(&self.bake, profile, boxes)
+    }
     pub fn route(
         &self,
         request: &NavigationRouteRequest,

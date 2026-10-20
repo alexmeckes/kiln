@@ -125,6 +125,14 @@ pub fn carve_navigation(
     boxes: &[NavigationCarveBox],
 ) -> Result<NavigationCarve, NavigationError> {
     validate_baked_input(source)?;
+    carve_prepared(source, profile, boxes)
+}
+
+pub(super) fn carve_prepared(
+    source: &NavigationBake,
+    profile: NavigationQueryProfile,
+    boxes: &[NavigationCarveBox],
+) -> Result<NavigationCarve, NavigationError> {
     geometry::clearance(NavigationClearance {
         radius: profile.radius,
         height: profile.height,

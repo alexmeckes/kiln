@@ -671,3 +671,13 @@ recordings, screenshots and reports, with no independent build cache or new game
 `node scripts/playtest-regression.mjs --recording FILE --path SCENE --assertions
 FILE --start fresh --pkg ORIGINAL_PKG --output NEW_CASE` creates an explicit
 scenario after exact original replay; see the [contract](../docs/playtest-recording.md).
+
+## Authored follow-camera repair check
+
+`node scripts/check-follow-camera-browser.mjs --output NEW_DIRECTORY` uses current
+SDK Wasm, pinned npm browser tools and real WebGPU/WebGL. A two-entity fixture
+checks perspective and orthographic views at two distances, fixed orthographic
+ground coverage, drawing without state changes, and exact saved continuation.
+It owns its loopback server/browser and retains eight PNGs plus a JSON report.
+It creates no game project or compiler cache. Run the matching CLI/Wasm build
+and `verify_rig_camera.mjs` first; see the [camera contract](../docs/cameras.md).

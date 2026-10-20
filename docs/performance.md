@@ -1,5 +1,41 @@
 # Web packaging and performance evidence
 
+## Loot Goblins validation and body scaling — 2026-10-20
+
+The repair fixtures use the SDK dev profile on the local Apple Silicon Mac,
+without GPU work or game startup in the timed section. Each body case warms
+150 ticks, measures 30 complete ticks, then restores and checks exact continuation.
+Two pairs ran old/new and new/old binaries, without concurrent Cargo jobs.
+All six body cases (64/512/2,048 fixed or sleeping dynamic bodies) retained the
+same complete checkpoint hash before and after skipping bit-identical writeback.
+
+For 2,048 sleeping dynamic bodies, median full-tick CPU time changed from
+69.16 to 61.74 ms and from 69.85 to 62.75 ms. Smaller cases and fixed bodies were
+noisier; these results do not establish a universal speedup or a release-frame
+budget. Changed transforms/body settings still pass insertion validation, and
+the complete kernel invariant check runs every tick.
+
+Surface admission now borrows ordinary JSON fields instead of allocating a typed
+copy. Malformed object shapes retain the original serde decoder and diagnostics.
+A same-process alternating comparison, including typed asset-reference checks,
+measured 3.145 to 2.481 µs per admission (12 samples of 10,000 calls). The
+260/1,000-entity full-tick fixture retained identical checkpoints but did not show
+a consistent overall improvement. Whole-world serialization, invariant checking
+and presentation remain substantial costs; this change does not lower their
+cadence or omit validation.
+
+Repeat with:
+
+```sh
+cargo run -p engine_physics --example body_scaling_bench --locked
+cargo run -p engine_core --example surface_validation_bench --locked
+cargo run -p engine_core --example surface_validation_bench --locked -- --component
+```
+
+These are bounded CPU fixtures, not a new game. Keep native/Wasm conformance
+separate from timing and do not compile other targets during measurements.
+Local raw paired reports are under `test-results/loot-goblins-repairs/`.
+
 Production export is a standalone player. It copies an explicit allowlist: player HTML/CSS/JavaScript, shared input/UI/audio host, the matching Wasm application, selected scene, content-addressed assets, and an export manifest. Studio source (`app.js`, `debug-panel.js`, editor CSS), HTTP/MCP services and project editing routes are absent. The common Wasm module still exports inspection/checkpoint bindings; this is package separation, not a sandbox or a promise that every development binding is dead-stripped.
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.

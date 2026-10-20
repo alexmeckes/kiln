@@ -45,6 +45,40 @@ fn query() -> NavigationRouteRequest {
     }
 }
 #[test]
+fn prepared_carving_matches_checked_api_and_keeps_request_validation() {
+    let source = source();
+    let prepared = PreparedNavigation::from_bake(source.clone()).unwrap();
+    for boxes in [
+        vec![],
+        vec![NavigationCarveBox {
+            min: [-1., -1., -1.],
+            max: [1., 2., 1.],
+        }],
+        vec![NavigationCarveBox {
+            min: [-10., -1., -10.],
+            max: [10., 3., 10.],
+        }],
+        vec![NavigationCarveBox {
+            min: [1., 0., 0.],
+            max: [0., 1., 1.],
+        }],
+    ] {
+        assert_eq!(
+            prepared.carve(query().profile, &boxes),
+            carve_navigation(&source, query().profile, &boxes)
+        );
+    }
+    let bad_profile = NavigationQueryProfile {
+        radius: -1.,
+        ..query().profile
+    };
+    assert!(prepared.carve(bad_profile, &[]).is_err());
+    let mut tampered = source.clone();
+    tampered.source_hash = "0".repeat(64);
+    assert!(PreparedNavigation::from_bake(tampered).is_err());
+    assert_eq!(prepared.bake(), &source);
+}
+#[test]
 fn carves_connected_corridor_without_inventing_reverse_portal() {
     let source = source();
     let query = query();

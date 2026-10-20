@@ -10,6 +10,47 @@ fn engine() -> engine_core::Engine {
 }
 
 #[test]
+fn orthographic_follow_camera_keeps_extent_through_orbit_and_restore() {
+    let builder = demo::builder().unwrap();
+    let mut scene = demo::scene(&builder).unwrap();
+    let camera = scene
+        .entities
+        .get_mut(demo::CAMERA)
+        .unwrap()
+        .components
+        .get_mut(FOLLOW_CAMERA)
+        .unwrap();
+    camera["projection"] = json!("orthographic");
+    camera["ortho_height"] = json!(15.);
+    let mut run = builder.build(scene, 29).unwrap();
+    let saved = run.checkpoint().unwrap();
+    run.advance(10, demo::input(&[("move", 1.), ("orbit", 1.)]))
+        .unwrap();
+    let expected = run.checkpoint().unwrap();
+    let view = follow_camera_view(run.world()).unwrap().unwrap();
+    assert_eq!(view.projection, FollowCameraProjection::Orthographic);
+    assert_eq!(view.ortho_height, 15.);
+    run.restore(saved).unwrap();
+    run.advance(10, demo::input(&[("move", 1.), ("orbit", 1.)]))
+        .unwrap();
+    assert_eq!(run.checkpoint().unwrap(), expected);
+    assert_eq!(
+        FollowCamera::default().projection,
+        FollowCameraProjection::Perspective
+    );
+    for height in [0., 4001., f32::NAN] {
+        assert!(
+            validate_follow_camera(&FollowCamera {
+                target: demo::ROOT.into(),
+                ortho_height: height,
+                ..Default::default()
+            })
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn orphan_joints_still_receive_hierarchy_diagnostics_without_any_rig() {
     let builder = demo::builder().unwrap();
     let mut source = demo::scene(&builder).unwrap();

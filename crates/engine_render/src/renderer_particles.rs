@@ -82,10 +82,9 @@ pub(super) fn frame<'a>(
             || !particle.size.is_finite()
             || !(0. ..=100.).contains(&particle.size)
             || !particle.rotation.is_finite()
-            || !particle
-                .color
-                .iter()
-                .all(|channel| channel.is_finite() && (0. ..=1.).contains(channel))
+            || !particle.color.iter().enumerate().all(|(index, channel)| {
+                channel.is_finite() && (0. ..=if index == 3 { 1. } else { 64. }).contains(channel)
+            })
             || !particle
                 .uv_rect
                 .iter()
@@ -190,7 +189,32 @@ pub(super) fn meshes(
     if particles.iter().filter(|p| p.mesh.is_some()).count() > 256 {
         return Err("At most 256 mesh particles per frame".into());
     }
-    particles.iter().filter(|p| p.mesh.is_some() && !hidden.contains(p.emitter.as_str()) && p.size>0. && p.color[3]>0.).map(|p| {
-        serde_json::from_value(serde_json::json!({"id":format!("{}:particle:{}",p.emitter,p.serial),"label":"Mesh particle","kind":"mesh","translation":p.position,"rotation":glam::Quat::from_rotation_z(p.rotation).to_array(),"scale":([p.size;3]),"color":[p.color[0],p.color[1],p.color[2]],"role":"particle","active":true,"mesh_id":p.mesh,"material_override":true,"roughness":0.65,"metallic":0,"material_features":engine_model::MaterialFeatures{opacity:p.color[3],alpha_mode:engine_model::AlphaMode::Blend,..Default::default()}})).map_err(|e|e.to_string())
-    }).collect()
+    particles
+        .iter()
+        .filter(|p| {
+            p.mesh.is_some()
+                && !hidden.contains(p.emitter.as_str())
+                && p.size > 0.
+                && p.color[3] > 0.
+        })
+        .map(|particle| {
+            let rgb = [particle.color[0], particle.color[1], particle.color[2]];
+            // Mesh reflectance stays in its material bounds. HDR excess is
+            // unlit emission; legacy <=1 colors keep exactly their old material.
+            let color = rgb.map(|channel| channel.min(1.));
+            let emissive = rgb.map(|channel| (channel - 1.).max(0.));
+            serde_json::from_value(serde_json::json!({
+                "id":format!("{}:particle:{}", particle.emitter, particle.serial),
+                "label":"Mesh particle","kind":"mesh","translation":particle.position,
+                "rotation":glam::Quat::from_rotation_z(particle.rotation).to_array(),
+                "scale":([particle.size;3]),"color":color,"role":"particle","active":true,
+                "mesh_id":particle.mesh,"material_override":true,"roughness":0.65,"metallic":0,
+                "material_features":engine_model::MaterialFeatures{
+                    opacity:particle.color[3],emissive,
+                    alpha_mode:engine_model::AlphaMode::Blend,..Default::default()
+                }
+            }))
+            .map_err(|error| error.to_string())
+        })
+        .collect()
 }

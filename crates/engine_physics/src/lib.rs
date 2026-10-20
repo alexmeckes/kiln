@@ -1089,8 +1089,32 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         }
     }
     for (id, transform, config) in updates {
-        world.insert(&id, transform)?;
-        world.insert(&id, config)?;
+        // Fixed/sleeping bodies commonly publish exactly the previous value.
+        // Keep signed-zero bits: ordinary PartialEq would hide a solver write.
+        // Changed values still pass insertion validation before later systems;
+        // the complete world invariant check also remains in the kernel.
+        if !world.get::<Transform>(&id).is_some_and(|old| {
+            same_float_bits(old.translation, transform.translation)
+                && same_float_bits(old.rotation, transform.rotation)
+                && same_float_bits(old.scale, transform.scale)
+        }) {
+            world.insert(&id, transform)?;
+        }
+        if !world.get::<RigidBody>(&id).is_some_and(|old| {
+            old.kind == config.kind
+                && same_float_bits(old.velocity, config.velocity)
+                && same_float_bits(
+                    [old.mass, old.restitution, old.friction, old.gravity_scale],
+                    [
+                        config.mass,
+                        config.restitution,
+                        config.friction,
+                        config.gravity_scale,
+                    ],
+                )
+        }) {
+            world.insert(&id, config)?;
+        }
     }
     vehicle::complete(world)?;
     character_motion::publish(world, motion)?;
@@ -1100,6 +1124,9 @@ fn step(world: &mut EngineWorld, context: &TickContext) -> Result<(), String> {
         world.emit(kind, &a, Some(&b), kind);
     }
     Ok(())
+}
+fn same_float_bits<const N: usize>(left: [f32; N], right: [f32; N]) -> bool {
+    left.map(f32::to_bits) == right.map(f32::to_bits)
 }
 #[derive(Debug, Serialize)]
 pub struct RayHit {

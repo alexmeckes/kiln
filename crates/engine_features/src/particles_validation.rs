@@ -95,12 +95,12 @@ pub fn validate_particle_emitter(source: &ParticleEmitter) -> Result<(), String>
             .any(|k| !k.value.is_finite() || !(0.0..=100.).contains(&k.value))
         || !curve_times(source.color.iter().map(|k| k.time))
         || source.color.iter().any(|k| {
-            k.value
-                .iter()
-                .any(|v| !v.is_finite() || !(0.0..=1.).contains(v))
+            k.value.iter().enumerate().any(|(index, value)| {
+                !value.is_finite() || !(0.0..=if index == 3 { 1. } else { 64. }).contains(value)
+            })
         })
     {
-        return Err("Particle size/color require 2..16 increasing keys spanning 0..1; sizes 0..100 and linear RGBA 0..1".into());
+        return Err("Particle size/color require 2..16 increasing keys spanning 0..1; sizes 0..100, linear RGB 0..64 and alpha 0..1".into());
     }
     if !(-10000..=10000).contains(&source.layer) {
         return Err("Particle layer must be -10000..10000".into());

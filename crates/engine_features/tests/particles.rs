@@ -12,6 +12,33 @@ fn engine(source: ParticleEmitter) -> Engine {
 fn state(run: &Engine) -> &ParticleState {
     run.world().get::<ParticleState>(demo::EMITTER).unwrap()
 }
+#[test]
+fn hdr_color_curves_preserve_alpha_bounds_and_saved_presentation() {
+    let mut source = ParticleEmitter {
+        autoplay: true,
+        burst: 1,
+        lifetime_ticks: [60, 60],
+        ..Default::default()
+    };
+    source.color[0].value = [64., 8., 2., 0.5];
+    source.color[1].value = [4., 2., 1., 0.];
+    let mut run = engine(source.clone());
+    run.step(InputState::default()).unwrap();
+    let saved = run.checkpoint().unwrap();
+    let before = extract_particles(run.world()).unwrap();
+    assert!(before[0].color[0] > 1.);
+    assert!(before[0].color[3] <= 0.5);
+    run.advance(8, InputState::default()).unwrap();
+    let expected = extract_particles(run.world()).unwrap();
+    run.restore(saved).unwrap();
+    run.advance(8, InputState::default()).unwrap();
+    assert_eq!(extract_particles(run.world()).unwrap(), expected);
+    for (channel, value) in [(0, 64.01), (1, -0.01), (3, 1.01)] {
+        let mut invalid = source.clone();
+        invalid.color[0].value[channel] = value;
+        assert!(validate_particle_emitter(&invalid).is_err());
+    }
+}
 fn checksum(checkpoint: &mut engine_core::Checkpoint) {
     checkpoint.checksum = engine_core::canonical_hash(&(
         checkpoint.format,

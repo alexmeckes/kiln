@@ -9,6 +9,16 @@ fn run() -> Result<Value, String> {
         capacity: 48,
         rate_per_second: 137,
         burst: 16,
+        color: vec![
+            ParticleColorKey {
+                time: 0.,
+                value: [8., 4., 1., 1.],
+            },
+            ParticleColorKey {
+                time: 1.,
+                value: [2., 0.5, 0., 0.],
+            },
+        ],
         space: ParticleSpace::Local,
         texture: Some(ParticleTexture {
             asset: "a".repeat(64),

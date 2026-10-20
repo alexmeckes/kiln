@@ -16,9 +16,9 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | 8 | Particle command scaling | Verified native command benchmark: 29.69 → 0.67 ms median for 12 bursts/1,024 live particles; identical checkpoint. 11 particle tests and exact native/Wasm particle continuation pass. |
 | 9 | GLB admission | Verified: GLB import uses actual runtime decoder before publication; unsupported extension rejected, supported fixture accepted. |
 | 10 | Bloom exposure contract | Documented verified shader contract: bloom extracts before exposure/ACES; threshold and halo guidance added. |
-| 11 | Surface validation scaling | Pending |
+| 11 | Surface validation scaling | Implemented: borrow ordinary surface JSON fields, retaining the typed decoder for malformed shapes. Same-process component admission 3.145 → 2.481 µs; complete-tick results remain noisy. Diagnostic equivalence and model validation tests pass; matching native/Wasm navigation, camera, particle and geometry continuation pass. |
 | 12 | Quaternion observation contract | Documented verified transform contract: decomposed q/-q are equivalent; matrix/shortest-arc guidance added without rounding saved state. |
-| 13 | HDR particle intensity | Pending |
+| 13 | HDR particle intensity | Verified: linear RGB 0..64 with alpha 0..1, including mesh emissive projection. 12 particle tests, exact native/Wasm continuation and 34 real browser checks on both backends pass. |
 | 14 | UI image tint/text alignment | Pending |
 | 15 | Audio command and idle scaling | Verified: immutable admitted source reuse, direct validated state publication and read-only inspect_audio_cue. 21 audio tests pass; six-command dev median 6.439 → 0.119 ms, same mixer-state hash. Exact native/Wasm audio continuation and real native/player/package acceptance pass. |
 | 16 | Audio cooldown semantics | Documented verified admission contract: zero cooldown allows same-tick overlap; nonzero cooldown rejects it and preserves decision counters. |
@@ -31,7 +31,7 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | 23 | Capture dimensions | Existing dedicated capture canvas supports explicit width/height without editor chrome; discoverable guidance added. |
 | 24 | Capture tick accuracy | Existing exact capture verifies state before/after drawing and does not tick; workflow guidance added. |
 | 25 | Checkpoint editing and continuation | Documented exact-state preview/save continuation and guarded experiment alternatives; checksum validation preserved. |
-| 26 | Scene diagnostic formatting | Implemented: Diagnostic Display and format_diagnostics helper; documentation and verification pending. |
+| 26 | Scene diagnostic formatting | Implemented: Diagnostic Display and format_diagnostics helper; documented in the agent quickstart and covered by model validation checks. |
 | 27 | Profile invalidation outcome | Verified: profile reports invalidated separately from assertion/replay failure; profiling tests pass. |
 | 28 | Controlled performance evidence | Partial: isolated repeatable particle-command benchmark added; broader scale workloads pending. |
 | R1 | Pointer plane parity | Verified: native world-XY projection now requires the same 2D camera mode as web. Real native fixture outside-UI 3D pointer negative control and exact Wasm replay pass; packaged macOS save/relaunch acceptance passes. |
@@ -41,8 +41,8 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | R5 | Portable game math | Documented portable scalar-math/libm game math; generated scaffold pins matching dependencies. |
 | R6 | Gameplay RNG contract | Verified: portable RandomStream reference draws, JSON continuation and registered-resource native/Wasm checkpoint continuation pass. |
 | R7 | Restore validator scheduling | Documented actual callback scheduling in public Rust API and core guide; no validators skipped. |
-| R8 | Pointer capabilities documentation | Design now distinguishes implemented 2D XY pointer and unlocked motion from planned pointer lock. Native 3D-plane parity and expanded pointer APIs remain R1/R26/R27. |
-| R9 | Runtime scale benchmarks | Pending |
+| R8 | Pointer capabilities documentation | Design now distinguishes implemented 2D XY pointer and unlocked motion from planned pointer lock. Native camera-mode parity is verified in R1; expanded pointer APIs remain R26/R27. |
+| R9 | Runtime scale benchmarks | Partial: repeatable 64/512/2,048-body full-tick fixture, 260/1,000-entity surface fixture, and 1/16-agent 128-region navigation fixture retain complete checkpoint evidence. Broader character/query scaling remains pending. |
 | R10 | Performance evidence chronology | Historical timing cohorts now explicitly distinguished by dates/source/workload; no uncontrolled regression claim. |
 | R11 | Kinematic sensor pairs | Native regression passes for ordinary kinematic/fixed sensor enter, exit and exact continuation; complete native/Wasm geometry-query snapshots/checkpoints and 100 restored ticks match. |
 | R12 | Physics query scaling/filter defaults | Documented verified contract: filtered APIs scan completed poses with sensors excluded by default; legacy ray includes sensors and can self-hit. Explicit exclusions and linear query cost are now called out. Spatial acceleration remains a separate optimization. |
@@ -50,7 +50,7 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | R14 | Seed consistency | Browser fresh-run seed changed to 1, matching native and scenario transports; explicit record/save seeds retained. 41 host checks pass. |
 | R15 | Scaffold lockfile | Scaffold seeds Cargo.lock from the tested SDK dependency pins; first metadata resolution reconciles workspace members. Four public reliability regressions pass; offline workspace resolution preserves all 288 SDK registry pins and creates no build cache. |
 | R16 | Single toolchain pin | Implemented: CLI tooling derives the selector and generated project pin from root rust-toolchain.toml. |
-| R17 | Orthographic follow camera | Pending |
+| R17 | Orthographic follow camera | Implemented: explicit perspective/orthographic projection and bounded vertical extent, preserved through save/restore. Unit regressions, exact native/Wasm continuation, both browser GPU backends and actual native/player/package acceptance pass. |
 | R18 | CLI exit status | Verified: CLI failed assertions exit nonzero while preserving structured result; MCP/HTTP transport envelopes unchanged. |
 | R19 | First build profile | Verified: implicit first build selects dev; explicit release preserved. |
 | R20 | New template discovery | Implemented: new --help exposes scene/game template choices. |
@@ -63,10 +63,10 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | R27 | Portable mouse deltas/wheel | Pending |
 | R28 | Authored environment | Pending |
 | R29 | Crowd capacity | Pending |
-| R30 | Navigation prepared query reuse | PreparedNavigation route/projection tests and native/Wasm equality pass. Physical followers now share admitted immutable geometry through Arc; 30 navigation/behavior tests pass, including carving and tampered restores. Exact native/Wasm character and advanced traversal/crowd/obstacle proofs pass; carving API preparation remains pending. |
+| R30 | Navigation prepared query reuse | PreparedNavigation route/projection tests and native/Wasm equality pass. Added prepared carve API and switched physical carving to it; request validation, tampered-bake rejection and equivalent complete results pass unit tests. Exact native/Wasm and combined navigation expansion conformance pass. |
 | R31 | Grid blocked starts | Verified: blocked starts return ordinary empty/no-route results; malformed/out-of-bounds queries still error. 5 grid tests pass. |
 | R32 | Particle overflow admission | Verified: try_emit_particles returns false on capacity rejection without modifying existing state; strict API and invalid-data errors retained; exact restore test passes. |
-| R33 | Physics writeback/character scaling | Pending |
+| R33 | Physics writeback/character scaling | Partial: skip only bit-identical writeback values, retaining full changed-value/world validation. Paired 2,048 sleeping-body full-tick medians 69.16 → 61.74 ms and 69.85 → 62.75 ms; all six workload checkpoints identical. Character query-set cloning still pending. |
 | R34 | Interpolation across lifecycle changes | Pending |
 | R35 | Additional shape primitives | Pending |
 | R36 | Scaffold dependencies/activation | Verified: scaffold adds model/glam/libm dependencies and ActivationPlugin; generated factory fixture passes. |
@@ -97,3 +97,9 @@ while other builds ran and is not a controlled performance claim.
 Rows still marked Pending or Partial remain open; this checkpoint is not completion
 of the complete report. Evidence is retained locally under
 `test-results/loot-goblins-repairs/`; generated compiler caches are not committed.
+
+The third repair batch also passes 73 renderer tests, 65 physics tests, model
+validation checks, affected native/Wasm Clippy, formatting and 41 host checks.
+Orthographic camera and HDR particle checks ran on both browser GPU backends;
+current native player and packaged macOS acceptance passed. Surface admission and
+sleeping-body timings are dev-profile CPU measurements, not release FPS claims.

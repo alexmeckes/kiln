@@ -3088,12 +3088,12 @@ impl SceneRenderer {
             yaw: view.yaw,
             pitch: view.pitch,
             distance: view.distance,
-            perspective: true,
+            perspective: view.projection == engine_features::FollowCameraProjection::Perspective,
             flat_2d: false,
+            ortho_height: view.ortho_height,
             fov_y: view.fov_y,
             near: view.near,
             far: view.far,
-            ..Camera::default()
         };
         self.update_camera();
     }

@@ -1147,6 +1147,25 @@ fn particle_instance(emitter: &str) -> engine_features::ParticleRenderInstance {
 }
 
 #[test]
+fn hdr_particles_keep_quad_radiance_and_split_mesh_emission() {
+    let mut input = [particle_instance("effect")];
+    input[0].color = [4., 2., 0.5, 0.25];
+    let camera = camera::Camera::default();
+    let frame = particles::frame(&input, &camera, 1., &Default::default()).unwrap();
+    assert_eq!(frame.billboards[0].quad.instance.tint, input[0].color);
+    input[0].mesh = Some("a".repeat(64));
+    let meshes = particles::meshes(&input, &Default::default()).unwrap();
+    assert_eq!(meshes[0].color, [1., 1., 0.5]);
+    let material = meshes[0].material_features.as_ref().unwrap();
+    assert_eq!(material.emissive, [3., 1., 0.]);
+    assert_eq!(material.opacity, 0.25);
+    for color in [[64.01, 0., 0., 1.], [1., 1., 1., 1.01]] {
+        input[0].color = color;
+        assert!(particles::frame(&input, &camera, 1., &Default::default()).is_err());
+    }
+}
+
+#[test]
 fn billboard_quads_face_camera_preserve_center_size_color_and_atlas() {
     let camera = camera::Camera::default();
     let input = [particle_instance("effect")];

@@ -174,8 +174,7 @@ pub(super) fn effective(
             excluded_links.clone(),
         ));
     }
-    let result =
-        engine_features::carve_navigation(source, profile, &boxes).map_err(|e| e.to_string())?;
+    let result = prepared.carve(profile, &boxes).map_err(|e| e.to_string())?;
     let Some(bake) = result.bake else {
         // Fully carved worlds have no eligible floor. Keep a valid immutable
         // source bake and close every region instead of inventing a dummy floor.

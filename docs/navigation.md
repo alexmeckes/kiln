@@ -385,11 +385,13 @@ exact native/Wasm saved continuation. See the scripts guide for cache discipline
 
 `PreparedNavigation::from_mesh(&mesh)` bakes and validates once;
 `PreparedNavigation::from_bake(bake)` validates an externally supplied bake before
-admitting it. Its `route` and `project` methods reuse immutable geometry while
-validating every request. `bake()` exposes only an immutable reference. Construct a
+admitting it. Its `route`, `project` and `carve` methods reuse immutable geometry
+while validating every request. Carving still validates the complete generated
+geometry and returns the same descendant/link report. `bake()` exposes only an
+immutable reference. Construct a
 new preparation when the source changes, and reconstruct it from saved sources
 after restore. This is a derived cache, not new save authority. The ordinary
-`route_navigation`/`project_navigation` entry points continue validating untrusted
+`route_navigation`/`project_navigation`/`carve_navigation` entry points continue validating untrusted
 bakes on every call. Physical followers share admitted geometry with `Arc` across
 unchanged sources and uncarved agents, and query the prepared form when replanning.
 Source equality, sampled obstacles, profiles and exclusions guard that reuse.

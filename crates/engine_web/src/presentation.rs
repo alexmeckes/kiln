@@ -298,7 +298,7 @@ impl PresentationHistory {
             return follow_camera_view(engine.world()).ok().flatten();
         };
         match (&previous.camera, &current.camera) {
-            (Some(a), Some(b)) => Some(FollowCameraView {
+            (Some(a), Some(b)) if a.projection == b.projection => Some(FollowCameraView {
                 target: Vec3::from_array(a.target)
                     .lerp(b.target.into(), alpha)
                     .to_array(),
@@ -307,6 +307,8 @@ impl PresentationHistory {
                 // Never interpolate beyond the latest admitted obstruction length.
                 distance: lerp(a.distance, b.distance, alpha).min(b.distance),
                 fov_y: lerp(a.fov_y, b.fov_y, alpha),
+                projection: b.projection,
+                ortho_height: lerp(a.ortho_height, b.ortho_height, alpha),
                 near: b.near,
                 far: b.far,
             }),

@@ -497,3 +497,9 @@ New Studio/player runs now use seed **1**, matching native packages and omitted
 CLI/HTTP/MCP scenario seeds. Historical browser runs used 17; recordings and saves
 carry their explicit seed. Set an explicit scenario seed when reproducing older
 runs, and retain exact save compatibility checks.
+
+For Rust callers, scene parsing returns `Vec<engine_model::Diagnostic>`. Preserve
+that structured list for tooling, or use
+`.map_err(|diagnostics| engine_model::format_diagnostics(&diagnostics))?` at a
+string-error boundary. Each diagnostic also implements `Display` with its code,
+JSON pointer and message.

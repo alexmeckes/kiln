@@ -77,7 +77,8 @@ pub fn scene(audio: &str) -> Scene {
  BODY:{"label":"Solver body","parent":null,"components":{"engine.transform3d@1":{"translation":[1,3,0],"rotation":[0,0,0,1],"scale":[0.7,0.7,0.7]},"engine.shape@1":{"kind":"box","color":[0.9,0.4,0.2]},"engine.rigid_body@1":{"kind":"dynamic","mass":1,"restitution":0.1,"friction":0.5,"velocity":[0,0,0],"gravity_scale":1},"engine.collider@1":{"shape":"box","sensor":false}}},
  BUTTON:{"label":"Native button","parent":null,"components":{"engine.ui@1":{"kind":"button","text":"Confirm","rect":[20,70,180,42],"font_size":20,"background":[0.15,0.25,0.45,1],"action":"confirm"}}},
  LABEL:{"label":"Native status","parent":null,"components":{"engine.ui@1":{"text":"Native fixture — A/D move, P pause, F5 save, F9 load","rect":[20,16,600,42],"font_size":18,"background":[0.04,0.05,0.09,0.9],"binding":{"resource":OBSERVATIONS,"pointer":"/confirmations","format":"Confirmations: {value}"}}}},
- AUDIO:{"label":"Native PCM tone","parent":null,"components":{"engine.audio_source@1":{"asset":audio,"gain":0.08,"looped":true,"spatial":false,"autoplay":true,"duration_ticks":60}}}
+ AUDIO:{"label":"Native PCM tone","parent":null,"components":{"engine.audio_source@1":{"asset":audio,"gain":0.08,"looped":true,"spatial":false,"autoplay":true,"duration_ticks":60}}},
+ "cb000000-0000-4000-8000-000000000006":{"label":"Orthographic follow camera","parent":null,"components":{"engine.follow_camera@1":{"target":MOVING,"projection":"orthographic","ortho_height":12,"distance":15}}}
  }})).unwrap()
 }
 pub fn replay(scene_json: &str, trace_json: &str) -> Result<Value, String> {

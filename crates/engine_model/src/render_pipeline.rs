@@ -18,28 +18,64 @@ pub struct SurfaceDefinition {
 }
 impl SurfaceDefinition {
     pub fn validate(&self) -> Result<(), String> {
-        if self.program.len() != 64
-            || !self
-                .program
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(
-                "Surface program requires a lowercase SHA256 material-program asset ID".into(),
-            );
-        }
-        if self.parameters.len() > MAX_SURFACE_PARAMETERS {
-            return Err("A surface allows at most 16 parameter overrides".into());
-        }
-        for (name, value) in &self.parameters {
-            if !parameter_name(name) || !parameter_value(value) {
-                return Err(format!(
-                    "Parameter {name} requires an ASCII identifier and finite scalar or vec2/3/4 within +/-10000"
-                ));
-            }
-        }
-        Ok(())
+        validate_surface_fields(
+            &self.program,
+            self.parameters.len(),
+            self.parameters
+                .iter()
+                .map(|(name, value)| (name.as_str(), value)),
+        )
     }
+}
+
+fn validate_surface_fields<'a>(
+    program: &str,
+    count: usize,
+    parameters: impl IntoIterator<Item = (&'a str, &'a Value)>,
+) -> Result<(), String> {
+    if program.len() != 64
+        || !program
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err("Surface program requires a lowercase SHA256 material-program asset ID".into());
+    }
+    if count > MAX_SURFACE_PARAMETERS {
+        return Err("A surface allows at most 16 parameter overrides".into());
+    }
+    for (name, value) in parameters {
+        if !parameter_name(name) || !parameter_value(value) {
+            return Err(format!(
+                "Parameter {name} requires an ASCII identifier and finite scalar or vec2/3/4 within +/-10000"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The ordinary JSON shape needs no owned strings, maps or cloned parameter
+/// arrays to validate. Keep serde as the authority for malformed object shapes
+/// so unknown fields, missing fields and type errors retain their exact messages.
+fn validate_surface_value(value: &Value) -> Result<(), String> {
+    if let Some(object) = value.as_object()
+        && object
+            .keys()
+            .all(|key| key == "program" || key == "parameters")
+        && let Some(program) = object.get("program").and_then(Value::as_str)
+        && object.get("parameters").is_none_or(Value::is_object)
+    {
+        let parameters = object.get("parameters").and_then(Value::as_object);
+        return validate_surface_fields(
+            program,
+            parameters.map_or(0, serde_json::Map::len),
+            parameters
+                .into_iter()
+                .flat_map(|map| map.iter().map(|(key, value)| (key.as_str(), value))),
+        );
+    }
+    SurfaceDefinition::deserialize(value)
+        .map_err(|error| error.to_string())?
+        .validate()
 }
 fn parameter_name(name: &str) -> bool {
     !name.is_empty()
@@ -346,6 +382,13 @@ pub(crate) fn register(registry: &mut ComponentRegistry) {
         "description":"Portable authored fragment material asset with typed scalar/vec2/vec3/vec4 overrides. Program-specific names and types validate with the immutable asset. Meshes, primitives, sprites and tilemaps consume the effect; simulation and vertex geometry stay unchanged.",
         "fields":{"program":{"type":"string","format":"sha256","asset_kind":"material_program"},"parameters":{"type":"object","default":{},"max_properties":16,"values":"finite scalar or vec2/vec3/vec4 within +/-10000; names 1..32 ASCII identifiers"}}
     }), SurfaceDefinition::validate).expect("unique surface contract");
+    registry.set_borrowed_validator("engine.surface@1", |value, path| {
+        validate_surface_value(value)
+            .err()
+            .map(|message| Diagnostic::new("invalid_component", path, message))
+            .into_iter()
+            .collect()
+    });
     registry.register_raw("engine.render_pipeline@1", json!({
         "description":"Read-only rendering configuration: primary scene plus up to four explicit offscreen camera views. Targets compose by (order,id), never feed shaders or each other. Adapter HDR fallback is observable, never a simulation change.",
         "fields":{"transparency":{"enum":["sorted","weighted"],"default":"sorted","description":"Weighted OIT requires float blending, bounds transparent triangles to4096 and radiance to64; additive effects follow resolve."},"hdr":{"enum":["off","auto","required"],"default":"auto"},"post":{"exposure":"0..16 default1","bloom":"{enabled:false,strength:0..4 default0.25,threshold:0..64 default1,radius:0.5..8 default2}","saturation":"0..4 default1","contrast":"0..4 default1","tint":"float3 0..4 default[1,1,1]","fxaa":"bool defaultfalse"},"views":"up to4 {id:ASCII identifier,size:[16..2048,16..2048],camera:{target,yaw,pitch,distance,ortho_height,projection,fov_y,near,far},rect:normalized xywh,order:+/-1024 default0,opacity:0..1 default1}"},

@@ -1,6 +1,49 @@
 use engine_model::{HdrMode, RenderPipeline, SurfaceDefinition, builtin_registry};
 use serde_json::{Value, json};
 
+#[test]
+fn borrowed_surface_validation_preserves_typed_admission_and_diagnostics() {
+    let mut registry = builtin_registry();
+    // The allocation-free default path must not remove the existing typed
+    // registration or its opt-in validation-context compatibility.
+    registry
+        .share_identical_component_decode::<SurfaceDefinition>("engine.surface@1")
+        .unwrap();
+    let mut cases = vec![
+        json!({"program":"a".repeat(64)}),
+        json!({"program":"a".repeat(64),"parameters":{}}),
+        json!({"program":"a".repeat(64),"parameters":{"tint":[1.,0.5,0.],"boost":2}}),
+        json!({"program":"a".repeat(64),"parameters":{"boost":-0.0}}),
+        json!({"program":"a".repeat(64),"parameters":{"invalid_name!":1}}),
+        json!({"program":"a".repeat(64),"parameters":{"boost":10001}}),
+        json!({"program":"a".repeat(64),"parameters":{"boost":[1]}}),
+        json!({"program":"a".repeat(64),"parameters":{"boost":true}}),
+        json!({"program":"a".repeat(64),"parameters":null}),
+        json!({"program":"a".repeat(64),"parameters":[]}),
+        json!({"program":"a".repeat(64),"extra":0}),
+        json!({"program":"A".repeat(64)}),
+        json!({"program":3}),
+        json!({}),
+        json!(null),
+        json!([]),
+    ];
+    cases.push(json!({"program":"a".repeat(64),"parameters":(0..17).map(|i| (format!("p{i}"),json!(1))).collect::<serde_json::Map<_,_>>()}));
+    for source in cases {
+        let expected = serde_json::from_value::<SurfaceDefinition>(source.clone())
+            .map_err(|error| error.to_string())
+            .and_then(|surface| surface.validate())
+            .err();
+        let actual = registry.validate_component("engine.surface@1", &source);
+        assert_eq!(
+            actual.first().map(|diagnostic| diagnostic.message.clone()),
+            expected,
+            "{source}"
+        );
+        // The registry may additionally report the independent typed asset
+        // reference error; surface structural/semantic diagnostics come first.
+    }
+}
+
 fn view(name: &str) -> Value {
     json!({"id":name,"size":[512,512],"rect":[0.7,0.0,0.3,0.3],"camera":{"projection":"2d"}})
 }

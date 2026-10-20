@@ -746,6 +746,21 @@ impl ComponentRegistry {
         spec.cache_decode = true;
         Ok(())
     }
+    /// Built-in fast path for validators that can inspect borrowed JSON without
+    /// decoding. Keep the typed registration available to validation-context
+    /// consumers; opting into shared decoding still uses its typed validator.
+    pub(crate) fn set_borrowed_validator(
+        &mut self,
+        name: &str,
+        validate: impl Fn(&Value, &str) -> Vec<Diagnostic> + Send + Sync + 'static,
+    ) {
+        let spec = self.components.get_mut(name).expect("registered built-in");
+        assert!(
+            spec.typed.is_some(),
+            "borrowed path retains a typed registration"
+        );
+        spec.validate = std::sync::Arc::new(validate);
+    }
     /// Also reuse the last identical value decoded for this component across
     /// entities during one immutable scene validation. This is an explicit
     /// promise that `T` deserializes deterministically from JSON alone and that

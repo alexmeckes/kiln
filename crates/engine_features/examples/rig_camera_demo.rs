@@ -5,7 +5,16 @@ use engine_core::InputState;
 pub fn run_rig_camera_demo() -> String {
     let execute = || -> Result<serde_json::Value, String> {
         let builder = demo::builder()?;
-        let scene = demo::scene(&builder)?;
+        let mut scene = demo::scene(&builder)?;
+        let camera = scene
+            .entities
+            .get_mut(demo::CAMERA)
+            .unwrap()
+            .components
+            .get_mut(engine_features::FOLLOW_CAMERA)
+            .unwrap();
+        camera["projection"] = serde_json::json!("orthographic");
+        camera["ortho_height"] = serde_json::json!(15.);
         let mut run = builder.build(scene, 29)?;
         let mut frames = vec![run.snapshot()?];
         run.step(demo::input(&[("run", 1.), ("move", 1.), ("orbit", 1.)]))?;
