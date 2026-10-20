@@ -89,6 +89,20 @@ emitted target artifacts, not unique crates. Reused bundles report null Cargo
 captures for the current attempt, rather than retaining the original compile's
 counts. Phase progress streams to stderr and does not affect compatibility.
 
+Wasm compiles first. Its bindgen packaging then overlaps the native Cargo build
+and factory identity check; the two Cargo invocations remain serial in the same
+private cache. Both paths must settle before source guards or publication. A
+native failure still joins packaging before removing staging, and a packaging
+failure cannot select the native result. Bindgen flags, debug names, package
+hashes and final integrity verification are unchanged.
+
+Stderr phases separate `package_copy_web`, `package_bindgen`, `package_join`,
+`package_payloads`, `package_source_guard` and `package_verify`. `package_join`
+measures residual waiting after native work, not bindgen's whole duration.
+The inclusive `bindgen_and_staging` interval now contains the overlapping native
+work; phase durations are not additive. The saved staging timing ends before
+final verification, while its stderr phase ends after status publication.
+
 One `build-status` request observes the source tree once and derives the selected,
 dev and release identities from that observation, with each profile's own compiler
 environment. This observation is never cached between requests. Later verification

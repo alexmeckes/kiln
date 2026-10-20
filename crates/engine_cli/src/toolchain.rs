@@ -10,6 +10,7 @@ pub(crate) use ios::{build_ios_player, package_ios_app};
 mod publication;
 pub(crate) use desktop::{build_native_player, build_shell};
 mod output;
+mod packaging;
 mod progress;
 mod service_process;
 
@@ -760,34 +761,6 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
     );
     let mut diagnostics = Vec::new();
     let attempt = (|| {
-        let native_started = Instant::now();
-        let native_artifacts = if compile_native {
-            run_cargo(
-                &root,
-                &["build", "--locked", "-p", "engine_project_native"],
-                &inputs.identities.simulation,
-                &inputs.identities.authoring,
-                &mut diagnostics,
-                profile,
-                CargoPhase::NativeBuild,
-            )?
-        } else {
-            CargoArtifacts::default()
-        };
-        let native_ms = if compile_native {
-            native_started.elapsed().as_secs_f64() * 1000.0
-        } else {
-            0.0
-        };
-        let native_artifact = if compile_native {
-            artifact_path(&root, native_artifacts.native.clone(), "native")?
-        } else {
-            reusable
-                .as_ref()
-                .expect("verified native reuse")
-                .join(executable_name("engine_project"))
-        };
-        application_identity::verify(&root, &native_artifact, &inputs.identities)?;
         let wasm_started = Instant::now();
         let wasm_artifacts = if compile_wasm {
             // Browser validators come from the simulation closure. Native CLI
@@ -816,26 +789,70 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
         } else {
             0.0
         };
-        require_unchanged_inputs(&root, &manifest, profile, &inputs.source_hash)?;
         let staging_started = Instant::now();
         let _staging_progress = PhaseProgress::start("bindgen_and_staging");
         let staging = root.join(format!(".engine/builds/.staging-{}", Uuid::new_v4()));
         fs::create_dir(&staging).map_err(|error| CliError::io(&staging, error))?;
         let result: Result<Value, CliError> = (|| {
             let web = staging.join("web");
+            let copy_progress = PhaseProgress::start("package_copy_web");
             copy_tree(&manifest.engine_path.join("web"), &web)?;
-            if compile_wasm {
-                let wasm = artifact_path(&root, wasm_artifacts.wasm.clone(), "wasm")?;
-                bindgen_package(&manifest, &wasm, &web)?;
-            } else {
-                publication::copy_package(
-                    &reusable
-                        .as_ref()
-                        .expect("verified Wasm reuse")
-                        .join("web/pkg"),
-                    &web.join("pkg"),
-                )?;
-            }
+            drop(copy_progress);
+            // Cargo targets share one private cache, so their builds remain
+            // serial. Once Wasm is linked, bindgen owns only its staging output
+            // and can overlap native linking and the factory identity probe.
+            // Join both paths before observing sources or publishing any bytes.
+            let (native_artifacts, native_ms, native_artifact) = packaging::with_native(
+                || {
+                    let _bindgen_progress = PhaseProgress::start("package_bindgen");
+                    if compile_wasm {
+                        let wasm = artifact_path(&root, wasm_artifacts.wasm.clone(), "wasm")?;
+                        bindgen_package(&manifest, &wasm, &web)?;
+                    } else {
+                        publication::copy_package(
+                            &reusable
+                                .as_ref()
+                                .expect("verified Wasm reuse")
+                                .join("web/pkg"),
+                            &web.join("pkg"),
+                        )?;
+                    }
+                    Ok(())
+                },
+                || {
+                    let native_started = Instant::now();
+                    let native_artifacts = if compile_native {
+                        run_cargo(
+                            &root,
+                            &["build", "--locked", "-p", "engine_project_native"],
+                            &inputs.identities.simulation,
+                            &inputs.identities.authoring,
+                            &mut diagnostics,
+                            profile,
+                            CargoPhase::NativeBuild,
+                        )?
+                    } else {
+                        CargoArtifacts::default()
+                    };
+                    let native_ms = if compile_native {
+                        native_started.elapsed().as_secs_f64() * 1000.0
+                    } else {
+                        0.0
+                    };
+                    let native_artifact = if compile_native {
+                        artifact_path(&root, native_artifacts.native.clone(), "native")?
+                    } else {
+                        reusable
+                            .as_ref()
+                            .expect("verified native reuse")
+                            .join(executable_name("engine_project"))
+                    };
+                    application_identity::verify(&root, &native_artifact, &inputs.identities)?;
+                    Ok((native_artifacts, native_ms, native_artifact))
+                },
+            )?;
+            require_unchanged_inputs(&root, &manifest, profile, &inputs.source_hash)?;
+            let payload_progress = PhaseProgress::start("package_payloads");
             verify_bridge(&web)?;
             fs::copy(
                 confined_path(&root, &manifest.entry_scene, false)?,
@@ -874,7 +891,10 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
                 &staging.join("provenance.json"),
                 &serde_json::to_vec_pretty(&provenance).map_err(crate::serialization_error)?,
             )?;
+            drop(payload_progress);
+            let guard_progress = PhaseProgress::start("package_source_guard");
             require_unchanged_inputs(&root, &manifest, profile, &inputs.source_hash)?;
+            drop(guard_progress);
             let published = root.join(".engine/builds").join(&build_id);
             if published.exists() {
                 fs::remove_dir_all(&staging).map_err(|error| CliError::io(&staging, error))?;
@@ -894,7 +914,9 @@ fn build_profile(path: &Path, profile: BuildProfile, select: bool) -> Result<Val
             });
             // Existing immutable publications must be just as intact as newly
             // staged ones; never bless corrupted retained bytes on a cache hit.
+            let verify_progress = PhaseProgress::start("package_verify");
             verified_build(&root, &ready)?;
+            drop(verify_progress);
             ready["rebuild_plan"] = identity::rebuild_plan(&ready, &inputs);
             ready["stale_domains"] = json!([]);
             save_profile_status(&root, profile, &ready, select)?;

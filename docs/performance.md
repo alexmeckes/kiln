@@ -4,6 +4,64 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Packaging overlap — 2026-10-19
+
+Profiling the existing counter fixture identified bindgen as the largest packaging
+cost: 3.16 s median within a 5.46 s staging phase. Copying web source took 0.006 s.
+Trying 1, 4 and 8 bindgen workers did not improve its default; all generated files
+were byte-identical, and the default remains unchanged.
+
+The build now compiles Wasm first, then runs bindgen alongside native compilation
+and the factory identity probe. Cargo builds remain serial in one private cache.
+Both paths must settle before source guards or publication; failures join the
+worker before staging cleanup. Package hashes, bindgen options, debug names and
+final integrity verification are unchanged.
+
+Five adjacent edit pairs alternated the baseline and optimized CLIs against the
+same current SDK source and warm fixture cache on the M5 Pro Mac:
+
+| Endpoint | Serial baseline median | Overlapped median |
+| --- | ---: | ---: |
+| Coherent native/Wasm development build | 16.38 s | 12.95 s |
+| Code write through verified native/Wasm replay | 19.83 s | 17.25 s |
+
+Build time fell 21% by the cohort medians, and every adjacent pair improved
+(3–41%). Bindgen/native overlap was observed in all five optimized samples;
+median residual waiting for bindgen after native work was below 0.2 ms. The inclusive
+staging interval now contains native work, so it cannot be added to native Cargo
+time or directly compared with the old staging interval.
+
+Unrelated CPU workloads varied during measurement. Alternating pairs reduces
+ordering bias but does not establish a quiet-machine benchmark or a representative
+p95 gate. Three sequential browser samples per side passed automatic reload,
+trusted ArrowRight input, movement and a subsequent submitted frame on headed
+hardware WebGL/ANGLE Metal. Their observed medians were 24.71 s and 18.19 s;
+these small, contended cohorts are functional evidence, not an isolated browser
+speedup estimate. This work does not measure production release/export time,
+game FPS, WebGPU or native/mobile devices.
+
+Every paired edit passed complete native/Wasm snapshot comparison, same-build save
+continuation and preceding-build save rejection. Fault injection additionally
+checked partial bindgen output, native-only compile failure, concurrent source
+mutation and recovery: none replaced the last good publication or left staging.
+The 64 toolchain tests, CLI all-target Clippy and formatting passed. See the
+[samples, source hashes and acceptance record](packaging-performance-acceptance.json).
+
+Repeat on an existing counter fixture, with an optional retained baseline CLI:
+
+```sh
+python3 scripts/performance-build.py --fixture EXISTING_COUNTER_PROJECT \
+  --output test-results/NEW_PACKAGING_CHECK/build.json --samples 5 \
+  --require-packaging-overlap --baseline-engine BASELINE_CLI
+```
+
+Omit `--baseline-engine` for a single-condition regression check. It gates actual
+phase overlap and bounded recompilation alongside replay/save correctness; it
+does not enforce a universal wall-time threshold. The fixture cache is cleaned
+by default. This proof reused one private cache and removed 7.02 GiB of cache/old
+publications afterward, plus its 157 MiB baseline CLI. Source, evidence and three
+recent/selected publications remain; the SDK cache finished at 7.57 GiB.
+
 ## Gameplay-code edit loop — 2026-10-19
 
 The existing counter fixture from target verification was copied without its
@@ -39,9 +97,10 @@ These are small sequential cohorts, not a representative p95 gate. Browser proof
 used headed Chrome with hardware WebGL/ANGLE Metal. It measures draw submission,
 not GPU completion or physical display latency. Initial cache warm-up, startup,
 negative controls and source restoration are excluded from the measured cohorts.
-The complete browser loop still exceeds ten seconds. Packaging is now the largest
-build phase at about 5.5 s, followed by the service/reload path; those are the next
-measurement targets. [Recorded samples and checks](gameplay-edit-loop-acceptance.json)
+The complete browser loop still exceeds ten seconds. Packaging was the largest
+build phase at about 5.5 s; the subsequent [packaging pass](#packaging-overlap--2026-10-19)
+overlaps bindgen with native work. The service/reload path remains a measurement
+target. [Recorded samples and checks](gameplay-edit-loop-acceptance.json)
 retain source/publication hashes and the method's limits.
 
 Repeat against an existing **current** counter fixture:

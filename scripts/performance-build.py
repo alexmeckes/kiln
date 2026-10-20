@@ -35,6 +35,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--engine', type=Path, default=ROOT / 'target/debug/engine')
+    parser.add_argument('--baseline-engine', type=Path,
+                        help='Alternate edit pairs against a retained CLI on the same current sources/cache')
     parser.add_argument('--keep', action='store_true')
     parser.add_argument('--project', type=Path, help='Existing disposable generated counter game; edits are retained')
     parser.add_argument('--fixture', type=Path, help='Copy an existing counter fixture beside the report; never copy its caches')
@@ -43,6 +45,8 @@ def main():
     parser.add_argument('--samples', type=int, default=3)
     parser.add_argument('--max-compiled-artifacts', type=int, default=2,
                         help='Per target, permit only game and wrapper recompilation after warmup (default: 2)')
+    parser.add_argument('--require-packaging-overlap', action='store_true',
+                        help='Require bindgen and native build phase intervals to overlap on each gameplay edit')
     parser.add_argument('--verify-release', action='store_true', help='After timing, test release export isolation and profile checkpoint rejection')
     args = parser.parse_args()
     if not 1 <= args.samples <= 100:
@@ -70,39 +74,56 @@ def main():
                 shutil.copytree(source, project / name, ignore=shutil.ignore_patterns('target', '.engine'))
             elif source.is_file():
                 shutil.copy2(source, project / name)
-    executable = args.engine.resolve()
+    candidate = args.engine.resolve()
+    baseline = args.baseline_engine.resolve() if args.baseline_engine else None
+    executable = candidate
+    implementation = 'candidate'
     records = []
     checks = []
     loops = []
+    baseline_loops = []
     report = {'passed': False, 'measurements': records, 'checks': checks}
 
     def run(label, arguments, expected_failure=False):
-        print(f'Measuring {label}...', flush=True)
+        print(f'Measuring {implementation}: {label}...', flush=True)
         began = time.perf_counter_ns()
         process = subprocess.run([str(executable), *map(str, arguments)], capture_output=True, text=True, timeout=1800)
         elapsed = (time.perf_counter_ns() - began) / 1e9
         phases = []
+        phase_events = []
         for line in process.stderr.splitlines():
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(event, dict) and event.get('engine_progress') and event.get('status') == 'ended':
-                phases.append({'phase': event['phase'], 'seconds': event['seconds']})
+            if isinstance(event, dict) and event.get('engine_progress') and event.get('status') in ['started', 'ended']:
+                phase_events.append((event['phase'], event['status']))
+                if event['status'] == 'ended':
+                    phases.append({'phase': event['phase'], 'seconds': event['seconds']})
         envelope = json.loads(process.stdout)
         if expected_failure:
             assert process.returncode != 0 and envelope['ok'] is False, envelope
             return envelope['error']
         assert process.returncode == 0 and envelope['ok'], envelope
         result = envelope['result']
+        overlapping = False
+        required = [('package_bindgen', 'started'), ('package_bindgen', 'ended'),
+                    ('native_build', 'started'), ('native_build', 'ended')]
+        if all(event in phase_events for event in required):
+            package_start, package_end, native_start, native_end = map(phase_events.index, required)
+            overlapping = package_start < native_end and native_start < package_end
+        if args.require_packaging_overlap and implementation == 'candidate' and label == 'one_line_gameplay_edit_native_and_wasm':
+            assert overlapping, 'Bindgen and native build were serialized; inspect the packaging pipeline'
         payload_bytes = None
         if result.get('native') and result.get('web'):
             payload_bytes = {'native': Path(result['native']).stat().st_size,
                              'wasm': (Path(result['web']) / 'pkg/engine_web_bg.wasm').stat().st_size}
         records.append({'name': label, 'seconds': elapsed, 'build_id': result.get('build_id'),
+                        'implementation': implementation,
                         'source_hash': result.get('source_hash'), 'profile': result.get('profile'),
                         'payload_bytes': payload_bytes,
                         'phases': phases,
+                        'packaging_overlaps_native': overlapping,
                         'cargo_output': result.get('cargo_output'),
                         'successful_build_timings_ms': result.get('successful_build_timings_ms')})
         return result
@@ -180,24 +201,32 @@ game.free();
         initial_multiplier = int(match.group(1) or 1)
         checkpoint = verify(first, initial_multiplier)
         previous = first
+        multiplier = initial_multiplier
         for index in range(args.samples):
-            multiplier = initial_multiplier + index + 1
-            changed = re.sub(pattern, f'counter.speed * {multiplier}.0 * context.input', original, count=1)
-            assert changed != original
-            began = time.perf_counter_ns()
-            source.write_text(changed)
-            modified = build('one_line_gameplay_edit_native_and_wasm')
-            assert modified['build_id'] != previous['build_id']
-            assert modified['source_hash'] != previous['source_hash']
-            assert modified['profile'] == args.profile
-            for target in ['native', 'wasm']:
-                compiled = modified['cargo_output'][target]['messages']['compiled_artifacts']
-                assert compiled <= args.max_compiled_artifacts, (target, compiled, args.max_compiled_artifacts)
-            checks.append({'check': 'bounded_gameplay_recompilation', 'build_id': modified['build_id'],
-                           'maximum_artifacts_per_target': args.max_compiled_artifacts})
-            checkpoint = verify(modified, multiplier, checkpoint)
-            loops.append((time.perf_counter_ns() - began) / 1e9)
-            previous = modified
+            conditions = [('candidate', candidate)]
+            if baseline:
+                conditions.append(('baseline', baseline))
+                if index % 2:
+                    conditions.reverse()
+            for implementation, executable in conditions:
+                multiplier += 1
+                changed = re.sub(pattern, f'counter.speed * {multiplier}.0 * context.input', original, count=1)
+                assert changed != original
+                began = time.perf_counter_ns()
+                source.write_text(changed)
+                modified = build('one_line_gameplay_edit_native_and_wasm')
+                assert modified['build_id'] != previous['build_id']
+                assert modified['source_hash'] != previous['source_hash']
+                assert modified['profile'] == args.profile
+                for target in ['native', 'wasm']:
+                    compiled = modified['cargo_output'][target]['messages']['compiled_artifacts']
+                    assert compiled <= args.max_compiled_artifacts, (target, compiled, args.max_compiled_artifacts)
+                checks.append({'check': 'bounded_gameplay_recompilation', 'build_id': modified['build_id'],
+                               'maximum_artifacts_per_target': args.max_compiled_artifacts})
+                checkpoint = verify(modified, multiplier, checkpoint)
+                (loops if implementation == "candidate" else baseline_loops).append((time.perf_counter_ns() - began) / 1e9)
+                previous = modified
+        implementation, executable = 'candidate', candidate
         # A legacy or incorrectly stamped factory must never publish weaker
         # authoring guards. Both failures must retain the last coherent bundle.
         stamp = 'builder.set_authoring_identity(env!("ENGINE_PROJECT_AUTHORING_ID"))?;'
@@ -208,6 +237,7 @@ game.free();
             assert failure['details']['cause']['code'] == 'application_identity_mismatch', failure
             status = run('identity_failure_status', ['build-status', '--project', project])
             assert status['build_id'] == modified['build_id'] and status['status'] == 'failed'
+            assert not list((project / '.engine/builds').glob('.staging-*')), 'Packaging worker left staging after native failure'
         source.write_text(changed)
         checks.append({'check': 'missing_and_wrong_authoring_binding_rejected_last_good_preserved'})
         # Failure/recovery evidence is separate from the timed edit samples.
@@ -233,15 +263,21 @@ game.free();
             assert run('selected_after_export', ['build-status', '--project', project])['build_id'] == selected['build_id']
             assert not (output / 'app.js').exists()
             checks.append({'check': 'production_export_release_and_preview_selection_preserved', 'release_build_id': release['build_id']})
-        samples = [record['seconds'] for record in records if record['name'] == 'one_line_gameplay_edit_native_and_wasm']
+        samples = [record['seconds'] for record in records if record['name'] == 'one_line_gameplay_edit_native_and_wasm'
+                   and record['implementation'] == 'candidate']
+        baseline_samples = [record['seconds'] for record in records if record['name'] == 'one_line_gameplay_edit_native_and_wasm'
+                            and record['implementation'] == 'baseline']
         report = {
             'passed': True,
-            'format': 'engine-build-performance-report', 'version': 3,
+            'format': 'engine-build-performance-report', 'version': 4,
             'engine_cli_sha256': hashlib.sha256(executable.read_bytes()).hexdigest(),
+            'baseline_cli_sha256': hashlib.sha256(baseline.read_bytes()).hexdigest() if baseline else None,
             'measured_at_unix': time.time(), 'machine': platform.platform(),
             'workload': 'Generated counter game: actual one-line speed multiplier edits',
             'method': {'profile': args.profile, 'samples_per_edit_condition': args.samples,
                        'maximum_compiled_artifacts_per_target': args.max_compiled_artifacts,
+                       'require_packaging_overlap': args.require_packaging_overlap,
+                       'comparison': 'Adjacent edit pairs, alternating order; only the orchestrator CLI differs, both compile the same current SDK source' if baseline else None,
                        'clock': 'perf_counter_ns wall time',
                        'cold': 'fresh private project Cargo target' if cold else 'not measured: existing private target',
                        'cache_conditions': 'shared Cargo registry, OS and driver caches left intact',
@@ -250,6 +286,8 @@ game.free();
                        'limitations': 'One generated workload, not representative 20-edit p95 gate. Browser restart/first interactive frame are not included. Concurrent machine load must be recorded by the operator.'},
             'measurements': records, 'edit_summary': summary(samples), 'checks': checks,
             'edit_to_verified_replay_summary': summary(loops),
+            'baseline_edit_summary': summary(baseline_samples) if baseline_samples else None,
+            'baseline_edit_to_verified_replay_summary': summary(baseline_loops) if baseline_loops else None,
             'gameplay_change_verified': True,
             'retained_project': str(project) if args.keep or args.project or args.fixture else None,
         }

@@ -213,6 +213,7 @@ Toolchain responsibilities:
 - [toolchain/publication.rs](../crates/engine_cli/src/toolchain/publication.rs): complete browser-package integrity, verified bindgen reuse and the executing Studio script's publication stamp.
 - [toolchain/cargo.rs](../crates/engine_cli/src/toolchain/cargo.rs): Cargo invocation, compiler diagnostics and actual emitted artifact paths.
 - [toolchain/progress.rs](../crates/engine_cli/src/toolchain/progress.rs): stderr phase heartbeats, elapsed time and build decisions; observations never participate in identities.
+- [toolchain/packaging.rs](../crates/engine_cli/src/toolchain/packaging.rs): scoped bindgen/native overlap; joins workers on failures before staging cleanup or publication.
 - [toolchain/output.rs](../crates/engine_cli/src/toolchain/output.rs): bounded output tails, truncation/UTF-8 accounting and read-error evidence.
 - [toolchain/service_process.rs](../crates/engine_cli/src/toolchain/service_process.rs): owned service child lifecycle, live stderr and bounded protocol/error capture.
 
