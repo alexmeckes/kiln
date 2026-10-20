@@ -23,6 +23,7 @@ the engine.
 | Connect a coding agent | [Agent interface](#build-games-through-the-agent-interface) · [Quickstart](docs/agent-quickstart.md) |
 | Change engine code | [AGENTS.md](AGENTS.md) · [Task-based code map](docs/code-map.md#where-to-make-a-change) |
 | Check what exists | [Capabilities below](#capabilities) · [Implementation status and limits](docs/implementation-status.md) |
+| Assess readiness for a game | [Building a complete game](#building-a-complete-game) · [Runtime support](#choose-a-runtime) |
 | Test or ship a game | [Verify and export](#verify-and-export) · [Verification modes](docs/game-verification.md) |
 | Load resources across scenes | [Shared resource loading and budgets](docs/resource-loading.md) · [World transitions](docs/worlds.md) |
 | Stream terrain and tile maps | [Terrain pages](docs/terrain3d.md#immutable-page-streaming) · [Tile pages](docs/chunked-worlds.md#on-demand-source-pages) · [Native delivery](docs/resource-loading.md#native-terrain-and-tile-pages) |
@@ -40,6 +41,31 @@ UI authoring includes [images, nine-slice panels, themes and native typed contro
 explicit pending mobile device coverage. Use the
 [combined effects preview and cost check](docs/effects-preview.md) to test
 linked particles, trails, decals and sequences without creating a game.
+
+## Building a complete game
+
+The implemented systems cover the foundation for a scoped 2D or modest 3D game:
+movement and physics, animation, AI/navigation, interactions and objectives,
+multi-scene progression, UI, audio, effects, saves and standalone packaging.
+Game crates supply the rules and content; the engine supplies reusable systems
+and agent-accessible authoring, inspection and verification.
+
+Web and native macOS have the strongest recorded end-to-end verification in this
+repository. Other exports have specific device and distribution limits described
+below. Select a target and check its supported features before committing to a
+game's scope.
+
+Production readiness still needs to be established for each game. Subsystem
+fixtures and reference-game checks do not establish long-session stability,
+performance at the game's intended content scale, usability or visual polish.
+Full public-preview gates and broader agent-productivity evaluation remain open.
+
+The next useful production proof is to finish an existing reference game with
+complete onboarding, menus/settings, progression, an ending and reliable saves;
+profile its actual content on a defined minimum device; and test packaged builds
+with players unfamiliar with the engine. Engine additions should address concrete
+blockers found in that work. See the [reference games](#play-and-debug-the-reference-games)
+and [verification workflow](#verify-and-export).
 
 ## Choose a runtime
 
@@ -75,7 +101,7 @@ Exported games run without Studio, an engine service, an agent or model credenti
 The [agent-first architecture](docs/agent-first-architecture.md) explains how shared
 project operations, guarded edits and reproducible checks support that workflow.
 Reference games exercise these contracts; full public-preview gates and broader
-agent-productivity evaluation remain open.
+agent-productivity evaluation are tracked in [implementation status](docs/implementation-status.md).
 
 ## Run the bundled Studio
 
@@ -134,6 +160,13 @@ compiling. Development and release builds remain separate; export packages a
 release build while preserving the selected development preview.
 Game factories bind both compiled identities; older projects need the
 [one-line authoring identity migration](docs/build-identities.md#bind-identities-in-the-application-factory).
+
+Gameplay edits reuse unchanged shared engine crates. Wasm packaging overlaps
+native compilation and factory verification, while source guards and complete
+package-integrity checks still gate publication. The [build performance evidence](docs/performance.md#packaging-overlap--2026-10-19)
+records measured improvements, repeatable checks and their workload limits.
+Keep one private build cache per active project; [completed proof cleanup](docs/build-storage.md)
+removes disposable caches and obsolete publications while retaining source and evidence.
 
 Use [Verify and export](#verify-and-export) for target checks, acceptance and packaging.
 
@@ -225,7 +258,7 @@ choosing an export. Domain guides describe operations, bounds and verification;
 | 3D | Rigid bodies, hull/compound colliders, capsule movement, joints/ropes, navigation/carriers, terrain, ragdolls and suspension vehicles | [Geometry](docs/physics3d-geometry.md) · [Joints](docs/physics-joints.md) · [Navigation](docs/navigation.md) · [Terrain](docs/terrain3d.md) · [Physical characters](docs/physical-characters.md) |
 | Animation | Rigs/clips, controllers, blend spaces/layers, root motion, retargeting, IK, motion warping, foot planting, morphs and sequences | [Characters](docs/characters.md) · [Blending](docs/animation-blending.md) · [Advanced animation](docs/advanced-animation.md) · [Sequences](docs/sequences.md) |
 | Rendering | PBR, image lighting, probes/lightmaps, local/area shadows, weighted transparency, mesh LOD, camera targets, HDR/post-processing and fragment programs | [Capabilities](docs/render-capabilities.md) · [Environment](docs/environment-lighting.md) · [Area lights/transparency](docs/area-transparency.md) · [Extensions](docs/renderer-extensibility.md) |
-| UI and input | Context stacks, shared action edges/buffering, responsive layout, measured text, focus, virtual controls, form widgets, font shaping and localization | [Input contexts](docs/input-contexts.md) · [UI](docs/ui.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
+| UI and input | Context stacks, shared action edges/buffering, responsive layout, images/nine-slice panels, themes, measured text, focus, virtual controls, form widgets, font shaping and localization | [Input contexts](docs/input-contexts.md) · [UI](docs/ui.md) · [Visual styling](docs/ui-visuals.md) · [Controls](docs/ui-controls.md) · [Text shaping](docs/text-shaping.md) |
 | Effects | Pooled particles, shaped/timed emission, visual collision responses, sub-emitters, mesh particles, trails and clipped decals | [Particles](docs/particles.md) · [Expanded effects](docs/effects-expansion.md) · [Trails](docs/trails.md) |
 | Audio | Clip/stream playback, mixing/buses, fades/ducking, synchronized music, spatial audio, room/reverb and occlusion contracts | [Audio and device bounds](docs/audio.md) |
 | Assets and prefabs | Guarded import/reimport, declared asset dependencies, atlas packing, rig mapping, nested prefabs, variants and typed instance parameters | [Assets](docs/asset-pipeline.md) · [Dependencies](docs/asset-dependencies.md) · [Atlases](docs/atlas-packing.md) · [Prefabs](docs/prefab-composition.md) |
