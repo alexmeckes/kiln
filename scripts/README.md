@@ -681,3 +681,9 @@ ground coverage, drawing without state changes, and exact saved continuation.
 It owns its loopback server/browser and retains eight PNGs plus a JSON report.
 It creates no game project or compiler cache. Run the matching CLI/Wasm build
 and `verify_rig_camera.mjs` first; see the [camera contract](../docs/cameras.md).
+
+`node crates/engine_physics/examples/verify_navigation_crowd.mjs` uses the shared
+SDK cache for a no-game 100/128-agent physical navigation fixture. It writes
+complete native/Wasm checkpoint evidence under `target/navigation-crowd-conformance`,
+checks exact save continuation and rejects 129 agents. It needs the pinned Rust
+and wasm-bindgen tools, but no browser, service or asset downloads.

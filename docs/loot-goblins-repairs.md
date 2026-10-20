@@ -62,11 +62,11 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | R26 | 3D pointer ray/plane | Pending |
 | R27 | Portable mouse deltas/wheel | Pending |
 | R28 | Authored environment | Pending |
-| R29 | Crowd capacity | Pending |
+| R29 | Crowd capacity | Implemented: 128 3D capsule controllers/followers with bounded 127-neighbor replay samples. 100/128-agent movement, JSON saves, 129-agent rejection and complete native/Wasm conformance pass. Sampling omits only neighbors that steering cannot consider; isolated complete dev ticks improve 88.90→26.03 ms for 100 and 138.82→34.75 ms for 128, with a consistent reversed-order repeat. 2D limits unchanged. |
 | R30 | Navigation prepared query reuse | PreparedNavigation route/projection tests and native/Wasm equality pass. Added prepared carve API and switched physical carving to it; request validation, tampered-bake rejection and equivalent complete results pass unit tests. Exact native/Wasm and combined navigation expansion conformance pass. |
 | R31 | Grid blocked starts | Verified: blocked starts return ordinary empty/no-route results; malformed/out-of-bounds queries still error. 5 grid tests pass. |
 | R32 | Particle overflow admission | Verified: try_emit_particles returns false on capacity rejection without modifying existing state; strict API and invalid-data errors retained; exact restore test passes. |
-| R33 | Physics writeback/character scaling | Partial: skip only bit-identical writeback values, retaining full changed-value/world validation. Paired 2,048 sleeping-body full-tick medians 69.16 → 61.74 ms and 69.85 → 62.75 ms; all six workload checkpoints identical. Character query-set cloning still pending. |
+| R33 | Physics writeback/character scaling | Partial: skip only bit-identical writeback values, retaining full changed-value/world validation. Paired 2,048 sleeping-body full-tick medians 69.16 → 61.74 ms and 69.85 → 62.75 ms; all six workload checkpoints identical. No-platform character sweeps now reuse one query frame, removing a redundant collider clone/BVH. Four complete benchmark checkpoint hashes match; 64-controller/128-body median improves 7.09→5.68 ms and 8.63→5.61 ms on reversed-order repeat. Initial body/collider copies remain. |
 | R34 | Interpolation across lifecycle changes | Pending |
 | R35 | Additional shape primitives | Pending |
 | R36 | Scaffold dependencies/activation | Verified: scaffold adds model/glam/libm dependencies and ActivationPlugin; generated factory fixture passes. |

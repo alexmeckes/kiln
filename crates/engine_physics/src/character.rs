@@ -6,7 +6,7 @@ use rapier3d::parry::query::ShapeCastOptions;
 
 pub const CHARACTER_CONTROLLER: &str = "engine.character_controller@1";
 pub const CHARACTER_MOTOR: &str = "engine.character_motor@1";
-const MAX_CHARACTERS: usize = 64;
+const MAX_CHARACTERS: usize = 128;
 
 /// Controller distances are world meters, angles radians, and speeds meters/second.
 /// The collider's transform defines capsule diameter (X=Z) and total height (Y).
@@ -314,31 +314,40 @@ pub(super) fn step(
                     )
                 }),
         );
-        let mut end_colliders = query_colliders.clone();
-        for id in &platforms {
-            let link = &physics.links[id];
-            let body = &physics.world.bodies[link.body];
-            let end = if link.platform_policy.as_ref().is_some_and(|p| p.rotating) {
-                body.predict_position_using_velocity(context.dt)
-            } else {
-                Pose::from_translation(Vector::from_array(link.config.velocity) * context.dt)
-                    * *body.position()
-            };
-            end_colliders[link.collider].set_position(end);
-        }
-        let mut end_bvh = Bvh::from_iter(
-            BvhBuildStrategy::Binned,
-            physics
-                .links
-                .values()
-                .filter(|link| link.enabled)
-                .map(|link| {
-                    (
-                        link.collider.into_raw_parts().0 as usize,
-                        end_colliders[link.collider].compute_aabb(),
-                    )
-                }),
-        );
+        // Without moving platforms, both sweeps see the same geometry. Reuse
+        // the ordered character updates instead of copying all colliders and
+        // building an identical second BVH. Platform scenes retain their distinct
+        // predicted end frame and the same sweep ordering as before.
+        let mut end_geometry = if platforms.is_empty() {
+            None
+        } else {
+            let mut end_colliders = query_colliders.clone();
+            for id in &platforms {
+                let link = &physics.links[id];
+                let body = &physics.world.bodies[link.body];
+                let end = if link.platform_policy.as_ref().is_some_and(|p| p.rotating) {
+                    body.predict_position_using_velocity(context.dt)
+                } else {
+                    Pose::from_translation(Vector::from_array(link.config.velocity) * context.dt)
+                        * *body.position()
+                };
+                end_colliders[link.collider].set_position(end);
+            }
+            let end_bvh = Bvh::from_iter(
+                BvhBuildStrategy::Binned,
+                physics
+                    .links
+                    .values()
+                    .filter(|link| link.enabled)
+                    .map(|link| {
+                        (
+                            link.collider.into_raw_parts().0 as usize,
+                            end_colliders[link.collider].compute_aabb(),
+                        )
+                    }),
+            );
+            Some((end_colliders, end_bvh))
+        };
         for (id, config, mut motor, motion, frame, push) in inputs {
             let link = &physics.links[&id];
             let handle = link.body;
@@ -475,8 +484,10 @@ pub(super) fn step(
                 }
                 let not_blocked_end = |h, _: &rapier3d::prelude::Collider| Some(h) != excluded;
                 let queries = QueryPipeline {
-                    bvh: &end_bvh,
-                    colliders: &end_colliders,
+                    bvh: end_geometry.as_ref().map_or(&query_bvh, |(_, bvh)| bvh),
+                    colliders: end_geometry
+                        .as_ref()
+                        .map_or(&query_colliders, |(colliders, _)| colliders),
                     filter: QueryFilter::default()
                         .groups(physics.world.colliders[link.collider].collision_groups())
                         .exclude_rigid_body(handle)
@@ -582,11 +593,13 @@ pub(super) fn step(
                 query_colliders[link.collider].compute_aabb(),
                 link.collider.into_raw_parts().0,
             );
-            end_colliders[link.collider].set_position(destination);
-            end_bvh.insert(
-                end_colliders[link.collider].compute_aabb(),
-                link.collider.into_raw_parts().0,
-            );
+            if let Some((colliders, bvh)) = &mut end_geometry {
+                colliders[link.collider].set_position(destination);
+                bvh.insert(
+                    colliders[link.collider].compute_aabb(),
+                    link.collider.into_raw_parts().0,
+                );
+            }
             if let Some(source) = push {
                 push_receipts.push((
                     id.clone(),

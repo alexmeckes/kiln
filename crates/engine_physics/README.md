@@ -101,7 +101,7 @@ or snap to zero disables that behavior.
 Sweeps exclude the character itself and all sensors. Characters resolve in stable
 entity-ID order and later sweeps see the earlier characters' resolved positions.
 This is deterministic priority, not a symmetric crowd solver. There are at most
-64 controllers and 2,048 total bodies. Dynamic bodies can obstruct movement; there is
+128 controllers and 2,048 total bodies. Dynamic bodies can obstruct movement; there is
 optional bounded virtual-mass pushing as described below. Moving kinematic obstacles use Rapier's
 contact/friction behavior, rather than an authored platform attachment system.
 

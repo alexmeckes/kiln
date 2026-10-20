@@ -69,7 +69,9 @@ fn mesh_bakes(
 ) -> Result<BTreeMap<String, Arc<PreparedNavigation>>, String> {
     let ids = world.query::<NavigationAgent>();
     if ids.len() > MAX_NAVIGATION_AGENTS {
-        return Err("At most 64 navigation agents are supported".into());
+        return Err(format!(
+            "At most {MAX_NAVIGATION_AGENTS} navigation agents are supported"
+        ));
     }
     let mut meshes = BTreeMap::new();
     for id in &ids {
@@ -464,7 +466,10 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     corridor: bake.regions[&route.regions[state.waypoint - 1]].clone(),
                     neighbors: neighbors
                         .values()
-                        .filter(|n| n.entity != id)
+                        .filter(|n| {
+                            n.entity != id
+                                && avoidance::relevant_neighbor(&neighbors[&id], n, settings)
+                        })
                         .cloned()
                         .collect(),
                 })

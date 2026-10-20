@@ -1582,3 +1582,54 @@ are insufficient to claim an overall tick improvement.
 cargo run -p engine_model --example asset_reference_validation_bench --locked
 cargo test -p engine_model --test asset_references --locked
 ```
+
+### Character query setup (2026-10-20)
+
+Character movement previously cloned a second complete collider set and built a
+second BVH even when the scene contained no moving platforms. Those scenes now
+reuse the first query frame for both sweeps. Sequential UUID-ordered character
+pose updates are retained. Moving-platform scenes still prepare the separate
+predicted frame; solver/checkpoint state is unchanged by the optimization.
+
+The dev-profile `character_scaling_bench` fixture measures 30 complete CPU ticks
+after 30 warmup ticks and verifies exact saved continuation. A before/after run
+and a reversed-order repeat produced these medians (milliseconds):
+
+| Controllers / total bodies | First before → after | Repeat before → after |
+| --- | --- | --- |
+| 1 / 128 | 3.396 → 3.323 | 3.281 → 3.333 |
+| 1 / 2,048 | 57.803 → 55.808 | 57.274 → 57.046 |
+| 64 / 128 | 7.093 → 5.675 | 8.626 → 5.607 |
+| 64 / 2,048 | 65.244 → 64.070 | 65.134 → 62.575 |
+
+All four complete checkpoint hashes match across both implementations and repeats.
+The strongest repeatable gain is the 64-controller/128-body workload. Single-
+controller changes are small/noisy; these are not release FPS or GPU measurements.
+The comparison was collected before raising the capacity declaration, because a
+catalog change intentionally changes checkpoint identity. Complete body/initial
+collider copies still exist; this removes the redundant predicted-frame copy.
+
+```sh
+cargo run -p engine_physics --example character_scaling_bench --locked
+node crates/engine_physics/examples/verify_navigation_crowd.mjs
+```
+
+The crowd fixture also exposed avoidable quadratic saved-data growth: every agent
+retained every other agent although steering ignored out-of-range and vertically
+separated agents. Sampling now applies that same eligibility predicate before
+cloning the observations. UUID order and all potentially influential neighbors
+remain; no approximate nearest-neighbor cap was introduced.
+
+With 100/128 agents, 4 warmup ticks and 20 measured complete dev-profile ticks,
+medians improved 88.902 → 26.034 ms / 138.818 → 34.751 ms. The reversed-order
+repeat measured 88.761 → 26.637 ms / 139.192 → 35.625 ms. Retained neighbor counts
+fell from 9,900/16,256 to 684/892 for these spaced fixtures. Dense large-radius
+crowds can still retain every neighbor. Both before/after comparisons preserve
+every checkpoint field except the intentionally filtered neighbor lists and
+catalog/checksum identity fields, including the complete solver state. The new
+implementation separately passes exact complete native/Wasm save continuation.
+These are dev CPU measurements, not a guarantee of 60 FPS on a target device.
+
+```sh
+cargo run -p engine_physics --example navigation_crowd --locked -- --benchmark
+```
