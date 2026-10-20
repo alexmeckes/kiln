@@ -154,3 +154,115 @@ pub(crate) fn full_schema() -> Result<Value, CliError> {
     }
     Ok(result)
 }
+
+/// Exact serialized InputState frames, shared by ordinary tapes and scenario's
+/// explicitly extended compact-hold admission. Keep transport capabilities apart:
+/// debug/progress deserialize InputState directly and never expand `hold`.
+pub(crate) fn input_frames_schema(max_frames: usize) -> Value {
+    json!({
+        "type": "array",
+        "maxItems": max_frames,
+        "description": "One explicit input frame per tick; no hold expansion. Missing frames are neutral. Messages are delivered only in their listed frame. Frames must not exceed the requested tick count; action names must be registered.",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["actions"],
+            "properties": {
+                "messages": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "default": [],
+                    "description": "At most 64 KiB of payload JSON per frame. UI edits use engine.ui.edit@1 with expected_revision and a tagged value; locale changes use engine.ui.locale@1 with expected_revision and selected.",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["channel", "entity", "payload"],
+                        "properties": {
+                            "channel": {"type":"string","minLength":1,"maxLength":96},
+                            "entity": {"type":"string","format":"uuid","description":"Canonical lowercase UUID"},
+                            "payload": {}
+                        }
+                    }
+                },
+                "actions": {
+                    "type": "object",
+                    "maxProperties": 128,
+                    "propertyNames": {
+                        "minLength": 1,
+                        "maxLength": 96
+                    },
+                    "additionalProperties": {
+                        "type": "number",
+                        "minimum": -1,
+                        "maximum": 1
+                    }
+                }
+            }
+        }
+    })
+}
+
+#[cfg(test)]
+mod input_frame_tests {
+    use super::*;
+    use crate::{debug::types::DebugRequest, progress::ProgressRequest, scenario::ScenarioRequest};
+
+    #[test]
+    fn ordinary_input_schema_matches_debug_and_progress_while_scenarios_expand_holds() {
+        let debug = crate::debug::schema::request_schema();
+        let step = debug["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["properties"]["operation"]["const"] == "step")
+            .unwrap();
+        let ordinary = input_frames_schema(10_000);
+        assert_eq!(step["properties"]["actions"], ordinary);
+        assert!(ordinary["items"]["properties"].get("hold").is_none());
+        let progress = crate::progress::request_schema();
+        for operation in ["verify", "capture"] {
+            let schema = progress["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["properties"]["action"]["const"] == operation)
+                .unwrap();
+            assert_eq!(schema["properties"]["actions"], ordinary);
+        }
+        let scenario = crate::scenario::request_schema();
+        assert_eq!(scenario["properties"]["actions"]["maxItems"], 100_000);
+        assert_eq!(
+            scenario["properties"]["actions"]["items"]["properties"]["messages"],
+            ordinary["items"]["properties"]["messages"]
+        );
+        assert!(
+            scenario["properties"]["actions"]["items"]["properties"]
+                .get("hold")
+                .is_some()
+        );
+        assert_eq!(
+            crate::profile::request_schema()["properties"]["scenario"]["properties"]["actions"],
+            scenario["properties"]["actions"]
+        );
+
+        let id = "72000000-0000-4000-8000-000000000001";
+        let frame = json!({"actions":{},"messages":[{"channel":"fixture.message@1","entity":id,"payload":{}}]});
+        let mut step_request = json!({"operation":"step","control":{"session_id":id,"token":id,"generation":0,"expected_tick":0,"request_id":id},"ticks":2,"actions":[frame.clone()]});
+        assert!(serde_json::from_value::<DebugRequest>(step_request.clone()).is_ok());
+        step_request["actions"][0]["hold"] = json!(2);
+        assert!(serde_json::from_value::<DebugRequest>(step_request).is_err());
+        let mut progress_request = json!({"action":"capture","path":"main.scene.json","guards":{"documents":{},"validation_catalog":"original","runtime_catalog":"original"},"ticks":2,"actions":[frame.clone()]});
+        assert!(serde_json::from_value::<ProgressRequest>(progress_request.clone()).is_ok());
+        progress_request["actions"][0]["hold"] = json!(2);
+        assert!(serde_json::from_value::<ProgressRequest>(progress_request).is_err());
+        let mut held = frame;
+        held["hold"] = json!(2);
+        let scenario: ScenarioRequest = serde_json::from_value(
+            json!({"path":"main.scene.json","ticks":2,"actions":[held],"assertions":[]}),
+        )
+        .unwrap();
+        assert_eq!(scenario.actions.len(), 2);
+        assert_eq!(scenario.actions[0].messages.len(), 1);
+        assert!(scenario.actions[1].messages.is_empty());
+    }
+}

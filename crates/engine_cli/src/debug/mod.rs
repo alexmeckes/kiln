@@ -75,6 +75,7 @@ fn worker_request(session: &Session) -> WorkerRequest {
         ticks: 0,
         assertions: vec![],
         watch: vec![],
+        system_watch: None,
         replay_hashes: None,
         baseline_hash: None,
     }
@@ -226,25 +227,14 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
             if !(1..=100).contains(limit) {
                 return Err(error("invalid_projection", "Trace page limit must be1–100"));
             }
-            let rows: Vec<_> = session
-                .trace
-                .iter()
-                .filter(|r| after_tick.is_none_or(|t| r["tick"].as_u64().unwrap_or(0) > t))
-                .take(*limit)
-                .collect();
-            query::bounded(json!({
-                "identity": session.identity(),
-                "records": rows,
-                "next_after_tick": rows.last().map(|r|r["tick"].clone()),
-                "dropped_ticks": session.trace_dropped,
-                "coverage": "Scheduled system attribution for emitted events; declared writes are advisory. Arbitrary writes have no causal provenance."
-            }))?
+            query::trace_page(&session, *after_tick, *limit)?
         }
         DebugRequest::Step {
             ticks,
             actions,
             assertions,
             watch,
+            system_watch,
             timeout_ms,
             control,
         } => {
@@ -267,6 +257,15 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
                 crate::scenario::validate_assertions(assertions)?;
             }
             query::validate_paths(watch)?;
+            if let Some(config) = system_watch {
+                let catalog = session.system_watch_catalog.as_ref().ok_or_else(|| error(
+                    "system_watch_unavailable",
+                    "This historical experiment has no pinned watch catalog; start a new experiment with a current executable to opt in",
+                ))?;
+                catalog
+                    .validate(config)
+                    .map_err(|message| error("invalid_system_watch", message))?;
+            }
             for action in actions {
                 action.validate().map_err(crate::runtime_error)?;
             }
@@ -283,12 +282,14 @@ pub fn execute(project: &Project, request: DebugRequest) -> Result<Value, CliErr
                 "actions": actions,
                 "assertions": assertions,
                 "watch": watch,
+                "system_watch": system_watch,
                 "timeout_ms": timeout_ms
             }));
             work.ticks = *ticks;
             work.actions = actions.clone();
             work.assertions = assertions.clone();
             work.watch = watch.clone();
+            work.system_watch = system_watch.clone();
             // Admit a recoverable attempt before executing any game callback.
             // A crash or oversized final state leaves this last-good fault receipt;
             // an identical retry must never execute the admitted attempt again.
@@ -510,6 +511,7 @@ fn start(
         ticks: 0,
         assertions: vec![],
         watch: vec![],
+        system_watch: None,
         replay_hashes: None,
         baseline_hash: None,
     };
@@ -558,6 +560,7 @@ fn start(
         hashes: vec![],
         trace: vec![],
         trace_dropped: 0,
+        system_watch_catalog: initial.system_watch_catalog,
         points: BTreeMap::from([("initial".into(), point)]),
         receipts: BTreeMap::new(),
         last_failure: None,

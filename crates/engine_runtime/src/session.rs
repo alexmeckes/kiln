@@ -28,7 +28,8 @@ pub use preload::{PreloadAsset, WorldPreloadPlan};
 use crate::Simulation;
 use engine_core::profiling::ProfileClock;
 use engine_core::{
-    EngineBuilder, InputState, Plugin, ResourceScope, SystemTrace, TickProfile, canonical_hash,
+    EngineBuilder, InputState, Plugin, ResourceScope, SystemTrace, SystemWatchConfig, TickProfile,
+    canonical_hash,
 };
 use engine_features::{
     FeaturesPlugin, LAYER_REQUEST, LAYER_STATE, SESSION_CONTEXT, SESSION_TRANSITION,
@@ -921,7 +922,7 @@ impl WorldSession {
     }
 
     pub fn step(&mut self, input: InputState) -> Result<(), SessionError> {
-        self.step_inner(input, None, None)
+        self.step_inner(input, None, None, None)
     }
 
     /// Observe the same scheduled systems and transition preparation as step().
@@ -931,7 +932,29 @@ impl WorldSession {
         input: InputState,
     ) -> (Result<(), SessionError>, Vec<SystemTrace>) {
         let mut trace = Vec::new();
-        let result = self.step_inner(input, None, Some(&mut trace));
+        let result = self.step_inner(input, None, Some(&mut trace), None);
+        (result, trace)
+    }
+
+    pub fn validate_system_watch(&self, config: &SystemWatchConfig) -> Result<(), String> {
+        self.active.engine().validate_system_watch(config)
+    }
+
+    /// Watch only actual active-world callbacks. Startup and transition
+    /// preparation are outside those callback boundaries, as with step_traced.
+    pub fn step_watched(
+        &mut self,
+        input: InputState,
+        config: &SystemWatchConfig,
+    ) -> (Result<(), SessionError>, Vec<SystemTrace>) {
+        if let Err(error) = self.validate_system_watch(config) {
+            return (
+                Err(SessionError::new("system_watch", error, json!({}))),
+                Vec::new(),
+            );
+        }
+        let mut trace = Vec::new();
+        let result = self.step_inner(input, None, Some(&mut trace), Some(config));
         (result, trace)
     }
 
@@ -949,7 +972,7 @@ impl WorldSession {
             },
         };
         let start = profiler.clock.now_ms();
-        let result = self.step_inner(input, Some(&mut profiler), None);
+        let result = self.step_inner(input, Some(&mut profiler), None, None);
         profiler.report.total_ms = profiler.clock.elapsed_ms(start);
         profiler.report.session_after = self.session_tick;
         profiler.report.clock_valid = profiler.clock.is_valid()
@@ -967,6 +990,7 @@ impl WorldSession {
         input: InputState,
         mut profiler: Option<&mut SessionProfiler<'_>>,
         trace: Option<&mut Vec<SystemTrace>>,
+        watch: Option<&SystemWatchConfig>,
     ) -> Result<(), SessionError> {
         let admission_start = profiler.as_mut().map(|p| p.clock.now_ms());
         let admitted = self.admit_step();
@@ -983,7 +1007,11 @@ impl WorldSession {
             p.report.tick = Some(tick);
             result
         } else if let Some(trace) = trace {
-            let (result, systems) = self.active.engine_mut().step_traced(input);
+            let (result, systems) = if let Some(config) = watch {
+                self.active.engine_mut().step_watched(input, config)
+            } else {
+                self.active.engine_mut().step_traced(input)
+            };
             *trace = systems;
             result
         } else {

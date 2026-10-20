@@ -12,7 +12,11 @@ pub fn limits() -> Value {
         "checkpoints": 8,
         "mutation_receipts": 256,
         "query_entities": 100,
-        "query_paths": 32
+        "query_paths": 32,
+        "system_watch_selectors": 32,
+        "system_watch_pointer_bytes": 512,
+        "system_watch_value_bytes": [1, 16384],
+        "system_watch_trace_bytes": [1024, 262144]
     })
 }
 pub fn request_schema() -> Value {
@@ -31,6 +35,20 @@ pub fn request_schema() -> Value {
             "expected_tick": uint,
             "request_id": id
         }
+    });
+    let pointer = json!({"type":"string","maxLength":512,"default":"","description":"JSON pointer relative to the selected typed value; empty selects the complete value."});
+    let name = json!({"type":"string","minLength":1,"maxLength":128});
+    let system_watch = json!({
+        "type":"object","additionalProperties":false,"required":["selectors"],
+        "properties":{
+            "selectors":{"type":"array","minItems":1,"maxItems":32,"items":{"oneOf":[
+                {"type":"object","additionalProperties":false,"required":["kind","entity","component"],"properties":{"kind":{"const":"component"},"entity":id,"component":name,"pointer":pointer}},
+                {"type":"object","additionalProperties":false,"required":["kind","resource"],"properties":{"kind":{"const":"resource"},"resource":name,"pointer":pointer}}
+            ]}},
+            "max_value_bytes":{"type":"integer","minimum":1,"maximum":16384,"default":4096},
+            "max_trace_bytes":{"type":"integer","minimum":1024,"maximum":262144,"default":65536}
+        },
+        "description":"Opt-in selected typed-state observations immediately around scheduled callbacks. Missing/error/truncated values and omitted system observations are explicit. Does not prove every write or causality; the complete tick reply remains bounded to 64 KiB."
     });
     let scenario = crate::scenario::request_schema();
     let mut variants = Vec::new();
@@ -72,9 +90,10 @@ pub fn request_schema() -> Value {
                 "minimum": 1,
                 "maximum": 10000
             },
-            "actions": scenario["properties"]["actions"],
+            "actions": crate::schema::input_frames_schema(super::types::MAX_TICKS),
             "assertions": scenario["properties"]["assertions"],
             "watch": strings,
+            "system_watch": system_watch,
             "timeout_ms": timeout
         }),
         &["control", "ticks"],

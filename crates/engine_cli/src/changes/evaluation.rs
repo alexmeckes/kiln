@@ -314,6 +314,7 @@ fn worker_request(documents: &Documents, case: &EvaluationCase) -> Result<Worker
         ticks: case.scenario.ticks,
         assertions: case.invariants.clone(),
         watch: vec![],
+        system_watch: None,
         replay_hashes: None,
         baseline_hash: None,
     })

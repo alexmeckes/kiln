@@ -1,8 +1,9 @@
 //! Deliberately faulty trusted game used to exercise the external debugger watchdog.
 //! Never included in production applications. Run scripts/check-debug-workflow.py.
-use engine_core::{EngineBuilder, Plugin, SystemDescriptor};
+use engine_core::{Component, EngineBuilder, Plugin, SystemDescriptor};
 use engine_features::{FeaturesPlugin, SessionContext, request_scene_transition};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 #[derive(Clone, Serialize, Deserialize)]
 struct Counter {
     value: u32,
@@ -10,6 +11,77 @@ struct Counter {
 #[derive(Clone, Serialize, Deserialize)]
 struct Progress {
     value: u32,
+}
+/// Small authored motion pipeline used by debugger repair exercises. Configuration
+/// and sampled state share one registered component so ordinary guarded Project
+/// operations can inspect and repair it without rebuilding this executable.
+#[derive(Component, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Motion {
+    action: String,
+    multiplier: i32,
+    limit: Option<i32>,
+    intent: i32,
+    position: i32,
+}
+fn register_motion(builder: &mut EngineBuilder) -> Result<(), String> {
+    builder.register_component::<Motion>("fixture.motion@1", json!({
+        "description":"Input routing, motion integration and optional position limit.",
+        "fields":{
+            "action":{"type":"string"}, "multiplier":{"type":"integer","minimum":-10,"maximum":10},
+            "limit":{"type":"integer_or_null"}, "intent":{"type":"integer"}, "position":{"type":"integer"}
+        }
+    }), |value| {
+        if !matches!(value.action.as_str(), "advance" | "alternate") || !(-10..=10).contains(&value.multiplier)
+            || !(-10..=10).contains(&value.intent) || !(-100000..=100000).contains(&value.position)
+            || value.limit.is_some_and(|limit| !(-100000..=100000).contains(&limit)) {
+            Err("Motion configuration or sampled state is outside the fixture bounds".into())
+        } else { Ok(()) }
+    })?;
+    for action in ["advance", "alternate"] {
+        builder.register_action(action, "Fixture logical motion input", 0., 1.)?;
+    }
+    builder.add_system(
+        SystemDescriptor::new("fixture.route").writes("fixture.motion@1"),
+        |world, context| {
+            for id in world.query::<Motion>() {
+                let motion = world.get_mut::<Motion>(&id).expect("queried motion");
+                motion.intent = if context.input.action(&motion.action) > 0. {
+                    1
+                } else {
+                    0
+                };
+            }
+            Ok(())
+        },
+    )?;
+    builder.add_system(
+        SystemDescriptor::new("fixture.integrate")
+            .after("fixture.route")
+            .writes("fixture.motion@1"),
+        |world, _| {
+            for id in world.query::<Motion>() {
+                let motion = world.get_mut::<Motion>(&id).expect("queried motion");
+                motion.position += motion.intent * motion.multiplier;
+            }
+            Ok(())
+        },
+    )?;
+    builder.add_system(
+        SystemDescriptor::new("fixture.constrain")
+            .after("fixture.integrate")
+            .writes("fixture.motion@1"),
+        |world, _| {
+            for id in world.query::<Motion>() {
+                let motion = world.get_mut::<Motion>(&id).expect("queried motion");
+                if let Some(limit) = motion.limit {
+                    motion.position = motion.position.min(limit);
+                }
+            }
+            Ok(())
+        },
+    )?;
+    Ok(())
 }
 fn application() -> Result<EngineBuilder, String> {
     if std::env::var("ENGINE_DEBUG_FACTORY_FAULT").as_deref() == Ok("hang") {
@@ -22,6 +94,14 @@ fn application() -> Result<EngineBuilder, String> {
     }
     let mut builder = EngineBuilder::new();
     FeaturesPlugin.build(&mut builder)?;
+    register_motion(&mut builder)?;
+    // An authoring-only declaration deliberately has no typed runtime codec.
+    // The public debugger must reject its selector before admitting a mutation.
+    builder.model_registry_mut().register_raw(
+        "fixture.authored@1",
+        json!({"fields":{}}),
+        |_, _| Vec::new(),
+    )?;
     builder
         .model_registry_mut()
         .register_scene_validator("fixture.pin", |_| {

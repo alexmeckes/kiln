@@ -627,6 +627,43 @@ fn traced_steps_and_startup_free_rehydration_preserve_complete_session_history()
 }
 
 #[test]
+fn watched_steps_preserve_sessions_and_invalid_selectors_are_not_admitted() {
+    use engine_core::{SystemWatchConfig, SystemWatchSelector};
+    let mut plain = session();
+    let mut observed = session();
+    let config = SystemWatchConfig {
+        selectors: vec![SystemWatchSelector::Resource {
+            resource: "test.local@1".into(),
+            pointer: "/steps".into(),
+        }],
+        max_value_bytes: 1024,
+        max_trace_bytes: 32768,
+    };
+    let before = observed.save_game("before").unwrap();
+    let mut invalid = config.clone();
+    invalid.selectors = vec![SystemWatchSelector::Resource {
+        resource: "absent".into(),
+        pointer: String::new(),
+    }];
+    let (result, trace) = observed.step_watched(InputState::default(), &invalid);
+    assert_eq!(result.unwrap_err().code, "system_watch");
+    assert!(trace.is_empty());
+    assert_eq!(json!(observed.save_game("before").unwrap()), json!(before));
+    for _ in 0..3 {
+        plain.step(InputState::default()).unwrap();
+        let (result, trace) = observed.step_watched(InputState::default(), &config);
+        result.unwrap();
+        assert!(trace.iter().any(|system| system.system == "test.play"
+            && !system.watched.as_ref().unwrap().changes.is_empty()));
+        assert_eq!(plain.snapshot().unwrap(), observed.snapshot().unwrap());
+        assert_eq!(
+            json!(plain.save_game("same").unwrap()),
+            json!(observed.save_game("same").unwrap())
+        );
+    }
+}
+
+#[test]
 fn registered_pause_freezes_session_travel_and_survives_save() {
     let mut factory = builder();
     factory.enable_player_controls("pause").unwrap();

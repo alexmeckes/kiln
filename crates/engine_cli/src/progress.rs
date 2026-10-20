@@ -569,8 +569,7 @@ pub fn request_schema() -> Value {
         "validation_catalog":{"type":"string"},"runtime_catalog":{"type":"string","description":"Original complete application catalog hash, including compiled identity"}}});
     let save = json!({"type":"string","maxLength":MAX_SAVE_BYTES,"description":"Original engine-progress-save JSON text; duplicate keys, checksums and byte limits are checked before migration"});
     let ticks = json!({"type":"integer","minimum":0,"maximum":MAX_TICKS,"default":0});
-    let mut actions = crate::scenario::request_schema()["properties"]["actions"].clone();
-    actions["maxItems"] = json!(MAX_TICKS);
+    let actions = crate::schema::input_frames_schema(MAX_TICKS as usize);
     json!({"oneOf":[
         {"type":"object","additionalProperties":false,"required":["action","path"],"properties":{"action":{"const":"catalog"},"path":path}},
         {"type":"object","additionalProperties":false,"required":["action","path","save_json"],"properties":{"action":{"const":"inspect"},"path":path,"save_json":save}},
