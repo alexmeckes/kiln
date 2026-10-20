@@ -83,6 +83,7 @@ impl SuitePin {
                 "ticks": case.request.ticks,
                 "seed": case.request.seed,
                 "action_frames": case.request.actions.len(),
+                "device_frames": case.request.device_inputs.as_ref().map_or(0, Vec::len),
                 "assertion_count": case.request.assertions.len(),
             })).collect::<Vec<_>>(),
         })

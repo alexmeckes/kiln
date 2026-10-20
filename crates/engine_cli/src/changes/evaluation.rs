@@ -310,6 +310,7 @@ fn worker_request(documents: &Documents, case: &EvaluationCase) -> Result<Worker
         seed: case.scenario.seed,
         checkpoint: None,
         actions: case.scenario.actions.clone(),
+        device_inputs: case.scenario.device_inputs.clone(),
         ticks: case.scenario.ticks,
         assertions: case.invariants.clone(),
         watch: vec![],

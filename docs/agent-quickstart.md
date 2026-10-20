@@ -285,6 +285,10 @@ Run `cargo engine scenario --project . --request examples/physics.scenario.json`
 
 Use only action names declared in `runtime_catalog.actions`. Frames are indexed by tick; missing frames are neutral. Unknown names and out-of-range values fail with evidence. Input names are an engine facility; this example's actions belong to the arena plugin.
 
+Use alternative `device_inputs: [{"sample":{"keys":["KeyD"]},"hold":60}]`
+to exercise the current world's InputMap bindings, including after save/restore.
+See [scenario input tapes](scenario-inputs.md) for impulse, bounds and replay rules.
+
 Assertions address the generic snapshot with JSON pointers, including `/scene/entities/<uuid>/components/<component>/<field>` and `/resources/<resource>/<field>`. Operations are `eq`, `lt`, `lte`, `gt`, `gte`, and `exists`. An assertion failure is a completed run with `passed:false`, expected/actual values, and the state hash. **Always check `passed`**, even when the transport envelope says `ok:true`. A runtime fault reports the completed tick and diagnostic; it does not masquerade as a passing assertion.
 
 Scenarios accept up to 100,000 ticks on CLI/MCP and 10,000 over HTTP. Seed range is 0–4,294,967,295. Event observations are bounded recent history, so long-run assertions should prefer durable component/resource counters when available.
@@ -467,8 +471,9 @@ never force an old checkpoint onto changed gameplay or silently replace its guar
 - Scenario frames use `{"actions":{"move":1},"hold":60}` for a 60-tick hold.
   Optional messages fire on the first held tick only. Release with a neutral
   `{"actions":{}}` frame. Expansion is bounded to 100,000 frames and 16 MiB; this
-  logical-input tape does not prove keyboard, pointer or device routing. Use real
-  host input checks for that coverage. Pass an explicit seed in reproducibility
+  logical-input tape does not exercise InputMap bindings. Use alternative
+  [device input samples](scenario-inputs.md) for headless binding checks, and real
+  host input checks for OS/device routing. Pass an explicit seed in reproducibility
   evidence rather than relying on different hosts' historical defaults.
 - Source freshness is an admission guard, including newly discovered authored
   files that can alter dependency closure. Finish edits, build, then run tests.

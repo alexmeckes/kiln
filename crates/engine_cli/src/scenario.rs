@@ -5,6 +5,7 @@ use engine_runtime::Simulation;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
+pub(crate) mod device;
 mod response;
 pub use response::ScenarioResponse;
 
@@ -19,6 +20,14 @@ pub struct ScenarioRequest {
     pub seed: u64,
     #[serde(default, deserialize_with = "deserialize_actions")]
     pub actions: Vec<InputState>,
+    /// Complete physical observations, mapped against the live world each tick.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "device::deserialize",
+        serialize_with = "device::serialize"
+    )]
+    pub device_inputs: Option<Vec<engine_features::InputSample>>,
     pub assertions: Vec<Assertion>,
     /// Input-frame boundary for an exact JSON save/restore continuation proof.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -178,6 +187,18 @@ pub(crate) fn validate_request(request: &ScenarioRequest) -> Result<(), CliError
         return Err(CliError::new(
             "tick_limit",
             "Scenarios permit at most 100000 ticks and no extra input frames",
+            json!({}),
+        ));
+    }
+    device::validate_tape(
+        request.device_inputs.as_deref(),
+        &request.actions,
+        request.ticks,
+    )?;
+    if request.device_inputs.is_some() && request.playtest.is_some() {
+        return Err(CliError::new(
+            "invalid_device_inputs",
+            "Playtest recordings contain logical inputs; device_inputs cannot be combined with playtest",
             json!({}),
         ));
     }
@@ -368,19 +389,17 @@ impl PreparedScenario {
             if boundary == self.request.ticks {
                 break;
             }
-            let input = self
-                .request
-                .actions
-                .get(boundary as usize)
-                .cloned()
-                .unwrap_or_default();
-            if !run.step(input.clone()) {
+            let input = run.runtime.input_at(&self.request, boundary as usize)?;
+            if !run.step(input) {
                 break;
             }
-            if let Some(restored) = &mut continuation
-                && !restored.step(input)
-            {
-                break;
+            if let Some(restored) = &mut continuation {
+                let input = restored
+                    .runtime
+                    .input_at(&self.request, boundary as usize)?;
+                if !restored.step(input) {
+                    break;
+                }
             }
         }
         let mut result = run.finish(&self.request)?;
@@ -400,6 +419,22 @@ impl PreparedScenario {
 }
 
 impl ScenarioRuntime {
+    pub(crate) fn input_at(
+        &self,
+        request: &ScenarioRequest,
+        index: usize,
+    ) -> Result<InputState, CliError> {
+        let world = match self {
+            Self::Scene(simulation) => simulation.engine().world(),
+            Self::Session(session) => session.active().engine().world(),
+        };
+        device::input_at(
+            world,
+            request.device_inputs.as_deref(),
+            &request.actions,
+            index,
+        )
+    }
     fn set_playtest_pause(&mut self, paused: bool) -> Result<(), CliError> {
         let Self::Scene(simulation) = self else {
             return Err(CliError::new(
@@ -733,6 +768,22 @@ pub fn request_schema() -> Value {
                 "minimum": 0,
                 "maximum": u32::MAX,
                 "default": 1
+            },
+            "device_inputs": {
+                "type":"array", "maxItems":100000,
+                "description":"Alternative to actions; each sample is mapped by the current world InputMaps at its tick. Missing frames are neutral. Holds retain keys/buttons/axes/positions but deliver mouse_delta and wheel only once. Expanded limit: 100000 frames and 16 MiB; each sample at most 64 KiB. Cannot combine with playtest.",
+                "items":{"type":"object","additionalProperties":false,"required":["sample"],"properties":{
+                    "hold":{"type":"integer","minimum":1,"maximum":100000,"default":1},
+                    "sample":{"type":"object","additionalProperties":false,"properties":{
+                        "keys":{"type":"array","maxItems":256,"items":{"type":"string","maxLength":64}},
+                        "mouse_buttons":{"type":"array","maxItems":8,"items":{"type":"integer","minimum":0,"maximum":7}},
+                        "mouse_delta":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number","minimum":-10000,"maximum":10000}},
+                        "wheel":{"type":"number","minimum":-10000,"maximum":10000},
+                        "pointer_world":{"description":"Optional world XY point; finite coordinates within ±10000."},
+                        "pointer_ray":{"description":"Optional recorded world ray: bounded origin and unit direction; see pointer-input.md."},
+                        "gamepads":{"type":"array","maxItems":8,"description":"Bounded InputSample gamepad buttons (32) and axes (16)."}
+                    }}
+                }}
             },
             "actions": {
                 "type": "array",

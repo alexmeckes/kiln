@@ -60,3 +60,25 @@ camera changes, viewport exit, save continuation and draw purity. The native
 player fixture checks mapped XZ aiming, legacy XY isolation and exact saved
 continuation in Wasm. Native fixture device events are scripted, not evidence of
 physical mouse hardware.
+
+## Motion and wheel units
+
+Unlocked `mouse_delta` is the change in logical viewport coordinates: CSS pixels
+on the browser and logical window pixels on native desktop, positive right/down.
+Framebuffer density does not multiply it. The first observation after capture
+reset or viewport entry establishes a fresh motion origin; it contributes no
+jump. The observed pointer position is separately retained for camera resampling.
+
+`wheel` is downward-positive logical pixels. DOM pixel events retain their value,
+line events use 24 pixels per line, and page events use the canvas's logical
+height. Native line events use the same 24-pixel conversion; physical pixel events
+are divided by the window scale and their upward-positive Y is reversed before
+UI/gameplay routing. A bound browser wheel action prevents page scrolling.
+Per-tick accumulated motion/wheel values are clamped to ±10,000 and consumed once.
+
+A physical wheel notch has no standard number of lines or pixels across devices
+and OS settings. Authors should expose sensitivity or use sign-based zoom steps;
+unit conversion cannot promise identical physical-notch magnitudes. Unlocked
+motion still stops at the window edge. Pointer lock remains unimplemented; use
+explicit plane aiming for an absolute top-down cursor rather than integrating an
+unbounded virtual cursor from unlocked deltas.

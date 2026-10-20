@@ -1,6 +1,6 @@
 // Real host module against device/DOM mocks; GPU and IndexedDB need browser acceptance.
 import assert from 'node:assert/strict';
-import { GameHost, cameraListener, wavDecodedBytes } from '../web/game-host.js';
+import { GameHost, cameraListener, wavDecodedBytes, wheelPixels } from '../web/game-host.js';
 class Surface {
   constructor(tag = 'DIV') {
     this.tagName = tag;
@@ -101,7 +101,9 @@ const resumes = host.audioContext.resumes;
 window.emit('keydown', { code: 'KeyQ', target: { tagName: 'INPUT' } });
 assert(!host.keys.has('KeyQ'));
 assert.equal(host.audioContext.resumes, resumes);
-canvas.emit('pointermove', { movementX: 12, movementY: -4 });
+canvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 100 });
+canvas.emit('pointermove', { clientX: 20, clientY: 30, movementX: 900, movementY: 900 });
+canvas.emit('pointermove', { clientX: 32, clientY: 26, movementX: 900, movementY: 900 });
 host.pulse('interact', 1);
 let sample;
 const input = host.input({
@@ -411,3 +413,56 @@ assert.equal(followingFrame.messages.length, 1);
 assert.equal(followingFrame.messages[0].channel, 'test.widget');
 assert.equal(host.ui.widgets.pending.size, 0);
 console.log('Capture reset is delivered once without overflowing or dropping queued UI edits');
+
+// CSS/logical coordinates, rather than browser-dependent movementX/Y units.
+canvas.emit('pointermove', { clientX: 50, clientY: 50 });
+assert.deepEqual(
+  host.sample().mouse_delta,
+  [0, 0],
+  'First motion after cancel establishes an origin',
+);
+canvas.emit('pointermove', { clientX: 55.5, clientY: 48.25, movementX: 500, movementY: 500 });
+assert.deepEqual(host.sample().mouse_delta, [5.5, -1.75]);
+host.clearInput();
+canvas.emit('pointermove', { clientX: 150, clientY: 90 });
+assert.deepEqual(
+  host.sample().mouse_delta,
+  [0, 0],
+  'Reset cannot turn an old position into a jump',
+);
+canvas.emit('pointerleave');
+canvas.emit('pointermove', { clientX: 100, clientY: 50 });
+assert.deepEqual(host.sample().mouse_delta, [0, 0], 'Re-entry establishes a fresh motion origin');
+for (const [deltaY, deltaMode, expected] of [
+  [12, 0, 12],
+  [1, 1, 24],
+  [-0.5, 1, -12],
+  [1, 2, 100],
+  [NaN, 0, 0],
+  [1, 7, 0],
+  [1e8, 0, 10000],
+]) {
+  assert.equal(wheelPixels({ deltaY, deltaMode }, 100), expected);
+}
+let wheelPrevented = false;
+host.syncInputMaps({
+  entities: {
+    input: {
+      components: {
+        'engine.input_map@1': {
+          bindings: [{ kind: 'mouse_axis', axis: 'wheel', action: 'zoom', sensitivity: 0.01 }],
+        },
+      },
+    },
+  },
+});
+canvas.emit('wheel', {
+  deltaY: 1,
+  deltaMode: 1,
+  preventDefault() {
+    wheelPrevented = true;
+  },
+});
+assert.equal(host.sample().wheel, 24);
+assert.equal(host.sample().wheel, 0, 'Wheel is consumed once');
+assert.equal(wheelPrevented, true, 'Bound wheel input cannot also scroll the page');

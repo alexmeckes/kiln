@@ -1,6 +1,7 @@
 // Reproduce one immutable change case in matching Wasm, then capture its exact
 // final checkpoint in a real browser. Every output directory must be new.
 import assert from 'node:assert/strict';
+import { expandScenarioInputs, scenarioInputAt } from './scenario-inputs.mjs';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
@@ -56,6 +57,8 @@ assert.ok(
 );
 assert.equal(run.result.advanced, run.request.ticks, 'Native worker did not finish the fixed tape');
 const { request, result } = run;
+const tape = expandScenarioInputs(request, { worker: true });
+const mappedActions = [];
 const build = bundle.candidate.build;
 assert.equal(
   typeof build.web_root,
@@ -93,7 +96,9 @@ try {
       'Native evidence must retain every committed tick hash',
     );
     for (let tick = 0; tick < request.ticks; tick++) {
-      simulation.action_step(1, JSON.stringify(request.actions[tick] || { actions: {} }));
+      const input = scenarioInputAt(simulation, tape, tick);
+      mappedActions.push(input);
+      simulation.action_step(1, JSON.stringify(input));
       if (request.mode === 'session') {
         const status = JSON.parse(simulation.session_status_json());
         assert.notEqual(status.phase, 'failed', JSON.stringify(status));
@@ -141,7 +146,7 @@ const debugBundle = {
   scene: request.scene,
   checkpoint: result.checkpoint,
   seed: request.seed,
-  actions: request.actions,
+  actions: mappedActions,
   tick_hashes: result.hashes,
   trace: result.trace,
   trace_dropped: result.advanced - result.trace.length,

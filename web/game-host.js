@@ -31,6 +31,7 @@ export class GameHost extends AudioDevice {
     this.pointer = null;
     this.ray = null;
     this.pointerCanvas = null;
+    this.pointerClient = null;
     this.captureResetPending = false;
     this.pointerButtons = new Set();
     this.keys = new Set();
@@ -101,26 +102,40 @@ export class GameHost extends AudioDevice {
       this.pointer = null;
       this.ray = null;
       this.pointerCanvas = null;
+      this.pointerClient = null;
     });
     canvas.addEventListener('lostpointercapture', () => this.buttons.clear());
     canvas.addEventListener('pointerleave', () => {
       this.pointerCanvas = null;
+      this.pointerClient = null;
       this.pointer = null;
       this.ray = null;
     });
     canvas.addEventListener('pointermove', (event) => {
       if (this.enabled && !event.defaultPrevented) {
-        this.updatePointer(event);
-        this.delta[0] = clamp(this.delta[0] + (event.movementX || 0), -10000, 10000);
-        this.delta[1] = clamp(this.delta[1] + (event.movementY || 0), -10000, 10000);
+        const previous = this.pointerClient;
+        if (this.updatePointer(event) && previous) {
+          for (let axis = 0; axis < 2; axis++)
+            this.delta[axis] = clamp(
+              this.delta[axis] + this.pointerClient[axis] - previous[axis],
+              -10000,
+              10000,
+            );
+        }
       }
     });
     canvas.addEventListener(
       'wheel',
       (event) => {
-        if (this.enabled) this.wheel = clamp(this.wheel + event.deltaY, -10000, 10000);
+        if (!this.enabled) return;
+        this.wheel = clamp(
+          this.wheel + wheelPixels(event, this.canvas.getBoundingClientRect?.().height),
+          -10000,
+          10000,
+        );
+        if (this.wheelBound) event.preventDefault();
       },
-      { passive: true },
+      { passive: false },
     );
     canvas.addEventListener('contextmenu', (event) => {
       if (this.enabled) event.preventDefault();
@@ -157,11 +172,13 @@ export class GameHost extends AudioDevice {
       !Number.isFinite(event.clientX) ||
       !Number.isFinite(event.clientY)
     )
-      return;
+      return false;
+    this.pointerClient = [event.clientX, event.clientY];
     const nx = (event.clientX - rect.left) / rect.width,
       ny = (event.clientY - rect.top) / rect.height;
     this.pointerCanvas = [nx, ny];
     this.refreshPointer();
+    return true;
   }
   refreshPointer() {
     if (!this.enabled || !this.pointerCanvas) {
@@ -202,11 +219,13 @@ export class GameHost extends AudioDevice {
     this.keyboardCodes.clear();
     this.gamepadButtons.clear();
     this.mapsPresent = false;
+    this.wheelBound = false;
     for (const entity of Object.values(scene.entities)) {
       const map = entity.components['engine.input_map@1'];
       if (map) {
         this.mapsPresent = true;
         for (const b of map.bindings) {
+          if (b.kind === 'mouse_axis' && b.axis === 'wheel') this.wheelBound = true;
           if (b.kind === 'keyboard') this.keyboardCodes.add(b.code);
           if (b.kind === 'gamepad_button') this.gamepadButtons.add(`${b.gamepad}:${b.button}`);
         }
@@ -214,6 +233,7 @@ export class GameHost extends AudioDevice {
     }
   }
   clearInput() {
+    this.pointerClient = null;
     this.captureResetPending = true;
     this.ui.clearInput();
     this.keys.clear();
@@ -403,4 +423,13 @@ export class SaveSlots {
   async remove(slot) {
     await this.operation('readwrite', (store) => store.delete(this.key(slot)));
   }
+}
+
+// Match native logical-pixel units, independent of framebuffer pixel density.
+// A physical notch has no portable magnitude; line-mode observations use 24 px.
+export function wheelPixels(event, viewportHeight) {
+  const mode = event.deltaMode ?? 0;
+  const factor = mode === 0 ? 1 : mode === 1 ? 24 : mode === 2 ? viewportHeight : 0;
+  const value = event.deltaY * factor;
+  return Number.isFinite(value) ? clamp(value, -10000, 10000) : 0;
 }

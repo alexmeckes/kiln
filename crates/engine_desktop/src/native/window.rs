@@ -27,6 +27,25 @@ const FIXED_DT: f64 = 1. / engine_core::TICK_HZ as f64;
 const MAX_LOGICAL_WINDOW_SIDE: u32 = 2896;
 const MAX_TRACE_BYTES: usize = 32 * 1024 * 1024;
 
+// Tao's positive Y means away/up; DOM and UI scroll offsets increase downwards.
+// Normalize before both UI routing and gameplay mapping, once per event.
+fn logical_wheel(delta: MouseScrollDelta, scale: f64) -> [f32; 2] {
+    let value = match delta {
+        MouseScrollDelta::LineDelta(x, y) => [x * 24., -y * 24.],
+        MouseScrollDelta::PixelDelta(point) => {
+            [(point.x / scale) as f32, (-point.y / scale) as f32]
+        }
+        _ => [0.; 2],
+    };
+    value.map(|v| {
+        if v.is_finite() {
+            v.clamp(-10000., 10000.)
+        } else {
+            0.
+        }
+    })
+}
+
 fn accepts_window_event(scripted: bool, event: &WindowEvent<'_>) -> bool {
     // A proof tape exclusively owns gameplay input. Ambient typing or pointer
     // movement must not alter it; real window lifecycle and presentation remain
@@ -58,6 +77,12 @@ enum Operation {
     },
     Button {
         down: bool,
+    },
+    /// Scripted Tao wheel observations: positive Y is away/up, as on the OS path.
+    Wheel {
+        delta: [f32; 2],
+        #[serde(default)]
+        lines: bool,
     },
     Step,
     Text {
@@ -184,6 +209,7 @@ struct Player {
     size: [u32; 2],
     pointer: [f32; 2],
     pointer_seen: bool,
+    pointer_motion_origin: Option<[f32; 2]>,
     scale: f64,
     shift: [bool; 2],
     focused: bool,
@@ -221,6 +247,7 @@ impl Player {
     }
 
     fn reset_capture(&mut self) {
+        self.pointer_motion_origin = None;
         self.input.reset();
         self.ui.clear_input();
         self.input.set_keyboard_captured(false);
@@ -838,10 +865,12 @@ impl Player {
         if position.iter().any(|value| !value.is_finite()) {
             return Err("Native pointer coordinates must be finite".into());
         }
-        let delta = [position[0] - self.pointer[0], position[1] - self.pointer[1]];
-        if self.pointer_seen && !self.ui.pointer_captured() {
-            self.input.motion(delta)?;
+        let motion_available = self.focused && self.visible && !self.ui.pointer_captured();
+        if let Some(previous) = self.pointer_motion_origin.filter(|_| motion_available) {
+            self.input
+                .motion([position[0] - previous[0], position[1] - previous[1]])?;
         }
+        self.pointer_motion_origin = motion_available.then_some(position);
         self.pointer = position;
         self.pointer_seen = true;
         self.ui.pointer_move(position);
@@ -1016,6 +1045,7 @@ impl HostLoop {
             ])?,
             WindowEvent::CursorLeft { .. } => {
                 self.player.pointer_seen = false;
+                self.player.pointer_motion_origin = None;
                 self.player.input.pointer_world(None)?;
                 self.player.input.pointer_ray(None)?;
             }
@@ -1030,14 +1060,7 @@ impl HostLoop {
                 self.player.button(button, state == ElementState::Pressed)?;
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                let [x, y] = match delta {
-                    MouseScrollDelta::LineDelta(x, y) => [x * 24., y * 24.],
-                    MouseScrollDelta::PixelDelta(point) => [
-                        (point.x / self.player.scale) as f32,
-                        (point.y / self.player.scale) as f32,
-                    ],
-                    _ => return Ok(false),
-                };
+                let [x, y] = logical_wheel(delta, self.player.scale);
                 if !self.player.ui.scroll([x, y]) {
                     self.player.input.wheel(y)?;
                 }
@@ -1064,6 +1087,24 @@ impl HostLoop {
             Operation::Key { code, down, repeat } => self.player.key(&code, down, repeat),
             Operation::Pointer { x, y } => self.player.pointer([x, y]),
             Operation::Button { down } => self.player.button(0, down),
+            Operation::Wheel { delta, lines } => {
+                if delta.iter().any(|value| !value.is_finite()) {
+                    return Err("Scripted wheel must be finite".into());
+                }
+                let observed = if lines {
+                    MouseScrollDelta::LineDelta(delta[0], delta[1])
+                } else {
+                    MouseScrollDelta::PixelDelta(tao::dpi::PhysicalPosition::new(
+                        f64::from(delta[0]) * self.player.scale,
+                        f64::from(delta[1]) * self.player.scale,
+                    ))
+                };
+                let logical = logical_wheel(observed, self.player.scale);
+                if !self.player.ui.scroll(logical) {
+                    self.player.input.wheel(logical[1])?;
+                }
+                Ok(())
+            }
             Operation::Text { text } => {
                 if text.len() > 8192 {
                     return Err("Scripted UI text exceeds 8192 bytes".into());
@@ -1372,6 +1413,7 @@ pub(super) fn run(
         size,
         pointer: [0.; 2],
         pointer_seen: false,
+        pointer_motion_origin: None,
         scale,
         shift: [false; 2],
         focused: true,
@@ -1428,6 +1470,25 @@ pub(super) fn run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wheel_units_and_direction_match_logical_downward_pixels() {
+        use super::*;
+        assert_eq!(
+            logical_wheel(MouseScrollDelta::LineDelta(0.5, -1.), 2.),
+            [12., 24.]
+        );
+        assert_eq!(
+            logical_wheel(
+                MouseScrollDelta::PixelDelta(tao::dpi::PhysicalPosition::new(24., -48.)),
+                2.
+            ),
+            [12., 24.]
+        );
+        assert_eq!(
+            logical_wheel(MouseScrollDelta::LineDelta(0., f32::NAN), 1.),
+            [0., 0.]
+        );
+    }
     use super::*;
     #[test]
     #[allow(deprecated)]

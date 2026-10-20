@@ -678,6 +678,8 @@ scenario after exact original replay; see the [contract](../docs/playtest-record
 SDK Wasm, pinned npm browser tools and real WebGPU/WebGL. A two-entity fixture
 checks perspective and orthographic views at two distances, fixed orthographic
 ground coverage, drawing without state changes, and exact saved continuation.
+It also uses real cursor/click/wheel events to verify plane aiming, stationary
+camera updates, viewport exit, logical-pixel motion and one-shot wheel delivery.
 It owns its loopback server/browser and retains eight PNGs plus a JSON report.
 It creates no game project or compiler cache. Run the matching CLI/Wasm build
 and `verify_rig_camera.mjs` first; see the [camera contract](../docs/cameras.md).
@@ -687,3 +689,9 @@ SDK cache for a no-game 100/128-agent physical navigation fixture. It writes
 complete native/Wasm checkpoint evidence under `target/navigation-crowd-conformance`,
 checks exact save continuation and rejects 129 agents. It needs the pinned Rust
 and wasm-bindgen tools, but no browser, service or asset downloads.
+
+`node scripts/check-device-scenarios.mjs NEW_DIRECTORY` requires the current SDK
+CLI and Wasm builds. It reuses the arena scene as an input-wiring fixture and
+checks raw device mapping, logical holds, profiling and exact native/Wasm save
+continuation. It writes a small scene and evidence without a new game/cache.
+See [scenario input tapes](../docs/scenario-inputs.md).

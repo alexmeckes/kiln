@@ -411,7 +411,6 @@ fn measure_session_step(
 /// admission and final assertions, so profiling cannot change scenario semantics.
 fn measure_run(
     prepared: &PreparedScenario,
-    inputs: &[InputState],
     run_index: u32,
     max_samples: usize,
     measurements: &mut Measurements,
@@ -424,7 +423,10 @@ fn measure_run(
     )?;
     let clock_start = Instant::now();
     let mut clock = || elapsed(clock_start);
-    for (input_index, input) in inputs.iter().enumerate() {
+    for input_index in 0..prepared.request.ticks as usize {
+        let mapping = Instant::now();
+        let input = run.runtime.input_at(&prepared.request, input_index)?;
+        measurements.add("outside_tick.input_mapping".into(), elapsed(mapping))?;
         let location = SampleLocation {
             run: run_index,
             input_index: input_index as u32,
@@ -477,18 +479,9 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
     let native_sha256 = executable_digest()?;
     let prepared = PreparedScenario::observe(project, request.scenario.clone())?;
     let source = prepared.identity().clone();
-    let inputs = (0..request.scenario.ticks)
-        .map(|index| {
-            request
-                .scenario
-                .actions
-                .get(index as usize)
-                .cloned()
-                .unwrap_or_default()
-        })
-        .collect::<Vec<InputState>>();
-    let input_digest =
-        hash(&json!({"seed":request.scenario.seed,"mode":request.scenario.mode,"actions":inputs}))?;
+    let input_digest = hash(
+        &json!({"seed":request.scenario.seed,"mode":request.scenario.mode,"actions":request.scenario.actions,"device_inputs":request.scenario.device_inputs}),
+    )?;
     let setup_ms = elapsed(setup);
     let reference_start = Instant::now();
     let reference = prepared.execute()?;
@@ -511,13 +504,7 @@ pub(crate) fn run(project: &Project, mut request: ProfileRequest) -> Result<Valu
     let mut measurements = Measurements::new();
     let mut runs = Vec::new();
     for run_index in 0..request.runs {
-        let result = measure_run(
-            &prepared,
-            &inputs,
-            run_index,
-            request.max_samples,
-            &mut measurements,
-        )?;
+        let result = measure_run(&prepared, run_index, request.max_samples, &mut measurements)?;
         let replay_start = Instant::now();
         let matches = matches_reference(&result, &reference);
         equivalent &= matches;

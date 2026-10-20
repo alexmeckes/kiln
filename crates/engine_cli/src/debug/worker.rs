@@ -220,6 +220,11 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
             "A debug run permits 10000 ticks and no excess actions",
         ));
     }
+    crate::scenario::device::validate_tape(
+        request.device_inputs.as_deref(),
+        &request.actions,
+        request.ticks,
+    )?;
     if !request.assertions.is_empty() {
         validate_assertions(&request.assertions)?;
     }
@@ -284,7 +289,16 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         });
     }
     for index in 0..request.ticks as usize {
-        let input = request.actions.get(index).cloned().unwrap_or_default();
+        let world = match &runtime {
+            Runtime::Scene(simulation) => simulation.engine().world(),
+            Runtime::Session(session) => session.active().engine().world(),
+        };
+        let input = crate::scenario::device::input_at(
+            world,
+            request.device_inputs.as_deref(),
+            &request.actions,
+            index,
+        )?;
         let before_position = runtime.position();
         let tick = before_position["tick"].as_u64().expect("runtime tick");
         let before = super::query::select_paths(&snapshot, &request.watch);

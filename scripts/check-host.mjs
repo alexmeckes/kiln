@@ -20,6 +20,7 @@ const hostChecks = [
   'check-ui-widgets-host.mjs',
   'check-debug-panel.mjs',
   'check-capture-batch.mjs',
+  'check-verify-simulation.mjs',
   'check-studio-debug-preview.mjs',
   'check-visual-preview-host.mjs',
   'check-character-authoring.mjs',

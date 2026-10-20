@@ -60,7 +60,7 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | R24 | Visual validation guidance | Added guidance on visibility/activation, valid visual bounds and quarantine; no validation bypass. |
 | R25 | Runtime debug draw | Pending |
 | R26 | 3D pointer ray/plane | Verified: recorded camera rays and explicit world-plane bindings on browser/native desktop. Axis-aligned and oblique raw input mapping matches exactly in native/Wasm. Real pointer/click, stationary-camera and viewport-exit checks pass on WebGL/WebGPU; native and packaged macOS input/save/relaunch checks pass. Legacy XY bindings remain 2D-only. |
-| R27 | Portable mouse deltas/wheel | Pending |
+| R27 | Portable mouse deltas/wheel | Partial: unlocked motion now uses CSS/logical cursor differences with reset/re-entry barriers; wheel uses downward-positive logical pixels, 24 pixels per line and viewport height per DOM page. Fixed native wheel sign and HiDPI conversion; browser-bound wheels prevent page scrolling. Host tests, real WebGL/WebGPU motion/wheel, native scripted input/save/Wasm replay and packaged macOS checks pass. Physical notch sensitivity remains device-dependent; optional pointer lock is still pending. |
 | R28 | Authored environment | Pending |
 | R29 | Crowd capacity | Implemented: 128 3D capsule controllers/followers with bounded 127-neighbor replay samples. 100/128-agent movement, JSON saves, 129-agent rejection and complete native/Wasm conformance pass. Sampling omits only neighbors that steering cannot consider; isolated complete dev ticks improve 88.90→26.03 ms for 100 and 138.82→34.75 ms for 128, with a consistent reversed-order repeat. 2D limits unchanged. |
 | R30 | Navigation prepared query reuse | PreparedNavigation route/projection tests and native/Wasm equality pass. Added prepared carve API and switched physical carving to it; request validation, tampered-bake rejection and equivalent complete results pass unit tests. Exact native/Wasm and combined navigation expansion conformance pass. |
@@ -71,7 +71,7 @@ Encountered observations and code-review hypotheses are tracked separately. Pend
 | R35 | Additional shape primitives | Pending |
 | R36 | Scaffold dependencies/activation | Verified: scaffold adds model/glam/libm dependencies and ActivationPlugin; generated factory fixture passes. |
 | R37 | Scaffold Cargo identity fallback | Verified: scaffold factory works with bare Cargo identity fallback hashes; generated factory fixture passes. |
-| R38 | Compact scenario input tapes | Compact hold frames expand with bounded memory; ordered messages fire once; admission and dispatch tests pass. Raw device tape coverage remains pending. |
+| R38 | Compact scenario input tapes | Verified: bounded logical holds and alternative raw device samples exercise live InputMap wiring in scenarios, profiles and change workers. State holds consume mouse/wheel impulses once. Save continuation independently remaps restored bindings; native/Wasm public fixture and changing-binding unit regression pass. Fixed the Wasm verifier to expand logical holds too; verifier negative controls catch incorrect restored mapping. CLI/MCP/HTTP change regressions pass. |
 | R39 | External browser tool dependencies | SDK and external dependency roots tested, including missing/wrong pinned Playwright rejection; shared helpers use loader. |
 | R40 | Native offscreen capture | Pending |
 | R41 | World UI/anchors/progress | Partial: four edge-center anchors added and layout tests pass; world UI and progress control pending. |

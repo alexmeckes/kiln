@@ -100,6 +100,12 @@ inputScene.entities[id(1)].components['engine.input_map@1'] = {
     max: 16,
   })),
 };
+inputScene.entities[id(1)].components['engine.input_map@1'].bindings.push({
+  kind: 'mouse_axis',
+  axis: 'wheel',
+  action: 'dash',
+  sensitivity: 0.01,
+});
 const inputSim = new WasmSimulation(JSON.stringify(inputScene), 1);
 const host = new GameHost(document.querySelector('canvas'), document.createElement('div'), {
   onError: (error) => {
@@ -131,5 +137,6 @@ window.sampleInput = () => {
     restored.free();
   }
 };
+window.hasWheel = () => host.wheel !== 0;
 window.panInput = () => renderer.pan(0.2, 0);
 window.ready = true;

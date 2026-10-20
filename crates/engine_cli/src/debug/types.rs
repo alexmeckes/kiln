@@ -262,6 +262,8 @@ pub struct WorkerRequest {
     pub seed: u64,
     pub checkpoint: Option<Checkpoint>,
     pub actions: Vec<InputState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_inputs: Option<Vec<engine_features::InputSample>>,
     pub ticks: u32,
     pub assertions: Vec<Assertion>,
     pub watch: Vec<String>,

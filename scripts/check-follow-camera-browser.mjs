@@ -79,6 +79,15 @@ try {
     assert.notDeepEqual(shifted.sample.pointer_ray, pointer.sample.pointer_ray);
     assert.notEqual(shifted.mapped.actions.move_x, pointer.mapped.actions.move_x);
     assert.deepEqual(shifted.sample.mouse_buttons, []);
+    await page.mouse.move(504, 174);
+    const motion = await page.evaluate(() => window.sampleInput());
+    assert.deepEqual(motion.sample.mouse_delta, [24, -6]);
+    await page.mouse.wheel(0, 24);
+    await page.waitForFunction(() => window.hasWheel());
+    const wheel = await page.evaluate(() => window.sampleInput());
+    assert.equal(wheel.sample.wheel, 24);
+    assert.ok(Math.abs(wheel.mapped.actions.dash - 0.24) < 1e-6);
+    assert.equal((await page.evaluate(() => window.sampleInput())).sample.wheel, 0);
     // Real pointer coordinates outside the canvas release the ray after capture.
     await page.mouse.move(480, 180);
     await page.mouse.down();
@@ -89,7 +98,16 @@ try {
     assert.equal(outside.mapped.actions.move_x, 0);
     assert.equal(outside.mapped.actions.move_z, 0);
     assert.deepEqual(errors, []);
-    report.runs.push({ backend, observations, pointer, shifted, outside, passed: true });
+    report.runs.push({
+      backend,
+      observations,
+      pointer,
+      shifted,
+      motion,
+      wheel,
+      outside,
+      passed: true,
+    });
     await page.close();
   }
   report.passed = true;

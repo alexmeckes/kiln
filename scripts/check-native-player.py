@@ -195,6 +195,7 @@ def initial_script():
     return [
         {'op': 'step'},
         {'op': 'pointer', 'x': 630, 'y': 270},
+        {'op': 'wheel', 'delta': [0, -1], 'lines': True},
         {'op': 'key', 'code': 'KeyD', 'down': True},
         *[{'op': 'step'} for _ in range(3)],
         {'op': 'key', 'code': 'KeyD', 'down': False},
@@ -269,6 +270,10 @@ def check_native_behavior(native):
     check(all(item['operation']['input']['actions'].get('pointer_x', 0) == 0
               for item in trace if item['operation']['op'] == 'step'),
           'A 3D camera must not produce a world-XY PointerAxis value')
+    wheel_values = [item['operation']['input']['actions'].get('wheel', 0)
+                    for item in trace if item['operation']['op'] == 'step']
+    check(sum(abs(value - 0.24) < 1e-6 for value in wheel_values) == 1,
+          'Native line wheel must map to downward 24 logical pixels exactly once')
     check(any(abs(item['operation']['input']['actions'].get('aim_x', 0)) > 0.01
               for item in trace if item['operation']['op'] == 'step'),
           'A 3D camera must map the real outside-UI cursor onto its authored XZ plane')
