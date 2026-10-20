@@ -10,6 +10,7 @@
     "test:host": "node scripts/check-host.mjs",
     "performance:player": "node scripts/performance-player.mjs",
     "capture:debug": "node scripts/capture-debug-session.mjs",
+    "capture:batch": "node scripts/capture-batch.mjs",
     "test:player": "node scripts/check-player.mjs"
   },
   "devDependencies": {

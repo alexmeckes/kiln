@@ -30,6 +30,7 @@ the engine.
 | Get targeted test feedback | [Compact scenario results](docs/scenario-feedback.md): bounded assertions and selected state paths, with full replay output available |
 | Tune a live visual preview | [UI/material overrides](docs/visual-preview.md): guarded replace/revert without changing gameplay state or saves |
 | Inspect an exact runtime frame | [Direct debugger-to-Studio handoff](docs/debugger.md#direct-agent-handoff-to-an-open-studio): reuse a native experiment for canvas + UI feedback without rerunning it |
+| Replay quickly and capture many frames | [Headless batch capture](docs/batch-capture.md): warm workers, unpaced fixed ticks, sparse screenshots and optional exact native endpoint checks |
 | Investigate runtime cost | [Profiling API](docs/performance-api.md) · [Measured performance](docs/performance.md) |
 
 This is an actively developed engine. The [design](docs/design.md) describes the

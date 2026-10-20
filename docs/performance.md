@@ -4,6 +4,45 @@ Production export is a standalone player. It copies an explicit allowlist: playe
 
 The player uses fixed simulation steps, follows authored 2D cameras, loads missing render assets, verifies their SHA256 IDs, and keeps audio opt-in. A runtime fault stops simulation; Restart creates a new simulation and resumes the existing frame loop. HTTPS or localhost is required for asset integrity checks with Web Crypto.
 
+## Headless replay and sparse capture — 2026-10-19
+
+[Batch capture](batch-capture.md) reuses a verified browser publication, Wasm
+workers and renderers. Replay has no wall-clock pacing; drawing occurs only at
+requested ticks. Loopback serving also avoids compressing the Wasm payload.
+The existing dev counter fixture supplied native checkpoint oracles; no new game
+or compiler cache was created.
+
+Four independent runs of 1,000 ticks, with four screenshots per run at 640×360,
+produced these local Chrome results on an M5 Pro:
+
+| Measurement | WebGL | WebGPU |
+| --- | ---: | ---: |
+| Separate cold runs, total | 6.60 s | 6.35 s |
+| One warm batch, total | 2.98 s | 2.80 s |
+| Two-worker batch, total | 2.71 s | 3.16 s |
+| Simulation replay throughput, excluding capture | 11,501 ticks/s | 11,245 ticks/s |
+| Capture median, including the first capture | 15.7 ms | 15.3 ms |
+
+Every endpoint matched its complete native snapshot and checkpoint. PNG bytes
+matched between cold, warm and parallel runs within each backend. A separate
+10,000-tick replay took 0.807 s (about 206× real time at 60 Hz), followed by eight
+exact independent restores, including context recycling. Wasm linear memory
+stabilized around 16 MiB for warm WebGL and 11.4 MiB for warm WebGPU in the
+four-job test; these figures exclude browser, JavaScript and GPU memory.
+
+The original one-shot capture script also produced identical PNGs and state for
+four repeated checkpoint captures: 11.34 s total versus 1.37 s in a batch. Its
+first sample was much slower (5.62 s; later samples around 1.9 s). That sequential
+comparison includes process teardown only in the original timings, so it is
+supporting evidence rather than a controlled speedup estimate.
+
+These are small, CPU-light local cohorts, not a general game-speed or p95 claim.
+Batch timings exclude final report writing and teardown. More workers did not
+help the WebGPU fixture; start with one. The [acceptance record](batch-capture-acceptance.json)
+retains timings, publication identity and failure controls. Repeat with
+`scripts/check-capture-batch.mjs --request FILE --output NEW_DIRECTORY`; use the
+game's real scenes and screenshot density before choosing concurrency.
+
 ## Packaging overlap — 2026-10-19
 
 Profiling the existing counter fixture identified bindgen as the largest packaging

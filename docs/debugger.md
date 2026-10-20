@@ -140,6 +140,11 @@ extra files, forged hashes and snapshot isolation. The reported provenance-file
 hash records descriptive metadata; the pinned build identity binds executable
 payloads and input identities.
 
+For many independent replays or screenshots, use [headless batch capture](batch-capture.md).
+It reuses a verified publication and warm workers, advances fixed ticks without
+real-time pacing, and captures only requested offsets from a restored checkpoint.
+The single-frame command above remains available.
+
 ### Direct agent handoff to an open Studio
 
 Await `engineStudio.ready`, fetch the existing session's public frame, and pass it

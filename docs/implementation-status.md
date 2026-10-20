@@ -122,6 +122,14 @@ edit/check operations already completed in 0.243 seconds in that local fixture.
 This is state-checked local feedback, not verified publication provenance or GPU
 completion. Retained-build capture remains the stronger provenance route.
 
+[Headless batch capture](batch-capture.md) restores independent jobs into warm
+Wasm/browser workers, advances fixed ticks without real-time pacing and renders
+only selected offsets. It verifies a frozen publication once, bounds workers,
+ticks and PNG output, supports cancellation, and optionally compares complete
+native endpoint snapshots and saves. Jobs without that oracle explicitly report
+restore-only verification. This is browser offscreen capture, not native desktop
+GPU evidence or a general game-performance guarantee.
+
 [Compact scenario feedback](scenario-feedback.md) provides opt-in bounded assertion
 and JSON-pointer projections through CLI/MCP/HTTP. Selection follows complete
 execution and save-continuation checks; full output remains the default and the
