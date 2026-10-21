@@ -1,0 +1,269 @@
+{
+  "format": "engine-serve-lifecycle-acceptance-v1",
+  "passed": true,
+  "date": "2026-10-21",
+  "platform": "macOS-26.6.2-arm64-arm-64bit",
+  "sdk_base_commit": "59c57da554ec3dadbdd3633ac3b218bedf347313",
+  "working_tree_scope": "Acceptance includes the uncommitted service_process.rs fix and helpers; hashes identify the tested source. Documentation records the completed run afterward.",
+  "tested_source_sha256": {
+    "crates/engine_cli/src/toolchain/service_process.rs": "acd905b0f90378a9eed2541d781df72007c44d45258419180436b2e51146302c",
+    "scripts/check-serve-workflow.py": "380f30b00eef23e24962329d65b804aae47f4bd27b630885e40d9f864f8f4cf1",
+    "scripts/check-serve-workflow-browser.mjs": "ec4f91b8a7b76e600e5303340776ca309cd3f131f9f47525f0c41e7591310012"
+  },
+  "cli_sha256": "875866ec2608d5f55372f7184551f4fc1a04d2d3cda7b20e7f4145f8d4ab4915",
+  "raw_evidence": "test-results/serve-lifecycle-20261021/run-01",
+  "raw_report_sha256": "c1274fd610891df5af93074f18adf7beecdcf8c2c8cce02457c1cb32e11a34ec",
+  "fixture_source": "test-results/first-run-builds-20261020/final-seeded/project",
+  "method": {
+    "factory": "Existing packaging/first-run counter; authored source copied only, no scaffolding or shared target",
+    "build": "Current public CLI builds one matching native/Wasm dev publication into one private target; no cache donor",
+    "browser": "Real Chrome on WebGL and WebGPU; shipped Studio code auto-reloads selected build and actionStep invokes registered game systems",
+    "shutdown": "Signal only wrapper PID, reap wrapper, observe whole owned group empty and port closed before any process-group fallback",
+    "failure": "Fail compiler while dev and both browser games are already alive; assert selected build/identity unchanged and live counter continues",
+    "limits": [
+      "Counter checks use a 0.01/0.02 smoke tolerance, not exact native/Wasm conformance. Runtime simulation code was unchanged.",
+      "Submitted frames are observed, not GPU completion/display latency, physical input or audible output.",
+      "Screenshots follow counter movement outside the default camera; they establish Studio state and backend, not visible scene geometry.",
+      "Direct trusted service supervision only; no arbitrary plugin-created descendant or network-server claim.",
+      "Single local run; elapsed clocks include browser observations and state checks, not a performance threshold or general benchmark. Unrelated geometry compiler work was observed and left untouched."
+    ]
+  },
+  "initial_build": {
+    "build_id": "e45546438175674f9d555e65baeb173edc8ee7e43caa7c915961a0b374d71704",
+    "source_hash": "51285704d0c56f40b79ce42163567d421d9d05c2baf945c7837f89006e8a54e2",
+    "identities": {
+      "authoring": "2b45c256a5fd69c56aa63c35d2df5c0f717af83d3424fcc8629b4457e5cab7a0",
+      "editor": "c3d4e7995f81d468aa3f0e0da06e65681312aefa53a3fe65bdd8015aa4e3479d",
+      "native": "30f8fe2097611f6085ed143a457e593ac8c988310ed363f86a7c143723c11af8",
+      "presentation": "89be9650c840588e760a9d57e4ed4d1df8ce59312977e89a299a4ae3ce37f29e",
+      "simulation": "40b16e05603267256ad61273af25f40a384792bafb6581ff7a55b8c0c6bcfdf2",
+      "wasm": "2b45c256a5fd69c56aa63c35d2df5c0f717af83d3424fcc8629b4457e5cab7a0"
+    },
+    "profile": "dev",
+    "artifact_actions": {
+      "native": "compiled",
+      "wasm": "compiled",
+      "web": "packaged"
+    },
+    "successful_build_timings_ms": {
+      "bindgen_and_staging": 221639.886167,
+      "native_cargo": 217847.440834,
+      "wasm_cargo": 133907.114584
+    }
+  },
+  "initial_build_wall_seconds": 358.64893841699995,
+  "services": [
+    {
+      "mode": "serve",
+      "public_arguments": [
+        "target/debug/engine",
+        "serve",
+        "--project",
+        "COPIED_COUNTER_PROJECT",
+        "--port",
+        "OWNED_EPHEMERAL_PORT",
+        "--web",
+        "web"
+      ],
+      "browser_version": "155.0.8059.85",
+      "stages": [
+        {
+          "label": "initial",
+          "build_id": "e45546438175674f9d555e65baeb173edc8ee7e43caa7c915961a0b374d71704",
+          "compiler_error_code": null,
+          "backends": [
+            {
+              "backend": "webgl",
+              "loaded_build_id": "e45546438175674f9d555e65baeb173edc8ee7e43caa7c915961a0b374d71704",
+              "simulation_identity": "40b16e05603267256ad61273af25f40a384792bafb6581ff7a55b8c0c6bcfdf2",
+              "submitted_frames": 19,
+              "asset_error": false,
+              "counter_value": 28.00002098083496,
+              "page_errors": []
+            },
+            {
+              "backend": "webgpu",
+              "loaded_build_id": "e45546438175674f9d555e65baeb173edc8ee7e43caa7c915961a0b374d71704",
+              "simulation_identity": "40b16e05603267256ad61273af25f40a384792bafb6581ff7a55b8c0c6bcfdf2",
+              "submitted_frames": 35,
+              "asset_error": false,
+              "counter_value": 28.00002098083496,
+              "page_errors": []
+            }
+          ]
+        }
+      ],
+      "parent_shutdown": {
+        "signal": "SIGTERM",
+        "signal_scope": "wrapper PID only; no process-group signal before observation",
+        "shutdown_seconds": 0.10248683300000039,
+        "wrapper_exit_code": -15,
+        "parent_only_shutdown_passed": true,
+        "port_closed": true,
+        "fallback_group_cleanup": false,
+        "after_parent_signal": []
+      },
+      "observed_wrapper_pid": 84918,
+      "observed_initial_service_pids": [
+        84930
+      ],
+      "observed_final_service_pids": [
+        84930
+      ]
+    },
+    {
+      "mode": "dev",
+      "public_arguments": [
+        "target/debug/engine",
+        "dev",
+        "--project",
+        "COPIED_COUNTER_PROJECT",
+        "--port",
+        "OWNED_EPHEMERAL_PORT"
+      ],
+      "browser_version": "155.0.8059.85",
+      "stages": [
+        {
+          "label": "initial",
+          "build_id": "e45546438175674f9d555e65baeb173edc8ee7e43caa7c915961a0b374d71704",
+          "compiler_error_code": null,
+          "backends": [
+            {
+              "backend": "webgl",
+              "loaded_build_id": "e45546438175674f9d555e65baeb173edc8ee7e43caa7c915961a0b374d71704",
+              "simulation_identity": "40b16e05603267256ad61273af25f40a384792bafb6581ff7a55b8c0c6bcfdf2",
+              "submitted_frames": 16,
+              "asset_error": false,
+              "counter_value": 28.00002098083496,
+              "page_errors": []
+            },
+            {
+              "backend": "webgpu",
+              "loaded_build_id": "e45546438175674f9d555e65baeb173edc8ee7e43caa7c915961a0b374d71704",
+              "simulation_identity": "40b16e05603267256ad61273af25f40a384792bafb6581ff7a55b8c0c6bcfdf2",
+              "submitted_frames": 54,
+              "asset_error": false,
+              "counter_value": 28.00002098083496,
+              "page_errors": []
+            }
+          ]
+        },
+        {
+          "label": "edited",
+          "build_id": "327a05b1169662fe05ff8d0cc789574cf226e522510c9727440190601dbaeb17",
+          "compiler_error_code": null,
+          "backends": [
+            {
+              "backend": "webgl",
+              "loaded_build_id": "327a05b1169662fe05ff8d0cc789574cf226e522510c9727440190601dbaeb17",
+              "simulation_identity": "055cbb1df996fc79d2f0aa65145546dbb1c4457eced7208d1c203e960bfbc3f1",
+              "submitted_frames": 16,
+              "asset_error": false,
+              "counter_value": 29.00001335144043,
+              "page_errors": []
+            },
+            {
+              "backend": "webgpu",
+              "loaded_build_id": "327a05b1169662fe05ff8d0cc789574cf226e522510c9727440190601dbaeb17",
+              "simulation_identity": "055cbb1df996fc79d2f0aa65145546dbb1c4457eced7208d1c203e960bfbc3f1",
+              "submitted_frames": 47,
+              "asset_error": false,
+              "counter_value": 29.00001335144043,
+              "page_errors": []
+            }
+          ]
+        },
+        {
+          "label": "compiler-failure",
+          "build_id": "327a05b1169662fe05ff8d0cc789574cf226e522510c9727440190601dbaeb17",
+          "compiler_error_code": "build_failed",
+          "backends": [
+            {
+              "backend": "webgl",
+              "loaded_build_id": "327a05b1169662fe05ff8d0cc789574cf226e522510c9727440190601dbaeb17",
+              "simulation_identity": "055cbb1df996fc79d2f0aa65145546dbb1c4457eced7208d1c203e960bfbc3f1",
+              "submitted_frames": 346,
+              "asset_error": false,
+              "counter_value": 58.00002670288086,
+              "page_errors": []
+            },
+            {
+              "backend": "webgpu",
+              "loaded_build_id": "327a05b1169662fe05ff8d0cc789574cf226e522510c9727440190601dbaeb17",
+              "simulation_identity": "055cbb1df996fc79d2f0aa65145546dbb1c4457eced7208d1c203e960bfbc3f1",
+              "submitted_frames": 364,
+              "asset_error": false,
+              "counter_value": 58.00002670288086,
+              "page_errors": []
+            }
+          ]
+        },
+        {
+          "label": "recovered",
+          "build_id": "560c5b8bbba8a2696fe7e634af2a064c253bbcfacf9f89808580553db79e13c4",
+          "compiler_error_code": null,
+          "backends": [
+            {
+              "backend": "webgl",
+              "loaded_build_id": "560c5b8bbba8a2696fe7e634af2a064c253bbcfacf9f89808580553db79e13c4",
+              "simulation_identity": "1cb2854162d4f65127fdae56bc9d511f0803cb5e0cc38038015b3cee3d6e2524",
+              "submitted_frames": 26,
+              "asset_error": false,
+              "counter_value": 30,
+              "page_errors": []
+            },
+            {
+              "backend": "webgpu",
+              "loaded_build_id": "560c5b8bbba8a2696fe7e634af2a064c253bbcfacf9f89808580553db79e13c4",
+              "simulation_identity": "1cb2854162d4f65127fdae56bc9d511f0803cb5e0cc38038015b3cee3d6e2524",
+              "submitted_frames": 61,
+              "asset_error": false,
+              "counter_value": 30,
+              "page_errors": []
+            }
+          ]
+        }
+      ],
+      "parent_shutdown": {
+        "signal": "SIGKILL",
+        "signal_scope": "wrapper PID only; no process-group signal before observation",
+        "shutdown_seconds": 0.2243652079999947,
+        "wrapper_exit_code": -9,
+        "parent_only_shutdown_passed": true,
+        "port_closed": true,
+        "fallback_group_cleanup": false,
+        "after_parent_signal": []
+      },
+      "observed_wrapper_pid": 85121,
+      "observed_initial_service_pids": [
+        85153
+      ],
+      "observed_final_service_pids": [
+        85615
+      ],
+      "edit_to_both_observed_frames_and_behavior_seconds": 22.6877565,
+      "recovery_to_both_observed_frames_and_behavior_seconds": 21.194412749999994
+    }
+  ],
+  "storage": {
+    "private_targets_created": 1,
+    "private_target_bytes_before_workflow": 5230137344,
+    "private_target_bytes_after_workflow": 5249163264,
+    "removed": [
+      {
+        "path": ".engine/target",
+        "allocated_bytes": 5249163264
+      },
+      {
+        "path": ".engine/builds/e45546438175674f9d555e65baeb173edc8ee7e43caa7c915961a0b374d71704",
+        "allocated_bytes": 112934912
+      }
+    ],
+    "target_absent_after_cleanup": true,
+    "retained_builds": [
+      "327a05b1169662fe05ff8d0cc789574cf226e522510c9727440190601dbaeb17",
+      "560c5b8bbba8a2696fe7e634af2a064c253bbcfacf9f89808580553db79e13c4"
+    ],
+    "existing_user_caches_touched": false
+  }
+}
