@@ -121,6 +121,16 @@ impl Runtime {
             }
         }
     }
+    fn system_watch_catalog(&self) -> SystemWatchCatalog {
+        let registrations = match self {
+            Self::Scene(simulation) => simulation.engine().system_watch_registrations(),
+            Self::Session(world) => world.active().engine().system_watch_registrations(),
+        };
+        SystemWatchCatalog {
+            components: registrations.components,
+            resources: registrations.resources,
+        }
+    }
     fn application_identity(&self) -> Option<String> {
         match self {
             Self::Scene(simulation) => simulation
@@ -182,14 +192,21 @@ impl Runtime {
     fn step(
         &mut self,
         input: engine_core::InputState,
+        system_watch: Option<&engine_core::SystemWatchConfig>,
     ) -> (Result<(), String>, Vec<engine_core::SystemTrace>, Value) {
         match self {
             Self::Scene(simulation) => {
-                let (result, trace) = simulation.engine_mut().step_traced(input);
+                let (result, trace) = match system_watch {
+                    Some(config) => simulation.engine_mut().step_watched(input, config),
+                    None => simulation.engine_mut().step_traced(input),
+                };
                 (result, trace, Value::Null)
             }
             Self::Session(world) => {
-                let (result, trace) = world.step_traced(input);
+                let (result, trace) = match system_watch {
+                    Some(config) => world.step_watched(input, config),
+                    None => world.step_traced(input),
+                };
                 let prepared = world.status();
                 let result = result.and_then(|()| world.activate_pending());
                 let transition = if prepared.pending.is_some() || result.is_err() {
@@ -213,6 +230,40 @@ impl Runtime {
     }
 }
 
+fn fit_system_watch_tick(observation: &mut Value) -> Result<(), CliError> {
+    // The public tick envelope shares its 64 KiB budget with legacy
+    // events, assertions and tick watches. Omit complete trailing system
+    // observations explicitly instead of discarding a valid simulation tick.
+    while serde_json::to_vec(&observation)
+        .map_err(crate::serialization_error)?
+        .len()
+        > MAX_REPLY_BYTES
+    {
+        let systems = observation["systems"]
+            .as_array_mut()
+            .expect("system trace array");
+        let Some(removed) = systems.pop() else {
+            break;
+        };
+        let dropped = observation["system_watch"]["systems_dropped"]
+            .as_u64()
+            .unwrap_or(0);
+        let nested_dropped = removed["watched"]["systems_dropped"].as_u64().unwrap_or(0);
+        observation["system_watch"]["systems_dropped"] = json!(dropped + 1 + nested_dropped);
+        let observations = observation["system_watch"]["observations_dropped"]
+            .as_u64()
+            .unwrap_or(0);
+        let removed_changes = removed["watched"]["changes"].as_array().map_or(0, Vec::len) as u64;
+        let nested_observations = removed["watched"]["observations_dropped"]
+            .as_u64()
+            .unwrap_or(0);
+        observation["system_watch"]["observations_dropped"] =
+            json!(observations + removed_changes + nested_observations);
+        observation["system_watch"]["truncated"] = json!(true);
+    }
+    Ok(())
+}
+
 pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
     if request.ticks as usize > MAX_TICKS || request.actions.len() > request.ticks as usize {
         return Err(super::error(
@@ -229,6 +280,11 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         validate_assertions(&request.assertions)?;
     }
     super::query::validate_paths(&request.watch)?;
+    if let Some(config) = &request.system_watch {
+        config
+            .validate()
+            .map_err(|message| super::error("invalid_system_watch", message))?;
+    }
     for action in &request.actions {
         action.validate().map_err(crate::runtime_error)?;
     }
@@ -259,6 +315,13 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         None
     };
     let mut runtime = Runtime::open(&request)?;
+    if let Some(config) = &request.system_watch {
+        let valid = match &runtime {
+            Runtime::Scene(simulation) => simulation.engine().validate_system_watch(config),
+            Runtime::Session(world) => world.validate_system_watch(config),
+        };
+        valid.map_err(|message| super::error("invalid_system_watch", message))?;
+    }
     let (mut checkpoint, mut session_save, mut snapshot) = runtime.capture()?;
     let mut trace = Vec::new();
     let mut hashes = Vec::new();
@@ -277,6 +340,7 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         );
         return Ok(WorkerResult {
             pinned_world,
+            system_watch_catalog: Some(runtime.system_watch_catalog()),
             application_identity: runtime.application_identity(),
             checkpoint,
             session_save,
@@ -302,7 +366,8 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
         let before_position = runtime.position();
         let tick = before_position["tick"].as_u64().expect("runtime tick");
         let before = super::query::select_paths(&snapshot, &request.watch);
-        let (result, systems, transition) = runtime.step(input.clone());
+        let (result, systems, transition) =
+            runtime.step(input.clone(), request.system_watch.as_ref());
         if let Err(message) = result {
             let observation = runtime.observed();
             failure = Some(json!({
@@ -328,8 +393,12 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
             .filter(|(a, b)| !crate::scenario::semantic_equal(a, b))
             .map(|(a, b)| json!({"before":a,"after":b}))
             .collect();
-        let observation = json!({"tick":committed_tick,"input":input,"state_hash":hash,
+        let mut observation = json!({"tick":committed_tick,"input":input,"state_hash":hash,
             "before":before_position,"after":position,"transition":transition,"systems":systems,"changes":changed,"assertions":assertions});
+        if let Some(config) = &request.system_watch {
+            observation["system_watch"] = json!({"config":config,"systems_dropped":0,"observations_dropped":0,"truncated":false});
+            fit_system_watch_tick(&mut observation)?;
+        }
         if serde_json::to_vec(&observation)
             .map_err(crate::serialization_error)?
             .len()
@@ -366,6 +435,7 @@ pub fn run(mut request: WorkerRequest) -> Result<WorkerResult, CliError> {
     failure = failure.map(bounded_failure);
     Ok(WorkerResult {
         pinned_world,
+        system_watch_catalog: Some(runtime.system_watch_catalog()),
         application_identity: runtime.application_identity(),
         checkpoint,
         session_save,
@@ -560,5 +630,26 @@ mod parent_watch_tests {
             Some(application),
         )
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod watch_budget_tests {
+    use super::*;
+    #[test]
+    fn public_envelope_keeps_drop_counts_from_removed_core_markers() {
+        let mut tick = json!({
+            "systems":[
+                {"events":["x".repeat(MAX_REPLY_BYTES)],"watched":{"changes":[{},{}],"observations_dropped":0,"systems_dropped":0}},
+                {"watched":{"changes":[],"observations_dropped":7,"systems_dropped":5,"truncated":true}}
+            ],
+            "system_watch":{"systems_dropped":0,"observations_dropped":0,"truncated":false}
+        });
+        fit_system_watch_tick(&mut tick).unwrap();
+        assert!(tick["systems"].as_array().unwrap().is_empty());
+        assert_eq!(tick["system_watch"]["systems_dropped"], 7);
+        assert_eq!(tick["system_watch"]["observations_dropped"], 9);
+        assert_eq!(tick["system_watch"]["truncated"], true);
+        assert!(serde_json::to_vec(&tick).unwrap().len() <= MAX_REPLY_BYTES);
     }
 }

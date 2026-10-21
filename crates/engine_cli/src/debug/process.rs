@@ -356,6 +356,7 @@ mod tests {
             ticks: 0,
             assertions: vec![],
             watch: vec![],
+            system_watch: None,
             replay_hashes: None,
             baseline_hash: None,
         };
@@ -382,6 +383,7 @@ mod tests {
             ticks: 0,
             assertions: vec![],
             watch: vec![],
+            system_watch: None,
             replay_hashes: None,
             baseline_hash: None,
         };

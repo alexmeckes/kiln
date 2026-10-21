@@ -155,6 +155,7 @@ fn legacy_scene_request_digest_and_records_remain_readable() {
         "session_save",
         "scene_revisions",
         "application_identity",
+        "system_watch_catalog",
     ] {
         stored.as_object_mut().unwrap().remove(key);
     }
@@ -169,6 +170,17 @@ fn legacy_scene_request_digest_and_records_remain_readable() {
         json!({"operation":"step","control":control(&initial,0,0),"ticks":1}),
     );
     assert_eq!(result["result"]["identity"]["tick"], 1, "{result}");
+    let historical_watch = call(
+        root.path(),
+        json!({
+            "operation":"step","control":control(&initial,1,0),"ticks":1,
+            "system_watch":{"selectors":[{"kind":"component","entity":"10000000-0000-4000-8000-000000000002","component":"engine.transform3d@1"}]}
+        }),
+    );
+    assert_eq!(
+        historical_watch["error"]["code"],
+        "system_watch_unavailable"
+    );
 }
 
 #[test]
@@ -247,4 +259,157 @@ fn stale_application_admission_never_builds_or_refreshes_publication_metadata() 
     assert_eq!(fs::read(status).unwrap(), bytes);
     assert!(!root.join(".engine/target").exists());
     assert!(!root.join(".engine/build-status-dev.json").exists());
+}
+
+#[test]
+fn system_watch_is_opt_in_guarded_and_preserves_complete_checkpoint_and_replay() {
+    let root = fixture();
+    let plain = start(root.path());
+    let watched = start(root.path());
+    let config = json!({"selectors":[{"kind":"component","entity":"10000000-0000-4000-8000-000000000002","component":"engine.transform3d@1","pointer":"/translation/0"}]});
+    let mut request =
+        json!({"operation":"step","control":control(&watched,0,0),"ticks":3,"system_watch":config});
+    let observed = call(root.path(), request.clone());
+    assert_eq!(observed["result"]["passed"], true, "{observed}");
+    assert_eq!(call(root.path(), request.clone()), observed);
+    request["system_watch"]["max_value_bytes"] = json!(1);
+    assert_eq!(
+        call(root.path(), request)["error"]["code"],
+        "request_id_conflict"
+    );
+    let ordinary = call(
+        root.path(),
+        json!({"operation":"step","control":control(&plain,0,0),"ticks":3}),
+    );
+    assert_eq!(ordinary["result"]["passed"], true, "{ordinary}");
+    let mut bundles = Vec::new();
+    for initial in [&plain, &watched] {
+        let id = &initial["identity"]["session_id"];
+        let artifact = call(root.path(), json!({"operation":"bundle","session_id":id}));
+        let bundle: Value = serde_json::from_slice(
+            &fs::read(artifact["result"]["artifact"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        bundles.push(bundle);
+        assert_eq!(
+            call(root.path(), json!({"operation":"replay","session_id":id}))["result"]["passed"],
+            true
+        );
+    }
+    for field in ["checkpoint", "snapshot", "tick_hashes", "actions"] {
+        assert_eq!(
+            bundles[0][field], bundles[1][field],
+            "complete {field} differs with tracing enabled"
+        );
+    }
+    assert!(bundles[0]["trace"][0].get("system_watch").is_none());
+    assert_eq!(
+        bundles[1]["trace"][0]["system_watch"]["config"]["selectors"],
+        config["selectors"]
+    );
+    let restored = call(
+        root.path(),
+        json!({"operation":"restore","control":control(&watched,3,0),"name":"initial"}),
+    );
+    assert_eq!(restored["result"]["identity"]["generation"], 1);
+    let stale = call(
+        root.path(),
+        json!({"operation":"trace","session_id":watched["identity"]["session_id"],"generation":0}),
+    );
+    assert_eq!(stale["error"]["code"], "stale_observation");
+    let trace = call(
+        root.path(),
+        json!({"operation":"trace","session_id":watched["identity"]["session_id"],"generation":1}),
+    );
+    assert!(trace["result"]["records"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn invalid_system_watch_does_not_admit_or_execute_a_step() {
+    let root = fixture();
+    let initial = start(root.path());
+    let mut request = json!({"operation":"step","control":control(&initial,0,0),"ticks":1,"system_watch":{"selectors":[]}});
+    let rejected = call(root.path(), request.clone());
+    assert_eq!(
+        rejected["error"]["code"], "invalid_system_watch",
+        "{rejected}"
+    );
+    // A pre-admission rejection leaves the request ID available for reconsideration.
+    request.as_object_mut().unwrap().remove("system_watch");
+    let result = call(root.path(), request);
+    assert_eq!(result["result"]["passed"], true, "{result}");
+    let id = &initial["identity"]["session_id"];
+    let invalid_registration = json!({"operation":"step","control":control(&initial,1,0),"ticks":1,"system_watch":{"selectors":[{"kind":"resource","resource":"unregistered.value@1"}]}});
+    let rejected = call(root.path(), invalid_registration);
+    assert_eq!(
+        rejected["error"]["code"], "invalid_system_watch",
+        "{rejected}"
+    );
+    let status = call(root.path(), json!({"operation":"status","session_id":id}));
+    assert_eq!(status["result"]["status"], "paused");
+    assert_eq!(status["result"]["identity"], result["result"]["identity"]);
+    let continued = call(
+        root.path(),
+        json!({"operation":"step","control":control(&initial,1,0),"ticks":1}),
+    );
+    assert_eq!(continued["result"]["passed"], true, "{continued}");
+}
+
+#[test]
+fn legacy_step_serialization_omits_absent_system_watch() {
+    use engine_cli::debug::types::DebugRequest;
+    let request = json!({"operation":"step","control":{"session_id":uuid(),"token":uuid(),"generation":0,"expected_tick":0,"request_id":uuid()},"ticks":1,"actions":[],"assertions":[],"watch":[],"timeout_ms":5000});
+    let typed: DebugRequest = serde_json::from_value(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(typed).unwrap(), request);
+}
+
+#[test]
+fn trace_byte_pagination_drains_requested_nine_rows_without_skipping_and_keeps_generation_guard() {
+    let root = fixture();
+    let initial = start(root.path());
+    let id = initial["identity"]["session_id"].as_str().unwrap();
+    let path = root
+        .path()
+        .join(format!(".engine/debug/sessions/{id}.json"));
+    let mut stored: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // Retained diagnostic rows need not execute a game to exercise the public
+    // reply budget. Their authoritative checkpoint remains the original tick 0.
+    stored["trace"] = json!((1..=9).map(|tick| json!({"tick":tick,"systems":[{"system":"fixture.observation","events":["x".repeat(12_000)]}]})).collect::<Vec<_>>());
+    fs::write(path, serde_json::to_vec(&stored).unwrap()).unwrap();
+    let mut after_tick = Value::Null;
+    let mut returned = Vec::new();
+    let mut limited = false;
+    loop {
+        let page = call(
+            root.path(),
+            json!({"operation":"trace","session_id":id,"generation":0,"after_tick":after_tick,"limit":9}),
+        );
+        assert_eq!(page["ok"], true, "{page}");
+        let result = &page["result"];
+        limited |= result["page_limited"] == true;
+        returned.extend(
+            result["records"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["tick"].as_u64().unwrap()),
+        );
+        after_tick = result["next_after_tick"].clone();
+        if result["has_more"] == false {
+            break;
+        }
+        assert_eq!(after_tick.as_u64(), returned.last().copied());
+    }
+    assert!(limited);
+    assert_eq!(returned, (1..=9).collect::<Vec<_>>());
+    let restore = call(
+        root.path(),
+        json!({"operation":"restore","control":control(&initial,0,0),"name":"initial"}),
+    );
+    assert_eq!(restore["result"]["identity"]["generation"], 1);
+    let stale = call(
+        root.path(),
+        json!({"operation":"trace","session_id":id,"generation":0,"after_tick":after_tick,"limit":9}),
+    );
+    assert_eq!(stale["error"]["code"], "stale_observation");
 }

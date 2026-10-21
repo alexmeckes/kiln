@@ -733,6 +733,12 @@ fn valid_escapes(path: &str) -> bool {
 }
 
 pub fn request_schema() -> Value {
+    let mut actions = crate::schema::input_frames_schema(100_000);
+    actions["description"] = json!(
+        "One input frame per tick, or hold repeats its actions for 1..100000 ticks. Messages deliver only on the first held tick. Expanded input is limited to 100000 frames and 16 MiB. Missing frames are neutral; names must be registered."
+    );
+    actions["items"]["properties"]["hold"] =
+        json!({"type":"integer","minimum":1,"maximum":100000,"default":1});
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -788,48 +794,7 @@ pub fn request_schema() -> Value {
                     }}
                 }}
             },
-            "actions": {
-                "type": "array",
-                "maxItems": 100000,
-                "description": "One input frame per tick, or hold repeats its actions for 1..100000 ticks. Messages deliver only on the first held tick. Expanded input is limited to 100000 frames and 16 MiB. Missing frames are neutral; names must be registered.",
-                "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": ["actions"],
-                    "properties": {
-                        "hold": {"type":"integer","minimum":1,"maximum":100000,"default":1},
-                        "messages": {
-                            "type": "array",
-                            "maxItems": 32,
-                            "default": [],
-                            "description": "At most 64 KiB of payload JSON per frame. UI edits use engine.ui.edit@1 with expected_revision and a tagged value; locale changes use engine.ui.locale@1 with expected_revision and selected.",
-                            "items": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["channel", "entity", "payload"],
-                                "properties": {
-                                    "channel": {"type":"string","minLength":1,"maxLength":96},
-                                    "entity": {"type":"string","format":"uuid","description":"Canonical lowercase UUID"},
-                                    "payload": {}
-                                }
-                            }
-                        },
-                        "actions": {
-                            "type": "object",
-                            "maxProperties": 128,
-                            "propertyNames": {
-                                "minLength": 1,
-                                "maxLength": 96
-                            },
-                            "additionalProperties": {
-                                "type": "number",
-                                "minimum": -1,
-                                "maximum": 1
-                            }
-                        }
-                    }
-                }
-            },
+            "actions": actions,
             "assertions": {
                 "type": "array",
                 "minItems": 1,

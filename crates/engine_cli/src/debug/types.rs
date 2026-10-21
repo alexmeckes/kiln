@@ -72,6 +72,8 @@ pub enum DebugRequest {
         assertions: Vec<Assertion>,
         #[serde(default)]
         watch: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        system_watch: Option<engine_core::SystemWatchConfig>,
         #[serde(default = "timeout_default")]
         timeout_ms: u64,
     },
@@ -188,6 +190,8 @@ pub struct Session {
     pub hashes: Vec<String>,
     pub trace: Vec<Value>,
     pub trace_dropped: u64,
+    #[serde(default)]
+    pub system_watch_catalog: Option<SystemWatchCatalog>,
     pub points: BTreeMap<String, SavedPoint>,
     pub receipts: BTreeMap<String, Receipt>,
     pub last_failure: Option<Value>,
@@ -267,11 +271,39 @@ pub struct WorkerRequest {
     pub ticks: u32,
     pub assertions: Vec<Assertion>,
     pub watch: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_watch: Option<engine_core::SystemWatchConfig>,
     pub replay_hashes: Option<Vec<String>>,
     pub baseline_hash: Option<String>,
 }
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SystemWatchCatalog {
+    pub components: Vec<String>,
+    pub resources: Vec<String>,
+}
+impl SystemWatchCatalog {
+    pub fn validate(&self, config: &engine_core::SystemWatchConfig) -> Result<(), String> {
+        config.validate()?;
+        for selector in &config.selectors {
+            let (name, registrations) = match selector {
+                engine_core::SystemWatchSelector::Component { component, .. } => {
+                    (component, &self.components)
+                }
+                engine_core::SystemWatchSelector::Resource { resource, .. } => {
+                    (resource, &self.resources)
+                }
+            };
+            if !registrations.contains(name) {
+                return Err(format!("Unknown watched registration {name}"));
+            }
+        }
+        Ok(())
+    }
+}
 #[derive(Debug, Deserialize, Serialize)]
 pub struct WorkerResult {
+    #[serde(default)]
+    pub system_watch_catalog: Option<SystemWatchCatalog>,
     #[serde(default)]
     pub pinned_world: Option<PinnedWorld>,
     #[serde(default)]

@@ -50,7 +50,8 @@ with tempfile.TemporaryDirectory(prefix="engine-debug-acceptance-") as directory
     assert call({"operation": "replay", "session_id": session_id})["passed"]
     checks.append({"name": "Replay compares tick-zero startup state even without input history", "passed": True})
     for action, expected_kind in [("hang", "debug_timeout"), ("panic", "debug_worker_fault"), ("fail", "runtime_fault"), ("large_failure", "runtime_fault")]:
-        request = {"operation": "step", "control": control(), "ticks": 1, "actions": [{"actions": {action: 1}}], "timeout_ms": 250}
+        request = {"operation": "step", "control": control(), "ticks": 1, "actions": [{"actions": {action: 1}}], "timeout_ms": 250,
+                   "system_watch": {"selectors": [{"kind": "resource", "resource": "fixture.counter@1", "pointer": "/value"}]}}
         began = time.monotonic()
         current = call(request)
         assert current["passed"] is False and current["last_failure"]["kind"] == expected_kind, current
@@ -88,11 +89,14 @@ with tempfile.TemporaryDirectory(prefix="engine-debug-acceptance-") as directory
     current = call({"operation": "step", "control": control(), "ticks": 8,
                     "actions": [{"actions": {"damage": 1}}],
                     "assertions": [{"path": "/resources/fixture.counter@1/value", "op": "lte", "value": 1}],
-                    "watch": ["/resources/fixture.counter@1/value"]})
+                    "watch": ["/resources/fixture.counter@1/value"],
+                    "system_watch": {"selectors": [{"kind": "resource", "resource": "fixture.counter@1", "pointer": "/value"}]}})
     assert current["last_failure"]["first_failing_tick"] == 1, current
     trace = call({"operation": "trace", "session_id": session_id, "generation": current["identity"]["generation"]})
     system = next(item for item in trace["records"][0]["systems"] if item["system"] == "fixture.damage")
     assert system["system"] == "fixture.damage" and system["events"][0]["kind"] == "damage"
+    assert system["watched"]["changes"][0]["before"] == {"status": "present", "value": 0}
+    assert system["watched"]["changes"][0]["after"] == {"status": "present", "value": 2}
     assert trace["records"][0]["changes"][0]["after"]["value"] == 2
     assert call({"operation": "replay", "session_id": session_id})["passed"]
     bundle = call({"operation": "bundle", "session_id": session_id})
@@ -114,7 +118,13 @@ with tempfile.TemporaryDirectory(prefix="engine-debug-acceptance-") as directory
         assert any(tool["name"] == "engine_debug" for tool in tools["result"]["tools"])
         result = rpc({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "engine_debug", "arguments": {"request": {"operation": "query", "session_id": session_id, "generation": current["identity"]["generation"], "tick": 1, "paths": ["/resources/fixture.counter@1/value"]}}}})
         assert result["result"]["structuredContent"]["result"]["fields"][0]["value"] == 2, result
-        checks.append({"name": "MCP discovery and bounded query of CLI experiment", "passed": True})
+        result = rpc({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "engine_debug", "arguments": {"request": {"operation": "trace", "session_id": session_id, "generation": current["identity"]["generation"], "limit": 1}}}})
+        records = result["result"]["structuredContent"]["result"]["records"]
+        damage = next(item for item in records[0]["systems"] if item["system"] == "fixture.damage")
+        assert damage["watched"]["changes"][0]["after"] == {"status": "present", "value": 2}, result
+        result = rpc({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "engine_debug", "arguments": {"request": {"operation": "step", "control": control(), "ticks": 1, "system_watch": {"selectors": [{"kind": "resource", "resource": "fixture.counter@1", "pointer": "/value"}]}}}}})
+        assert result["result"]["structuredContent"]["result"]["passed"], result
+        checks.append({"name": "MCP discovery, bounded query, watched request and trace of CLI experiment", "passed": True})
     finally:
         mcp.terminate()
         mcp.wait(timeout=5)

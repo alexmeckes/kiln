@@ -130,7 +130,7 @@ Launch `target/debug/engine mcp --project /absolute/project --web /absolute/engi
 | `engine_navigation2d` | Inspect grids and prepare guarded world-XY navigation edits; see [routing](navigation2d.md), [following](navigation2d-following.md) and [agent authoring](navigation2d-authoring.md) |
 | `engine_world` | Validate a scene graph and discover its pinned scene bundle, revisions and destinations; see [world guide](worlds.md) |
 | `engine_simulate` | Run the bundled compatibility input format and return a checkpoint |
-| `engine_debug` | Isolated sessions, guarded stepping, bounded queries, event traces, replay and evidence bundles; see [debugger guide](debugger.md) |
+| `engine_debug` | Isolated sessions, guarded stepping, bounded queries, event traces, opt-in per-system watched fields, replay and evidence bundles; see [debugger guide](debugger.md#opt-in-watched-fields-around-systems) |
 | `engine_scenario` | Run named actions and assert generic state; `mode:"session"` follows a world's scene transitions |
 | `engine_export` | Export a selected scene or complete world, runtime, referenced assets and hash manifest |
 | `engine_build`, `engine_build_status`, `engine_test` | Compile, observe build freshness without compiling, or run game tests and scenarios |

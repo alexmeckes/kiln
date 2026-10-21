@@ -102,11 +102,86 @@ Every mutation requires a `control` object with the session ID, controller token
 }
 ```
 
-Actions are one logical input frame per tick. Missing frames have no active actions. Assertions are evaluated after every completed tick; execution stops at the first failure. Assertions describe invariants during this step, not only the requested final state. Use the existing `scenario` operation for final-state assertions.
+Actions are one explicit logical input frame per tick, with at most 10,000 frames
+and no more frames than requested ticks. Debug steps do not expand scenario-only
+`hold` fields. Ordered messages belong only to their listed frame. Missing frames
+have no active actions. Assertions are evaluated after every completed tick; execution stops at the first failure. Assertions describe invariants during this step, not only the requested final state. Use the existing `scenario` operation for final-state assertions.
 
 Check `passed` even when the transport returns `ok:true`. A failing assertion preserves its completed state for inspection. A system error reports the failing system and keeps the last valid checkpoint. A panic or deadline failure discards the uncommitted worker attempt and retains the previously committed checkpoint. Faulted sessions must restore a checkpoint before stepping again.
 
-The `trace` operation accepts `session_id`, `generation`, optional `after_tick`, and a page `limit`. Each retained tick records its input, state hash, watched value changes and ordered systems. Events are attributed to the system executing when they were emitted. Declared reads/writes remain advisory metadata. Arbitrary component writes have no inferred causal explanation. Per-system event truncation and dropped trace ticks are explicit. Tracing is outside authoritative state and does not affect hashes.
+The `trace` operation accepts `session_id`, `generation`, optional `after_tick`, and
+a page `limit`. It returns the largest whole-record prefix that fits both the
+requested limit and the 64 KiB reply ceiling. `has_more` indicates remaining rows;
+`page_limited:true` identifies a byte-limited page. Continue with `next_after_tick`
+and the same generation until `has_more:false`; no omitted row advances the cursor.
+A single record that cannot fit with its envelope fails explicitly with a `bundle`
+remedy. Restoring a checkpoint invalidates the old generation and its page cursor.
+Each retained tick records its input, state hash, watched value changes and ordered systems. Events are attributed to the system executing when they were emitted. Declared reads/writes remain advisory metadata. Arbitrary component writes have no inferred causal explanation. Per-system event truncation and dropped trace ticks are explicit. Tracing is outside authoritative state and does not affect hashes.
+
+### Opt-in watched fields around systems
+
+Add `system_watch` to a step to observe selected registered typed values immediately
+before and after scheduled fixed-step callbacks. This is separate from the existing
+`watch` array, which still compares completed tick snapshots. For example:
+
+```json
+{
+  "selectors": [
+    {"kind":"component","entity":"72000000-0000-4000-8000-000000000002","component":"fixture.motion@1","pointer":"/intent"},
+    {"kind":"resource","resource":"fixture.counter@1","pointer":"/value"}
+  ],
+  "max_value_bytes": 4096,
+  "max_trace_bytes": 65536
+}
+```
+
+Use that object as the step's `system_watch` value, retaining the original control
+guards. A pointer is relative to its selected component/resource; the empty default
+selects the complete typed value. There are no wildcard or inferred selectors.
+Unknown registrations and structurally invalid configurations are rejected before
+mutation admission against the original worker's pinned registration names, leaving
+the session usable. Historical sessions without that catalog can continue ordinary
+steps but must start a current experiment before opting in. Independent worker
+admission rechecks the contract before stepping; a worker failure retains the
+usual durable fault receipt and last-good state. Exact retries include the same
+selectors and budgets. Changing them requires a new request ID.
+
+Each retained tick includes `system_watch.config`, so selector indices remain
+interpretable when different steps select different fields. Each system's optional
+`watched.changes` reports `selector_index`, `before`, `after` and component owner
+generations. Observation statuses are `present`, `missing`, `error` and `truncated`;
+a missing field differs from a present JSON null. Presence/status changes, errors and truncated samples remain explicit even when no
+usable value comparison is available. A persistently missing selector with the same
+reason and owner does not produce a change. Owner generation
+changes distinguish replacement of an entity with the same UUID. Unchanged present
+values do not produce a change. Tracing off omits these additions entirely.
+
+These are callback boundary observations, not intercepted writes or proof of
+causality. A callback can write and restore a value without a visible difference.
+Kernel input/context/time/deferred/message boundaries and destination startup are
+outside these samples. Their changes must not be attributed to the first scheduled
+system. Campaign transition evidence continues to describe admission separately.
+Declared read/write access remains advisory. Only selected codecs are used; trusted
+codec implementations can allocate internally, and retained diagnostic limits do
+not sandbox plugin code.
+
+A configuration admits 1–32 unique selectors, names up to 128 bytes, canonical
+entity UUIDs and JSON pointers up to 512 bytes. Value budgets are 1–16,384 bytes
+(default 4,096); per-tick system trace budgets are 1,024–262,144 bytes (default
+65,536). Oversized observations and omitted observations/systems report truncation
+and drop counters. The public completed-tick envelope still has its 64 KiB ceiling;
+it may omit trailing complete system records, reporting
+`system_watch.systems_dropped`, `observations_dropped` and `truncated`.
+These outer counters include counters carried by removed records. Lower budgets reduce diagnostic
+coverage without changing completed simulation state. Unrelated legacy oversized
+tick watches/assertions remain subject to their existing explicit size rejection.
+
+Tracing is request-local diagnostic state. Checkpoints, complete snapshots and
+state hashes retain all authoritative fields. Restore discards abandoned trace
+history. Replay runs without watched instrumentation and compares the original
+complete authoritative hash history; it does not reconstruct per-system samples.
+Returned callback errors retain bounded attempted-system evidence, while panics and
+deadlines retain the last-good checkpoint through the existing worker supervisor.
 
 ## Checkpoints and replay
 
@@ -193,6 +268,7 @@ cargo test -p engine_core --test debug_trace
 cargo build -p engine_cli --example debug_faults --locked
 python3 scripts/check-debug-workflow.py
 python3 scripts/check-debug-world-workflow.py
+python3 scripts/check-debug-system-watch.py
 ```
 
 The black-box fixtures exercise actual Rust infinite loops, panics, returned system errors, exact retries, first failing assertions, event provenance, replay, evidence artifacts and MCP queries. Campaign coverage adds input-driven transitions, pinned authored revisions, complete progression/checkpoint equality, startup-free resume and destination admission failures. Browser capture and game behavior require their separate acceptance checks. This is correctness evidence, not a measured claim about agent completion rates.
@@ -202,3 +278,24 @@ The black-box fixtures exercise actual Rust infinite loops, panics, returned sys
 In a copied tactics project, one authored `KeyS` binding was deliberately changed from `cursor_down` to `cursor_up`. A coding agent used public inspection, the Wasm physical-input mapper, bounded debugger queries, stepping, traces and replay to locate the wrong field. One revision-guarded `component.set` restored `/bindings/7/action`; an identical retry recovered the same transaction receipt. Independent verification confirmed the resulting scene equaled the pre-injection baseline, all unrelated authored content was unchanged, and the same physical input moved the cursor from `[1,6]` to `[1,7]` instead of `[1,5]`. Both recorded sessions replayed successfully.
 
 This single exercise was not blinded: the repairing agent had previously worked on the game. It demonstrates the tool workflow, not general task success, cost, or an advantage over another engine.
+
+## Watched-system acceptance and small repair comparison
+
+[The acceptance record](system-watch-acceptance.json) preserves the public checks,
+exact state/replay boundary, optional tracing overhead and two fresh agent trials.
+One Sol participant in each condition repaired the same three authored fixture
+faults, with identical initial scene hashes and one frozen executable. Both repaired
+3/3 cases and passed all nine independent regression scenarios. The baseline used
+49 CLI operations in 157.74 seconds; mandatory watched tracing used 52 in 215.64
+seconds. The watched participant directly observed the later position overwrite.
+This small sequential comparison does not establish a speed or completion-rate
+advantage; prompts and exploration differed, and both participants could inspect
+the fixture source.
+
+The trials exposed an input-schema mismatch and an oversized nine-record trace
+reply. The subsequent shared schema correction advertises explicit ordinary frames
+for debug/progress while retaining scenario/profile holds. Trace responses now page
+whole records within the same reply ceiling. The recorded trials used the earlier
+frozen binary; they were not rerun after these corrections. A separate single local
+debug-profile sample with two selectors measured about 1.98 times the plain
+fixed-step duration; that is diagnostic overhead evidence, not a frame-rate claim.

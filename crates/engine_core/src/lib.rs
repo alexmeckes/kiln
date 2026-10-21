@@ -50,6 +50,12 @@ pub mod dormancy;
 pub use dormancy::ClockFields;
 pub mod profiling;
 pub mod progress;
+mod system_watch;
+pub use system_watch::{
+    MAX_SYSTEM_WATCH_POINTER_BYTES, MAX_SYSTEM_WATCH_SELECTORS, MAX_SYSTEM_WATCH_TRACE_BYTES,
+    MAX_SYSTEM_WATCH_VALUE_BYTES, SystemWatchChange, SystemWatchConfig, SystemWatchObservation,
+    SystemWatchRegistrations, SystemWatchSelector, SystemWatchTrace,
+};
 mod skin;
 mod sprite_skin2d;
 pub use presentation2d::{Camera2d, Sprite, Tilemap};
@@ -246,6 +252,9 @@ pub struct SystemTrace {
     pub declared_reads: Vec<String>,
     pub declared_writes: Vec<String>,
     pub fault: Option<String>,
+    /// Selected value observations around this callback, outside saved state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched: Option<SystemWatchTrace>,
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -1828,13 +1837,28 @@ impl Engine {
         }
     }
     pub fn step(&mut self, input: InputState) -> Result<(), String> {
-        self.step_inner(input, None, None)
+        self.step_inner(input, None, None, None)
     }
     /// Run the same simulation schedule while collecting bounded event provenance.
     /// Observation does not change state hashes. On failure the trace includes the failing system.
     pub fn step_traced(&mut self, input: InputState) -> (Result<(), String>, Vec<SystemTrace>) {
         let mut trace = Vec::new();
-        let result = self.step_inner(input, Some(&mut trace), None);
+        let result = self.step_inner(input, Some(&mut trace), None, None);
+        (result, trace)
+    }
+    /// Observe selected registered values immediately around actual callbacks.
+    /// This cannot see writes reverted within one callback or establish causality.
+    /// Invalid selectors are rejected before any input or boundary work occurs.
+    pub fn step_watched(
+        &mut self,
+        input: InputState,
+        config: &SystemWatchConfig,
+    ) -> (Result<(), String>, Vec<SystemTrace>) {
+        if let Err(error) = self.validate_system_watch(config) {
+            return (Err(error), Vec::new());
+        }
+        let mut trace = Vec::new();
+        let result = self.step_inner(input, Some(&mut trace), None, Some(config));
         (result, trace)
     }
     /// Measure the identical schedule with a host-supplied monotonic clock.
@@ -1845,7 +1869,7 @@ impl Engine {
         now_ms: &mut dyn FnMut() -> f64,
     ) -> (Result<(), String>, TickProfile) {
         let mut profiler = profiling::TickProfiler::new(self.tick(), now_ms);
-        let result = self.step_inner(input, None, Some(&mut profiler));
+        let result = self.step_inner(input, None, Some(&mut profiler), None);
         let report = profiler.finish(self.tick(), &result);
         (result, report)
     }
@@ -1854,7 +1878,9 @@ impl Engine {
         mut input: InputState,
         mut trace: Option<&mut Vec<SystemTrace>>,
         mut profiler: Option<&mut profiling::TickProfiler<'_>>,
+        watch: Option<&SystemWatchConfig>,
     ) -> Result<(), String> {
+        let mut watch_budget = watch.map(system_watch::TraceBudget::new);
         profiling::observe_phase(&mut profiler, "input_admission", || {
             input.validate()?;
             for (name, value) in &input.actions {
@@ -1918,15 +1944,25 @@ impl Engine {
             ) else {
                 continue;
             };
-            if trace.is_some() {
+            let sampling = watch_budget.as_ref().is_none_or(|budget| budget.sampling());
+            if trace.is_some() && sampling {
                 self.world.trace_events = Some(Vec::new());
                 self.world.trace_events_dropped = 0;
             }
+            let before = watch
+                .filter(|_| sampling)
+                .map(|config| system_watch::sample(&self.world, config));
             let result = profiling::observe_system(&mut profiler, &system.descriptor.name, || {
                 (system.run)(&mut self.world, &context)
             });
             if let Some(trace) = &mut trace {
-                trace.push(SystemTrace {
+                let watched = before.map(|before| {
+                    system_watch::differences(
+                        before,
+                        system_watch::sample(&self.world, watch.unwrap()),
+                    )
+                });
+                let record = SystemTrace {
                     system: system.descriptor.name.clone(),
                     tick: context.tick,
                     events: self.world.trace_events.take().unwrap_or_default(),
@@ -1934,7 +1970,13 @@ impl Engine {
                     declared_reads: system.descriptor.reads.clone(),
                     declared_writes: system.descriptor.writes.clone(),
                     fault: result.as_ref().err().cloned(),
-                });
+                    watched: watch.map(|_| watched.unwrap_or_default()),
+                };
+                if let Some(budget) = &mut watch_budget {
+                    budget.push(trace, record);
+                } else {
+                    trace.push(record);
+                }
             }
             if let Err(error) = result {
                 self.fault = Some(format!("{}: {error}", system.descriptor.name));
