@@ -29,6 +29,7 @@ mod entity_lifecycle;
 mod hierarchy;
 pub use hierarchy::HierarchyStats;
 pub mod input_contexts;
+pub mod jobs;
 pub mod messages;
 pub mod processing;
 pub mod queries;
@@ -36,6 +37,7 @@ pub mod random;
 pub mod relationships;
 pub mod reparent;
 pub mod spatial;
+pub mod spatial_volumes;
 pub mod system_access;
 pub mod time;
 pub mod typed_queries;
@@ -422,6 +424,7 @@ struct ResourceBinding {
 }
 #[derive(Clone)]
 struct Registry {
+    runtime_jobs: Option<jobs::JobRegistry>,
     message_boundaries: Vec<MessageBoundary>,
     application_identity: Option<String>,
     model: ComponentRegistry,
@@ -464,6 +467,7 @@ impl EngineBuilder {
     pub fn new() -> Self {
         let mut out = Self {
             registry: Registry {
+                runtime_jobs: None,
                 message_boundaries: vec![],
                 application_identity: None,
                 model: engine_model::builtin_registry(),
@@ -839,6 +843,7 @@ impl EngineBuilder {
     pub fn authoring_catalog(&self) -> Value {
         let mut catalog = self.registry.model.catalog();
         extensions::include_catalog(&self.registry, &mut catalog);
+        jobs::include_catalog(&self.registry, &mut catalog);
         if let Some(identity) = &self.authoring_identity {
             catalog["authoring_identity"] = json!(identity);
         }
@@ -846,6 +851,7 @@ impl EngineBuilder {
     }
     /// Keep the registered data contract but execute no gameplay in an authoring world.
     pub fn for_preview(mut self) -> Self {
+        jobs::disable_execution(&mut self.registry);
         self.systems.clear();
         self.startup.clear();
         self.reconcile.clear();
@@ -1030,6 +1036,7 @@ fn catalog(
         value["progress"] = progress.descriptor();
     }
     extensions::include_catalog(registry, &mut value);
+    jobs::include_catalog(registry, &mut value);
     system_access::include_catalog(&mut value, systems, startup, reconcile);
     value
 }
@@ -1614,6 +1621,7 @@ impl EngineWorld {
     }
     pub fn validate(&self) -> Result<(), String> {
         self.validate_lifecycle()?;
+        jobs::validate_world(self)?;
         self.validate_relationships()?;
         self.validate_change_tracking()?;
         let scene = self.scene()?;
@@ -2003,6 +2011,12 @@ impl Engine {
         {
             profiling::observe_phase(&mut profiler, "deferred_commands", || {
                 deferred_commands::flush(&mut self.world)
+            })
+            .inspect_err(|error| self.fault = Some(error.clone()))?;
+        }
+        if gameplay_admitted && jobs::execution_enabled(&self.registry) {
+            profiling::observe_phase(&mut profiler, "runtime_jobs", || {
+                jobs::advance(&mut self.world)
             })
             .inspect_err(|error| self.fault = Some(error.clone()))?;
         }

@@ -99,6 +99,15 @@ preflight all term permissions, including absent optional components and exclusi
 The checked `$commands` capability authorizes broad deferred structural effects;
 it never grants immediate live component references or bypasses incarnation guards.
 
+`docs/runtime-jobs.md` defines opt-in typed captured computations with deterministic
+work quotas and next-boundary receipts. Callbacks are pure bounded units, not
+preemptible threads. Preserve cursor, progress, revisions and incarnation owners;
+reserve terminal metadata capacity and acknowledge receipts explicitly. Producers
+replace changed inputs; never silently resample live dependencies on restore.
+`docs/spatial-volumes.md` defines collider-free sphere/affine-box overlaps and
+retained transient indexes. Reject ill-conditioned composed geometry, use AABBs
+only for broadphase, and keep historical hits separate from live references.
+
 ### Assets and characters
 
 `docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.

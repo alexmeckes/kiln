@@ -18,8 +18,9 @@ assert(
         '--data-primitives',
         '--hierarchy-spatial',
         '--query-commands',
+        '--jobs-volumes',
       ].includes(process.argv[3])),
-  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts|--data-primitives|--hierarchy-spatial|--query-commands]',
+  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts|--data-primitives|--hierarchy-spatial|--query-commands|--jobs-volumes]',
 );
 const fixture =
   {
@@ -30,9 +31,15 @@ const fixture =
     '--data-primitives': 'data_primitives',
     '--hierarchy-spatial': 'hierarchy_spatial',
     '--query-commands': 'query_commands',
+    '--jobs-volumes': 'jobs_volumes',
   }[process.argv[3]] || 'entity_lifecycle';
 const output = resolve(process.argv[2]);
-const coreFixture = ['data_primitives', 'hierarchy_spatial', 'query_commands'].includes(fixture);
+const coreFixture = [
+  'data_primitives',
+  'hierarchy_spatial',
+  'query_commands',
+  'jobs_volumes',
+].includes(fixture);
 mkdirSync(output, { recursive: false });
 const report = {
   passed: false,

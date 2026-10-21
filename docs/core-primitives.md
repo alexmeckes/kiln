@@ -291,3 +291,27 @@ target/release/examples/query_bench
 The combined fixture uses engine components and synthetic structural edits, with
 complete native/Node-Wasm checkpoint equality and saved continuation. It creates
 no game project and makes no browser, GPU or full-game performance claim.
+
+## Resumable computation and spatial volumes
+
+[Runtime jobs](runtime-jobs.md) provide typed captured input, resumable progress,
+explicit operation quotas and durable results. Job algorithms run serially through
+a pure trusted callback; the engine supplies scheduling, owner lifetime, request
+revision and checkpoint behavior. This is distinct from host resource-loading
+workers and does not promise hard wall-time preemption.
+
+[Spatial volumes](spatial-volumes.md) extend nonphysical observations to authored
+circles/spheres and boxes. Shape overlap queries use hierarchy-derived geometry,
+layer/activation filters and owner incarnations. Their broadphase bounds are not
+substituted for exact shape intersection. Existing spatial point APIs remain
+available independently.
+
+```sh
+cargo test -p engine_core --test jobs --test spatial_volumes --test jobs_volumes_fixture --locked
+CARGO_BUILD_JOBS=2 node scripts/check-entity-lifecycle.mjs test-results/NEW-JOBS-VOLUMES --jobs-volumes
+```
+
+The small shared fixture captures graph inputs from volume observations, compares
+resumable search with an uninterrupted oracle, verifies operation quotas, and
+checks complete native/Wasm saves and continuation, including dormant-scene clock
+rebasing. It creates no game project.

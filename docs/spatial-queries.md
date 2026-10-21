@@ -137,3 +137,9 @@ membership changes and same-UUID replacement. They verify stationary/sparse work
 counts, transactional retry after invalid pending points, journal-overflow baseline,
 independent source identity, presentation reset and restore/candidate isolation.
 The compile-fail API example verifies the immutable view blocks world mutation.
+
+## Collider-free volume queries
+
+For circle/sphere and transformed box overlap, use the separate opt-in
+[spatial volume index](spatial-volumes.md). Point indexes retain their existing
+semantics; adding volume shapes does not turn point hits into collider queries.

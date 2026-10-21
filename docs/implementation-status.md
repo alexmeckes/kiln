@@ -17,6 +17,17 @@ queue structural edits through the broad `$commands` capability, retaining the
 existing next-unpaused-boundary, incarnation and checkpoint contracts. This adds
 neither parallel scheduling nor immediate structural mutation while iterating.
 
+[Budgeted runtime jobs](runtime-jobs.md) add opt-in serial typed computations
+with captured input/progress, deterministic per-tick work quotas, a saved fair
+cursor, incarnation cancellation and next-boundary completion receipts. Producers
+explicitly replace stale input revisions; the engine does not infer dependencies.
+Callbacks remain trusted and cannot be preempted by a wall-time deadline.
+[Spatial volumes](spatial-volumes.md) add collider-free XY/XYZ sphere and affine-box
+overlap observations, with bounded queries and retained journal-driven BVH refits.
+Ill-conditioned composed boxes reject explicitly; these queries provide neither
+physical contacts nor automatic enter/exit events. A shared graph-search fixture
+verifies their composition and exact native/Wasm saved continuation.
+
 [Live visual tuning](visual-preview.md) adds bounded Studio UI/material overlays,
 with shared Rust layout/projection, target incarnation pins, atomic validation,
 guarded replacement/revert and device submission rollback. Overlays never enter

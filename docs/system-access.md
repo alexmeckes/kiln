@@ -99,6 +99,17 @@ the traversal ends. Ownership, endpoint pins, bounded admission, durable receipt
 explicit acknowledgement and exact checkpoint continuation use the same kernel
 queue. The view exposes no immediate spawn, destroy, reparent or flush method.
 
+## Budgeted computation capability
+
+Install `RuntimeJobsPlugin` before declaring `system_access::JOBS` (`"$jobs"`).
+`job_observation` requires a read; submission, replacement, cancellation and receipt
+acknowledgement require a write. Submission and replacement also require `ENTITIES`
+read access to validate the captured owner. This is a broad scene-local queue
+capability, not isolation to one system's requests. It grants no live component
+references to job callbacks, which receive only typed captured input/progress.
+Permission failures latch; ordinary capacity or stale-handle failures remain
+recoverable. See [runtime jobs](runtime-jobs.md) for publication and save semantics.
+
 ## Saved change consumers
 
 `subscribe_changes`, `acknowledge_changes`, `resync_change_cursor` and

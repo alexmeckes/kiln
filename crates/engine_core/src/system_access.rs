@@ -10,6 +10,8 @@ use std::cell::RefCell;
 pub const ENTITIES: &str = "$entities";
 /// Deferred structural queue access, separate from immediate component writes.
 pub const COMMANDS: &str = "$commands";
+/// Typed resumable computation queue; does not authorize world mutation.
+pub const JOBS: &str = "$jobs";
 pub type CheckedSystemFn = fn(&mut SystemWorld<'_>, &TickContext) -> Result<(), String>;
 
 #[derive(Clone, Copy)]
@@ -221,6 +223,62 @@ impl SystemWorld<'_> {
         Ok(self.world.cancel_deferred_owned(owner))
     }
 
+    pub fn submit_job<J: jobs::RuntimeJob>(
+        &mut self,
+        owner: &deferred_commands::EntityLifetime,
+        input: J::Input,
+        progress: J::Progress,
+        options: jobs::JobOptions,
+    ) -> Result<jobs::JobHandle<J>, String> {
+        self.permit(JOBS, true)?;
+        self.permit(ENTITIES, false)?;
+        self.world.submit_job::<J>(owner, input, progress, options)
+    }
+
+    pub fn replace_job<J: jobs::RuntimeJob>(
+        &mut self,
+        handle: &jobs::JobHandle<J>,
+        input: J::Input,
+        progress: J::Progress,
+        options: jobs::JobOptions,
+    ) -> Result<jobs::JobHandle<J>, String> {
+        self.permit(JOBS, true)?;
+        self.permit(ENTITIES, false)?;
+        self.world.replace_job(handle, input, progress, options)
+    }
+
+    pub fn job_observation<J: jobs::RuntimeJob>(
+        &self,
+        handle: &jobs::JobHandle<J>,
+    ) -> Result<Option<jobs::TypedJobObservation<J>>, String> {
+        self.permit(JOBS, false)?;
+        self.world.job_observation(handle)
+    }
+
+    pub fn take_job_receipt<J: jobs::RuntimeJob>(
+        &mut self,
+        handle: &jobs::JobHandle<J>,
+    ) -> Result<Option<jobs::JobReceipt<J::Output>>, String> {
+        self.permit(JOBS, true)?;
+        self.world.take_job_receipt(handle)
+    }
+
+    pub fn cancel_job<J: jobs::RuntimeJob>(
+        &mut self,
+        handle: &jobs::JobHandle<J>,
+    ) -> Result<bool, String> {
+        self.permit(JOBS, true)?;
+        self.world.cancel_job(handle)
+    }
+
+    pub fn cancel_jobs_owned(
+        &mut self,
+        owner: &deferred_commands::EntityLifetime,
+    ) -> Result<usize, String> {
+        self.permit(JOBS, true)?;
+        Ok(self.world.cancel_jobs_owned(owner))
+    }
+
     /// Named journal cursors are checkpoint state. These operations only move
     /// that consumer's cursor; typed queries never acknowledge it implicitly.
     pub fn subscribe_changes(&mut self, name: &str) -> Result<u64, String> {
@@ -330,6 +388,15 @@ pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Res
             return Err(format!("System {} exceeds 128 access declarations", d.name));
         }
         for name in d.reads.iter().chain(&d.writes) {
+            if name == JOBS {
+                if registry.runtime_jobs.is_none() {
+                    return Err(format!(
+                        "System {} declares {JOBS} without RuntimeJobsPlugin",
+                        d.name
+                    ));
+                }
+                continue;
+            }
             if name == COMMANDS {
                 if !registry
                     .resources
