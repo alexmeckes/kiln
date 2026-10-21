@@ -34,6 +34,11 @@ retain their frontier in saves, wait stationary under queue pressure and cancel
 when their source, request or incarnation changes. Existing synchronous routing
 remains the default. Shared quotas bound declared graph operations, not complete
 frame time; preparation, physics and serialization still have costs.
+[Shared destination fields](navigation2d-shared.md) optionally reuse one reverse
+search across compatible followers, with bounded extraction and an eight-field
+cache. Unserved searches survive saves exactly; served routes retain explicit
+provenance. The shared planner declares its own optimal-path tie rule and remains
+opt-in, especially for unrelated goals that cannot benefit from shared work.
 
 [Tracked spatial overlaps](spatial-overlaps.md) build on volume queries with
 explicit incarnation-owned watches and sampled membership. A game-ordered serial

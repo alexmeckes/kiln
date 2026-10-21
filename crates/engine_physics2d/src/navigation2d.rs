@@ -23,6 +23,13 @@ pub use dynamic::{
 #[path = "navigation2d_budgeted.rs"]
 mod budgeted;
 pub use budgeted::{MAX_NAVIGATION_ADMISSIONS_PER_TICK2D, PhysicsNavigationBudgeted2dPlugin};
+#[path = "navigation2d_shared.rs"]
+mod shared;
+pub use shared::{
+    MAX_NAVIGATION_SHARED_EXTRACTIONS_PER_TICK2D, MAX_NAVIGATION_SHARED_FIELDS2D,
+    NAVIGATION_SHARED_PLANNING2D, NavigationSharedObservation2d, PhysicsNavigationShared2dPlugin,
+    inspect_navigation_shared2d,
+};
 #[path = "navigation2d_cache.rs"]
 mod cache;
 #[path = "navigation2d_ownership.rs"]
@@ -312,6 +319,7 @@ fn set_destination(
     state.request.revision = revision;
     state.request.submitted_tick = Some(world.tick());
     budgeted::cancel(world, id)?;
+    shared::cancel(world, id)?;
     if state.status == NavigationStatus2d::Pending {
         state.status = NavigationStatus2d::Idle;
         state.reason = NavigationReason2d::SourceChanged;

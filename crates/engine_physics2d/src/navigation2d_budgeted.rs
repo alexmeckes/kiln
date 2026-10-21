@@ -58,6 +58,12 @@ impl Plugin for PhysicsNavigationBudgeted2dPlugin {
                 "Install PhysicsNavigation2dPlugin before PhysicsNavigationBudgeted2dPlugin".into(),
             );
         }
+        if builder.catalog()["resources"]
+            .get(shared::NAVIGATION_SHARED_PLANNING2D)
+            .is_some()
+        {
+            return Err("Shared and budgeted Navigation2D planners are mutually exclusive".into());
+        }
         let mut descriptor = navigation_route_job2d_descriptor();
         descriptor["follower_admission"] = json!({
             "max_capture_attempts_per_follow_boundary": MAX_NAVIGATION_ADMISSIONS_PER_TICK2D,
@@ -364,6 +370,9 @@ pub(super) fn poll(
 
 pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
     let Some(planning) = world.resource::<Planning>() else {
+        if shared::enabled(world) {
+            return Ok(());
+        }
         if world.query::<NavigationAgentState2d>().iter().any(|id| {
             world.get::<NavigationAgentState2d>(id).unwrap().status == NavigationStatus2d::Pending
         }) {

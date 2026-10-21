@@ -26,7 +26,7 @@ fn bytes<'de, D: Deserializer<'de>>(
     Ok(decoded)
 }
 
-pub(super) mod u16s {
+pub(in crate::navigation2d) mod u16s {
     use super::*;
     pub fn serialize<S: Serializer>(values: &[u16], serializer: S) -> Result<S::Ok, S::Error> {
         let bytes: Vec<_> = values
@@ -44,7 +44,7 @@ pub(super) mod u16s {
             .collect())
     }
 }
-pub(super) mod u32s {
+pub(in crate::navigation2d) mod u32s {
     use super::*;
     pub fn serialize<S: Serializer>(values: &[u32], serializer: S) -> Result<S::Ok, S::Error> {
         let bytes: Vec<_> = values

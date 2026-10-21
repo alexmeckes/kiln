@@ -97,6 +97,17 @@ fn plan(
         state.replan_count += 1;
     }
     state.planned_tick = Some(tick);
+    if shared::enabled(world) {
+        return shared::submit(
+            world,
+            id,
+            state,
+            agent,
+            prepared,
+            start,
+            admissions_remaining,
+        );
+    }
     if budgeted::enabled(world) {
         return budgeted::submit(
             world,
@@ -168,10 +179,14 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
     cache::refresh(world)?;
     ownership::invalidate_changed_routes(world)?;
     budgeted::synchronize(world)?;
+    shared::synchronize(world)?;
+    shared::publish(world)?;
     let neighbors = crowd::capture(world)?;
     let mut admissions_remaining = MAX_NAVIGATION_ADMISSIONS_PER_TICK2D;
+    let mut extractions_remaining = shared::MAX_NAVIGATION_SHARED_EXTRACTIONS_PER_TICK2D;
     let mut ids = world.query_active::<NavigationAgent2d>();
     budgeted::order_followers(world, &mut ids);
+    shared::order_followers(world, &mut ids);
     for id in ids {
         let agent = world.get::<NavigationAgent2d>(&id).unwrap().clone();
         let (start, profile, controller) = geometry(world, &id, &agent)?;
@@ -207,7 +222,11 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
             state.waypoint = 0;
             state.blocked_ticks = 0;
         } else {
-            let planning = budgeted::poll(world, &id, &mut state)?;
+            let planning = if shared::enabled(world) {
+                shared::poll(world, &id, &mut state, &mut extractions_remaining)?
+            } else {
+                budgeted::poll(world, &id, &mut state)?
+            };
             if !planning
                 && state.status == NavigationStatus2d::Pending
                 && matches!(
@@ -215,15 +234,27 @@ pub(super) fn follow(world: &mut EngineWorld, context: &TickContext) -> Result<(
                     NavigationReason2d::QueueCapacity | NavigationReason2d::AdmissionBudget
                 )
             {
-                budgeted::submit(
-                    world,
-                    &id,
-                    &mut state,
-                    &agent,
-                    &prepared,
-                    start,
-                    &mut admissions_remaining,
-                )?;
+                if shared::enabled(world) {
+                    shared::submit(
+                        world,
+                        &id,
+                        &mut state,
+                        &agent,
+                        &prepared,
+                        start,
+                        &mut admissions_remaining,
+                    )?;
+                } else {
+                    budgeted::submit(
+                        world,
+                        &id,
+                        &mut state,
+                        &agent,
+                        &prepared,
+                        start,
+                        &mut admissions_remaining,
+                    )?;
+                }
             }
             let matches = route_matches(&state, &agent, &prepared);
             let due = state.planned_tick.is_none_or(|tick| {

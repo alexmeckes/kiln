@@ -2,7 +2,7 @@
 use super::*;
 use engine_core::jobs::{JobStep, RuntimeJob};
 
-mod packed;
+pub(super) mod packed;
 mod validation;
 use validation::{validate_input, validate_progress};
 

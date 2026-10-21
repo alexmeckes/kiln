@@ -228,6 +228,7 @@ pub(super) fn scene(scene: &Scene) -> Vec<Diagnostic> {
 }
 
 pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
+    shared::restored(world)?;
     let ids = world.query::<NavigationAgent2d>();
     let ownership = world
         .resource::<ownership::Navigation2dOwnership>()
@@ -272,8 +273,13 @@ pub(super) fn restored(world: &EngineWorld) -> Result<(), String> {
                 );
             }
             if cache.and_then(|c| c.routes.get(&id)) != Some(route)
-                && prepared.route(route.query.start, route.query.goal, route.query.max_cost)?
-                    != *route
+                && !match shared::validate_route(world, &id, route)? {
+                    Some(valid) => valid,
+                    None => {
+                        prepared.route(route.query.start, route.query.goal, route.query.max_cost)?
+                            == *route
+                    }
+                }
             {
                 return Err("Navigation2D restored route differs from canonical routing".into());
             }
