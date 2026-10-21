@@ -6,14 +6,16 @@
 the same contract at startup and zero-time candidate reconciliation.
 
 ```rust
+use engine_core::typed_queries::Write;
 builder.add_checked_system(
     SystemDescriptor::new("game.move")
         .writes("engine.transform3d@1")
         .writes("game.stats@1"),
     |world, tick| {
-        for id in world.query::<Transform>()? {
-            world.get_mut::<Transform>(&id)?.unwrap().translation[0] += tick.dt;
-        }
+        world.for_each_cached_typed::<Write<Transform>, ()>(|_, transform| {
+            transform.translation[0] += tick.dt;
+            Ok(())
+        })?;
         world.resource_mut::<Stats>()?.unwrap().steps += 1;
         Ok(())
     },
@@ -30,7 +32,8 @@ The view provides typed component reads, mutable access, queries, iteration,
 insertion/removal, and typed resource reads/writes. Explicit whole-world entity
 enumeration, parent links and incarnation inspection require a read of
 `system_access::ENTITIES` (`"$entities"`); typed component queries return matching
-IDs under their component permission. Composed
+IDs under their component permission. [Typed row queries](typed-queries.md)
+also preflight optional and excluded terms and reuse transient per-world plans. Composed
 world transforms additionally require `engine.transform3d@1` read permission,
 including ancestor transforms. Tick/input data arrives through `TickContext`.
 
@@ -41,12 +44,72 @@ Tick failures use the existing quarantine behavior; prior valid writes are not
 rolled back. Failed startup or edited-candidate admission never publishes the
 candidate. Component validators and whole-world invariants continue to apply.
 
-Structural spawning/destruction/reparenting, subsystem-specific commands and
-message APIs are not currently exposed through this view. Use explicitly trusted
-boundary systems for those operations, retaining their normal lifetime and
-deferred-command contracts. This makes adoption incremental without weakening a
-checked callback's data-access boundary. Internal journal bookkeeping is performed
-by the engine; callers do not declare it as a game resource write.
+Internal journal bookkeeping is performed by the engine; callers do not declare
+it as a game resource write. Subsystem-specific commands and message APIs still
+use explicitly trusted boundary systems.
+
+## Deferred structural capability
+
+Install `DeferredCommandsPlugin` and declare a write of
+`system_access::COMMANDS` (`"$commands"`) plus a read of `ENTITIES` to call
+`defer_entity_batch`. Capture its owner through `entity_lifetime`, which requires
+`ENTITIES` read permission. A queue declaration without the plugin rejects before
+startup. Component writes alone never grant this capability, and `ENTITIES`
+remains read-only.
+
+```rust,ignore
+builder.add_plugin(DeferredCommandsPlugin)?;
+builder.add_checked_system(
+    SystemDescriptor::new("game.spawn")
+        .reads(system_access::ENTITIES)
+        .writes(system_access::COMMANDS),
+    |world, _| {
+        let owner = world.entity_lifetime(owner_id)?.ok_or("Missing owner")?;
+        let batch = EntityBatch { spawn: prepared_fragment, ..Default::default() };
+        world.defer_entity_batch(&owner, batch)?;
+        Ok(())
+    },
+)?;
+```
+
+`COMMANDS` is an explicit broad structural capability. It authorizes arbitrary
+registered component payloads, complete entity replacements, subtree removal and
+the complete-candidate validation and diagnostics needed to admit/apply them.
+It does not require per-component declarations for those submitted payloads or
+grant direct component/resource references. Validation may inspect unrelated
+registered components and relationships, and its errors/receipts can describe
+them. This capability therefore does not promise isolation of those diagnostics.
+As with the trusted queue, a same-incarnation replacement or deletion may remove
+components added after admission; endpoint incarnation guards protect UUID reuse,
+not component revisions. Use game policy to coordinate those changes.
+
+`pending_deferred_commands`, `deferred_receipt` and `deferred_receipts` require
+`COMMANDS` read permission. `cancel_deferred_command`, `cancel_deferred_owned` and
+`take_deferred_receipt` require its write permission; writes also grant reads.
+These methods expose the scene-local queue, not just the calling system's work.
+Permission failures latch even when ignored and occur before queue inspection or
+mutation. Ordinary admission failures, including full capacity, remain recoverable
+errors and consume no ticket or partial batch.
+
+All structural effects retain the [deferred-command contract](entity-lifecycle.md#deferred-commands-and-lifetime-ownership):
+work applies once at the next unpaused boundary before scheduled systems, never
+inside a borrowed query, startup, reconciliation or checkpoint restoration.
+Accumulate an `EntityBatch` while traversing borrowed rows, then enqueue it after
+the traversal ends. Ownership, endpoint pins, bounded admission, durable receipts,
+explicit acknowledgement and exact checkpoint continuation use the same kernel
+queue. The view exposes no immediate spawn, destroy, reparent or flush method.
+
+## Saved change consumers
+
+`subscribe_changes`, `acknowledge_changes`, `resync_change_cursor` and
+`unsubscribe_changes` require a write declaration for
+`change_tracking::CHANGE_TRACKING`. `read_change_cursor` requires a read declaration
+for it. Named cursors remain independent checkpoint state. Reading journal metadata
+does not grant component references. Acknowledge a successfully processed batch
+explicitly through its `through_revision`; a query never advances a cursor itself.
+If history was lost, rebuild a full baseline and explicitly resynchronize that
+consumer. Changed-only traversal visits current live matches; deletion/removal
+records are journal metadata, not synthetic query rows or retained references.
 
 ## Discovery and conflicts
 
@@ -55,6 +118,9 @@ and focused system discovery. Unmarked legacy descriptors remain advisory.
 The catalog also includes `system_access`, with per-stage callback modes and
 declared read/write conflicts. `EngineBuilder::system_access_plan()` validates
 the declarations and returns this information without constructing a world.
+`COMMANDS` participates in the same declaration/conflict report; a queue writer
+conflicts with queue readers/writers. It denotes queue access, not an immediate
+component write or an execution plan for the later flush.
 Unchecked callbacks are opaque barriers, represented by a `"*"` conflict with
 other callbacks. Two checked readers do not conflict; a writer conflicts with
 other readers/writers of the same declaration. Existing before/after ordering is
@@ -75,3 +141,6 @@ declarations, all three callback stages, conflict reporting, catalog compatibili
 and exact JSON save continuation. The combined fixture is exercised by
 `node scripts/check-entity-lifecycle.mjs NEW_OUTPUT_DIRECTORY --data-primitives` alongside change
 tracking, relationships and spatial queries, in native Rust and Node Wasm.
+`cargo test -p engine_core --test checked_commands --locked` covers checked queue
+permissions, deferred spawn/destroy/reparent, cancellation and acknowledgement,
+owner expiry, bounded atomic admission, saved continuation and named cursor access.

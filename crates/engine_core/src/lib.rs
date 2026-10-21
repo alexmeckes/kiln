@@ -38,6 +38,7 @@ pub mod reparent;
 pub mod spatial;
 pub mod system_access;
 pub mod time;
+pub mod typed_queries;
 pub use entity_lifecycle::{ENTITY_LIFECYCLE, EntityBatch};
 pub const CORE_VERSION: &str = "generic-kernel-v3";
 mod extensions;
@@ -1094,6 +1095,7 @@ struct EntityMeta {
 pub struct EngineWorld {
     pub(crate) derived_identity: Arc<()>,
     hierarchy: std::sync::Mutex<hierarchy::Hierarchy>,
+    typed_query_cache: typed_queries::QueryCache,
     ecs: EcsWorld,
     entities: BTreeMap<String, EntityMeta>,
     resources: BTreeMap<String, Box<dyn Any + Send + Sync>>,
@@ -1120,6 +1122,7 @@ impl EngineWorld {
         let mut world = Self {
             derived_identity: Arc::new(()),
             hierarchy: hierarchy::new_hierarchy(),
+            typed_query_cache: typed_queries::QueryCache::default(),
             ecs: EcsWorld::new(),
             entities: BTreeMap::new(),
             resources: registry
@@ -1146,7 +1149,10 @@ impl EngineWorld {
         Ok(world)
     }
     fn insert_entity(&mut self, id: &str, definition: EntityDef) -> Result<(), String> {
-        let entity = self.ecs.spawn_empty().id();
+        let entity = self
+            .ecs
+            .spawn(typed_queries::RuntimeEntityId(Arc::from(id)))
+            .id();
         let inserted = (|| {
             for (name, value) in definition.components {
                 let binding = self

@@ -8,6 +8,8 @@ use std::cell::RefCell;
 
 /// Declares entity identity/hierarchy reads, separately from component values.
 pub const ENTITIES: &str = "$entities";
+/// Deferred structural queue access, separate from immediate component writes.
+pub const COMMANDS: &str = "$commands";
 pub type CheckedSystemFn = fn(&mut SystemWorld<'_>, &TickContext) -> Result<(), String>;
 
 #[derive(Clone, Copy)]
@@ -41,19 +43,19 @@ impl RegisteredSystem {
 /// Restricted, lifetime-bound world view. Write permission also permits reads.
 /// Names resolve through the actual registered Rust type, never caller text.
 pub struct SystemWorld<'a> {
-    world: &'a mut EngineWorld,
+    pub(crate) world: &'a mut EngineWorld,
     descriptor: &'a SystemDescriptor,
     violation: RefCell<Option<String>>,
 }
 
 impl SystemWorld<'_> {
-    fn denied<T>(&self, detail: String) -> Result<T, String> {
+    pub(crate) fn denied<T>(&self, detail: String) -> Result<T, String> {
         let error = format!("System {} access violation: {detail}", self.descriptor.name);
         self.violation.borrow_mut().get_or_insert(error.clone());
         Err(error)
     }
 
-    fn permit(&self, name: &str, write: bool) -> Result<(), String> {
+    pub(crate) fn permit(&self, name: &str, write: bool) -> Result<(), String> {
         if self.descriptor.writes.iter().any(|n| n == name)
             || (!write && self.descriptor.reads.iter().any(|n| n == name))
         {
@@ -152,6 +154,106 @@ impl SystemWorld<'_> {
         Ok(self.world.entity_generation(id))
     }
 
+    pub fn entity_lifetime(
+        &self,
+        id: &str,
+    ) -> Result<Option<deferred_commands::EntityLifetime>, String> {
+        self.permit(ENTITIES, false)?;
+        Ok(self.world.entity_lifetime(id))
+    }
+
+    /// Authorizes a complete structural batch, including validation of the
+    /// complete candidate. This capability is broader than component access;
+    /// it never grants direct references or immediate structural publication.
+    pub fn defer_entity_batch(
+        &mut self,
+        owner: &deferred_commands::EntityLifetime,
+        batch: EntityBatch,
+    ) -> Result<deferred_commands::DeferredCommandId, String> {
+        self.permit(COMMANDS, true)?;
+        self.permit(ENTITIES, false)?;
+        self.world.defer_entity_batch(owner, batch)
+    }
+
+    pub fn pending_deferred_commands(
+        &self,
+    ) -> Result<Vec<deferred_commands::DeferredCommandId>, String> {
+        self.permit(COMMANDS, false)?;
+        Ok(self.world.pending_deferred_commands())
+    }
+
+    pub fn deferred_receipt(
+        &self,
+        id: deferred_commands::DeferredCommandId,
+    ) -> Result<Option<&deferred_commands::DeferredReceipt>, String> {
+        self.permit(COMMANDS, false)?;
+        Ok(self.world.deferred_receipt(id))
+    }
+
+    pub fn deferred_receipts(
+        &self,
+    ) -> Result<impl Iterator<Item = &deferred_commands::DeferredReceipt>, String> {
+        self.permit(COMMANDS, false)?;
+        Ok(self.world.deferred_receipts())
+    }
+
+    pub fn take_deferred_receipt(
+        &mut self,
+        id: deferred_commands::DeferredCommandId,
+    ) -> Result<Option<deferred_commands::DeferredReceipt>, String> {
+        self.permit(COMMANDS, true)?;
+        Ok(self.world.take_deferred_receipt(id))
+    }
+
+    pub fn cancel_deferred_command(
+        &mut self,
+        id: deferred_commands::DeferredCommandId,
+    ) -> Result<bool, String> {
+        self.permit(COMMANDS, true)?;
+        Ok(self.world.cancel_deferred_command(id))
+    }
+
+    pub fn cancel_deferred_owned(
+        &mut self,
+        owner: &deferred_commands::EntityLifetime,
+    ) -> Result<usize, String> {
+        self.permit(COMMANDS, true)?;
+        Ok(self.world.cancel_deferred_owned(owner))
+    }
+
+    /// Named journal cursors are checkpoint state. These operations only move
+    /// that consumer's cursor; typed queries never acknowledge it implicitly.
+    pub fn subscribe_changes(&mut self, name: &str) -> Result<u64, String> {
+        self.permit(change_tracking::CHANGE_TRACKING, true)?;
+        self.world.subscribe_changes(name)
+    }
+
+    pub fn read_change_cursor(&self, name: &str) -> Result<change_tracking::ChangeBatch, String> {
+        self.permit(change_tracking::CHANGE_TRACKING, false)?;
+        self.world
+            .read_change_cursor(name)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn acknowledge_changes(&mut self, name: &str, through_revision: u64) -> Result<(), String> {
+        self.permit(change_tracking::CHANGE_TRACKING, true)?;
+        self.world
+            .acknowledge_changes(name, through_revision)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn resync_change_cursor(&mut self, name: &str) -> Result<u64, String> {
+        self.permit(change_tracking::CHANGE_TRACKING, true)?;
+        self.world
+            .resync_change_cursor(name)
+            .map_err(|e| e.to_string())
+    }
+
+    pub fn unsubscribe_changes(&mut self, name: &str) -> Result<bool, String> {
+        self.permit(change_tracking::CHANGE_TRACKING, true)?;
+        Ok(self.world.unsubscribe_changes(name))
+    }
+
     pub fn world_transform(&self, id: &str) -> Result<Transform, String> {
         self.permit(ENTITIES, false)?;
         self.component::<Transform>(false)?;
@@ -228,9 +330,24 @@ pub(crate) fn validate(registry: &Registry, systems: &[RegisteredSystem]) -> Res
             return Err(format!("System {} exceeds 128 access declarations", d.name));
         }
         for name in d.reads.iter().chain(&d.writes) {
+            if name == COMMANDS {
+                if !registry
+                    .resources
+                    .get(deferred_commands::DEFERRED_COMMANDS)
+                    .is_some_and(|binding| {
+                        binding.ty == TypeId::of::<deferred_commands::DeferredCommands>()
+                    })
+                {
+                    return Err(format!(
+                        "System {} declares {COMMANDS} without DeferredCommandsPlugin",
+                        d.name
+                    ));
+                }
+                continue;
+            }
             if name == ENTITIES {
                 if d.writes.contains(name) {
-                    return Err("Checked systems expose entity topology as read-only; use an explicit trusted structural boundary".into());
+                    return Err("Checked entity topology is read-only; declare $commands to queue structural batches".into());
                 }
                 continue;
             }

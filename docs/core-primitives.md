@@ -264,3 +264,30 @@ component removal invalidate affected incarnation/ancestor chains; unrelated
 entities can continue interpolating. `mark_presentation_discontinuity` still
 snaps every pose for a teleport. Per-entity presentation versions and global
 reset epochs are bounded, transient observations and never enter checkpoints.
+
+## Typed rows and checked structural commands
+
+[Typed queries](typed-queries.md) complement the serialized runtime-query API:
+required/optional/excluded component tuples borrow Rust rows in stable UUID order,
+using archetype selection and reusable transient plans. Changed-only queries use
+explicit independent journal cursors, preserve the read boundary through writes,
+and leave removal handling to journal consumers. They do not change the existing
+snapshot-based `QueryObservation` contract.
+
+[Checked systems](system-access.md) can collect an `EntityBatch` during iteration
+and enqueue it afterward with `$commands` write and `$entities` read access.
+This is an explicit broad structural capability, including complete-candidate
+validation; it does not grant immediate typed reads/writes. Existing next-unpaused
+tick delivery, cancellation, incarnation ownership and save restoration apply.
+
+```sh
+cargo test -p engine_core --test typed_queries --test checked_commands --test query_commands_fixture --locked
+CARGO_BUILD_JOBS=2 node scripts/check-entity-lifecycle.mjs test-results/NEW-QUERY-PROOF --query-commands
+cargo build -p engine_core --example query_bench --release --locked
+# Run after all builds stop; uses only the shared SDK target.
+target/release/examples/query_bench
+```
+
+The combined fixture uses engine components and synthetic structural edits, with
+complete native/Node-Wasm checkpoint equality and saved continuation. It creates
+no game project and makes no browser, GPU or full-game performance claim.

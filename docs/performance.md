@@ -1745,3 +1745,37 @@ compilation finishes. [Recorded acceptance](hierarchy-spatial-acceptance.json)
 retains all ten timing trials, source/build hashes, limits and storage inventory.
 No game or private compiler cache was created; the shared SDK target grew from
 about 12.2 to 12.6 GiB and was retained for active engine development.
+
+## Typed component selection — 2026-10-21
+
+The release `query_bench` fixture compares four equivalent read-only selections:
+the existing UUID-allocating `query<Velocity>()` path, the existing borrowed
+`iter_pair<Velocity, Transform>()` with the sparse component first, a retained typed
+query, and a world-cached typed query suitable for ordinary scheduled callbacks.
+All compute identical results with required, optional and excluded components.
+
+Five alternating-order trials each query 512 entities for 100 boundaries after
+warming the query caches. Counts below are per complete 100-boundary trial:
+
+| Path | Selection candidates | Allocation calls | Requested allocation bytes |
+| --- | ---: | ---: | ---: |
+| Existing UUID query | 51,200 | 6,900 | 528,000 |
+| Existing borrowed iterator | 51,200 | 0 | 0 |
+| Retained typed query | 4,800 | 0 | 0 |
+| World-cached typed query | 4,800 | 0 | 0 |
+
+The typed paths select 48 matching rows per boundary rather than scanning all 512
+UUIDs, a 90.625% reduction in selection candidates. This is not a count of every
+internal lookup: selected rows still require sorting and row access. Warm typed
+reads retain scratch capacity and borrow UUID strings. Changed-only reads and
+mutable queries retain their journal work and are not covered by these allocation
+figures. Initial world construction, cache creation, stepping, validation, rendering
+and teardown are excluded.
+
+All counts and equality checks passed. This task's builds had stopped before
+sampling, but another repository was compiling. Raw timings are retained as
+uncontrolled observations, not accepted latency or whole-game/FPS improvements.
+The allocator instrumentation also contributes to timed allocation paths.
+[Acceptance evidence](typed-queries-acceptance.json) includes every trial,
+pre-implementation legacy baseline, source/binary hashes, exact native/Wasm save
+continuation and storage inventory. Reproduce using [the core contract's commands](core-primitives.md#typed-rows-and-checked-structural-commands).

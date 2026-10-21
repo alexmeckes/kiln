@@ -123,3 +123,12 @@ publication, structural replacement, resource replacement, bounded saved metadat
 and a counting serializer that proves journal reads and ordinary mutations do not
 encode unrelated entities. Shared native/Wasm fixture coverage is recorded with
 the other core data primitives; this API does not claim browser/GPU behavior.
+
+## Typed changed-only consumers
+
+[Typed queries](typed-queries.md) can read a named saved cursor and visit only its
+currently matching live entities. The returned `through_revision` is the original
+read boundary; explicitly acknowledge it after successful processing. Query writes
+remain later records. For removals or lost membership, consume the journal events
+as well because there is no live matching row to borrow. Compiled query plans are
+transient and do not own or advance consumer cursors.

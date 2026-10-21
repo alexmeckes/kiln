@@ -8,6 +8,15 @@ access. Spatial observations can use a retained journal-driven cache with sparse
 BVH refits; checked callbacks do not imply parallel execution or a Rust sandbox. See their linked
 contracts for installation, limits and verification.
 
+[Typed component queries](typed-queries.md) select required, optional and excluded
+components through cached archetypes, borrow rows in stable UUID order and track
+mutable access through the existing journal and hierarchy invalidation. Explicit
+saved cursors support independent changed-only consumers; removed/nonmatching rows
+remain journal events rather than borrowed query results. Checked systems can
+queue structural edits through the broad `$commands` capability, retaining the
+existing next-unpaused-boundary, incarnation and checkpoint contracts. This adds
+neither parallel scheduling nor immediate structural mutation while iterating.
+
 [Live visual tuning](visual-preview.md) adds bounded Studio UI/material overlays,
 with shared Rust layout/projection, target incarnation pins, atomic validation,
 guarded replacement/revert and device submission rollback. Overlays never enter

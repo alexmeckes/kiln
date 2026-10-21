@@ -32,6 +32,12 @@ operations for persistent scene-file edits.
 
 ## Deferred commands and lifetime ownership
 
+Checked systems use the same queue through the explicit `$commands` capability;
+see [checked structural access](system-access.md). They can collect an
+`EntityBatch` while visiting [typed component rows](typed-queries.md), then enqueue
+it after the row borrow ends. Queue access does not authorize immediate mutation.
+
+
 Install `engine_core::deferred_commands::DeferredCommandsPlugin` with
 `EngineBuilder::add_plugin`. The kernel publishes its boundary in the runtime
 catalog and flushes once **after pause input admission, before all scheduled

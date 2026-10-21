@@ -91,6 +91,14 @@ and world, refreshes complete journal suffixes, and rebuilds on source/reset/his
 loss. Derived caches never enter saves; private journal/incarnation replacement
 must invalidate external baselines after successful publication.
 
+`docs/typed-queries.md` defines sealed component tuples, stable UUID iteration,
+optional/excluded membership and explicit changed-only cursors. Retain transient
+query plans outside checkpoints; bind compiled state to both runtime identity and
+ECS WorldId. Journal every present mutable row before exposing it. Checked queries
+preflight all term permissions, including absent optional components and exclusions.
+The checked `$commands` capability authorizes broad deferred structural effects;
+it never grants immediate live component references or bypasses incarnation guards.
+
 ### Assets and characters
 
 `docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.
