@@ -37,6 +37,7 @@ pub mod random;
 pub mod relationships;
 pub mod reparent;
 pub mod spatial;
+pub mod spatial_overlaps;
 pub mod spatial_volumes;
 pub mod system_access;
 pub mod time;
@@ -1622,6 +1623,7 @@ impl EngineWorld {
     pub fn validate(&self) -> Result<(), String> {
         self.validate_lifecycle()?;
         jobs::validate_world(self)?;
+        spatial_overlaps::validate_world(self)?;
         self.validate_relationships()?;
         self.validate_change_tracking()?;
         let scene = self.scene()?;

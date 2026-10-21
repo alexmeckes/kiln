@@ -24,9 +24,17 @@ explicitly replace stale input revisions; the engine does not infer dependencies
 Callbacks remain trusted and cannot be preempted by a wall-time deadline.
 [Spatial volumes](spatial-volumes.md) add collider-free XY/XYZ sphere and affine-box
 overlap observations, with bounded queries and retained journal-driven BVH refits.
-Ill-conditioned composed boxes reject explicitly; these queries provide neither
-physical contacts nor automatic enter/exit events. A shared graph-search fixture
+Ill-conditioned composed boxes reject explicitly; raw volume queries provide
+no physical contacts. Tracked enter/exit delivery is a separate opt-in plugin. A shared graph-search fixture
 verifies their composition and exact native/Wasm saved continuation.
+
+[Tracked spatial overlaps](spatial-overlaps.md) build on volume queries with
+explicit incarnation-owned watches and sampled membership. A game-ordered serial
+system publishes typed next-boundary enter/exit messages; cancelled or expired
+sources emit final exits before removal. Global pause freezes sampling, while
+already pending messages follow the existing delivery-boundary contract. Saves
+retain membership and pending delivery without resampling on load. Bounds reject
+excess membership or event backlog rather than dropping transitions.
 
 [Live visual tuning](visual-preview.md) adds bounded Studio UI/material overlays,
 with shared Rust layout/projection, target incarnation pins, atomic validation,

@@ -26,6 +26,11 @@ readers. Paused calls still advance delivery boundaries. Zero-time edits do not.
 New subscribers start at the current sequence and do not replay older messages.
 Publishing with no subscribers is an error, not a silent discard.
 
+`publish_message_batch(&payloads)` atomically admits a complete ordered batch at
+one next-step boundary. An invalid payload or capacity failure leaves channel
+contents and serials unchanged. Empty batches are no-ops; nonempty batches require
+a subscriber and share the same channel limits as individual publication.
+
 `pause_subscription` hides deliveries while retaining the backlog;
 `unsubscribe_messages` releases that reader's retention. An expired owner is
 removed at the next boundary, before delivery. Same-UUID recreation cannot revive
@@ -315,3 +320,17 @@ The small shared fixture captures graph inputs from volume observations, compare
 resumable search with an uninterrupted oracle, verifies operation quotas, and
 checks complete native/Wasm saves and continuation, including dormant-scene clock
 rebasing. It creates no game project.
+
+## Tracked spatial membership
+
+[Tracked overlaps](spatial-overlaps.md) retain volume membership across samples and
+publish typed enter/exit messages. Games explicitly order the sampler after their
+movement systems; physics is optional. Source and target incarnations distinguish
+destruction from same-UUID replacement. Cancellation and expired sources produce
+terminal exits on the next successful sample. Saved membership and message cursors
+continue exactly, without synthesizing entry effects during restore.
+
+```sh
+cargo test -p engine_core --test spatial_overlaps --test spatial_overlaps_fixture --locked
+CARGO_BUILD_JOBS=2 node scripts/check-entity-lifecycle.mjs test-results/NEW-OVERLAPS --spatial-overlaps
+```

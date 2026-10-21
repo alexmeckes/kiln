@@ -34,7 +34,8 @@ impl Plugin for SpatialPlugin {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SpatialDimensions {
     Xy,
     Xyz,
@@ -48,7 +49,8 @@ impl SpatialDimensions {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SpatialFilter {
     /// Matches when at least one bit overlaps the anchor's layers.
     pub layers: u32,

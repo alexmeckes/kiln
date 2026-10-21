@@ -35,7 +35,14 @@ length tolerance. The public `SpatialVolumeQuery` fields are `center`, `shape`
 and `rotation`. Boundaries are inclusive; results sort by canonical UUID and
 carry scene ID, owner UUID/incarnation and sampled world center. Results establish
 overlap only: they do not provide contact points, penetration, sweep hits,
-nearest-volume ordering, physical response or enter/exit events.
+nearest-volume ordering or physical response. For saved membership and typed
+enter/exit messages, install the separate [tracked overlap plugin](spatial-overlaps.md).
+
+`index.overlap_entity(&owner_lifetime, filter, limit)` queries an existing
+volume's exact sampled geometry, including composed affine box shear. It excludes
+the source before counting the result limit. Missing/expired sources reject;
+source layers and activation do not gate this explicit query, while the filter
+still applies to targets. Tracked overlaps add their own source activation policy.
 
 XY interprets spheres as circles and boxes as their first two local half-extents.
 Z is ignored for overlap, including centers, but every supplied coordinate and

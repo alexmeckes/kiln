@@ -513,13 +513,49 @@ impl<'world> SpatialVolumeIndex<'world> {
         filter: SpatialFilter,
         limit: usize,
     ) -> Result<Vec<SpatialVolumeHit>, String> {
+        let query = query_geometry(query, self.data.dimensions)?;
+        self.overlap_geometry(&query, filter, limit, None)
+    }
+    /// Query the owner's exact sampled affine shape, excluding the owner itself.
+    /// Source activation and layers do not gate this explicit query; the filter
+    /// applies to targets. An expired lifetime or absent source volume is an error.
+    pub fn overlap_entity(
+        &self,
+        owner: &EntityLifetime,
+        filter: SpatialFilter,
+        limit: usize,
+    ) -> Result<Vec<SpatialVolumeHit>, String> {
+        let entry = self
+            .data
+            .by_id
+            .get(&owner.entity_id)
+            .map(|index| &self.data.entries[*index])
+            .filter(|entry| &entry.owner == owner)
+            .ok_or("Spatial volume query owner is missing or expired")?;
+        self.overlap_geometry(&entry.geometry, filter, limit, Some(owner))
+    }
+    fn overlap_geometry(
+        &self,
+        query: &Geometry,
+        filter: SpatialFilter,
+        limit: usize,
+        excluded: Option<&EntityLifetime>,
+    ) -> Result<Vec<SpatialVolumeHit>, String> {
         if !(1..=MAX_SPATIAL_VOLUME_RESULTS).contains(&limit) {
             return Err("Spatial volume result bound must be between 1 and 512".into());
         }
-        let query = query_geometry(query, self.data.dimensions)?;
         let (min, max) = query.bounds();
         let mut hits = Vec::new();
-        self.visit(self.data.root, &min, &max, &query, filter, limit, &mut hits)?;
+        self.visit(
+            self.data.root,
+            &min,
+            &max,
+            query,
+            filter,
+            limit,
+            excluded,
+            &mut hits,
+        )?;
         hits.sort_by(|a, b| a.owner.entity_id.cmp(&b.owner.entity_id));
         Ok(hits)
     }
@@ -532,6 +568,7 @@ impl<'world> SpatialVolumeIndex<'world> {
         query: &Geometry,
         filter: SpatialFilter,
         limit: usize,
+        excluded: Option<&EntityLifetime>,
         hits: &mut Vec<SpatialVolumeHit>,
     ) -> Result<(), String> {
         let Some(node) = node else {
@@ -543,7 +580,8 @@ impl<'world> SpatialVolumeIndex<'world> {
             return Ok(());
         }
         let entry = &self.data.entries[node.entry];
-        if entry.layers & filter.layers != 0
+        if excluded != Some(&entry.owner)
+            && entry.layers & filter.layers != 0
             && (!filter.active_only || entry.active)
             && overlaps(&entry.geometry, query, n)
         {
@@ -559,7 +597,7 @@ impl<'world> SpatialVolumeIndex<'world> {
             });
         }
         for child in node.children {
-            self.visit(child, min, max, query, filter, limit, hits)?;
+            self.visit(child, min, max, query, filter, limit, excluded, hits)?;
         }
         Ok(())
     }

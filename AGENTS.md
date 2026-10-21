@@ -108,6 +108,14 @@ replace changed inputs; never silently resample live dependencies on restore.
 retained transient indexes. Reject ill-conditioned composed geometry, use AABBs
 only for broadphase, and keep historical hits separate from live references.
 
+`docs/spatial-overlaps.md` defines incarnation-owned volume watches, sampled
+membership and typed next-boundary enter/exit delivery. Order sampling after the
+application's movement; preserve historical membership and pending messages on
+restore. Stage complete membership and publication together; overflow must not
+advance a partial baseline. Cancelled/expired watches emit final exits at the next
+successful gameplay sample. Global pause freezes sampling, not already queued
+message delivery at accepted boundaries.
+
 ### Assets and characters
 
 `docs/asset-pipeline.md` defines stable source recipes, complete dependency observations and reviewed reimport. Runtime content hashes stay immutable. Keep generated baselines separate from authored overlays; arrays and ambiguous topology changes require explicit conflicts. Publish recipes and scenes through one mixed project transaction, using the original preparation hash.

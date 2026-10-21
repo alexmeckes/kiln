@@ -138,6 +138,20 @@ fn validate_world<T: Message>(w: &EngineWorld) -> Result<(), String> {
     }
     Ok(())
 }
+/// Producer-specific restore invariants may inspect retained payloads without
+/// exposing channel cursors or allowing mutation of pending deliveries.
+pub(crate) fn validate_retained_payloads<T: Message>(
+    world: &EngineWorld,
+    check: impl Fn(&T) -> Result<(), String>,
+) -> Result<(), String> {
+    let channel = world
+        .resource::<Channel<T>>()
+        .ok_or("Unregistered message type")?;
+    for delivery in &channel.messages {
+        check(&delivery.payload)?;
+    }
+    Ok(())
+}
 fn prune<T>(c: &mut Channel<T>) {
     let consumed = c
         .subscriptions
@@ -228,21 +242,29 @@ impl EngineWorld {
         Ok(id)
     }
     pub fn publish_message<T: Message>(&mut self, value: T) -> Result<u64, String> {
-        let value = payload(&value)?;
+        Ok(self.publish_message_batch(&[value])?[0])
+    }
+    /// Publish a complete next-boundary batch or leave the channel unchanged.
+    /// An empty batch does not require a subscriber. A nonempty batch obeys the
+    /// same retention, payload and subscriber bounds as `publish_message`.
+    pub fn publish_message_batch<T: Message>(&mut self, values: &[T]) -> Result<Vec<u64>, String> {
         let c = self
             .resource::<Channel<T>>()
             .ok_or("Unregistered message type")?;
+        if values.is_empty() {
+            return Ok(vec![]);
+        }
         if c.subscriptions.is_empty() {
             return Err("Message has no subscribers".into());
         }
         let mut candidate = c.clone();
         prune(&mut candidate);
-        if candidate.messages.len() >= MAX_MESSAGES {
+        if values.len() > MAX_MESSAGES - candidate.messages.len() {
             return Err("Message channel full; acknowledge or unsubscribe".into());
         }
         let serial = c
             .serial
-            .checked_add(1)
+            .checked_add(values.len() as u64)
             .filter(|n| *n <= MAX_TICK)
             .ok_or("Message sequence exhausted")?;
         let due = c
@@ -250,15 +272,20 @@ impl EngineWorld {
             .checked_add(1)
             .filter(|n| *n <= MAX_TICK)
             .ok_or("Message boundary exhausted")?;
+        let mut sequences = Vec::with_capacity(values.len());
+        for (offset, value) in values.iter().enumerate() {
+            let sequence = c.serial + offset as u64 + 1;
+            candidate.messages.push(Delivery {
+                sequence,
+                payload: payload(value)?,
+                boundary: due,
+            });
+            sequences.push(sequence);
+        }
         candidate.serial = serial;
-        candidate.messages.push(Delivery {
-            sequence: serial,
-            payload: value,
-            boundary: due,
-        });
         validate(&candidate)?;
         *self.resource_mut::<Channel<T>>().unwrap() = candidate;
-        Ok(serial)
+        Ok(sequences)
     }
     pub fn read_messages<T: Message>(
         &self,

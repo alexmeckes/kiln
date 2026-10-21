@@ -19,8 +19,9 @@ assert(
         '--hierarchy-spatial',
         '--query-commands',
         '--jobs-volumes',
+        '--spatial-overlaps',
       ].includes(process.argv[3])),
-  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts|--data-primitives|--hierarchy-spatial|--query-commands|--jobs-volumes]',
+  'Usage: node scripts/check-entity-lifecycle.mjs NEW_OUTPUT [--deferred|--time-domains|--core-primitives|--input-contexts|--data-primitives|--hierarchy-spatial|--query-commands|--jobs-volumes|--spatial-overlaps]',
 );
 const fixture =
   {
@@ -32,6 +33,7 @@ const fixture =
     '--hierarchy-spatial': 'hierarchy_spatial',
     '--query-commands': 'query_commands',
     '--jobs-volumes': 'jobs_volumes',
+    '--spatial-overlaps': 'spatial_overlaps',
   }[process.argv[3]] || 'entity_lifecycle';
 const output = resolve(process.argv[2]);
 const coreFixture = [
@@ -39,6 +41,7 @@ const coreFixture = [
   'hierarchy_spatial',
   'query_commands',
   'jobs_volumes',
+  'spatial_overlaps',
 ].includes(fixture);
 mkdirSync(output, { recursive: false });
 const report = {
