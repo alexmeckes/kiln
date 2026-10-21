@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use std::io::Read;
 use std::io::{self, Write};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 #[cfg(any(unix, test))]
 use std::thread;
@@ -141,6 +141,10 @@ fn output_json(output: &CapturedOutput) -> Value {
 /// This supervises a direct trusted application, not an arbitrary process tree.
 pub(super) struct ServiceChild {
     child: Child,
+    // Child::wait closes Child.stdin before blocking. Keep the parent-watch
+    // writer outside Child so waiting cannot revoke our own service's lifetime.
+    // Process death still closes this sole writer, including a hard parent kill.
+    parent_lifetime: Option<ChildStdin>,
     mode: ServiceMode,
     stdout: Option<JoinHandle<StreamCapture>>,
     stderr: Option<JoinHandle<StreamCapture>>,
@@ -203,7 +207,7 @@ impl ServiceChild {
         // never introduce an unbounded pipe join on these platforms.
         #[cfg(not(unix))]
         command.stdout(Stdio::null()).stderr(Stdio::inherit());
-        let child = command.spawn().map_err(|error| {
+        let mut child = command.spawn().map_err(|error| {
             CliError::new(
                 mode.start_code(),
                 error.to_string(),
@@ -213,6 +217,7 @@ impl ServiceChild {
         // Install ownership before starting readers: a thread-start failure must
         // still kill/reap the child and join whichever reader did start.
         let owned = Self {
+            parent_lifetime: child.stdin.take(),
             child,
             mode,
             stdout: None,
@@ -305,6 +310,8 @@ impl ServiceChild {
     }
 
     fn capture_exit(&mut self, status: ExitStatus) {
+        // The child is already reaped; its lifetime fence is no longer needed.
+        drop(self.parent_lifetime.take());
         // Both streams are drained concurrently before either is joined. Waiting
         // for only stdout while the child fills stderr would deadlock on a pipe.
         // A descendant may have inherited a write end. Reaping our direct
@@ -756,13 +763,90 @@ mod tests {
         let ready = receiver.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(ready, b"server_ready\n");
         assert!(child.try_wait().unwrap().is_none());
-        let stdin = child.child.stdin.take().unwrap();
+        let stdin = child.parent_lifetime.take().unwrap();
         let started = Instant::now();
         drop(child);
         assert!(started.elapsed() < Duration::from_secs(2));
         // EOF on the writer's peer proves that the waiting child was stopped.
         let mut stdin = stdin;
         assert!(stdin.write_all(b"after-drop\n").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn blocking_wait_retains_the_parent_lifetime_channel() {
+        let temporary = tempfile::tempdir().unwrap();
+        let release = temporary.path().join("release-service");
+        let (ready_sender, ready_receiver) = mpsc::channel();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "toolchain::service_process::tests::parent_watch_wait_fixture",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("ENGINE_SERVICE_WAIT_RELEASE", &release)
+            .stdin(Stdio::piped());
+        let mut child =
+            ServiceChild::spawn_command(command, ServiceMode::Serve, ReadyWriter(ready_sender))
+                .unwrap();
+        assert_eq!(
+            ready_receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+            b"service_wait_ready\n"
+        );
+        let (exit_sender, exit_receiver) = mpsc::channel();
+        let waiter = thread::spawn(move || {
+            let status = child.wait().unwrap().status;
+            exit_sender.send(status).unwrap();
+        });
+        // wait() must not revoke the parent's lifetime authority. Only the
+        // independent release lets this service finish normally.
+        let early_exit = exit_receiver.recv_timeout(Duration::from_millis(150));
+        std::fs::write(&release, b"release").unwrap();
+        let status = early_exit
+            .as_ref()
+            .copied()
+            .unwrap_or_else(|_| exit_receiver.recv_timeout(Duration::from_secs(5)).unwrap());
+        waiter.join().unwrap();
+        assert!(
+            early_exit.is_err(),
+            "wait closed the lifetime pipe: {status}"
+        );
+        assert!(status.success(), "service exited unexpectedly: {status}");
+    }
+
+    #[test]
+    #[ignore = "Subprocess fixture; the wait regression supplies its lifetime pipe"]
+    fn parent_watch_wait_fixture() {
+        if std::env::var_os("ENGINE_SERVICE_WAIT_RELEASE").is_none() {
+            return;
+        }
+        fn application() -> Result<engine_core::EngineBuilder, String> {
+            let release = std::env::var_os("ENGINE_SERVICE_WAIT_RELEASE").unwrap();
+            eprintln!("service_wait_ready");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !Path::new(&release).exists() {
+                assert!(Instant::now() < deadline, "Service was never released");
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err("Fixture service released".into())
+        }
+        // Exercise the actual entrypoint fence, including registration before
+        // service bind. The deliberate registration error ends the fixture.
+        let cause = crate::entry::execute_with_application(
+            crate::Cli {
+                command: crate::Command::Serve {
+                    project: Path::new(".").to_owned(),
+                    port: 0,
+                    web: Path::new(".").to_owned(),
+                    parent_watch: true,
+                },
+            },
+            Some(application),
+        )
+        .unwrap_err();
+        assert!(cause.message.contains("Fixture service released"));
     }
 
     #[test]

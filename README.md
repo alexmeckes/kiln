@@ -170,6 +170,9 @@ game's registry.
 
 Successful code rebuilds reload Studio with a fresh runtime. Failed builds retain
 the previous working application and report structured compiler diagnostics.
+Use `engine serve` for a single selected build, or `engine dev` for automatic
+rebuilds. The [serve and reload check](docs/serve-lifecycle.md) verifies launch,
+browser reload, compiler-error recovery and watched-service shutdown.
 `engine build-status --project ../my-game` explains build freshness without
 compiling. Development and release builds remain separate; export packages a
 release build while preserving the selected development preview.

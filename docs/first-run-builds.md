@@ -134,7 +134,9 @@ finish before the first draw; its failed report remains beside the corrected
 passing retake. Sandbox loopback access was required. The root `engine serve`
 wrapper returned child exit 74 in this harness; the accepted proof used the
 matching direct compiled service and packaged web directory, then stopped its
-owned process group. No wrapper fix is claimed. The exact launch arguments and
+owned process group. No wrapper fix is claimed by this historical measurement. The later
+[public serve/dev lifecycle proof](serve-lifecycle.md) documents the wrapper fix
+and its separate acceptance. The exact launch arguments and
 scope are retained in the acceptance report.
 
 Peak observed task-owned compiler storage was 7,284,690,944 bytes. Both final
